@@ -160,6 +160,18 @@ public class VariableDefiniteAssignmentTests
             d => d.TsCode == "TS2454");
     }
 
+    [Fact]
+    public void ExistingForOfTargetIsAssignedOnlyInsideTheLoop()
+    {
+        var diagnostics = Check("""
+            let value: number;
+            const values: number[] = [];
+            for (value of values) console.log(value);
+            console.log(value);
+            """);
+        Assert.Equal(4, Assert.Single(diagnostics, d => d.TsCode == "TS2454").Line);
+    }
+
     [Theory]
     [InlineData("let value: number; while (Math.random()) value = 1; console.log(value);")]
     [InlineData("let value: number; for (; Math.random();) value = 1; console.log(value);")]

@@ -285,6 +285,7 @@ internal sealed partial class RawCallStorageAnalysis
         }
         private readonly HashSet<object> _seen = new(ReferenceEqualityComparer.Instance);
         private bool _emittedSourceBody = true;
+        private Stmt.Function? _currentFunction;
         protected override void VisitGet(Expr.Get expression)
         {
             if (collect && expression.Name.Lexeme == "length") Analysis._arrayReadReceivers.Add(expression.Object);
@@ -325,6 +326,11 @@ internal sealed partial class RawCallStorageAnalysis
         protected override void VisitCall(Expr.Call call)
         {
             if (collect && _emittedSourceBody) Analysis.Calls.Add(call);
+            if (collect && _currentFunction is { Body: not null } owner &&
+                ExpressionUnwrapper.Unwrap(call.Callee) is Expr.Variable variable &&
+                Analysis._map.GetValueBinding(variable.Name) is { } binding &&
+                ReferenceEquals(binding, Analysis._map.GetValueBinding(owner.Name)))
+                Analysis._recursiveFunctions.Add(owner);
             if (collect && _emittedSourceBody && call.Callee is Expr.Get
                 {
                     Object: Expr.Variable { Name.Lexeme: "Date" },
@@ -469,7 +475,10 @@ internal sealed partial class RawCallStorageAnalysis
                 Analysis.RegisterCallable(function, function.Parameters, function.Name);
             Parameters(function.Parameters); Decorators(function.Decorators);
             if (function.ComputedKey is { } key) Visit(key);
+            var previous = _currentFunction;
+            _currentFunction = function;
             foreach (var statement in function.Body ?? []) Visit(statement);
+            _currentFunction = previous;
         }
         protected override void VisitArrowFunction(Expr.ArrowFunction arrow)
         {

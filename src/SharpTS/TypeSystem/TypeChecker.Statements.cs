@@ -1754,11 +1754,19 @@ public partial class TypeChecker
             forOfEnv.DefineValueBinding(stmt.Variable.Lexeme, hoistedVar);
             MarkDefinitelyAssigned(stmt.Variable);
         }
-        else
+        else if (stmt.IsDeclaration)
+        {
             DeclareValue(forOfEnv, stmt.Variable, elementType);
-
-        if (stmt.IsDeclaration && hoistedVar is null)
             RecordDeclaredType(forOfEnv, stmt.Variable.Lexeme, elementType);
+        }
+        else
+        {
+            // The loop writes an existing binding. Keep the iteration type in
+            // the body, but let references resolve to the outer storage.
+            BindValueUse(stmt.Variable);
+            forOfEnv.Define(stmt.Variable.Lexeme, elementType);
+            MarkDefinitelyAssigned(stmt.Variable);
+        }
 
         try
         {

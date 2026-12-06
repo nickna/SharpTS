@@ -10,6 +10,8 @@ internal sealed partial class RawCallStorageAnalysis
     private readonly HashSet<Expr> _arrayReadReceivers = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<Expr.GetIndex, BindingSymbol> _boundedReads = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<BindingSymbol> _writtenIndices = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<BindingSymbol> _iterationBindings = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<Stmt.Function> _recursiveFunctions = new(ReferenceEqualityComparer.Instance);
 
     private void SeedIndexedArguments()
     {
@@ -21,6 +23,17 @@ internal sealed partial class RawCallStorageAnalysis
         var sources = _flows.Where(flow => _map.GetValueBinding(flow.Target) != null)
             .ToLookup(flow => _map.GetValueBinding(flow.Target)!, flow => flow.Value);
         var seen = new HashSet<Expr>(ReferenceEqualityComparer.Instance);
+        // A direct recursive call can share its numeric return representation
+        // with the base cases only if those cases have no raw element source.
+        foreach (var function in _recursiveFunctions)
+            foreach (var result in ForwardedReturnValueAnalyzer.ReturnValues(function.Body!))
+                Check(result);
+        // An omitted argument (or explicit undefined) evaluates the parameter's
+        // initializer. Follow the same sources as for an explicit argument.
+        foreach (var parameter in _sourceParameters)
+            if (parameter.DefaultValue is { } value &&
+                (IsNumericDestination(_map.GetDeclaredValueType(parameter.Name)) || IsStringSourceParameter(parameter)))
+                Check(value);
         foreach (var site in _argumentSites)
         {
             if (site.Callee is null) continue;
@@ -43,6 +56,14 @@ internal sealed partial class RawCallStorageAnalysis
             switch (value)
             {
                 case Expr.Variable variable when _map.GetValueBinding(variable.Name) is { } binding:
+                    // An iterator supplies the actual element independently of
+                    // its annotation. This also applies to an existing target.
+                    if (_iterationBindings.Contains(binding))
+                    {
+                        Preserve(variable);
+                        MarkRawFlow(variable.Name, null, true, false, true);
+                        _map.MarkRawNumericStorage(variable.Name);
+                    }
                     foreach (var source in sources[binding]) Check(source);
                     break;
                 case Expr.Ternary conditional:
@@ -137,6 +158,8 @@ internal sealed partial class RawCallStorageAnalysis
         protected override void VisitForOf(Stmt.ForOf statement)
         {
             RecordWrite(statement.Variable);
+            if (collect && Analysis._map.GetValueBinding(statement.Variable) is { } binding)
+                Analysis._iterationBindings.Add(binding);
             base.VisitForOf(statement);
         }
 
