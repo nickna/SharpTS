@@ -508,7 +508,7 @@ foreach ($requiredText in @(
     'timeout-minutes: 20',
     "pattern: 'managed-*'",
     "pattern: 'native-*'",
-    'softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64'
+    'softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3'
 )) {
     if (-not $releaseJob.Contains($requiredText, [StringComparison]::Ordinal)) {
         $errors.Add("release is missing the post-verification release contract text: $requiredText")
