@@ -3383,9 +3383,8 @@ public partial class ILEmitter
                 && _ctx.FunctionDisplayClassFields?.TryGetValue(name, out var functionField) == true
                 && _ctx.FunctionDisplayClassLocal != null)
             {
-                // A value-type slot is emitted only after proving initialization
-                // precedes creation of its sole iterator closure, so it cannot be
-                // observed in TDZ and cannot hold the sentinel.
+                // A promoted capture has no use before initialization and
+                // cannot hold the object-valued sentinel.
                 if (functionField.FieldType.IsValueType)
                     continue;
                 IL.Emit(OpCodes.Ldloc, _ctx.FunctionDisplayClassLocal);

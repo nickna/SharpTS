@@ -9,7 +9,7 @@ public sealed class RawCallStorageValueTests
         function run() {
             const raw: any = "hello";
             const payload: number = raw;
-            let n = 0;
+            let n: number = 0;
             const it = {
                 [Symbol.iterator]() { return this; },
                 next() { n += 1; return { value: payload, done: n > 1 }; }
@@ -259,6 +259,19 @@ public sealed class RawCallStorageValueTests
         yield return ["rewritten-and-default-owners", RewrittenAndDefaultOwners, "default null\ndefault null\nlifted null null\ncapture 10 null\ncapture 20 null\ncaptured null null\nexpression null\ncallback null\ncallee null\n"];
         yield return ["custom-iterator-raw-storage", CustomIteratorRawStorage, "start null\nfinish 1\nstart 0\nfinish 1\nlater null\nsafe 1\n"];
         yield return ["custom-iterator-raw-result", CustomIteratorRawResult, "string hello\n"];
+        yield return ["custom-iterator-early-capture", """
+            function run() {
+                try { console.log(n); } catch (e: any) { console.log(e.name); }
+                try { n = 3; console.log("early write"); } catch (e: any) { console.log(e.name); }
+                let n: number = 0;
+                const it = {
+                    [Symbol.iterator]() { return this; },
+                    next() { n += 1; return { value: n, done: n > 1 }; }
+                };
+                for (const val of it) console.log(val);
+            }
+            run();
+            """, "ReferenceError\nReferenceError\n1\n"];
         yield return ["virtual-parameter-slots", VirtualParameterSlots, "number null null\nboolean null null\ngeneric null null\nsafe 5\n"];
     }
 

@@ -61,9 +61,15 @@ internal static class StableNumericFunctionCaptureAnalyzer
 
         if (initialized is null)
         {
-            for (int index = 0; index < iteratorDeclaration; index++)
+            var earlyUses = new BeforeInitializationVisitor(name);
+            for (int index = 0; index < iteratorDeclaration && initialized is null; index++)
             {
-                initialized = source.Body![index] switch
+                var statement = source.Body![index];
+                // Include the initializer itself. A lexical binding can still
+                // hold the TDZ sentinel until its initializer has returned.
+                earlyUses.Visit(statement);
+                if (earlyUses.Observed) return null;
+                initialized = statement switch
                 {
                     Stmt.Var declaration when declaration.Name.Lexeme == name &&
                         declaration.TypeAnnotation == "number" &&
@@ -88,6 +94,17 @@ internal static class StableNumericFunctionCaptureAnalyzer
         foreach (var statement in source.Body!)
             writes.Visit(statement);
         return writes.Valid ? initialized : null;
+    }
+
+    private sealed class BeforeInitializationVisitor(string name) : VariableWriteVisitor
+    {
+        public bool Observed { get; private set; }
+
+        protected override void VisitVariable(Expr.Variable variable) =>
+            Observed |= variable.Name.Lexeme == name;
+
+        protected override void OnVariableWrite(Token target) =>
+            Observed |= target.Lexeme == name;
     }
 
     private static bool IsCapturedByAnotherCallable(
