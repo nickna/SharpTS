@@ -9,6 +9,18 @@ public sealed class TypedArrayCanonicalIndexTests
 {
     public static IEnumerable<object[]> Cases()
     {
+        yield return ["number-assignment-local-and-loop",
+            "function run(i:number){const a=new Float64Array(1);a[0]=9;const v=a[i]=3;for(let j=0;j<1;j++)a[i]=4;console.log(v,a[0])}run(0.5);run(-1);run(NaN);run(Infinity);run(4294967296);run(-0);",
+            "3 9\n3 9\n3 9\n3 9\n3 9\n3 4\n"];
+        yield return ["integer-loop-write-misses",
+            "function run(n:number){const a=new Int32Array(1);for(let i=0;i<n;i++)a[i]=i*3- (i%7);console.log(a.length,a[0])}run(3);",
+            "1 0\n"];
+        yield return ["assignment-coercion-and-detach",
+            "const a=new Float64Array(1);a[0]=9;const b:any=a.buffer;let calls=0;const v:any={valueOf(){calls++;structuredClone(b,{transfer:[b]});return 3}};console.log((a[0]=v as number)===v,calls,a.length,a[0]);",
+            "true 1 0 undefined\n"];
+        yield return ["invalid-index-still-converts-rhs",
+            "const a=new Float64Array(1);a[0]=9;let calls=0;const v:any={valueOf(){calls++;return 3}};console.log((a[0.5]=v as number)===v,calls,a[0]);",
+            "true 1 9\n"];
         yield return new object[]
         {
             "invalid-minus-zero-converts-value",

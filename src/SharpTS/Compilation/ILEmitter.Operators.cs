@@ -1500,36 +1500,30 @@ public partial class ILEmitter
 
     /// <summary>
     /// Keeps a pure, statically range-safe integer-counter expression native through an exact
-    /// Int32Array write. The counter round-trip guard preserves the existing behavior after an
-    /// Int64 counter leaves the Int32 range; the cold branch then evaluates and narrows the original
-    /// double expression. For an in-range array index, the range proof guarantees every arithmetic
+    /// Int32Array write. An invalid index evaluates the original RHS without storing it.
+    /// For an in-range array index, the range proof guarantees every arithmetic
     /// intermediate and the assignment result are exactly representable as both Int32 and double.
     /// </summary>
-    private bool TryEmitDirectInt32CounterWrite(
-        Expr index,
+    private void EmitDirectInt32CounterWrite(
+        string counter,
         Expr value,
         HoistedTypedArrayBacking backing,
         LocalBuilder indexLocal)
     {
-        if (backing.Layout is not { BytesPerElement: 4, Signed: true, IsFloat: false }
-            || index is not Expr.Variable counter
-            || !IsIntegerCounterLocal(counter.Name.Lexeme)
-            || !TryAnalyzeInt32CounterExpression(value, counter.Name.Lexeme, out _))
-        {
-            return false;
-        }
-
         var slow = IL.DefineLabel();
         var end = IL.DefineLabel();
 
         // A native Int64 counter can exceed Int32 even though its typed-array index is Conv_I4.
         // Take the specialized path only while that conversion is lossless.
-        IL.Emit(OpCodes.Ldloc, _ctx.Locals.GetLocal(counter.Name.Lexeme)!);
+        IL.Emit(OpCodes.Ldloc, _ctx.Locals.GetLocal(counter)!);
         IL.Emit(OpCodes.Ldloc, indexLocal);
         IL.Emit(OpCodes.Conv_I8);
         IL.Emit(OpCodes.Bne_Un, slow);
+        IL.Emit(OpCodes.Ldloc, indexLocal);
+        IL.Emit(OpCodes.Ldloc, backing.LengthLocal);
+        IL.Emit(OpCodes.Bge_Un, slow);
 
-        EmitInt32CounterExpression(value, counter.Name.Lexeme, indexLocal);
+        EmitInt32CounterExpression(value, counter, indexLocal);
         var nativeValue = IL.DeclareLocal(_ctx.Types.Int32);
         IL.Emit(OpCodes.Stloc, nativeValue);
 
@@ -1542,16 +1536,12 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Br, end);
 
         IL.MarkLabel(slow);
+        // An invalid integer-indexed write still evaluates and returns its RHS.
         EmitExpression(value);
         EnsureDouble();
-        var doubleValue = IL.DeclareLocal(_ctx.Types.Double);
-        IL.Emit(OpCodes.Stloc, doubleValue);
-        EmitDirectTypedArrayWrite(backing, indexLocal, doubleValue);
-        IL.Emit(OpCodes.Ldloc, doubleValue);
 
         IL.MarkLabel(end);
         SetStackType(StackType.Double);
-        return true;
     }
 
     private readonly record struct Int32ExpressionRange(long Minimum, long Maximum);

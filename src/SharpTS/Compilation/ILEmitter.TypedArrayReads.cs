@@ -109,15 +109,19 @@ public partial class ILEmitter
     // Check a native counter before narrowing it. Adding an Int32 displacement
     // can only reach the physical array from the exactly representable part of
     // the Number range. Larger expressions retain ordinary floating arithmetic.
-    private bool TryEmitTypedArrayCounterIndex(Expr index, HoistedTypedArrayBacking backing,
-        LocalBuilder physicalIndex, Label invalid)
+    private bool IsTypedArrayCounterIndex(Expr index)
     {
         bool counter = index is Expr.Variable v && IsIntegerCounterLocal(v.Name.Lexeme);
         bool displaced = index is Expr.Binary { Operator.Type: TokenType.PLUS or TokenType.MINUS,
             Left: Expr.Variable left } binary && IsIntegerCounterLocal(left.Name.Lexeme) &&
             TryGetIntLiteralValue(binary.Right, out var offset) && offset is >= int.MinValue and <= int.MaxValue;
-        if (!counter && !displaced) return false;
+        return counter || displaced;
+    }
 
+    private bool TryEmitTypedArrayCounterIndex(Expr index, HoistedTypedArrayBacking backing,
+        LocalBuilder physicalIndex, Label invalid)
+    {
+        if (!IsTypedArrayCounterIndex(index)) return false;
         _ = TryEmitIntegerCounterValueI8(index);
         var wide = IL.DeclareLocal(_ctx.Types.Int64);
         IL.Emit(OpCodes.Stloc, wide);
