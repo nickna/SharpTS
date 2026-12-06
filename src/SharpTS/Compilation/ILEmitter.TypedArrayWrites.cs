@@ -61,7 +61,7 @@ public partial class ILEmitter
                 IL.Emit(OpCodes.Stloc, numericIndex);
             }
         }
-        EmitExpressionAsDouble(write.Value);
+        EmitTypedArrayAssignmentNumber(write.Value);
         var value = IL.DeclareLocal(_ctx.Types.Double);
         IL.Emit(OpCodes.Stloc, value);
         var ordinary = IL.DefineLabel();
@@ -127,6 +127,18 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Ldloc, value);
         SetStackType(StackType.Double);
         return true;
+    }
+
+    private bool _preserveCounterNumberSign;
+
+    private void EmitTypedArrayAssignmentNumber(Expr value)
+    {
+        // Evaluate the RHS as a Number before element conversion. Native Int64
+        // multiplication and remainder cannot represent its observable -0.
+        bool previous = _preserveCounterNumberSign;
+        _preserveCounterNumberSign = true;
+        try { EmitExpressionAsDouble(value); }
+        finally { _preserveCounterNumberSign = previous; }
     }
 
     private bool IsNumericTypedArrayWriteValue(Expr value)

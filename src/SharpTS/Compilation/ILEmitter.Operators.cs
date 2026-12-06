@@ -128,7 +128,7 @@ public partial class ILEmitter
                 // Integer-counter products/additions used to initialize and advance
                 // nested loops can remain native Int64 until an ordinary numeric
                 // consumer needs the JavaScript Number value.
-                if ((arith.Opcode == OpCodes.Add
+                if (!_preserveCounterNumberSign && (arith.Opcode == OpCodes.Add
                         || arith.Opcode == OpCodes.Sub
                         || arith.Opcode == OpCodes.Mul)
                     && IsIntegerCounterValueI8(b))
@@ -142,7 +142,7 @@ public partial class ILEmitter
                 // #928: `counter % intLiteral` → native int64 rem instead of FP fmod (the dominant
                 // per-iteration write-kernel cost). Sound within the int-counter gate (truncated
                 // remainder matches JS for |i| ≤ 2^53). Falls through to the double path otherwise.
-                if (arith.Opcode == OpCodes.Rem && TryEmitIntegerCounterModulo(b))
+                if (!_preserveCounterNumberSign && arith.Opcode == OpCodes.Rem && TryEmitIntegerCounterModulo(b))
                 {
                     SetStackType(StackType.Double);
                     break;
@@ -1537,14 +1537,16 @@ public partial class ILEmitter
 
         IL.MarkLabel(slow);
         // An invalid integer-indexed write still evaluates and returns its RHS.
-        EmitExpression(value);
-        EnsureDouble();
+        EmitTypedArrayAssignmentNumber(value);
 
         IL.MarkLabel(end);
         SetStackType(StackType.Double);
     }
 
-    private readonly record struct Int32ExpressionRange(long Minimum, long Maximum);
+    private readonly record struct Int32ExpressionRange(long Minimum, long Maximum)
+    {
+        public bool ContainsZero => Minimum <= 0 && Maximum >= 0;
+    }
 
     private static bool TryAnalyzeInt32CounterExpression(
         Expr expression,
@@ -1603,7 +1605,9 @@ public partial class ILEmitter
                     minimum = checked(left.Minimum - right.Maximum);
                     maximum = checked(left.Maximum - right.Minimum);
                     break;
-                case TokenType.STAR:
+                // A negative factor and zero can produce -0. The element stores
+                // 0, but the assignment must return the original Number.
+                case TokenType.STAR when !(left.Minimum < 0 && right.ContainsZero || right.Minimum < 0 && left.ContainsZero):
                     long a = checked(left.Minimum * right.Minimum);
                     long b = checked(left.Minimum * right.Maximum);
                     long c = checked(left.Maximum * right.Minimum);
