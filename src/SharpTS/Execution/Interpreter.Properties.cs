@@ -624,6 +624,13 @@ public partial class Interpreter
 
             if (current is SharpTSArray array)
             {
+                // A present data slot supplies its value without materializing
+                // a descriptor. Holes and accessors still need the full lookup
+                // with the original receiver, including on the prototype chain.
+                if (array.GetType() == typeof(SharpTSArray)
+                    && PropertySemantics.TryGetArrayIndex(name, out uint arrayIndex)
+                    && array.TryGetPresentDataIndex(arrayIndex, out var dataValue))
+                    return dataValue;
                 if (TryReadDescriptor(array.GetOwnPropertyDescriptor(name), receiver, out var ownValue))
                     return ownValue;
                 current = ObjectBuiltIns.PrototypeOf(this, array);

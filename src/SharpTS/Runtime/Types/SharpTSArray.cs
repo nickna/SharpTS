@@ -261,6 +261,8 @@ public class SharpTSArray : ITypeCategorized, IReadOnlyList<object?>
             return true;
         }
         if ((ulong)index >= (ulong)_length
+            // A borrowed deque can be shortened independently of JS length.
+            || (!_ownsDenseStorage && _sparse is null && index >= _dense.Count)
             || index <= uint.MaxValue
                 && (_indexAccessors?.ContainsKey((uint)index) ?? false))
         {
