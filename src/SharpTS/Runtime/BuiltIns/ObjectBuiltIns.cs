@@ -275,8 +275,20 @@ public static partial class ObjectBuiltIns
     {
         // Object.keys performs key/descriptor discovery only; unlike values/entries, it must never
         // perform [[Get]] or invoke accessors/proxy get traps.
+        var target = args[0].ToObject();
+        if (target is SharpTSObject { NamespaceDataReader: null } record
+            && record.GetType() == typeof(SharpTSObject))
+        {
+            // An ordinary object's own-key order and enumerability are available
+            // without constructing a descriptor. Namespace descriptors can read
+            // a live binding (and throw in its TDZ), so they take the path below.
+            var result = new SharpTSArray();
+            foreach (string name in record.OwnEnumerableKeys())
+                result.Add(name);
+            return RuntimeValue.FromObject(result);
+        }
         var keys = EnumerateOwnEnumerable(
-                interpreter, args[0].ToObject(), "Object.keys()", includeValues: false)
+                interpreter, target, "Object.keys()", includeValues: false)
             .Select(kv => (object?)kv.Key).ToList();
         return RuntimeValue.FromObject(new SharpTSArray(keys));
     }
