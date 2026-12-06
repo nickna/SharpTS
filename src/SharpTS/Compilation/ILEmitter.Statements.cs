@@ -986,7 +986,7 @@ public partial class ILEmitter
                 return;
             }
             if (activeIntCounter != null
-                && TryEmitExactInt32FillLoop(f, activeIntCounter))
+                && TryEmitCountedTypedArrayWriteLoop(f, activeIntCounter))
             {
                 return;
             }
@@ -1336,17 +1336,24 @@ public partial class ILEmitter
     }
 
     /// <summary>
-    /// Versions the fill phase of the Int32 kernel. Once the typed parameter bound is
-    /// proven to be an Int32 integer, the loop uses a native comparison and writes the
-    /// analyzer-proven counter expression directly to the backing buffer. The assignment's
-    /// discarded Number result is never materialized.
+    /// A counted loop over a fixed backing can check its entire write range before
+    /// entering the loop. Float64 compound writes reuse the same element reference
+    /// for the read and write. A fractional or oversized bound keeps ordinary lowering.
     /// </summary>
-    private bool TryEmitExactInt32FillLoop(Stmt.For loop, string counterName)
+    private bool TryEmitCountedTypedArrayWriteLoop(Stmt.For loop, string counterName)
     {
         Stmt bodyStatement = loop.Body is Stmt.Block { Statements.Count: 1 } block
             ? block.Statements[0]
             : loop.Body;
-        if (_ctx.ExceptionBlockDepth != 0
+        if (bodyStatement is not Stmt.Expression statement) return false;
+        var (target, key, value, compound) = statement.Expr switch
+        {
+            Expr.SetIndex set => (set.Object, set.Index, set.Value, (TokenType?)null),
+            Expr.CompoundSetIndex set when IsArithmeticCompound(set.Operator.Type)
+                => (set.Object, set.Index, set.Value, (TokenType?)set.Operator.Type),
+            _ => (null, null, null, null)
+        };
+        if (_ctx.ExceptionBlockDepth != 0 || value is null
             || loop.Initializer is not Stmt.Var counterDeclaration
             || counterDeclaration.Name.Lexeme != counterName
             || !TryGetIntegerCounterInit(counterDeclaration.Initializer, out long initialCounter)
@@ -1366,18 +1373,13 @@ public partial class ILEmitter
             || conditionCounter.Name.Lexeme != counterName
             || !_ctx.TryGetParameterType(boundVariable.Name.Lexeme, out var boundParameterType)
             || boundParameterType != _ctx.Types.Double
-            || bodyStatement is not Stmt.Expression
-            {
-                Expr: Expr.SetIndex
-                {
-                    Object: Expr.Variable receiver,
-                    Index: Expr.Variable index,
-                    Value: var value
-                }
-            }
-            || index.Name.Lexeme != counterName
-            || _ctx.TypeMap?.Get(receiver) is not TypeInfo.TypedArray { ElementType: "Int32" }
-            || !TryAnalyzeInt32CounterExpression(value, counterName, out _)
+            || !IsPrimitiveNumericStorage(boundVariable.Name.Lexeme)
+            || key is not Expr.Variable index || index.Name.Lexeme != counterName
+            || target is not Expr.Variable receiver
+            || _ctx.TypeMap?.Get(receiver) is not TypeInfo.TypedArray { ElementType: "Int32" or "Float64" } array
+            || (array.ElementType == "Int32"
+                ? compound.HasValue || !TryAnalyzeInt32CounterExpression(value, counterName, out _)
+                : !IsFloat64CounterExpression(value, counterName))
             || _ctx.Locals.GetLocal(receiver.Name.Lexeme) == null
             || _ctx.Runtime == null)
         {
@@ -1387,7 +1389,7 @@ public partial class ILEmitter
         var candidates = TypedArrayHoistAnalyzer.AnalyzeFor(
             loop.Body, loop.Condition, loop.Increment, _ctx.TypeMap);
         if (!candidates.TryGetValue(receiver.Name.Lexeme, out var candidate)
-            || candidate is not { ElementType: "Int32", CanHoistBacking: true })
+            || !candidate.CanHoistBacking || candidate.ElementType != array.ElementType)
         {
             return false;
         }
@@ -1396,20 +1398,16 @@ public partial class ILEmitter
         EmitStatement(loop.Initializer);
         bool typedArrayHoisted = EmitTypedArrayHoistPreamble(
             loop.Body, loop.Condition, loop.Increment);
-        if (!typedArrayHoisted
-            || !TryGetDirectTypedArrayBacking(receiver, "Int32", out var backing)
-            || backing.Layout is not
-                { BytesPerElement: 4, Signed: true, IsFloat: false })
+        if (!TryGetDirectTypedArrayBacking(receiver, array.ElementType, out var backing))
         {
             throw new InvalidOperationException(
-                "Exact Int32 fill proof did not produce its direct backing.");
+                "Counted typed-array write did not produce its direct backing.");
         }
 
         var counter = _ctx.Locals.GetLocal(counterName)!;
         var boundDouble = IL.DeclareLocal(_ctx.Types.Double);
         var boundInteger = IL.DeclareLocal(_ctx.Types.Int64);
         var indexInteger = IL.DeclareLocal(_ctx.Types.Int32);
-        var nativeValue = IL.DeclareLocal(_ctx.Types.Int32);
         var slowStart = IL.DefineLabel();
         var fastStart = IL.DefineLabel();
         var fastContinue = IL.DefineLabel();
@@ -1419,7 +1417,7 @@ public partial class ILEmitter
 
         var loadedBound = _resolver.TryLoadVariable(boundVariable.Name.Lexeme);
         if (loadedBound == null)
-            throw new InvalidOperationException("Unable to load Int32 fill bound.");
+            throw new InvalidOperationException("Unable to load typed-array loop bound.");
         SetStackType(loadedBound.Value);
         EnsureDouble();
         IL.Emit(OpCodes.Stloc, boundDouble);
@@ -1441,12 +1439,25 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Ldloc, counter);
         IL.Emit(OpCodes.Conv_I4);
         IL.Emit(OpCodes.Stloc, indexInteger);
-        EmitInt32CounterExpression(value, counterName, indexInteger);
-        IL.Emit(OpCodes.Stloc, nativeValue);
         EmitDirectTypedArrayElementReference(backing, indexInteger);
-        IL.Emit(OpCodes.Ldloc, nativeValue);
-        IL.Emit(OpCodes.Unaligned, (byte)1);
-        IL.Emit(OpCodes.Stind_I4);
+        if (backing.Layout.IsFloat)
+        {
+            if (compound is { } op)
+            {
+                IL.Emit(OpCodes.Dup);
+                RuntimeEmitter.EmitReadElementAsDouble(IL, 8, false, true);
+                SetStackType(StackType.Double);
+                EmitCompoundArithmeticDoubleOnStack(op, value);
+            }
+            else EmitExpressionAsDouble(value);
+            RuntimeEmitter.EmitNarrowDoubleAndWrite(IL, 8, false, true);
+        }
+        else
+        {
+            EmitInt32CounterExpression(value, counterName, indexInteger);
+            IL.Emit(OpCodes.Unaligned, (byte)1);
+            IL.Emit(OpCodes.Stind_I4);
+        }
 
         IL.MarkLabel(fastContinue);
         IL.Emit(OpCodes.Ldloc, counter);
@@ -1467,11 +1478,22 @@ public partial class ILEmitter
 
         IL.MarkLabel(end);
         _ctx.ExitLoop();
-        _ctx.HoistedTypedArrayCaches.Pop();
+        if (typedArrayHoisted) _ctx.HoistedTypedArrayCaches.Pop();
         _ctx.Locals.ExitScope();
         SetStackUnknown();
         return true;
     }
+
+    private static bool IsFloat64CounterExpression(Expr value, string counter) => value switch
+    {
+        Expr.Literal { Value: double } => true,
+        Expr.Variable variable => variable.Name.Lexeme == counter,
+        Expr.Grouping grouping => IsFloat64CounterExpression(grouping.Expression, counter),
+        Expr.Binary { Operator.Type: TokenType.PLUS or TokenType.MINUS or TokenType.STAR or
+            TokenType.SLASH or TokenType.PERCENT } binary => IsFloat64CounterExpression(binary.Left, counter)
+                && IsFloat64CounterExpression(binary.Right, counter),
+        _ => false
+    };
 
     private bool TryMatchInt32StencilAccumulator(
         Stmt body,

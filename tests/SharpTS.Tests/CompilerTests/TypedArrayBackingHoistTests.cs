@@ -107,6 +107,26 @@ public sealed class TypedArrayBackingHoistTests
     }
 
     [Fact]
+    public void CountedFloat64Update_PreservesNestedBoundsAndFractionalFallback()
+    {
+        MethodInfo hot = CompileFunction("""
+            function hot(length: number, bound: number): number {
+                const data = new Float64Array(length);
+                for (let i = 0; i < bound; i++) data[i] = i;
+                for (let pass = 0; pass < 2; pass++)
+                    for (let i = 0; i < bound; i++) data[i] += i * 0.5;
+                let sum = 0;
+                for (let i = 0; i < length; i++) sum += data[i];
+                return sum;
+            }
+            """, "hot");
+        Assert.Equal(12d, hot.Invoke(null, [4d, 4d]));
+        Assert.Equal(6d, hot.Invoke(null, [3d, 5d]));
+        Assert.Equal(6d, hot.Invoke(null, [4d, 2.5d]));
+        Assert.Equal(0d, hot.Invoke(null, [4d, double.NaN]));
+    }
+
+    [Fact]
     public void LengthConstructor_RejectsUnsupportedByteCapacityBeforeAllocation()
     {
         Assert.Equal("true\ntrue\ntrue\n0 0 2\n", TestHarness.RunCompiled("""
