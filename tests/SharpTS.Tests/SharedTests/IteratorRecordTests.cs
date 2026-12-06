@@ -6,6 +6,28 @@ namespace SharpTS.Tests.SharedTests;
 public class IteratorRecordTests
 {
     [Theory, ModeData]
+    public void ForOfUsesTheIterableBoundByTheEnclosingLoop(ExecutionMode mode)
+    {
+        const string source = """
+            function run() {
+                let outerSteps = 0;
+                const iterable = {
+                    [Symbol.iterator]() { return this; },
+                    next() { outerSteps++; return { value: 0, done: true }; }
+                };
+                let sum = 0;
+                for (const iterable of [[7, 8]]) {
+                    for (const value of iterable) sum += value;
+                }
+                for (const value of iterable) sum += value;
+                console.log(sum, outerSteps);
+            }
+            run();
+            """;
+        Assert.Equal("15 1\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
     public void ForOfUsesNextInstalledByTheLastComputedKey(ExecutionMode mode)
     {
         const string source = """

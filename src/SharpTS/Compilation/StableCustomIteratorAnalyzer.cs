@@ -39,7 +39,9 @@ internal static class StableCustomIteratorAnalyzer
 
             foreach (var loop in loops)
             {
-                if (!loop.IsAsync && loop.Variable.Lexeme != key.Name)
+                if (!loop.IsAsync && loop.Variable.Lexeme != key.Name &&
+                    loop.Iterable is Expr.Variable receiver &&
+                    ReferenceEquals(typeMap.GetValueBinding(receiver.Name), candidate.Binding))
                 {
                     features.CompactObjectRecordStableIteratorShapes.Add(
                         candidate.Info.ResultFingerprint);
@@ -152,9 +154,9 @@ internal static class StableCustomIteratorAnalyzer
         {
             var key = (_scope, name.Lexeme);
             DeclarationCounts[key] = DeclarationCounts.GetValueOrDefault(key) + 1;
-            if (initializer is Expr.ObjectLiteral literal &&
+            if (initializer is Expr.ObjectLiteral literal && typeMap.GetValueBinding(name) is { } binding &&
                 TryAnalyzeLiteral(literal, typeMap, features, CanStoreValueAsDouble, out var info))
-                Candidates[key] = new Candidate(info, _currentCallable);
+                Candidates[key] = new Candidate(info, _currentCallable, binding);
             if (initializer is not null)
                 Visit(initializer);
         }
@@ -224,7 +226,7 @@ internal static class StableCustomIteratorAnalyzer
         }
     }
 
-    private sealed record Candidate(StableCustomIteratorInfo Info, object? Owner);
+    private sealed record Candidate(StableCustomIteratorInfo Info, object? Owner, BindingSymbol Binding);
 
     private static bool TryAnalyzeLiteral(
         Expr.ObjectLiteral literal,
