@@ -514,15 +514,10 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldloc, hasDescriptorsLocal);
         il.Emit(OpCodes.Brfalse, normalizeDictKeys);
 
-        var pdsKeysList = il.DeclareLocal(listType);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldloc, dictLocal);
-        il.Emit(OpCodes.Call, inputs.DescriptorStorage.GetEnumerableExtraKeys);
-        il.Emit(OpCodes.Stloc, pdsKeysList);
-        // Append each element to resultLocal: resultLocal.AddRange(pdsKeysList).
         il.Emit(OpCodes.Ldloc, resultLocal);
-        il.Emit(OpCodes.Ldloc, pdsKeysList);
-        il.Emit(OpCodes.Callvirt, _types.GetMethod(listType, "AddRange", [_types.IEnumerableOfObject])!);
+        il.Emit(OpCodes.Call, inputs.DescriptorStorage.AppendEnumerableExtraKeys);
 
         il.MarkLabel(normalizeDictKeys);
         il.Emit(OpCodes.Ldloc, resultLocal);
@@ -588,14 +583,10 @@ public partial class RuntimeEmitter
 
         // Append enumerable PDS keys, including any indices skipped above
         // and named or accessor properties with no backing slot.
-        var pdsArrayKeysList = il.DeclareLocal(listType);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldnull);
-        il.Emit(OpCodes.Call, inputs.DescriptorStorage.GetEnumerableExtraKeys);
-        il.Emit(OpCodes.Stloc, pdsArrayKeysList);
         il.Emit(OpCodes.Ldloc, resultLocal);
-        il.Emit(OpCodes.Ldloc, pdsArrayKeysList);
-        il.Emit(OpCodes.Callvirt, _types.GetMethod(listType, "AddRange", [_types.IEnumerableOfObject])!);
+        il.Emit(OpCodes.Call, inputs.DescriptorStorage.AppendEnumerableExtraKeys);
 
         il.Emit(OpCodes.Ldloc, resultLocal);
         il.Emit(OpCodes.Call, objectKeys.Normalize);
@@ -900,14 +891,10 @@ public partial class RuntimeEmitter
         // properties live entirely in PDS, so they must reach this append
         // instead of returning an empty list at returnResultLabel.
         il.MarkLabel(returnResultLabel);
-        var pdsKeysListIH = il.DeclareLocal(listType);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldloc, fieldsDictLocal);
-        il.Emit(OpCodes.Call, inputs.DescriptorStorage.GetEnumerableExtraKeys);
-        il.Emit(OpCodes.Stloc, pdsKeysListIH);
         il.Emit(OpCodes.Ldloc, resultLocal);
-        il.Emit(OpCodes.Ldloc, pdsKeysListIH);
-        il.Emit(OpCodes.Callvirt, _types.GetMethod(listType, "AddRange", [_types.IEnumerableOfObject])!);
+        il.Emit(OpCodes.Call, inputs.DescriptorStorage.AppendEnumerableExtraKeys);
 
         il.Emit(OpCodes.Ldloc, resultLocal);
         il.Emit(OpCodes.Call, objectKeys.Normalize);
@@ -965,6 +952,18 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Stloc, textLocal);
         il.Emit(OpCodes.Ldloc, textLocal);
         il.Emit(OpCodes.Brfalse, probeNext);
+        // Only an ASCII digit can start a canonical array-index key. Ordinary
+        // property names avoid the culture-aware parser and round trip below.
+        il.Emit(OpCodes.Ldloc, textLocal);
+        il.Emit(OpCodes.Callvirt, _types.GetPropertyGetter(_types.String, "Length"));
+        il.Emit(OpCodes.Brfalse, probeNext);
+        il.Emit(OpCodes.Ldloc, textLocal);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.String, "get_Chars", _types.Int32));
+        il.Emit(OpCodes.Ldc_I4_S, (sbyte)'0');
+        il.Emit(OpCodes.Sub);
+        il.Emit(OpCodes.Ldc_I4_S, (sbyte)9);
+        il.Emit(OpCodes.Bgt_Un, probeNext);
         il.Emit(OpCodes.Ldloc, textLocal);
         il.Emit(OpCodes.Ldloca, uintLocal);
         il.Emit(OpCodes.Call, _types.GetMethod(_types.UInt32, "TryParse", _types.String, _types.UInt32.MakeByRefType()));

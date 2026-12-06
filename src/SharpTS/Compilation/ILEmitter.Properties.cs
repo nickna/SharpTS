@@ -1677,6 +1677,10 @@ public partial class ILEmitter
         return true;
     }
 
+    // Direct storage writes cannot observe frozen or inherited properties.
+    private bool CanWriteArrayStorageDirectly => _ctx.RuntimeFeatures is
+        { UsesDynamicPropertyDescriptors: false, UsesObjectIntegrityMutation: false, UsesArrayPrototypeMutation: false };
+
     /// <summary>
     /// Emits a write through a guarded numeric <c>$Array</c>, optionally leaving
     /// the assigned double as the expression result. Discarded expressions leave
@@ -1688,7 +1692,7 @@ public partial class ILEmitter
     {
         if (_ctx.TypeMap?.Get(si.Index) is not (TypeInfo.Primitive { Type: TokenType.TYPE_NUMBER } or TypeInfo.NumberLiteral))
             return false;
-        if (_ctx.RuntimeFeatures?.UsesDynamicPropertyDescriptors == true)
+        if (!CanWriteArrayStorageDirectly)
             return false;
 
         var hoisted = si.Object is Expr.Variable arrayVariable
@@ -2055,8 +2059,7 @@ public partial class ILEmitter
         // emit direct List<T> access with auto-extension — skips runtime type dispatch,
         // index boxing, and Convert.ToInt32(object) overhead.
         // Try hoisted path first — works even when TypeMap doesn't have the receiver type
-        if (_ctx.RuntimeFeatures?.UsesDynamicPropertyDescriptors != true
-            && si.Object is Expr.Variable arrVarSiEarly)
+        if (CanWriteArrayStorageDirectly && si.Object is Expr.Variable arrVarSiEarly)
         {
             var hoistedEarly = _ctx.TryGetHoistedArray(arrVarSiEarly.Name.Lexeme);
             if (hoistedEarly.HasValue)
@@ -2128,7 +2131,7 @@ public partial class ILEmitter
         var siTypeInfo = _ctx.TypeMap?.Get(si.Object);
         var desc = ArrayElements.Resolve(siTypeInfo);
 
-        if (desc != null && _ctx.RuntimeFeatures?.UsesDynamicPropertyDescriptors != true)
+        if (desc != null && CanWriteArrayStorageDirectly)
         {
             // Non-hoisted path: per-access isinst guard
             var fallbackLabelNH = IL.DefineLabel();

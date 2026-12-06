@@ -19,6 +19,13 @@ public sealed class EmittedDescriptorStorageRuntime
         internal set => Set(ref _getEnumerableExtraKeys, value);
     }
 
+    private MethodBuilder? _appendEnumerableExtraKeys;
+    internal MethodBuilder AppendEnumerableExtraKeys
+    {
+        get => Require(_appendEnumerableExtraKeys);
+        set => Set(ref _appendEnumerableExtraKeys, value);
+    }
+
     private MethodBuilder? _getAllExtraKeys;
     /// <summary>$PropertyDescriptorStore.GetAllExtraKeys(obj, dict) — like the Enumerable variant but does NOT filter by the Enumerable bit. Used by Object.getOwnPropertyNames (ECMA-262 §20.1.2.10) which returns both enumerable AND non-enumerable own string-keyed properties.</summary>
     public MethodBuilder GetAllExtraKeys
@@ -292,6 +299,7 @@ public sealed class EmittedDescriptorStorageRuntime
     {
         EnsureMutable();
         _ = GetEnumerableExtraKeys;
+        _ = AppendEnumerableExtraKeys;
         _ = GetAllExtraKeys;
         _ = StateType;
         _ = StateIsFrozen;

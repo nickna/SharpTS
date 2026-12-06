@@ -1168,9 +1168,27 @@ public partial class RuntimeEmitter
         }
 
         // Not a buffer - treat as length, use emitted length constructor
+        var primitiveLength = il.DeclareLocal(_types.Double);
+        var numericLength = il.DefineLabel();
+        var readyLength = il.DefineLabel();
         il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Call, _types.GetMethod(_types.Convert, "ToDouble", _types.Object));
+        il.Emit(OpCodes.Call, runtime.NumericCoercion.ToNumber);
+        il.Emit(OpCodes.Call, typeof(Math).GetMethod(nameof(Math.Truncate), [typeof(double)])!);
+        il.Emit(OpCodes.Stloc, primitiveLength);
+        il.Emit(OpCodes.Ldloc, primitiveLength);
+        il.Emit(OpCodes.Call, _types.DoubleIsNaN);
+        il.Emit(OpCodes.Brfalse, numericLength);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Br, readyLength);
+        il.MarkLabel(numericLength);
+        // Clamp to invalid constructor arguments before narrowing. This keeps
+        // an out-of-range Number from wrapping to a supported element count.
+        il.Emit(OpCodes.Ldloc, primitiveLength);
+        il.Emit(OpCodes.Ldc_R8, -1d);
+        il.Emit(OpCodes.Ldc_R8, (double)int.MaxValue);
+        il.Emit(OpCodes.Call, typeof(Math).GetMethod(nameof(Math.Clamp), [typeof(double), typeof(double), typeof(double)])!);
         il.Emit(OpCodes.Conv_I4);
+        il.MarkLabel(readyLength);
         NativePrototypeFieldsLookup.EmitCarrierCreate(_nativePrototypeFields, il, lengthCtor);
         il.Emit(OpCodes.Br, endLabel);
 

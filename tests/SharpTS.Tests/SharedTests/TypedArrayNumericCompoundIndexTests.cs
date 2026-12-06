@@ -24,6 +24,8 @@ public sealed class TypedArrayNumericCompoundIndexTests
         yield return ["intrinsic-length-no-getter-read", "const a=new Int32Array([9]);let reads=0;Object.defineProperty(a,\"length\",{get(){reads++;return 10}});console.log(a[1]+=2,a[0],reads);", "NaN 9 0\n"];
         yield return ["subview-physical-length", "const buffer=new ArrayBuffer(12),whole=new Int32Array(buffer);whole[1]=9;whole[2]=30;const a=new Int32Array(buffer,4,1);console.log(a[1]+=2,a[0],whole[2]);", "NaN 9 30\n"];
         yield return ["direct-backing-valid-then-missing", "function run(){const a=new Int32Array([9]);let sum=0;for(let i=0;i<2;i++)sum+=a[i]+=2;console.log(Number.isNaN(sum),a[0])}run();", "true 11\n"];
+        yield return ["displaced-counter-with-rhs-effects", "function run(){const a=new Float64Array([3]);let rhs=0;for(let i=0;i<3;i++){const old=a[i-1];const value=a[i-1]+=++rhs;console.log(old,value);}console.log(rhs,a[0])}run();", "undefined NaN\n3 5\nundefined NaN\n3 5\n"];
+        yield return ["wide-displaced-counter", "function run(){const a=new Int32Array([5]);for(let i=4294967295;i<4294967296;i++)console.log(a[i+1],a[i+1]+=2,a[0]);}run();", "undefined NaN 5\n"];
         yield return ["nonextensible-missing-slot", "const a=new Int32Array([9]);Object.preventExtensions(a);console.log(a[0.5]+=2,a[0],Object.hasOwn(a,\"0.5\"));", "NaN 9 false\n"];
         yield return ["strict-missing-slot", "\"use strict\";const a=new Int32Array([9]);console.log(a[0.5]+=2,a[0]);", "NaN 9\n"];
         yield return ["numeric-rhs-once", "let calls=0;function rhs():number{calls++;return 2}const a=new Int32Array([9]);console.log(a[0.5]+=rhs(),calls,a[0]);", "NaN 1 9\n"];

@@ -302,7 +302,7 @@ public partial class RuntimeEmitter
         EmitTypeNameProperty(typeBuilder, name);
 
         // Constructor: public $Uint8Array(int length)
-        var lengthCtor = EmitTypedArrayLengthConstructor(typeBuilder, arrays, runtime.RequireArrayBuffer(), bytesPerElement);
+        var lengthCtor = EmitTypedArrayLengthConstructor(typeBuilder, arrays, runtime.RequireArrayBuffer(), runtime.Errors, bytesPerElement);
         StoreTypedArrayLengthCtor(arrays, name, lengthCtor);
 
         // Constructor: public $Uint8Array(object buffer, int byteOffset, int? length)
@@ -397,7 +397,7 @@ public partial class RuntimeEmitter
     }
 
     private ConstructorBuilder EmitTypedArrayLengthConstructor(TypeBuilder typeBuilder,
-        EmittedTypedArrayImplementation arrays, EmittedArrayBufferRuntime buffers, int bytesPerElement)
+        EmittedTypedArrayImplementation arrays, EmittedArrayBufferRuntime buffers, EmittedErrorRuntime errors, int bytesPerElement)
     {
         // Constructor: public $XArray(int length)
         var ctor = typeBuilder.DefineConstructor(
@@ -407,6 +407,15 @@ public partial class RuntimeEmitter
         );
 
         var il = ctor.GetILGenerator();
+
+        // Every caller must produce a view that fits its actual byte[].
+        // Validate before multiplying, including constructor and copy paths.
+        var fits = il.DefineLabel();
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Ldc_I4, Array.MaxLength / bytesPerElement);
+        il.Emit(OpCodes.Ble_Un, fits);
+        GuestErrorEmitter.ThrowError(il, errors.CreateException, errors.RangeErrorConstructor, "Invalid typed array length");
+        il.MarkLabel(fits);
 
         // Allocate the backing bytes through their actual, stable ArrayBuffer owner.
         var bufferLocal = il.DeclareLocal(buffers.Type);

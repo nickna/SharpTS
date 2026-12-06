@@ -278,7 +278,7 @@ public partial class ILEmitter
             {
                 if (v.Initializer != null)
                 {
-                    if (!TryEmitNumericEmptyArrayInit(v))
+                    if (!TryEmitNumericEmptyArrayInit(v.TypeAnnotation, v.Initializer))
                     {
                         EmitExpression(v.Initializer);
                         EmitBoxIfNeeded(v.Initializer);
@@ -680,7 +680,7 @@ public partial class ILEmitter
 
             // number[] unboxing: a non-promoted (escaping) `number[]` local with an empty-array
             // initializer is created as a NUMERIC $Array; otherwise emit the initializer normally.
-            if (!TryEmitNumericEmptyArrayInit(v))
+            if (!TryEmitNumericEmptyArrayInit(v.TypeAnnotation, v.Initializer))
             {
                 if (_ctx.Types.IsDouble(localType))
                     EmitExpressionAsDouble(v.Initializer);
@@ -943,54 +943,6 @@ public partial class ILEmitter
             return false;
         value = (long)d;
         return true;
-    }
-
-    /// <summary>
-    /// Numeric-mode array creation (number[] unboxing project): a statically-typed
-    /// <c>number[]</c> declaration initialized with an empty array literal (<c>[]</c>)
-    /// is created as a NUMERIC <c>$Array</c> (unboxed <c>double[]</c> elements-kind)
-    /// instead of a boxed one. Escaping <c>number[]</c> arrays (params/fields/
-    /// module-level) live on the <c>$Array</c> path — the win is that their index
-    /// writes go straight into an unboxed <c>double[]</c> via the <c>SetDouble</c>
-    /// fast path, with no per-element boxing. Non-escaping <c>number[]</c> locals are
-    /// promoted to <c>List&lt;double&gt;</c> upstream (the IsPromotableArrayLocal
-    /// branch) and return before reaching the storage sites that consult this.
-    ///
-    /// <para>Returns true and leaves a numeric (empty) <c>$Array</c> on the stack
-    /// (as <c>object</c>) when applicable; the caller stores it. Returns false
-    /// otherwise — the caller emits the initializer normally. Any operation the
-    /// numeric fast paths don't cover deopts the array back to boxed on first
-    /// touch, so this is purely a representation choice, never a semantic one.</para>
-    /// </summary>
-    private bool TryEmitNumericEmptyArrayInit(Stmt.Var v)
-        => TryEmitNumericEmptyArrayInit(v.TypeAnnotation, v.Initializer);
-
-    /// <summary>
-    /// Component overload of <see cref="TryEmitNumericEmptyArrayInit(Stmt.Var)"/> so class
-    /// field initializers (<c>arr: number[] = []</c>) can reuse the same numeric-creation hook.
-    /// </summary>
-    internal bool TryEmitNumericEmptyArrayInit(string? typeAnnotation, Expr? initializer)
-    {
-        if (typeAnnotation != "number[]") return false;
-        if (initializer is not Expr.ArrayLiteral { Elements.Count: 0 }) return false;
-        EmitNumericEmptyArray();
-        return true;
-    }
-
-    /// <summary>
-    /// Emits an empty numeric <c>$Array</c> onto the stack: <c>$Runtime.Create(new
-    /// object[0])</c> (a fresh empty <c>$Array</c>) followed by <c>MarkNumeric()</c>,
-    /// which flips it into unboxed <c>double[]</c> mode. Leaves the <c>$Array</c>
-    /// reference on the stack.
-    /// </summary>
-    private void EmitNumericEmptyArray()
-    {
-        IL.Emit(OpCodes.Ldc_I4_0);
-        IL.Emit(OpCodes.Newarr, _ctx.Types.Object);
-        IL.Emit(OpCodes.Call, _ctx.Runtime!.ArrayOperations.Create);            // [$Array] (empty)
-        IL.Emit(OpCodes.Dup);                                        // [$Array, $Array]
-        IL.Emit(OpCodes.Callvirt, _ctx.Runtime!.ArrayStorage.MarkNumeric); // [$Array]
-        SetStackUnknown();
     }
 
     /// <summary>
@@ -1271,6 +1223,13 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Conv_I8);
         IL.Emit(OpCodes.Stloc, boundInteger);
 
+        // The greatest element read is the exclusive counter bound itself
+        // (the last center plus one). A fixed backing needs this check once.
+        IL.Emit(OpCodes.Ldloc, boundInteger);
+        IL.Emit(OpCodes.Ldloc, backing.LengthLocal);
+        IL.Emit(OpCodes.Conv_I8);
+        IL.Emit(OpCodes.Bge, slowStart);
+
         // A safe integer can be accumulated exactly in Int64. Negative zero must remain on
         // the double path because its sign is observable when the loop has no iterations.
         EmitExactIntegerGuard(
@@ -1307,15 +1266,6 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Conv_I4);
         IL.Emit(OpCodes.Stloc, centerIndex);
 
-        var inRange = EmitInt32StencilRangeTest(backing, centerIndex);
-        EmitInt64AccumulatorStore(accumulatorDouble, accumulatorInteger);
-        // Resume the same iteration in the semantic Number body. Invalid reads
-        // produce NaN there; the stale integer accumulator must never overwrite it.
-        IL.Emit(OpCodes.Ldc_I4_0);
-        IL.Emit(OpCodes.Stloc, fastActive);
-        IL.Emit(OpCodes.Br, slowStart);
-        IL.MarkLabel(inRange);
-
         IL.Emit(OpCodes.Ldloc, backing.BufferLocal);
         IL.Emit(OpCodes.Call, RuntimeEmitter.GetByteArrayDataReference());
         IL.Emit(OpCodes.Ldloc, centerIndex);
@@ -1325,14 +1275,7 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Stloc, centerReference);
 
         IL.Emit(OpCodes.Ldloc, accumulatorInteger);
-        EmitDirectInt32ReadAsInt64(centerReference, -4);
-        EmitDirectInt32ReadAsInt64(centerReference, 0);
-        IL.Emit(OpCodes.Ldc_I4_2);
-        IL.Emit(OpCodes.Conv_I8);
-        IL.Emit(OpCodes.Mul);
-        IL.Emit(OpCodes.Sub);
-        EmitDirectInt32ReadAsInt64(centerReference, 4);
-        IL.Emit(OpCodes.Add);
+        EmitStencilValue(centerReference, backing.Layout);
         IL.Emit(OpCodes.Add);
         IL.Emit(OpCodes.Stloc, candidateInteger);
 
@@ -1483,6 +1426,10 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Ldloc, boundDouble);
         IL.Emit(OpCodes.Conv_I8);
         IL.Emit(OpCodes.Stloc, boundInteger);
+        IL.Emit(OpCodes.Ldloc, boundInteger);
+        IL.Emit(OpCodes.Ldloc, backing.LengthLocal);
+        IL.Emit(OpCodes.Conv_I8);
+        IL.Emit(OpCodes.Bgt, slowStart);
 
         IL.MarkLabel(fastStart);
         EmitCancellationCheck();
@@ -1493,14 +1440,6 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Ldloc, counter);
         IL.Emit(OpCodes.Conv_I4);
         IL.Emit(OpCodes.Stloc, indexInteger);
-        var inRange = IL.DefineLabel();
-        IL.Emit(OpCodes.Ldloc, indexInteger);
-        IL.Emit(OpCodes.Ldloc, backing.LengthLocal);
-        IL.Emit(OpCodes.Blt_Un, inRange);
-        IL.Emit(OpCodes.Newobj, _ctx.Types.GetDefaultConstructor(typeof(IndexOutOfRangeException)));
-        IL.Emit(OpCodes.Throw);
-        IL.MarkLabel(inRange);
-
         EmitInt32CounterExpression(value, counterName, indexInteger);
         IL.Emit(OpCodes.Stloc, nativeValue);
         EmitDirectTypedArrayElementReference(backing, indexInteger);
@@ -1556,8 +1495,8 @@ public partial class ILEmitter
                 }
             }
             && accumulatorRead.Name.Lexeme == accumulatorToken.Lexeme
-            && TryMatchExactInt32StencilShape(
-                stencilExpression, counterName, out _, out receiver))
+            && TryMatchExactStencilShape(stencilExpression, counterName, out _, out receiver)
+            && _ctx.TypeMap?.Get(receiver) is TypeInfo.TypedArray { ElementType: "Int32" })
         {
             accumulatorName = accumulatorToken.Lexeme;
             return true;
