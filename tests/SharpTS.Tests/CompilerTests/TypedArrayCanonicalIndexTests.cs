@@ -15,6 +15,9 @@ public sealed class TypedArrayCanonicalIndexTests
         yield return ["integer-loop-write-misses",
             "function run(n:number){const a=new Int32Array(1);for(let i=0;i<n;i++)a[i]=i*3- (i%7);console.log(a.length,a[0])}run(3);",
             "1 0\n"];
+        yield return ["nested-bitwise-write-and-missing-read",
+            "function run(i:number){const a=new Uint8Array(1);a[0]=7;const bits=a[i]=((a[i]+1)&255)^16;const stored=a[0];const original=a[0]=(a[2]);console.log(bits,stored,original===undefined,a[0]);}run(0);run(0.5);",
+            "24 24 true 0\n16 7 true 0\n"];
         yield return ["assignment-coercion-and-detach",
             "const a=new Float64Array(1);a[0]=9;const b:any=a.buffer;let calls=0;const v:any={valueOf(){calls++;structuredClone(b,{transfer:[b]});return 3}};console.log((a[0]=v as number)===v,calls,a.length,a[0]);",
             "true 1 0 undefined\n"];

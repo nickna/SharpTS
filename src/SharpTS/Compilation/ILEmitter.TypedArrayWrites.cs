@@ -141,21 +141,25 @@ public partial class ILEmitter
         finally { _preserveCounterNumberSign = previous; }
     }
 
-    private bool IsNumericTypedArrayWriteValue(Expr value)
+    private bool IsNumericTypedArrayWriteValue(Expr value, bool allowMissing = false)
     {
-        if (IsPrimitiveNumericCompoundIndex(value) && !HasRawNumericValue(value)) return true;
-        // A pure read from an exact numeric typed array can also be undefined.
-        // Its numeric arithmetic still produces a Number (NaN on a miss).
-        return value is Expr.Binary { Operator.Type: TokenType.PLUS or TokenType.MINUS or TokenType.STAR
-                or TokenType.SLASH or TokenType.PERCENT } binary
-            && NumberOrMissing(binary.Left) && NumberOrMissing(binary.Right);
-
-        bool NumberOrMissing(Expr operand) =>
-            IsPrimitiveNumericCompoundIndex(operand) && !HasRawNumericValue(operand)
-            || operand is Expr.GetIndex { Optional: false, Object: Expr.Variable source } read
-                && _ctx.TypeMap?.IsStableTypedArrayBackingReceiver(source) == true
+        // A missing element of an exact numeric typed array is undefined.
+        // Arithmetic and bitwise operators convert it to Number, but a bare
+        // assignment must still return the original undefined value.
+        return value switch
+        {
+            Expr.Grouping group => IsNumericTypedArrayWriteValue(group.Expression, allowMissing),
+            Expr.Binary binary when binary.Operator.Type is TokenType.PLUS or TokenType.MINUS
+                    or TokenType.STAR or TokenType.SLASH or TokenType.PERCENT
+                    || BigIntOperatorHelper.IsBitwiseOperator(binary.Operator.Type)
+                => IsNumericTypedArrayWriteValue(binary.Left, allowMissing: true)
+                    && IsNumericTypedArrayWriteValue(binary.Right, allowMissing: true),
+            Expr.GetIndex { Optional: false, Object: Expr.Variable source } read
+                => allowMissing && _ctx.TypeMap?.IsStableTypedArrayBackingReceiver(source) == true
                 && _ctx.TypeMap.Get(source) is TypeInfo.TypedArray { ElementType: var element }
                 && TypedArrayElementLayout.TryGet(element, out _)
-                && IsPrimitiveNumericCompoundIndex(read.Index) && !HasRawNumericValue(read.Index);
+                && IsPrimitiveNumericCompoundIndex(read.Index) && !HasRawNumericValue(read.Index),
+            _ => IsPrimitiveNumericCompoundIndex(value) && !HasRawNumericValue(value)
+        };
     }
 }
