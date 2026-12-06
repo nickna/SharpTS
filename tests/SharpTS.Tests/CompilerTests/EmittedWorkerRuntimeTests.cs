@@ -52,7 +52,7 @@ public class EmittedWorkerRuntimeTests
         var runtime = emitter.EmitAll(module, Detect("const value=1;"));
         var helpers = module.DefineType("StagedWorkers", TypeAttributes.Public);
         var workers = new EmittedWorkerRuntime();
-        EmitHelper(emitter, "EmitWorkerHelper", helpers, workers, runtime.EventLoop);
+        EmitHelper(emitter, "EmitWorkerHelper", helpers, workers, runtime.EventLoop, runtime.Promise);
         EmitHelper(emitter, "EmitWorkerThreadsModuleHelpers", helpers, workers);
         Assert.Equal(0, workers.ReceiveMessageOnPort.GetILGenerator().ILOffset);
         Assert.False(helpers.IsCreated());
@@ -216,7 +216,7 @@ public class EmittedWorkerRuntimeTests
     private static FieldInfo Field(Type type, string name) => type.GetField(name,
         BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)!;
 
-    private static void EmitHelper(RuntimeEmitter emitter, string name, params object[] args) =>
+    private static void EmitHelper(RuntimeEmitter emitter, string name, params object?[] args) =>
         typeof(RuntimeEmitter).GetMethod(name, BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(emitter, args);
 
     private static EmittedWorkerRuntime CreateDeclarations(string? omitted = null)

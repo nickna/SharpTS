@@ -339,7 +339,9 @@ worker atomic case was 1.036 raw and 1.146 after Node adjustment.
 
 The clean Release solution build had zero warnings and zero errors. The
 repository code quality gates passed. All 7,935 selected Release tests passed.
-The selection covers affected compiler, interpreter, checker, worker and
+All 129 worker and Promise emission tests also passed after updating the
+staged-emission fixture to pass the Promise metadata used in production (#3943).
+The 7,935-test selection covers affected compiler, interpreter, checker, worker and
 runtime paths, excluding live network and load-sensitive categories.
 Eight saved-program reproductions
 from #3915, #3916, #3918, #3919, #3920, #3922 and #3925 matched Node.
