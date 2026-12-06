@@ -680,9 +680,9 @@ public partial class ILCompiler
         if (_rawCallStorage is not null) _rawCallStorage.Analyze(statements, _features);
         else ForwardedReturnValueAnalyzer.Analyze(statements, _typeMap, _features, modules);
         StableMapIterationAnalyzer.Analyze(statements, _typeMap, _closures.Analyzer);
+        StableNumericFunctionCaptureAnalyzer.Analyze(statements, _typeMap, _closures.Analyzer);
         StableCustomIteratorAnalyzer.Analyze(
             statements, _typeMap, _closures.Analyzer, _features);
-        StableNumericFunctionCaptureAnalyzer.Analyze(statements, _typeMap, _closures.Analyzer);
         NumericMapLocalPromotionAnalyzer.Analyze(statements, _typeMap, _closures.Analyzer);
         bool hasObservablePromiseMutation = _typeMap is not null
             && PromiseMutationAnalyzer.HasObservableMutation(statements, _typeMap);

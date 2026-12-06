@@ -23,7 +23,7 @@ internal static class StableCustomIteratorAnalyzer
             features.UsesClassPrototypeMutation)
             return;
 
-        var visitor = new CandidateVisitor(typeMap, features);
+        var visitor = new CandidateVisitor(typeMap, features, verifyResultStorage: closures is not null);
         foreach (var statement in program)
             visitor.Visit(statement);
         if (visitor.ContainsDirectEval)
@@ -112,7 +112,7 @@ internal static class StableCustomIteratorAnalyzer
     }
 
     private sealed class CandidateVisitor(
-        TypeMap typeMap, RuntimeFeatureSet features) : AstVisitorBase
+        TypeMap typeMap, RuntimeFeatureSet features, bool verifyResultStorage) : AstVisitorBase
     {
         private int _scope;
         private int _nextScope;
@@ -153,10 +153,31 @@ internal static class StableCustomIteratorAnalyzer
             var key = (_scope, name.Lexeme);
             DeclarationCounts[key] = DeclarationCounts.GetValueOrDefault(key) + 1;
             if (initializer is Expr.ObjectLiteral literal &&
-                TryAnalyzeLiteral(literal, typeMap, features, out var info))
+                TryAnalyzeLiteral(literal, typeMap, features, CanStoreValueAsDouble, out var info))
                 Candidates[key] = new Candidate(info, _currentCallable);
             if (initializer is not null)
                 Visit(initializer);
+        }
+
+        private bool CanStoreValueAsDouble(Expr expression)
+        {
+            if (!verifyResultStorage) return true;
+            // The annotation on an iterator result does not convert its value.
+            // Follow const snapshots back to a number literal or a live double
+            // capture. Let the generic protocol carry every other guest value.
+            HashSet<Expr>? visited = null;
+            while (true)
+            {
+                expression = ExpressionUnwrapper.Unwrap(expression);
+                if (expression is Expr.Literal { Value: double }) return true;
+                if (expression is not Expr.Variable variable || typeMap.IsRawNumericStorage(variable.Name)
+                    || typeMap.IsAssertedAssignmentStorage(variable.Name)) return false;
+                if (typeMap.IsStableNumericCaptureBinding(variable.Name)) return true;
+                if (typeMap.GetConstInitializer(variable.Name) is not { } initializer) return false;
+                visited ??= new(ReferenceEqualityComparer.Instance);
+                if (!visited.Add(initializer)) return false;
+                expression = initializer;
+            }
         }
 
         protected override void VisitForOf(Stmt.ForOf statement)
@@ -209,6 +230,7 @@ internal static class StableCustomIteratorAnalyzer
         Expr.ObjectLiteral literal,
         TypeMap typeMap,
         RuntimeFeatureSet features,
+        Func<Expr, bool> canStoreValueAsDouble,
         out StableCustomIteratorInfo info)
     {
         info = null!;
@@ -234,7 +256,7 @@ internal static class StableCustomIteratorAnalyzer
             !iterator.HasOwnThis ||
             next.IsAsync || next.IsGenerator || next.Parameters.Count != 0 ||
             !ReturnsOnlyThis(iterator) ||
-            !TryGetResultShape(next, typeMap, out var fingerprint,
+            !TryGetResultShape(next, typeMap, canStoreValueAsDouble, out var fingerprint,
                 out int valueIndex, out int doneIndex) ||
             !features.CanAssumeCompactObjectRecordIsUnmaterialized(fingerprint))
             return false;
@@ -268,6 +290,7 @@ internal static class StableCustomIteratorAnalyzer
     private static bool TryGetResultShape(
         Expr.ArrowFunction next,
         TypeMap typeMap,
+        Func<Expr, bool> canStoreValueAsDouble,
         out string fingerprint,
         out int valueIndex,
         out int doneIndex)
@@ -300,7 +323,9 @@ internal static class StableCustomIteratorAnalyzer
 
         foreach (var value in returns.Values)
         {
-            if (value is not Expr.ObjectLiteral literal ||
+            if (value is not Expr.ObjectLiteral { Properties: [var valueField, var doneField] } literal ||
+                !IsDataField(valueField, "value") || !IsDataField(doneField, "done") ||
+                !canStoreValueAsDouble(valueField.Value) ||
                 !JsonSerializationShapeAnalyzer.TryAnalyze(
                     typeMap.Get(literal), out var analyzed) ||
                 analyzed is not JsonSerializationShape.Record shape ||
@@ -331,6 +356,14 @@ internal static class StableCustomIteratorAnalyzer
         // to that source order so object-literal evaluation order is unchanged.
         return valueIndex == 0 && doneIndex == 1;
     }
+
+    private static bool IsDataField(Expr.Property property, string name) =>
+        property.Kind == Expr.ObjectPropertyKind.Value && property.Key switch
+        {
+            Expr.IdentifierKey identifier => identifier.Name.Lexeme == name,
+            Expr.LiteralKey { Literal.Literal: string text } => text == name,
+            _ => false
+        };
 
     private sealed class ResultReturnVisitor : AstVisitorBase
     {

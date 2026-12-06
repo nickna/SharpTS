@@ -123,6 +123,7 @@ public class TypeMap
     private readonly Dictionary<Expr.Await, IReadOnlyList<Expr.ArrowFunction>> _stablePrimitivePromiseAwaits = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<Expr.ArrowFunction, HashSet<string>> _stableNumericCaptureFields = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<object, HashSet<string>> _stableNumericFunctionCaptureFields = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<BindingSymbol> _stableNumericCaptureBindings = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<Token> _stableCustomIteratorNumericAccumulators = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<Stmt.Var> _stableNumericStateMachineLocals = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<Stmt.Parameter> _stableNumericStateMachineParameters = new(ReferenceEqualityComparer.Instance);
@@ -494,6 +495,15 @@ public class TypeMap
     public bool IsStableNumericFunctionCaptureField(object callable, string name) =>
         _stableNumericFunctionCaptureFields.TryGetValue(callable, out var names)
         && names.Contains(name);
+
+    internal void MarkStableNumericFunctionCaptureField(object callable, Token declaration)
+    {
+        MarkStableNumericFunctionCaptureField(callable, declaration.Lexeme);
+        if (GetValueBinding(declaration) is { } binding) _stableNumericCaptureBindings.Add(binding);
+    }
+
+    internal bool IsStableNumericCaptureBinding(Token reference) =>
+        GetValueBinding(reference) is { } binding && _stableNumericCaptureBindings.Contains(binding);
 
     public void MarkStableCustomIteratorNumericAccumulator(Token name) =>
         _stableCustomIteratorNumericAccumulators.Add(name);

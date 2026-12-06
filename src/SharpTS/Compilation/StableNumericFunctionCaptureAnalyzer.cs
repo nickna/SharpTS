@@ -41,25 +41,25 @@ internal static class StableNumericFunctionCaptureAnalyzer
             if (!ReferenceEquals(closures.GetCaptureSource(next, name), source) ||
                 IsCapturedByAnotherCallable(source.Body, next, name, closures) ||
                 HasAmbiguousBinding(source, name) ||
-                !HasStableNumericBinding(source, name, iteratorDeclaration, typeMap))
+                StableNumericBinding(source, name, iteratorDeclaration, typeMap) is not { } declaration)
                 continue;
 
-            typeMap.MarkStableNumericFunctionCaptureField(source, name);
+            typeMap.MarkStableNumericFunctionCaptureField(source, declaration);
         }
     }
 
-    private static bool HasStableNumericBinding(
+    private static Token? StableNumericBinding(
         Stmt.Function source,
         string name,
         int iteratorDeclaration,
         TypeMap typeMap)
     {
-        bool initialized = source.Parameters.Any(parameter =>
+        Token? initialized = source.Parameters.FirstOrDefault(parameter =>
             parameter.Name.Lexeme == name && parameter.Type == "number" &&
             !parameter.IsOptional && !parameter.IsRest &&
-            !typeMap.IsUndefinedReachableNumericParam(parameter));
+            !typeMap.IsUndefinedReachableNumericParam(parameter))?.Name;
 
-        if (!initialized)
+        if (initialized is null)
         {
             for (int index = 0; index < iteratorDeclaration; index++)
             {
@@ -70,23 +70,24 @@ internal static class StableNumericFunctionCaptureAnalyzer
                         declaration.Initializer is not null &&
                         !typeMap.IsUndefinedReachableNumericLocal(declaration) &&
                         !typeMap.IsUndefinedReachableNumericLocal(declaration.Initializer) &&
-                        IsNumber(typeMap.Get(declaration.Initializer)) => true,
+                        IsNumber(typeMap.Get(declaration.Initializer)) => declaration.Name,
                     Stmt.Const declaration when declaration.Name.Lexeme == name &&
                         declaration.TypeAnnotation == "number" &&
                         !typeMap.IsUndefinedReachableNumericLocal(declaration.Initializer) &&
-                        IsNumber(typeMap.Get(declaration.Initializer)) => true,
+                        IsNumber(typeMap.Get(declaration.Initializer)) => declaration.Name,
                     _ => initialized
                 };
             }
         }
 
-        if (!initialized)
-            return false;
+        if (initialized is null || typeMap.IsRawNumericStorage(initialized) ||
+            typeMap.IsAssertedAssignmentStorage(initialized))
+            return null;
 
         var writes = new NumericWriteVisitor(name, typeMap);
         foreach (var statement in source.Body!)
             writes.Visit(statement);
-        return writes.Valid;
+        return writes.Valid ? initialized : null;
     }
 
     private static bool IsCapturedByAnotherCallable(

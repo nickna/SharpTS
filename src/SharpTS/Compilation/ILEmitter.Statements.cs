@@ -2708,6 +2708,11 @@ public partial class ILEmitter
                 $"value={valueField?.FieldType}, done={doneField?.FieldType}).");
         }
 
+        // The loop consumes this exact method's struct result immediately.
+        // Inlining lets the JIT pass value and done directly to the loop body.
+        nextMethod.SetImplementationFlags(nextMethod.GetMethodImplementationFlags() |
+            System.Reflection.MethodImplAttributes.AggressiveInlining);
+
         var builder = _ctx.ILBuilder;
 
         // GetIteratorFromMethod, once: preserve observable iterator acquisition and this binding.
