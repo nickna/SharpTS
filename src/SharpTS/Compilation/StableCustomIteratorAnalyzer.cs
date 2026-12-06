@@ -18,7 +18,7 @@ internal static class StableCustomIteratorAnalyzer
         ClosureAnalyzer? closures,
         RuntimeFeatureSet? features)
     {
-        if (typeMap is null || features is null ||
+        if (typeMap is null || features is null || features.UsesWithEnvironment ||
             features.UsesDynamicPropertyDescriptors ||
             features.UsesClassPrototypeMutation)
             return;
@@ -234,21 +234,28 @@ internal static class StableCustomIteratorAnalyzer
         out StableCustomIteratorInfo info)
     {
         info = null!;
-        if (literal.Properties.Any(property => property.IsSpread ||
-            property.Kind is Expr.ObjectPropertyKind.Getter or Expr.ObjectPropertyKind.Setter))
-            return false;
-
         Expr.ArrowFunction? iterator = null;
         Expr.ArrowFunction? next = null;
         foreach (var property in literal.Properties)
         {
-            if (property.Value is not Expr.ArrowFunction method)
-                continue;
-            if (property.Key is Expr.IdentifierKey { Name.Lexeme: "next" })
-                next = method;
-            else if (property.Key is Expr.ComputedKey { Expression: var key } &&
-                IsSymbolIterator(key))
+            if (property.IsSpread || property.Kind is Expr.ObjectPropertyKind.Getter or Expr.ObjectPropertyKind.Setter)
+                return false;
+            if (property.Key is Expr.ComputedKey computed)
+            {
+                // Any other computed key might overwrite either method.
+                if (iterator is not null || !IsSymbolIterator(computed.Expression) ||
+                    property.Value is not Expr.ArrowFunction method)
+                    return false;
                 iterator = method;
+            }
+            else if (HasStaticName(property.Key, "next"))
+            {
+                if (next is not null || property.Value is not Expr.ArrowFunction method)
+                    return false;
+                next = method;
+            }
+            else if (property.Kind == Expr.ObjectPropertyKind.Value && HasStaticName(property.Key, "__proto__"))
+                return false;
         }
 
         if (iterator is null || next is null ||
@@ -358,7 +365,10 @@ internal static class StableCustomIteratorAnalyzer
     }
 
     private static bool IsDataField(Expr.Property property, string name) =>
-        property.Kind == Expr.ObjectPropertyKind.Value && property.Key switch
+        property.Kind == Expr.ObjectPropertyKind.Value && HasStaticName(property.Key, name);
+
+    private static bool HasStaticName(Expr.PropertyKey? key, string name) =>
+        key switch
         {
             Expr.IdentifierKey identifier => identifier.Name.Lexeme == name,
             Expr.LiteralKey { Literal.Literal: string text } => text == name,
