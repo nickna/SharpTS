@@ -2586,10 +2586,20 @@ public partial class ILEmitter
         bool mayObservePrototype = _ctx.RuntimeFeatures?.UsesClassPrototypeMutation != false;
         if (!mayObservePrototype && HasNominalClassCarrier(receiver))
         {
-            EmitExpression(receiver);
-            EnsureBoxed();
-            IL.Emit(OpCodes.Castclass, castType);
-            IL.Emit(OpCodes.Callvirt, getterTarget);
+            if (receiver is Expr.This && _ctx.GuardedNumericFields?.Contains(propertyName) == true)
+            {
+                // A nonvirtual call to a virtual getter requires the original
+                // this pointer (without a cast) for verifiable IL.
+                IL.Emit(OpCodes.Ldarg_0);
+                IL.Emit(OpCodes.Call, getterTarget);
+            }
+            else
+            {
+                EmitExpression(receiver);
+                EnsureBoxed();
+                IL.Emit(OpCodes.Castclass, castType);
+                IL.Emit(OpCodes.Callvirt, getterTarget);
+            }
             SetClassGetterStackType(getterBuilder.ReturnType);
             return true;
         }
@@ -2742,7 +2752,10 @@ public partial class ILEmitter
             IL.Emit(OpCodes.Ldloc, savedValue);
             if (nativeValue && !nativeStore && guestField.NativeType.IsValueType)
                 IL.Emit(OpCodes.Box, guestField.NativeType);
-            IL.Emit(OpCodes.Callvirt, nativeStore ? nativeSetter : guestSetter);
+            if (nativeStore && receiver is Expr.This && _ctx.GuardedNumericFields?.Contains(propertyName) == true)
+                IL.Emit(OpCodes.Call, _ctx.ClassRegistry.GuardedStore(guestField));
+            else
+                IL.Emit(OpCodes.Callvirt, nativeStore ? nativeSetter : guestSetter);
             IL.MarkLabel(done);
             IL.Emit(OpCodes.Ldloc, savedValue);
             SetStackType(valueStack);

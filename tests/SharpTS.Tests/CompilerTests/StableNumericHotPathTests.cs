@@ -50,6 +50,29 @@ public sealed class StableNumericHotPathTests
     }
 
     [Fact]
+    public void NumericCompanionAndAccumulatorStayNativeWhenPublicRestEscapes()
+    {
+        const string source = OptimizedSource + """
+
+            const raw: any = "s";
+            const value: number = raw;
+            const other = add4;
+            console.log(other(value, 2, 3, 4));
+            console.log(add4(1, 2, raw as number, 4));
+            console.log(add4(1, 2));
+            """;
+        Assert.Equal("21\ns234\n3s4\nNaN\n", TestHarness.Run(source, ExecutionMode.Compiled));
+        var assembly = Compile(source);
+        var companion = assembly.GetType("$Program")!
+            .GetMethods(BindingFlags.NonPublic | BindingFlags.Static)
+            .Single(method => method.Name.Contains("add4$rest$arity4", StringComparison.Ordinal));
+        Assert.Equal(typeof(double), companion.ReturnType);
+        Assert.Equal(3, ReadInstructions(companion).Count(i => i.OpCode == OpCodes.Add));
+        Assert.DoesNotContain(ReadInstructions(companion), i => i.OpCode == OpCodes.Box);
+        Assert.Equal(typeof(double), FindFunction(assembly, "run").ReturnType);
+    }
+
+    [Fact]
     public void StableFixedNumericRestCall_UsesFlattenedTypedCompanion()
     {
         Assembly assembly = Compile(OptimizedSource);

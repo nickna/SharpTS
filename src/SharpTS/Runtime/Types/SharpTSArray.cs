@@ -1626,11 +1626,14 @@ public class SharpTSArray : ITypeCategorized, IReadOnlyList<object?>
                 }
             }
 
-            _descriptors ??= new Dictionary<string, PropertyDescriptorFlags>();
-            _descriptors[name] = PropertyDescriptorFlags.ForDefineProperty(
-                writable,
-                enumerable,
-                configurable);
+            // Dense slots already have all three attributes. Recording the
+            // default again for every ordinary indexed write makes even a
+            // freshly pushed queue require descriptor-aware moves on shift.
+            if (!becomesAccessor && writable && enumerable && configurable)
+                _descriptors?.Remove(name);
+            else
+                (_descriptors ??= [])[name] = PropertyDescriptorFlags.ForDefineProperty(
+                    writable, enumerable, configurable);
             return true;
         }
 

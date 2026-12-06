@@ -83,6 +83,26 @@ internal static class PrimitiveFieldValueAnalysis
         protected override void VisitClassExpr(Expr.ClassExpr expression) { }
     }
 
+    // No user code can run between entry and a store when every operand
+    // is an already-guarded numeric field or a numeric literal.
+    internal static bool OnlyUsesNumericFields(Stmt.Function method, TypeMap? map)
+    {
+        bool Number(Expr expression) => expression switch
+        {
+            Expr.Literal { Value: double } => true,
+            Expr.Get { Object: Expr.This } get => IsPrimitiveField(get, map) &&
+                map?.Get(get) is TypeInfo.Primitive { Type: TokenType.TYPE_NUMBER },
+            Expr.Grouping grouping => Number(grouping.Expression),
+            Expr.Binary { Operator.Type: TokenType.PLUS or TokenType.MINUS or TokenType.STAR or TokenType.SLASH } binary =>
+                Number(binary.Left) && Number(binary.Right),
+            _ => false
+        };
+        return method.Parameters.Count == 0 && method.Body is { Count: > 0 } body &&
+            body[^1] is Stmt.Return { Value: { } result } && Number(result) &&
+            body.Take(body.Count - 1).All(statement => statement is
+                Stmt.Expression { Expr: Expr.Set { Object: Expr.This } set } && Number(set.Value));
+    }
+
     internal static bool NativeMethodPreservesFields(Stmt.Function method, TypeMap? map)
     {
         HashSet<string> parameters = method.Parameters.Where(p =>

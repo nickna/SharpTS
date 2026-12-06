@@ -305,7 +305,7 @@ public sealed partial class RuntimeFeatureDetector
 
     // ── Module-name → feature mapping ─────────────────────────────────────
 
-    private void HandleModulePath(string path)
+    private void HandleModulePath(string path, Stmt.Import? import = null)
     {
         // Strip "node:" prefix that Node.js permits on builtins.
         var p = path.StartsWith("node:") ? path[5..] : path;
@@ -392,6 +392,11 @@ public sealed partial class RuntimeFeatureDetector
             case "worker_threads":
                 _set.UsesBroadcastChannel = true;
                 _set.UsesAsyncLocalStorage = true;
+                // Worker.terminate() returns a native Promise. A worker script
+                // importing only parentPort/isMainThread needs no Promise runtime.
+                if (import is null || import.DefaultImport is not null || import.NamespaceImport is not null
+                    || import.NamedImports?.Any(i => !i.IsTypeOnly && i.Imported.Lexeme == "Worker") == true)
+                    _set.UsesPromise = true;
                 break;
             case "async_hooks":
                 _set.UsesAsyncLocalStorage = true; break;
@@ -767,7 +772,7 @@ public sealed partial class RuntimeFeatureDetector
                     Runtime.BuiltIns.Modules.BuiltInModuleRegistry.GetModuleName(imp.ModulePath) is null &&
                     !Modules.DotNetImports.IsDotNetSpecifier(imp.ModulePath) && !Modules.DotNetExtensionImports.IsSpecifier(imp.ModulePath))
                     _set.UsesModuleNamespaces = true;
-                HandleModulePath(imp.ModulePath);
+                HandleModulePath(imp.ModulePath, imp);
                 break;
             case Stmt.ImportRequire req:
                 HandleModulePath(req.ModulePath);

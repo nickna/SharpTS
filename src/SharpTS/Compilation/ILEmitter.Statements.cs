@@ -4076,7 +4076,10 @@ public partial class ILEmitter
             filteredReceiver.Name.Lexeme != filteredDeclaration.Name.Lexeme ||
             _ctx.TypeMap?.IsPromotableArrayLocal(arrayDeclaration.Name, out var arrayElement) != true ||
             arrayElement != TokenType.TYPE_NUMBER ||
+            !_ctx.TypeMap.IsPromotableArrayLocal(mappedDeclaration.Name, out _) ||
+            !_ctx.TypeMap.IsPromotableArrayLocal(filteredDeclaration.Name, out _) ||
             !IsNumericType(_ctx.TypeMap.Get(bound)) ||
+            HasRawNumericValue(bound) ||
             _ctx.CurrentMethodReturnType is not { } pipelineReturnType ||
             pipelineReturnType != _ctx.Types.Double && pipelineReturnType != _ctx.Types.Object ||
             !TryGetPurePipelineCallback(mapper, _ctx.Types.Double, [_ctx.Types.Double], out var mapMethod) ||
@@ -4293,10 +4296,7 @@ public partial class ILEmitter
             arrow.IsAsync || arrow.IsGenerator || arrow.HasOwnThis ||
             arrow.Parameters.Count != parameterTypes.Length ||
             _ctx.DisplayClasses.ContainsKey(arrow) ||
-            !_ctx.ArrowMethods.TryGetValue(arrow, out var candidate) ||
-            candidate.ReturnType != returnType ||
-            !candidate.GetParameters().Select(parameter => parameter.ParameterType)
-                .SequenceEqual(parameterTypes))
+            !_ctx.ArrowMethods.TryGetValue(arrow, out var original))
         {
             return false;
         }
@@ -4304,7 +4304,9 @@ public partial class ILEmitter
         var parameters = arrow.Parameters
             .Select(parameter => parameter.Name.Lexeme)
             .ToHashSet(StringComparer.Ordinal);
-        if (!IsPurePipelineExpression(arrow.ExpressionBody, parameters))
+        if (!IsPurePipelineExpression(arrow.ExpressionBody, parameters) ||
+            !_ctx.ArrowBoxedAdapters.NumericCallbacks.TryGet(
+                arrow, original, returnType, parameterTypes, out var candidate))
             return false;
 
         candidate.SetImplementationFlags(

@@ -11,7 +11,7 @@ public partial class RuntimeEmitter
     private void EmitAwaitValueToTask(EmittedRuntime runtime)
     {
         var promise = runtime.RequirePromise();
-        var il = promise.AwaitValueToTaskMethod.GetILGenerator();
+        var il = promise.PrepareAwait.GetILGenerator();
         var nativePromiseLabel = il.DefineLabel();
         var intrinsicPromiseLabel = il.DefineLabel();
         var normalizedLabel = il.DefineLabel();
@@ -54,19 +54,18 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Call, promise.CoerceAwaitableToTaskMethod);
 
         il.MarkLabel(normalizedLabel);
-        // Await consumes the normalized native promise. Fulfilled tasks need
-        // no rejection bookkeeping, preserving their existing allocation path.
+        // Report who owns scheduling the reaction. For a fulfilled task the
+        // caller can enqueue its own continuation directly. Never infer this
+        // later from task status, since a pending task can settle in between.
         var alreadyFulfilled = il.DefineLabel();
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Stind_I1);
         il.Emit(OpCodes.Dup);
         il.Emit(OpCodes.Callvirt, _types.GetPropertyGetter(_types.TaskOfObject, "IsCompletedSuccessfully"));
         il.Emit(OpCodes.Brtrue, alreadyFulfilled);
         il.Emit(OpCodes.Dup);
         il.Emit(OpCodes.Call, promise.NotifyPromiseRejectionHandler);
-        il.MarkLabel(alreadyFulfilled);
-
-        // Every Await resumes in a Promise job, including primitives whose
-        // coercion already completed. Use the same reaction facade for pending
-        // tasks and immediately available values.
         // A synchronous-capable adoption bridge may settle inside then(resolve).
         // Give a pending await its own Promise job so guest code cannot resume
         // before the thenable finishes. The intrinsic no-handler path forwards
@@ -74,6 +73,27 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldnull);
         il.Emit(OpCodes.Ldnull);
         il.Emit(OpCodes.Call, promise.Then);
+        il.Emit(OpCodes.Ret);
+        il.MarkLabel(alreadyFulfilled);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Stind_I1);
+        il.Emit(OpCodes.Ret);
+
+        // Generators, hosted awaits and iterator helpers consume a task which
+        // already owns its reaction job, including for an immediate result.
+        il = promise.AwaitValueToTaskMethod.GetILGenerator();
+        var enqueue = il.DeclareLocal(_types.Boolean);
+        var done = il.DefineLabel();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldloca, enqueue);
+        il.Emit(OpCodes.Call, promise.PrepareAwait);
+        il.Emit(OpCodes.Ldloc, enqueue);
+        il.Emit(OpCodes.Brfalse, done);
+        il.Emit(OpCodes.Ldnull);
+        il.Emit(OpCodes.Ldnull);
+        il.Emit(OpCodes.Call, promise.Then);
+        il.MarkLabel(done);
         il.Emit(OpCodes.Ret);
     }
 }

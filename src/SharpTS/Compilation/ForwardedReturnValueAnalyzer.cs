@@ -7,7 +7,7 @@ namespace SharpTS.Compilation;
 /// <summary>
 /// Preserves raw call results in return slots before any CLR signatures are defined.
 /// Callee summaries use AST identities, so forward declarations and declaration order
-/// cannot change the result. Missing binding proofs and recursive cycles stay boxed.
+/// cannot change the result. Missing binding proofs stay boxed.
 /// </summary>
 internal sealed partial class ForwardedReturnValueAnalyzer(TypeMap map, RuntimeFeatureSet? features,
     RawCallStorageAnalysis? storage = null)
@@ -16,6 +16,7 @@ internal sealed partial class ForwardedReturnValueAnalyzer(TypeMap map, RuntimeF
     private readonly Dictionary<Stmt.Function, bool> _rawReturns = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<Stmt.Function, TokenType?> _returnKinds = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<Stmt.Function> _visiting = new(ReferenceEqualityComparer.Instance);
+    private Stmt.Function? _currentReturnOwner;
     private readonly HashSet<Stmt.Function> _nativeVisiting = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<Stmt.Function> _numericReturnVisiting = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<Expr> _rawExpressions = new(ReferenceEqualityComparer.Instance);
@@ -31,6 +32,9 @@ internal sealed partial class ForwardedReturnValueAnalyzer(TypeMap map, RuntimeF
         else if (modules is null) analysis.ResolveBindings(statements);
         else foreach (var module in modules)
             if (!module.IsCommonJs) analysis.ResolveBindings(module.Statements);
+        if (storage is not null)
+            foreach (var call in storage.Calls)
+                if (storage.DirectTarget(call) is Stmt.Function target) analysis._targets[call] = target;
 
         var inventory = new Inventory(map, analysis._classes);
         foreach (var statement in storage?.Statements ?? statements) inventory.Visit(statement);
@@ -167,9 +171,7 @@ internal sealed partial class ForwardedReturnValueAnalyzer(TypeMap map, RuntimeF
         if (!visiting.Add(function)) return false;
         try
         {
-            var returns = new Returns();
-            foreach (var statement in function.Body ?? []) returns.Visit(statement);
-            return returns.Values.Any(value => PassesRawCall(value, evidence)
+            return ReturnValues(function.Body ?? []).Any(value => PassesRawCall(value, evidence)
                 || evidence == RawCallStorageAnalysis.Evidence.Any
                     && Emitters.StringEmitter.RequiresRuntimeStringReceiver(map, value));
         }
@@ -179,16 +181,22 @@ internal sealed partial class ForwardedReturnValueAnalyzer(TypeMap map, RuntimeF
     private bool FunctionReturnsRaw(Stmt.Function function)
     {
         if (_rawReturns.TryGetValue(function, out bool raw)) return raw;
-        if (!_visiting.Add(function)) return true;
-        var returns = new Returns();
-        foreach (var statement in function.Body ?? []) returns.Visit(statement);
-        var kind = returns.Values.Count == 0 ? null : PrimitiveKind(map.Get(returns.Values[0]));
+        // A direct numeric self-edge contributes no new raw value. The other
+        // returns and arguments are still checked on every storage epoch.
+        // Retain the conservative result for mutually recursive summaries.
+        if (!_visiting.Add(function))
+            return !ReferenceEquals(_currentReturnOwner, function) || _returnKinds[function] != TokenType.TYPE_NUMBER;
+        var previous = _currentReturnOwner;
+        _currentReturnOwner = function;
+        var returns = ReturnValues(function.Body ?? []);
+        var kind = returns.Count == 0 ? null : PrimitiveKind(map.Get(returns[0]));
         _returnKinds[function] = kind;
         raw = function.IsAsync || function.IsGenerator || function.TypeParams is { Count: > 0 } ||
-            function.Body is null || returns.Values.Count == 0 ||
-            returns.Values.Any(value => kind is null || PrimitiveKind(map.Get(value)) != kind ||
+            function.Body is null || returns.Count == 0 ||
+            returns.Any(value => kind is null || PrimitiveKind(map.Get(value)) != kind ||
                 ReturnSlotAnalysis.ExpressionReturnMayBeUndefined(value, map) || PassesRawCall(value));
         _visiting.Remove(function);
+        _currentReturnOwner = previous;
         _rawReturns[function] = raw;
         return raw;
     }
@@ -196,15 +204,31 @@ internal sealed partial class ForwardedReturnValueAnalyzer(TypeMap map, RuntimeF
     private bool CallReturnsNative(Expr.Call call)
     {
         if (call.Optional || !IsPrimitive(map.Get(call))) return false;
+        // This intrinsic depends on the actual receiver and prototype, not on
+        // resolving a global name. Recheck the receiver after each storage pass.
+        if (call.Callee is Expr.Get { Optional: false, Name.Lexeme: "charCodeAt" } code &&
+            features?.UsesStringPrototypeMutation == false &&
+            PrimitiveKind(map.Get(call)) == TokenType.TYPE_NUMBER &&
+            Emitters.StringEmitter.EmitsUnboxedCharCodeAt(map, code.Object, call.Arguments)) return true;
+        if (storage?.DirectTarget(call) is Expr.ArrowFunction
+            { IsAsync: false, IsGenerator: false, ExpressionBody: Expr.Binary body } &&
+            PrimitiveKind(map.Get(call)) == TokenType.TYPE_NUMBER && NativeArithmetic(body)) return true;
         if (_nativeIntrinsics.TryGetValue(call, out var kind))
         {
             // A later raw binding epoch can invalidate an earlier string-intrinsic candidate.
-            if (call.Callee is Expr.Get { Name.Lexeme: "includes" or "indexOf" or "charCodeAt" } stringMethod
+            if (call.Callee is Expr.Get { Name.Lexeme: "includes" or "indexOf" } stringMethod
                 && Emitters.StringEmitter.RequiresRuntimeStringReceiver(map, stringMethod.Object)) return false;
             return kind == PrimitiveKind(map.Get(call));
         }
-        if (_targets.TryGetValue(call, out var function)) return !FunctionReturnsRaw(function) &&
-            _returnKinds[function] == PrimitiveKind(map.Get(call));
+        if (_targets.TryGetValue(call, out var function))
+        {
+            if (!function.IsAsync && !function.IsGenerator &&
+                StableNumericRestFunctionAnalyzer.ReturnsNumberForArity(function, call.Arguments.Count) &&
+                call.Arguments.All(argument => PrimitiveKind(map.Get(ExpressionUnwrapper.Unwrap(argument))) == TokenType.TYPE_NUMBER &&
+                    !PassesRawCall(argument, RawCallStorageAnalysis.Evidence.Any) &&
+                    !map.IsRawNumericResult(argument))) return true;
+            return !FunctionReturnsRaw(function) && _returnKinds[function] == PrimitiveKind(map.Get(call));
+        }
         if (call.Callee is not Expr.Get { Optional: false } method || !EquivalentMethods(method).Any(map.IsStableExactPrimitiveMethodCall) ||
             map.Get(method.Object) is not TypeInfo.Instance instance) return false;
         var core = Core(instance.ResolvedClassType);
@@ -214,6 +238,21 @@ internal sealed partial class ForwardedReturnValueAnalyzer(TypeMap map, RuntimeF
                 PrimitiveKind(map.GetClassMethodImplementation(target!)?.ReturnType) == expectedKind ||
             MethodReturnsNative(owner!, target!, expectedKind);
     }
+
+    // A captured operand can become raw on a later storage pass. Follow the
+    // checked bindings every time, including the closure's own parameters.
+    private bool NativeArithmetic(Expr value) =>
+        PrimitiveKind(map.Get(value)) == TokenType.TYPE_NUMBER &&
+        !map.IsRawNumericResult(value) && !map.IsUndefinedReachableReturn(value) && value switch
+        {
+            Expr.Literal { Value: double } => true,
+            Expr.Variable variable => map.GetValueBinding(variable.Name) is not null &&
+                !map.IsRawNumericStorage(variable.Name) && !PassesRawCall(variable),
+            Expr.Grouping group => NativeArithmetic(group.Expression),
+            Expr.Binary binary => NumericResultMayRetainBigInt(binary.Operator.Type) &&
+                NativeArithmetic(binary.Left) && NativeArithmetic(binary.Right),
+            _ => false
+        };
 
     private IEnumerable<Expr.Get> EquivalentMethods(Expr.Get method) =>
         storage is null ? [method] : storage.EquivalentExpressions(method).OfType<Expr.Get>();
@@ -285,12 +324,7 @@ internal sealed partial class ForwardedReturnValueAnalyzer(TypeMap map, RuntimeF
     private bool NativeWrapper(Expr wrapper, Expr value, Stmt.Class owner) =>
         PrimitiveKind(map.Get(wrapper)) is { } kind && kind == PrimitiveKind(map.Get(value)) && Native(value, owner);
 
-    private static bool HasReturn(Stmt.Function method)
-    {
-        var returns = new Returns();
-        foreach (var statement in method.Body ?? []) returns.Visit(statement);
-        return returns.Values.Count != 0;
-    }
+    private static bool HasReturn(Stmt.Function method) => ReturnValues(method.Body ?? []).Count != 0;
 
     private static ClassMetadataCore? Core(TypeInfo? type) => type is TypeInfo.MutableClass mutable
         ? mutable.FreezeCore() : ClassInfoAccessor.Get(type, value => value.Core, value => value.Core);
@@ -304,6 +338,13 @@ internal sealed partial class ForwardedReturnValueAnalyzer(TypeMap map, RuntimeF
         TypeInfo.Primitive { Type: TokenType.TYPE_BOOLEAN } or TypeInfo.BooleanLiteral => TokenType.TYPE_BOOLEAN,
         _ => null
     };
+
+    internal static IReadOnlyList<Expr> ReturnValues(IEnumerable<Stmt> body)
+    {
+        var returns = new Returns();
+        foreach (var statement in body) returns.Visit(statement);
+        return returns.Values;
+    }
 
     private sealed class Returns : AstVisitorBase
     {

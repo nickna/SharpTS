@@ -18,7 +18,7 @@ public sealed class StringEmitter : ITypeEmitterStrategy
         var il = ctx.IL;
 
         // Keep observable prototype lookup ahead of type-directed shortcuts.
-        if (methodName is "indexOf" or "includes" or "slice" or "substring"
+        if (methodName is "indexOf" or "includes" or "slice" or "substring" or "charCodeAt"
             && ctx.RuntimeFeatures?.UsesStringPrototypeMutation != false)
         {
             EmitDynamicMethodCall(emitter, receiver, methodName, arguments);

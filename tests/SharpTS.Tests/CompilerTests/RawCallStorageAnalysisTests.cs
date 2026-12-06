@@ -11,6 +11,33 @@ namespace SharpTS.Tests.CompilerTests;
 
 public sealed class RawCallStorageAnalysisTests
 {
+    [Theory]
+    [InlineData("read(1)", false)]
+    [InlineData("read(value)", true)]
+    [InlineData("({ invoke: read }).invoke(value)", true)]
+    public void NamedImportUsesTheExportedBindingForArgumentFlow(string invocation, bool raw)
+    {
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var entry = Path.Combine(root, "main.ts");
+        var files = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            [entry] = "import { identity as read } from './source'; " +
+                "const input: any = 'text'; const value: number = input; " +
+                $"console.log(read(0), {invocation}, value);",
+            [Path.Combine(root, "source.ts")] = "export function identity(n: number): number { return n; }"
+        };
+        var resolver = new ModuleResolver(entry, files, new TypeScriptProgramOptions { NoLib = true });
+        var modules = resolver.GetModulesInOrder(resolver.LoadProgram(entry));
+        var checker = new TypeChecker();
+        var map = checker.CheckModules(modules, resolver);
+        Assert.DoesNotContain(checker.GetDiagnostics(), d => d.Severity == DiagnosticSeverity.Error);
+        var all = modules.SelectMany(module => module.Statements).ToList();
+        var analysis = RawCallStorageAnalysis.Capture(all, map, modules.Select(module => module.Statements));
+        analysis.Analyze(all, new RuntimeFeatureDetector().Detect(all, map));
+        var function = Assert.Single(analysis.Functions, f => f.Name.Lexeme == "identity");
+        Assert.Equal(raw, map.IsUndefinedReachableNumericParam(Assert.Single(function.Parameters)));
+    }
+
     [Fact]
     public void CharCodeAtNativeProofDoesNotAdmitDynamicOrUserDefinedReceivers()
     {

@@ -127,6 +127,15 @@ public partial class Interpreter
         }
     }
 
+    private object? BindNamedCallReceiver(Expr.Get member, object? receiver)
+    {
+        var callee = _currentModule is { DotNetExtensionTypes.Count: > 0 }
+            && TryBindDotNetExtension(receiver, member.Name.Lexeme, out var extension)
+                ? extension
+                : EvaluateGetOnObject(member, receiver).ToObject();
+        return BindMemberCallReceiver(callee, receiver);
+    }
+
     // Transparent syntax preserves a property Reference's receiver. Value
     // expressions (including comma, conditional and logical operators) do not.
     // Optional-chain propagation remains a decision of the original call AST.
@@ -137,11 +146,7 @@ public partial class Interpreter
         if (reference is Expr.Get memberGet)
         {
             object? receiver = (await ctx.EvaluateExprAsync(memberGet.Object)).ToObject();
-            callee = _currentModule is { DotNetExtensionTypes.Count: > 0 }
-                && TryBindDotNetExtension(receiver, memberGet.Name.Lexeme, out var extension)
-                    ? extension
-                    : EvaluateGetOnObject(memberGet, receiver).ToObject();
-            return BindMemberCallReceiver(callee, receiver);
+            return BindNamedCallReceiver(memberGet, receiver);
         }
         if (reference is Expr.GetIndex memberIndex)
         {
@@ -563,7 +568,11 @@ public partial class Interpreter
             }
         }
 
-        object? callee = EvaluateMemberCallReference(_syncContext, call.Callee).GetAwaiter().GetResult();
+        // Ordinary named calls never suspend in this evaluator. Keep the same
+        // live property lookup and receiver binding without the async frame.
+        object? callee = call.Callee is Expr.Get member
+            ? BindNamedCallReceiver(member, Evaluate(member.Object))
+            : EvaluateMemberCallReference(_syncContext, call.Callee).GetAwaiter().GetResult();
 
         // Optional call: return undefined if callee is nullish.
         // Per ECMA-262 §13.3.9, the short-circuit extends to the entire chain:

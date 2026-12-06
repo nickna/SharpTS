@@ -198,6 +198,7 @@ public partial class RuntimeEmitter
         var taskType = _types.TaskOfObject;
         var moduleBuilder = (ModuleBuilder)typeBuilder.Module;
         var promiseJobAwaiterType = DefinePromiseJobAwaiter(moduleBuilder, runtime);
+        runtime.RequirePromise().JobAwaiterType = promiseJobAwaiterType;
         EmitTrackTopLevelPromiseReaction(typeBuilder, runtime);
         EmitPromiseRejectionTracking(moduleBuilder, typeBuilder, runtime);
 

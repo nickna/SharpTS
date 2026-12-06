@@ -114,6 +114,24 @@ public class ArrayQueueTests
     }
 
     [Theory, ModeData]
+    public void Queue_PushObservesInheritedTailSetter(ExecutionMode mode)
+    {
+        const string source = """
+            const values: any[] = [];
+            values.push(3);
+            let seen: number = 0;
+            Object.defineProperty(Array.prototype, "1", {
+                configurable: true,
+                set(value: number): void { seen = value; }
+            });
+            const length = values.push(2);
+            delete (Array.prototype as any)[1];
+            console.log(length, seen, values[0], 1 in values);
+            """;
+        Assert.Equal("2 2 3 false\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
     public void Queue_UnshiftObservesInheritedTailSetter(ExecutionMode mode)
     {
         const string source = """

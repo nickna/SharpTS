@@ -37,6 +37,7 @@ public partial class CompilationContext
         TypedPrimitiveInstanceMethodCores { get; set; }
 
     internal IReadOnlySet<MethodBuilder>? RawObservingPrimitiveMethodCores { get; set; }
+    internal IReadOnlySet<string>? GuardedNumericFields { get; set; }
 
     /// <summary>
     /// True when the current method body is an inner <c>function</c> declaration

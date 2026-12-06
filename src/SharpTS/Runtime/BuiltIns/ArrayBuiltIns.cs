@@ -825,6 +825,12 @@ public static class ArrayBuiltIns
         if (items.Count > MaxSafeInteger - length)
             throw TypeError("Array.prototype.push result exceeds the maximum safe integer.");
 
+        if (receiver is SharpTSArray dense && CanGrowDenseQueue(interpreter, dense, length, items.Count))
+        {
+            for (int i = 0; i < items.Count; i++) dense.Add(items[i]);
+            return dense.LongLength;
+        }
+
         for (int i = 0; i < items.Count; i++)
         {
             string key = (length + i).ToString(
@@ -881,6 +887,16 @@ public static class ArrayBuiltIns
         return first;
     }
 
+    // Existing dense own data properties shadow prototypes. New tail indices
+    // may encounter inherited setters, so check both intrinsic prototypes
+    // before adding slots. These checks never scan array elements.
+    private static bool CanGrowDenseQueue(Interpreter interpreter, SharpTSArray dense, long length, int count) =>
+        dense.CanUseDenseQueueFastPath(length)
+        && length + count <= int.MaxValue
+        && (dense.IntrinsicPrototype is null || ReferenceEquals(dense.IntrinsicPrototype, interpreter.GetArrayPrototype()))
+        && !interpreter.GetArrayPrototype().HasIndexedExtra(length + count)
+        && !interpreter.GetObjectPrototype().HasIndexedExtra(length + count);
+
     /// <summary>
     /// ECMA-262 23.1.3.29 generic unshift algorithm. Existing properties move
     /// from high to low indexes before new items are written, preserving holes
@@ -895,13 +911,7 @@ public static class ArrayBuiltIns
         if (items.Count > MaxSafeInteger - length)
             throw TypeError("Array.prototype.unshift result exceeds the maximum safe integer.");
 
-        // Existing dense own data properties shadow prototypes. New tail indices
-        // may encounter inherited setters, so unshift also checks both intrinsic
-        // prototypes before adding slots. These checks never scan array elements.
-        if (receiver is SharpTSArray dense && dense.CanUseDenseQueueFastPath(length)
-            && length + items.Count <= int.MaxValue
-            && !interpreter.GetArrayPrototype().HasIndexedExtra(length + items.Count)
-            && !interpreter.GetObjectPrototype().HasIndexedExtra(length + items.Count))
+        if (receiver is SharpTSArray dense && CanGrowDenseQueue(interpreter, dense, length, items.Count))
         {
             for (int i = items.Count - 1; i >= 0; i--) dense.AddFirst(items[i]);
             return dense.LongLength;

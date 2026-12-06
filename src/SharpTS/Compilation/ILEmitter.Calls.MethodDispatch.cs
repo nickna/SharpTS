@@ -408,6 +408,7 @@ public partial class ILEmitter
         // re-boxes lazily via EmitBoxIfNeeded. Mirrors the #859 promoted-accumulator path for plain
         // strings; the any-typed receiver still routes through the boxed EmitStringOnlyMethodCall path.
         if (methodName == "charCodeAt" && !methodGet.Optional
+            && _ctx.RuntimeFeatures?.UsesStringPrototypeMutation == false
             && Emitters.StringEmitter.EmitsUnboxedCharCodeAt(_ctx.TypeMap, methodGet.Object, arguments))
         {
             EmitExpression(methodGet.Object);
@@ -488,9 +489,7 @@ public partial class ILEmitter
         }
 
         if (objType is TypeSystem.TypeInfo.Array
-            && methodName is ("shift" or "unshift" or "includes")
-            && (_ctx.RuntimeFeatures?.UsesDynamicPropertyDescriptors != false
-                || _ctx.RuntimeFeatures.UsesArrayPrototypeMutation))
+            && Emitters.ArrayEmitter.RequiresLiveMethod(_ctx.RuntimeFeatures, methodName))
         {
             EmitDynamicMethodCallPreservingThis(methodGet.Object, methodName, arguments);
             return;
@@ -777,9 +776,19 @@ public partial class ILEmitter
 
         MethodBuilder dispatchBuilder = methodBuilder;
         MethodBuilder? typedCore = null;
+        string coreOwner = declaringClassName;
+        if (_ctx.TypeMap?.TryGetNativeMethodDepth(methodGet, out int depth) == true &&
+            _ctx.Classes.TryGetValue(className, out var exactReceiver))
+        {
+            // A proven argument-free return super.m() is transparent. Use the
+            // inherited core directly, leaving virtual dispatch unchanged elsewhere.
+            Type? owner = exactReceiver;
+            while (depth-- > 0) owner = owner?.BaseType;
+            if (owner is TypeBuilder builder) coreOwner = builder.FullName!;
+        }
         bool useTypedCore = _ctx.TypeMap?.IsStableExactPrimitiveMethodCall(methodGet) == true
             && _ctx.TypedPrimitiveInstanceMethodCores?.TryGetValue(
-                declaringClassName, out var classCores) == true
+                coreOwner, out var classCores) == true
             && classCores.TryGetValue(methodName, out typedCore)
             && (_ctx.RawObservingPrimitiveMethodCores?.Contains(typedCore) != true ||
                 _ctx.TypeMap.IsNativePrimitiveFieldMethodCall(methodGet));

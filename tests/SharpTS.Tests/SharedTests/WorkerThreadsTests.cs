@@ -733,6 +733,55 @@ public class WorkerThreadsTests
         Assert.Contains("terminated", output);
     }
 
+    private const string ReadyForTermination = """
+        import { parentPort } from "worker_threads";
+        parentPort!.on("message", () => {});
+        parentPort!.postMessage("ready");
+        """;
+
+    [Theory, ModeData]
+    public void Worker_TerminationHandlerWorksWithoutExplicitPromiseUse(ExecutionMode mode)
+    {
+        var files = new Dictionary<string, string>
+        {
+            ["ready.ts"] = ReadyForTermination,
+            ["main.ts"] = """
+                import { Worker as Background } from "worker_threads";
+                const worker: any = new Background(__dirname + "/ready.ts");
+                worker.on("message", () => {
+                    worker.terminate().then((code: any) => console.log(typeof code, code));
+                });
+                """
+        };
+
+        Assert.Equal("number 1\n", TestHarness.RunModules(files, "main.ts", mode));
+    }
+
+    [Theory, ModeData]
+    public void Worker_TerminationPromiseCarriesExitCodeAcrossCombinators(ExecutionMode mode)
+    {
+        var files = new Dictionary<string, string>
+        {
+            ["ready.ts"] = ReadyForTermination,
+            ["main.ts"] = """
+                import { Worker } from "worker_threads";
+                const worker: any = new Worker(__dirname + "/ready.ts");
+                worker.on("message", async () => {
+                    const exit = worker.terminate();
+                    const all = Promise.all([exit, exit.then((code: any) => code + 1)]);
+                    const race = Promise.race([exit]);
+                    console.log(await exit);
+                    const values = await all;
+                    console.log(values[0], values[1], await race);
+                    const settled: any = await Promise.allSettled([exit]);
+                    console.log(settled[0].status, settled[0].value, await Promise.any([exit]));
+                });
+                """
+        };
+
+        Assert.Equal("1\n1 2 1\nfulfilled 1 1\n", TestHarness.RunModules(files, "main.ts", mode));
+    }
+
     /// <summary>
     /// A Promise reaction that starts a second async worker lifecycle must retain the
     /// lexical environment in which its nested callback was created. The interpreter

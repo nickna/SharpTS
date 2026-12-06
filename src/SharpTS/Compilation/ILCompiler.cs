@@ -697,7 +697,8 @@ public partial class ILCompiler
         StableClassLocalScalarReplacementAnalyzer.Analyze(
             statements, _typeMap, _closures.Analyzer, _features, _typeMapper);
         ArrayLocalPromotionAnalyzer.Analyze(statements, _typeMap, _closures.Analyzer, _features);
-        StringAccumulatorPromotionAnalyzer.Analyze(statements, _typeMap, _closures.Analyzer);
+        StringAccumulatorPromotionAnalyzer.Analyze(statements, _typeMap, _closures.Analyzer,
+            stableStringPrototype: _features?.UsesStringPrototypeMutation == false);
         // Callee identity proofs stay inside their module. The combined object-local pass
         // still handles global name/capture conflicts conservatively across all modules.
         Dictionary<Expr.Call, ObjectConsumerInfo>? consumers = null;

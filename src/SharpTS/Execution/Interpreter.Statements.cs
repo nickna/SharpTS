@@ -31,7 +31,7 @@ public partial class Interpreter
     private class UsingTracker
     {
         private readonly Interpreter _interpreter;
-        private readonly List<(object? Resource, ISharpTSCallable? Method, bool IsAsync, bool AwaitResult)> _resources = new();
+        private List<(object? Resource, ISharpTSCallable? Method, bool IsAsync, bool AwaitResult)>? _resources;
 
         public RuntimeEnvironment OwnerScope { get; }
 
@@ -44,10 +44,10 @@ public partial class Interpreter
         public void Add(object? resource, bool isAsync)
         {
             var (method, awaitResult) = _interpreter.AcquireUsingDisposeMethod(resource, isAsync);
-            _resources.Add((resource, method, isAsync, awaitResult));
+            (_resources ??= []).Add((resource, method, isAsync, awaitResult));
         }
 
-        public bool HasResources => _resources.Count > 0;
+        public bool HasResources => _resources is { Count: > 0 };
 
         /// <summary>
         /// Disposes all resources in reverse order, aggregating errors via SuppressedError.
@@ -55,6 +55,7 @@ public partial class Interpreter
         /// <returns>The pending completion, updated only when cleanup fails.</returns>
         public ExecutionResult DisposeAll(ExecutionResult completion)
         {
+            if (_resources is null) return completion;
             var resources = _resources.ToArray();
             _resources.Clear();
             for (int i = resources.Length - 1; i >= 0; i--)
@@ -75,6 +76,7 @@ public partial class Interpreter
 
         public async ValueTask<ExecutionResult> DisposeAllAsync(ExecutionResult completion)
         {
+            if (_resources is null) return completion;
             var resources = _resources.ToArray();
             _resources.Clear();
             for (int index = resources.Length - 1; index >= 0; index--)
@@ -274,6 +276,11 @@ public partial class Interpreter
 
     private void ReserveLexicalDeclarations(IEnumerable<Stmt> statements)
     {
+        // Expression-only loop bodies cannot introduce lexical declarations.
+        // Avoid building and walking the declaration iterators on every turn.
+        if (statements is List<Stmt> list && list.TrueForAll(static s => s is Stmt.Expression))
+            return;
+
         foreach (var name in ScopeLexicalNames(statements))
         {
             if (name.IsGeneratedTemporary && _environment.VmLexicalBindings is not null) continue;

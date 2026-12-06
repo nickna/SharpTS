@@ -127,10 +127,12 @@ public class TypeMap
     private readonly HashSet<Stmt.Var> _stableNumericStateMachineLocals = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<Stmt.Parameter> _stableNumericStateMachineParameters = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<Expr.Get> _stableExactPrimitiveMethodCalls = new(ReferenceEqualityComparer.Instance);
-    private readonly HashSet<Expr.Get> _nativePrimitiveFieldMethodCalls = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<Expr.Get, int> _nativePrimitiveFieldMethodCalls = new(ReferenceEqualityComparer.Instance);
 
-    internal void MarkNativePrimitiveFieldMethodCall(Expr.Get method) => _nativePrimitiveFieldMethodCalls.Add(method);
-    internal bool IsNativePrimitiveFieldMethodCall(Expr.Get method) => _nativePrimitiveFieldMethodCalls.Contains(method);
+    // Depth from the exact receiver to the implementation, including transparent super forwarders.
+    internal void MarkNativePrimitiveFieldMethodCall(Expr.Get method, int depth) => _nativePrimitiveFieldMethodCalls[method] = depth;
+    internal bool IsNativePrimitiveFieldMethodCall(Expr.Get method) => _nativePrimitiveFieldMethodCalls.ContainsKey(method);
+    internal bool TryGetNativeMethodDepth(Expr.Get method, out int depth) => _nativePrimitiveFieldMethodCalls.TryGetValue(method, out depth);
     private readonly HashSet<Expr> _stablePrimitivePromiseAllIterables = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<Expr.ArrayLiteral> _stablePrimitivePromiseAllInputInitializers = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<Expr.Variable> _stablePrimitivePromiseAllPushReceivers = new(ReferenceEqualityComparer.Instance);

@@ -2203,8 +2203,7 @@ public partial class Interpreter
     /// </summary>
     private RuntimeValue EvaluateImportMeta(Expr.ImportMeta im)
     {
-        // Get current module path
-        string path = _currentModule?.Path ?? "";
+        string path = _environment.ModulePath ?? "";
         string url = path;
 
         // Convert to file:// URL format if it's a file path
@@ -2245,10 +2244,8 @@ public partial class Interpreter
             return _vmDynamicImportHook(specifier);
 
         // Create resolver if needed (single-file mode without module context)
-        _moduleResolver ??= new ModuleResolver(
-            _currentModule?.Path ?? Directory.GetCurrentDirectory());
-
-        string currentPath = _currentModule?.Path ?? Directory.GetCurrentDirectory();
+        string currentPath = _environment.ModulePath ?? Directory.GetCurrentDirectory();
+        _moduleResolver ??= new ModuleResolver(currentPath);
         string absolutePath = _moduleResolver.ResolveRuntimeModulePath(specifier, currentPath);
 
         // dotnet: modules have no enumerable namespace object — their export surface is

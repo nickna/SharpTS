@@ -39,7 +39,7 @@ public partial class RuntimeEmitter
         Scope([arrays.SortDirect], [_types.ListOfObject, typeof(Func<object, object, object>)]);
         Scope([arrays.SortDirectNumber], [_types.ListOfObject, typeof(Func<object, object, double>)]);
         Scope([arrays.SortNumeric],
-            [_types.Object, typeof(Func<double, double, double>), typeof(Func<object, object, double>)]);
+            [_types.Object, typeof(Func<double, double, double>), typeof(Func<object, object, object>)]);
 
         void Scope(MethodBuilder[] helpers, Type[] parameters, bool stagesThisArg = false,
             bool prototypeCalls = false)

@@ -418,6 +418,21 @@ public sealed class EmittedPromiseRuntime
         internal set => Set(ref _awaitValueToTaskMethod, value);
     }
 
+    private MethodBuilder? _prepareAwait;
+    /// <summary>Returns the normalized task and reports whether the caller must queue the resume job.</summary>
+    public MethodBuilder PrepareAwait
+    {
+        get => Require(_prepareAwait);
+        internal set => Set(ref _prepareAwait, value);
+    }
+
+    private Type? _jobAwaiterType;
+    public Type JobAwaiterType
+    {
+        get => Require(_jobAwaiterType);
+        internal set => Set(ref _jobAwaiterType, value);
+    }
+
     private TypeBuilder? _capabilityType;
     /// <summary>$PromiseCapability — the host executor handed to a general (non-Promise) species constructor by NewPromiseCapabilityResult (#349): captures the resolve/reject functions (Capture, exposed as a Func&lt;object[],object&gt;) and drives them when the source task settles (Settle, an Action&lt;Task&lt;object&gt;&gt; continuation).</summary>
     public TypeBuilder CapabilityType
@@ -700,6 +715,8 @@ public sealed class EmittedPromiseRuntime
         _ = ShouldAutoAwaitPromiseMethod;
         _ = CoerceAwaitableToTaskMethod;
         _ = AwaitValueToTaskMethod;
+        _ = PrepareAwait;
+        _ = JobAwaiterType;
         _ = CapabilityType;
         _ = CapabilityCtor;
         _ = CapabilityResolveField;

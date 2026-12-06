@@ -102,21 +102,19 @@ public partial class ILEmitter
         return true;
     }
 
-    // Empty stack at entry and at both exits. Validate the original Number
-    // before narrowing; callers supply only the intrinsic physical length.
+    // One unsigned comparison rejects negative and out-of-bounds indexes.
+    // Also require an exact round trip to the original Number before using
+    // the index. This admits -0 but rejects fractions, NaN and overflow
+    // regardless of the platform's unchecked conv.i4 overflow result.
     private void EmitTypedArrayNumericIndexGuard(LocalBuilder numericIndex,
         LocalBuilder physicalIndex, Label invalid, Action loadLength)
     {
         IL.Emit(OpCodes.Ldloc, numericIndex);
-        IL.Emit(OpCodes.Ldc_R8, 0d);
-        IL.Emit(OpCodes.Blt_Un, invalid);
-        IL.Emit(OpCodes.Ldloc, numericIndex);
-        loadLength();
-        IL.Emit(OpCodes.Conv_R8);
-        IL.Emit(OpCodes.Bge_Un, invalid);
-        IL.Emit(OpCodes.Ldloc, numericIndex);
         IL.Emit(OpCodes.Conv_I4);
         IL.Emit(OpCodes.Stloc, physicalIndex);
+        IL.Emit(OpCodes.Ldloc, physicalIndex);
+        loadLength();
+        IL.Emit(OpCodes.Bge_Un, invalid);
         IL.Emit(OpCodes.Ldloc, physicalIndex);
         IL.Emit(OpCodes.Conv_R8);
         IL.Emit(OpCodes.Ldloc, numericIndex);

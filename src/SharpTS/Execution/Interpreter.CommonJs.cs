@@ -31,7 +31,7 @@ public partial class Interpreter
     /// <exception cref="InterpreterException">If the module cannot be resolved or fails to load.</exception>
     internal object? RequireCommonJsModule(string specifier)
     {
-        string callerPath = _currentModule?.Path ?? _moduleResolver?.GetType().Name ?? "";
+        string callerPath = _environment.ModulePath ?? _moduleResolver?.GetType().Name ?? "";
         return RequireCommonJsModule(specifier, callerPath);
     }
 
@@ -158,7 +158,7 @@ public partial class Interpreter
         // In Node CommonJS, top-level `this` === `module.exports` (initially
         // an empty object). UMD wrappers depend on this.
         moduleEnv.Define("this", exportsObj);
-        // __filename and __dirname are resolved via _currentModule in the variable lookup path,
+        // __filename and __dirname are resolved via the lexical module in the variable lookup path,
         // and `require` is a registered global function — both are available without local bindings.
 
         using (PushModuleContext(moduleEnv, module, moduleInstance))

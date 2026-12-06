@@ -33,23 +33,27 @@ internal static class StableExactClassMethodCallAnalyzer
             sources.Visit(statement);
         }
 
-        foreach (var (key, candidateClassName) in visitor.Candidates)
+        foreach (var (key, candidate) in visitor.Candidates)
         {
             if (visitor.DeclarationCounts.GetValueOrDefault(key) != 1
                 || visitor.DisqualifiedCandidates.Contains(key)
                 || !visitor.Calls.TryGetValue(key, out var calls))
                 continue;
 
+            var targets = NativeFieldTargets(candidate.Construction, calls, sources.Classes, typeMap);
             foreach (var method in calls)
             {
-                if (!typeMapper.IsDynamicClassInstance(typeMap.Get(method.Object))
+                // A loop binding can shadow the const within the same function
+                // and even have the same class while referring to an escaped object.
+                if (method.Object is Expr.Variable receiver
+                    && ReferenceEquals(typeMap.GetValueBinding(receiver.Name), candidate.Binding)
+                    && !typeMapper.IsDynamicClassInstance(typeMap.Get(method.Object))
                     && TryGetInstanceClassName(typeMap.Get(method.Object), out string? receiverClass)
-                    && receiverClass == candidateClassName)
+                    && receiverClass == candidate.ClassName)
                 {
                     typeMap.MarkStableExactPrimitiveMethodCall(method);
-                    if (visitor.Constructions.TryGetValue(key, out var construction) &&
-                        ProvesNativeFieldLifetime(construction, calls, sources.Classes, typeMap))
-                        typeMap.MarkNativePrimitiveFieldMethodCall(method);
+                    if (targets?.TryGetValue(method, out int depth) == true)
+                        typeMap.MarkNativePrimitiveFieldMethodCall(method, depth);
                 }
             }
         }
@@ -59,8 +63,8 @@ internal static class StableExactClassMethodCallAnalyzer
             if (typeMapper.IsDynamicClassInstance(typeMap.Get(method.Object))) continue;
             typeMap.MarkStableExactPrimitiveMethodCall(method);
             if (method.Object is Expr.New construction &&
-                ProvesNativeFieldLifetime(construction, [method], sources.Classes, typeMap))
-                typeMap.MarkNativePrimitiveFieldMethodCall(method);
+                NativeFieldTargets(construction, [method], sources.Classes, typeMap) is { } targets)
+                typeMap.MarkNativePrimitiveFieldMethodCall(method, targets[method]);
         }
     }
 
@@ -74,14 +78,74 @@ internal static class StableExactClassMethodCallAnalyzer
         }
     }
 
-    private static bool ProvesNativeFieldLifetime(Expr.New construction, IReadOnlyList<Expr.Get> calls,
+    private static Dictionary<Expr.Get, int>? NativeFieldTargets(Expr.New construction, IReadOnlyList<Expr.Get> calls,
         Dictionary<string, Stmt.Class?> classes, TypeMap map)
     {
         if (construction.Callee is not Expr.Variable name ||
             !classes.TryGetValue(name.Name.Lexeme, out var source) || source is null ||
-            source.SuperclassExpr is not null || source.Decorators is { Count: > 0 } ||
-            source.TypeParams is { Count: > 0 } || source.AutoAccessors is { Count: > 0 } ||
-            source.Accessors is { Count: > 0 } || source.Fields.Any(field => field.ComputedKey is not null ||
+            map.Get(construction) is not TypeInfo.Instance receiver ||
+            map.GetClassType(source) is not { } exact ||
+            DeclarationId(receiver.ResolvedClassType) != exact.Core.DeclarationId ||
+            construction.Arguments.Any(argument => argument is Expr.Spread))
+            return null;
+
+        // Only an implicit derived constructor forwards these exact arguments.
+        // A derived field, initializer or accessor can replace the base storage
+        // or expose the receiver before the first apparently private call.
+        List<Stmt.Class> chain = [];
+        while (true)
+        {
+            if (source.IsDeclare || source.Decorators is { Count: > 0 } ||
+                source.TypeParams is { Count: > 0 } || source.AutoAccessors is { Count: > 0 } ||
+                source.Accessors is { Count: > 0 } ||
+                source.Methods.Any(m => m.ComputedKey is not null || m.Decorators is { Count: > 0 }))
+                return null;
+            chain.Add(source);
+            if (source.SuperclassExpr is null) break;
+            if (chain.Count > classes.Count || source.SuperclassExpr is not Expr.Variable parent ||
+                source.Fields.Count != 0 || source.Methods.Any(m => m.Name.Lexeme == "constructor") ||
+                !classes.TryGetValue(parent.Name.Lexeme, out var next) || next is null ||
+                map.GetClassType(next) is not { } resolved ||
+                DeclarationId(map.GetClassType(source)?.Superclass) != resolved.Core.DeclarationId)
+                return null;
+            source = next;
+        }
+        if (!InitializesNativeFields(source, construction, map)) return null;
+
+        Dictionary<Expr.Get, int> targets = new(ReferenceEqualityComparer.Instance);
+        foreach (var call in calls)
+        {
+            for (int depth = 0; depth < chain.Count; depth++)
+            {
+                var methods = chain[depth].Methods.Where(m => !m.IsStatic && m.Name.Lexeme == call.Name.Lexeme).ToArray();
+                if (methods.Length == 0) continue;
+                if (methods.Length != 1) return null;
+                var method = methods[0];
+                if (method.IsAsync || method.IsGenerator || method.IsPrivate || method.IsAbstract ||
+                    method.TypeParams is { Count: > 0 }) return null;
+                if (method.Parameters.Count == 0 && method.Body is
+                    [Stmt.Return { Value: Expr.Call { Optional: false, Callee: Expr.Super { Method: { } forwarded }, Arguments.Count: 0 } }]
+                    && forwarded.Lexeme == call.Name.Lexeme)
+                    continue;
+                if (!PrimitiveFieldValueAnalysis.NativeMethodPreservesFields(method, map) ||
+                    chain.Count > 1 && !PrimitiveFieldValueAnalysis.OnlyUsesNumericFields(method, map))
+                    return null;
+                targets[call] = depth;
+                break;
+            }
+            if (!targets.ContainsKey(call)) return null;
+        }
+        return targets;
+    }
+
+    private static int? DeclarationId(TypeInfo? type) => type is TypeInfo.MutableClass mutable
+        ? mutable.FreezeCore().DeclarationId
+        : ClassInfoAccessor.Get(type, c => c.Core, c => c.Core)?.DeclarationId;
+
+    private static bool InitializesNativeFields(Stmt.Class source, Expr.New construction, TypeMap map)
+    {
+        if (source.Fields.Any(field => field.ComputedKey is not null || field.IsDeclare ||
+                field.Decorators is { Count: > 0 } ||
                 (!field.IsStatic && field.Initializer is not null && field.Initializer is not Expr.Literal)))
             return false;
 
@@ -98,7 +162,8 @@ internal static class StableExactClassMethodCallAnalyzer
             : value is Expr.Literal { Value: bool };
         HashSet<string> initialized = new(StringComparer.Ordinal);
         foreach (var field in source.Fields)
-            if (primitiveFields.TryGetValue(field.Name.Lexeme, out var kind) && NativeLiteral(field.Initializer, kind))
+            if (!field.IsStatic && !field.IsPrivate &&
+                primitiveFields.TryGetValue(field.Name.Lexeme, out var kind) && NativeLiteral(field.Initializer, kind))
                 initialized.Add(field.Name.Lexeme);
 
         var constructor = source.Methods.FirstOrDefault(method => method.Name.Lexeme == "constructor");
@@ -107,7 +172,8 @@ internal static class StableExactClassMethodCallAnalyzer
             // Parameter initializers can leak this before the apparently harmless
             // body runs, invalidating the candidate's closed lifetime.
             if (constructor.Body is null || constructor.Parameters.Any(parameter =>
-                    parameter.IsRest || parameter.IsOptional || parameter.DefaultValue is not null)) return false;
+                    parameter.IsRest || parameter.IsOptional || parameter.DefaultValue is not null ||
+                    parameter.IsParameterProperty || parameter.HasBindingExpressions)) return false;
             foreach (var statement in constructor.Body)
             {
                 if (statement is not Stmt.Expression { Expr: Expr.Set { Object: Expr.This } set } ||
@@ -123,13 +189,7 @@ internal static class StableExactClassMethodCallAnalyzer
                 initialized.Add(set.Name.Lexeme);
             }
         }
-        if (initialized.Count != primitiveFields.Count) return false;
-        foreach (var call in calls)
-        {
-            var methods = source.Methods.Where(candidate => candidate.Name.Lexeme == call.Name.Lexeme && !candidate.IsStatic).ToArray();
-            if (methods.Length != 1 || !PrimitiveFieldValueAnalysis.NativeMethodPreservesFields(methods[0], map)) return false;
-        }
-        return true;
+        return initialized.Count == primitiveFields.Count;
     }
 
     private static bool TryGetInstanceClassName(TypeInfo? type, out string? className)
@@ -152,8 +212,7 @@ internal static class StableExactClassMethodCallAnalyzer
         private int _nextScope;
         private readonly Dictionary<int, int> _scopeParents = [];
 
-        public Dictionary<(int Scope, string Name), string> Candidates { get; } = [];
-        public Dictionary<(int Scope, string Name), Expr.New> Constructions { get; } = [];
+        public Dictionary<(int Scope, string Name), (string ClassName, BindingSymbol Binding, Expr.New Construction)> Candidates { get; } = [];
         public Dictionary<(int Scope, string Name), int> DeclarationCounts { get; } = [];
         public Dictionary<(int Scope, string Name), List<Expr.Get>> Calls { get; } = [];
         public HashSet<(int Scope, string Name)> DisqualifiedCandidates { get; } = [];
@@ -186,10 +245,10 @@ internal static class StableExactClassMethodCallAnalyzer
             var key = RecordDeclaration(statement.Name);
             if (TryGetDirectNewClass(statement.Initializer, out string? className)
                 && TryGetInstanceClassName(_typeMap.Get(statement.Initializer), out string? resolved)
-                && resolved == className)
+                && resolved == className
+                && _typeMap.GetValueBinding(statement.Name) is { } binding)
             {
-                Candidates[key] = className!;
-                Constructions[key] = (Expr.New)Unwrap(statement.Initializer);
+                Candidates[key] = (className!, binding, (Expr.New)Unwrap(statement.Initializer));
             }
             Visit(statement.Initializer);
         }

@@ -271,12 +271,16 @@ public partial class ILCompiler
                         .Take(flattenedInfo.RegularParameterCount)
                         .Concat(Enumerable.Repeat(_types.Double, restArity))
                         .ToArray();
+                    var companionReturn = StableNumericRestFunctionAnalyzer.ReturnsNumberForArity(funcStmt, restArity)
+                        ? _types.Double : returnType;
                     var companion = _programType.DefineMethod(
                         $"{qualifiedFunctionName}$rest$arity{restArity}$variant{variantIndex}",
                         MethodAttributes.Private | MethodAttributes.Static | MethodAttributes.HideBySig,
-                        returnType,
+                        companionReturn,
                         companionParameters);
                     MarkCompilerGenerated(companion);
+                    // The indirect-call capability also validates the public
+                    // method's ABI. A double-only private body is insufficient.
                     if (flattenedInfo.RegularParameterCount == 0 && restArity == 4
                         && variant.HasLiteralIndices && returnType == _types.Double)
                     {

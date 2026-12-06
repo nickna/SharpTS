@@ -140,6 +140,116 @@ public sealed class StablePrimitiveClassMethodTests
     }
 
     [Fact]
+    public void PrivateNumericLifetime_UsesGuardedStoresThroughInheritance()
+    {
+        const string source = """
+            class Base {
+                value: number;
+                constructor(n: number) { this.value = n; }
+                step(): number { this.value = this.value + 1; return this.value; }
+            }
+            class Leaf extends Base {}
+            class Override extends Leaf {
+                step(): number { this.value = this.value + 2; return this.value; }
+            }
+            class Forward extends Override {
+                step(): number { return super.step(); }
+            }
+            function inherited(): number { const c = new Leaf(1); return c.step() + c.step(); }
+            function overridden(): number { const c = new Override(1); return c.step() + c.step(); }
+            function forwarded(): number { const c = new Forward(1); return c.step() + c.step(); }
+            console.log(inherited(), overridden(), forwarded());
+            """;
+        var assembly = Compile(source);
+        foreach (var (name, owner) in new[] { ("inherited", "Base"), ("overridden", "Override"), ("forwarded", "Override") })
+        {
+            var core = FindTypedCore(assembly.GetType(owner)!, "step");
+            var caller = FindFunction(assembly, name);
+            Assert.Equal(typeof(double), caller.ReturnType);
+            Assert.Equal(2, ReadInstructions(caller).Count(i => i.OpCode == OpCodes.Call && core.Equals(i.Operand)));
+            Assert.DoesNotContain(ReadInstructions(core), i => i.Operand?.Name == "set_Value");
+        }
+        Assert.Equal("5 8 8\n", TestHarness.RunCompiled(source));
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+    }
+
+    [Theory, ModeData]
+    public void ShadowedLoopReceiver_DoesNotInheritOuterFieldProof(ExecutionMode mode)
+    {
+        const string source = """
+            class Base {
+                value: number = 1;
+                step(): number { this.value = this.value + 1; return this.value; }
+            }
+            class Leaf extends Base {}
+            function run() {
+                const x = new Leaf();
+                const escaped = new Leaf();
+                const alias: any = escaped;
+                alias.value = "raw";
+                for (const x of [escaped]) console.log(x.step());
+                console.log(x.step());
+            }
+            run();
+            """;
+        Assert.Equal("raw1\n2\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void InheritedFieldMutation_PreservesRawValuesAndRecreationOrder(ExecutionMode mode)
+    {
+        const string source = """
+            class Base {
+                value: number = 1;
+                step(): number { this.value = this.value + 1; return this.value; }
+            }
+            class Leaf extends Base { step(): number { return super.step(); } }
+            const c = new Leaf();
+            const alias: any = c;
+            alias.value = "raw";
+            console.log(c.step());
+            alias.extra = 2;
+            delete alias.value;
+            console.log(c.step(), Object.keys(c).join(","));
+            """;
+        Assert.Equal("raw1\nNaN extra,value\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void DerivedConstructorEscape_KeepsInheritedCallsOnPublicPath(ExecutionMode mode)
+    {
+        const string source = """
+            let leaked: any;
+            class Base {
+                value: number = 0;
+                step(): number { this.value = this.value + 1; return this.value; }
+            }
+            class Leak extends Base { constructor() { super(); leaked = this; } }
+            function run(): void {
+                const c = new Leak();
+                leaked.value = "changed";
+                console.log(c.step());
+            }
+            run();
+            """;
+        Assert.Equal("changed1\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void ReplacedInheritedMethod_UsesLivePrototype(ExecutionMode mode)
+    {
+        const string source = """
+            class Base { value: number = 1; step(): number { return this.value; } }
+            class Leaf extends Base {}
+            const c = new Leaf();
+            console.log(c.step());
+            Base.prototype.step = function(): number { return 42; };
+            console.log(c.step());
+            """;
+        Assert.Equal("1\n42\n", TestHarness.Run(source, mode));
+    }
+
+    [Fact]
     public void MutableAndArgumentsSensitiveMethods_RetainPublicWrapperPath()
     {
         Assembly assembly = Compile("""
