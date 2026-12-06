@@ -276,9 +276,10 @@ public partial class Interpreter
 
     private void ReserveLexicalDeclarations(IEnumerable<Stmt> statements)
     {
-        // Expression-only loop bodies cannot introduce lexical declarations.
-        // Avoid building and walking the declaration iterators on every turn.
-        if (statements is List<Stmt> list && list.TrueForAll(static s => s is Stmt.Expression))
+        // Nested blocks and control flow do not declare lexical bindings in this
+        // statement list. Sequences and exports can contain owned declarations.
+        if (statements is List<Stmt> list && !list.Exists(static s => s is
+                Stmt.Var or Stmt.Const or Stmt.Using or Stmt.Sequence or Stmt.Export or Stmt.Class))
             return;
 
         foreach (var name in ScopeLexicalNames(statements))
@@ -1853,7 +1854,7 @@ public partial class Interpreter
 
     internal ExecutionResult VisitIf(Stmt.If ifStmt)
     {
-        if (IsTruthy(Evaluate(ifStmt.Condition)))
+        if (EvaluateRV(ifStmt.Condition).IsTruthy())
         {
             return Execute(ifStmt.ThenBranch).UpdateEmpty(ExecutionResult.Success(RuntimeValue.Undefined));
         }
@@ -1910,25 +1911,12 @@ public partial class Interpreter
             {
                 ThrowIfExecutionCancelled();
                 ExecutionResult result = UpdateLoopCompletion(ref completion, Execute(forStmt.Body));
-                var (shouldBreak, shouldContinue, abruptResult) =
-                    HandleLoopResult(result, labels);
-                if (shouldBreak)
-                    break;
-
-                if (shouldContinue)
+                if (result.IsAbrupt)
                 {
-                    if (perIterationNames is not null)
-                        CreatePerIterationEnvironment(
-                            loopEnv, perIterationNames);
-                    if (forStmt.Increment is not null)
-                        EvaluateRV(forStmt.Increment);
-                    if (HasPendingLoopCallbacks)
-                        ProcessPendingCallbacks(processMicrotasks: false);
-                    continue;
+                    var (shouldBreak, _, abruptResult) = HandleLoopResult(result, labels);
+                    if (shouldBreak) break;
+                    if (abruptResult.HasValue) return abruptResult.Value;
                 }
-
-                if (abruptResult.HasValue)
-                    return abruptResult.Value;
 
                 if (perIterationNames is not null)
                     CreatePerIterationEnvironment(loopEnv, perIterationNames);

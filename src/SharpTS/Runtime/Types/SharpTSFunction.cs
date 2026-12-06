@@ -637,8 +637,11 @@ public class SharpTSArrowFunction : ISharpTSCallable, ITypeCategorized
         object? second,
         out double result)
     {
-        if (_simpleSortProperty is null)
+        if (_simpleSortProperty is null || (_simpleSortProperty.Length != 0
+            && (first is null or SharpTSUndefined || second is null or SharpTSUndefined)))
         {
+            // Let the member expressions perform RequireObjectCoercible in
+            // evaluation order, including any getter before the nullish base.
             result = 0;
             return false;
         }

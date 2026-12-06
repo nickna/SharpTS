@@ -472,7 +472,14 @@ public partial class Interpreter
 
     private object? GetPropertyValueFromChain(
         object? current, string name, object? receiver)
-        => LocalizeBuiltInValue(GetPropertyValueFromChainCore(current, name, receiver));
+    {
+        // Comparators and other built-ins use this Get operation for records.
+        // An ordinary own data property can be read before walking the chain.
+        if (current is SharpTSObject record && record.GetType() == typeof(SharpTSObject)
+            && record.TryGetOrdinaryDataProperty(name, out var value))
+            return LocalizeBuiltInValue(value);
+        return LocalizeBuiltInValue(GetPropertyValueFromChainCore(current, name, receiver));
+    }
 
     private object? GetPropertyValueFromChainCore(
         object? current, string name, object? receiver)

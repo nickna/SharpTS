@@ -799,6 +799,7 @@ public partial class Interpreter
     /// </summary>
     internal double ToNumberWithPrimitive(object? value)
     {
+        if (value is double number) return number;
         object? primitive = ToPrimitive(value, PrimitiveHint.Number);
         return CoerceToNumber(RuntimeValue.FromBoxed(primitive));
     }

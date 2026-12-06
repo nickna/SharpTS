@@ -225,6 +225,21 @@ public class ArraySortTests
     }
 
     [Theory, ModeData]
+    public void Array_Sort_PropertyComparatorThrowsOnNullBase(ExecutionMode mode)
+    {
+        const string source = """
+            const items: any[] = [{ key: 1 }, null];
+            try {
+                items.sort((a: any, b: any): number => a.key - b.key);
+                console.log("accepted");
+            } catch (error) {
+                console.log(error instanceof TypeError);
+            }
+            """;
+        Assert.Equal("true\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
     public void Array_Sort_ComparatorReceivesUndefinedThis(ExecutionMode mode)
     {
         var source = """

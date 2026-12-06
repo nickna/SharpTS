@@ -1219,6 +1219,15 @@ public static class ArrayBuiltIns
         if (count > SharpTSArray.MaxLength)
             throw new ThrowException(new SharpTSRangeError("Invalid array length."));
 
+        // Recheck after start/end coercion, which may mutate the receiver.
+        // On a packed ordinary array every index is an own data property.
+        if (receiver is SharpTSArray dense && dense.CanUseDenseQueueFastPath(length))
+        {
+            var copy = new SharpTSArray((int)count) { IntrinsicPrototype = interpreter.GetArrayPrototype() };
+            for (long index = start; index < end; index++)
+                copy.Add(interpreter.LocalizeBuiltInValue(dense.GetRaw(index)));
+            return copy;
+        }
         var result = new SharpTSArray() { IntrinsicPrototype = interpreter.GetArrayPrototype() };
         result.SetLength(count);
         for (long index = 0; index < count; index++)

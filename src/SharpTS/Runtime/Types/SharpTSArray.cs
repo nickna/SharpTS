@@ -132,6 +132,12 @@ public class SharpTSArray : ITypeCategorized, IReadOnlyList<object?>
     /// <summary>Creates an empty array.</summary>
     public SharpTSArray() : this(new Deque<object?>()) { _ownsDenseStorage = true; }
 
+    internal SharpTSArray(int capacity)
+    {
+        _dense = new Deque<object?>(capacity);
+        _ownsDenseStorage = true;
+    }
+
     /// <summary>Creates an array from a deque (the deque becomes the dense backing).</summary>
     public SharpTSArray(Deque<object?> elements)
     {
