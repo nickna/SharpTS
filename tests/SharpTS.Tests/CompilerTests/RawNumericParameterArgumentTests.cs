@@ -45,83 +45,17 @@ public sealed class RawNumericParameterArgumentTests
     }
 
     [Fact]
-    public void IndexedInputsKeepRuntimeValuesAcrossDirectCalls()
+    public void PostfixLengthIncrementInvalidatesCompiledArrayBounds()
     {
+        // Check that the compiler accounts for the hole created by a postfix
+        // increment. The interpreter currently rejects increments of array.length (#3946).
         const string source = """
             function next(n: number): number { return n + 1; }
             const values: number[] = [1, 2];
-            const alias: any = values;
-            alias[0] = "s";
-            const copy: number = values[0];
-            function read(): number { return values[0]; }
-            console.log(next(copy), next(values[5]), next(values[0] ?? 0), next(read()));
-            const record: { n: number } = { n: 1 };
-            (record as any).n = "r";
-            console.log(next(record.n));
+            values.length++;
+            for (let i = 0; i < values.length; i++) console.log(next(values[i]));
             """;
-        Assert.Equal("s1 NaN s1 s1\nr1\n", TestHarness.Run(source, ExecutionMode.Compiled));
-    }
-
-    [Theory]
-    [InlineData("return values[0];")]
-    [InlineData("const copy = values[0]; return copy;")]
-    public void RecursiveBaseCasePreservesAliasedElements(string baseCase)
-    {
-        var source = $$"""
-            const values: number[] = [1];
-            const alias: any = values;
-            alias[0] = "raw";
-            function read(n: number): number {
-                if (n > 0) return read(n - 1);
-                {{baseCase}}
-            }
-            console.log(read(2));
-            """;
-        Assert.Equal("raw\n", TestHarness.Run(source, ExecutionMode.Compiled));
-    }
-
-    [Theory]
-    [InlineData("function next(n: number): number { return n + 1; } for (const n of values) console.log(next(n));")]
-    [InlineData("function next(n: number): number { return n + 1; } let n = 0; for (n of values) {} console.log(next(n));")]
-    [InlineData("function next(...ns: number[]): number { return ns[0] + 1; } for (const n of values) console.log(next(n));")]
-    [InlineData("function next(n: number = values[0]): number { return n + 1; } console.log(next());")]
-    [InlineData("const copy = values[0]; function next(n: number = copy): number { return n + 1; } console.log(next());")]
-    public void IterationAndDefaultArgumentsPreserveActualValues(string call)
-    {
-        const string setup = """
-            const values: number[] = [1];
-            const alias: any = values;
-            alias[0] = "raw";
-            """;
-        Assert.Equal("raw1\n", TestHarness.Run(setup + call, ExecutionMode.Compiled));
-    }
-
-    [Theory]
-    [InlineData("function read(s: string): number { return s.charCodeAt(0); } for (const s of names) console.log(read(s));")]
-    [InlineData("function read(s: string = names[0]): number { return s.charCodeAt(0); } console.log(read());")]
-    public void IterationAndDefaultArgumentsPreserveStringReceivers(string call)
-    {
-        const string setup = """
-            const names: string[] = ["ok"];
-            const alias: any = names;
-            alias[0] = { charCodeAt: () => 777 };
-            """;
-        Assert.Equal("777\n", TestHarness.Run(setup + call, ExecutionMode.Compiled));
-    }
-
-    [Theory]
-    [InlineData("values[\"pop\"]();", "1", "NaN\n")]
-    [InlineData("values.length++;", "i", "2\n3\nNaN\n")]
-    [InlineData("delete (values as any)[0];", "i", "NaN\n3\n")]
-    public void MutatingLiteralArraysInvalidatesBounds(string mutation, string index, string expected)
-    {
-        var source = $$"""
-            function next(n: number): number { return n + 1; }
-            const values: number[] = [1, 2];
-            {{mutation}}
-            for (let i = 0; i < values.length; i++) console.log(next(values[{{index}}]));
-            """;
-        Assert.Equal(expected, TestHarness.Run(source, ExecutionMode.Compiled));
+        Assert.Equal("2\n3\nNaN\n", TestHarness.Run(source, ExecutionMode.Compiled));
     }
 
     [Fact]

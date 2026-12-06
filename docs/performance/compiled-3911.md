@@ -1,6 +1,6 @@
 # Paired compiled runs
 
-Each row uses identical input and the same v3 harness. Cells give the three launch means and their median in parentheses, in milliseconds per invocation. The ratio divides the candidate median by the main median. See the [verification report](performance-3911.md) for details.
+Each compiler received the same workload sources, case sizes and v3 harness. The Math driver selects its operands from clock parity in each process, so the timed launches can use different seeds. The checksum replay records and validates the seeds from its own processes. Cells give three launch means and their median in milliseconds per invocation. The ratio divides the candidate median by the main median. See the [verification report](performance-3911.md).
 
 | Case | Input | August | Main | Candidate | Node | Ratio |
 |---|---:|---|---|---|---|---:|

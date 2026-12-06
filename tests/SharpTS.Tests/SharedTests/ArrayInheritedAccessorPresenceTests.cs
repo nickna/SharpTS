@@ -6,6 +6,24 @@ namespace SharpTS.Tests.SharedTests;
 
 public sealed class ArrayInheritedAccessorPresenceTests
 {
+    [Theory, ModeData]
+    public void IndexedReadsPreserveAccessorsHolesAndNoncanonicalNames(ExecutionMode mode)
+    {
+        const string source = """
+            const values: any = [7, 8];
+            const parent: any = [];
+            Object.defineProperty(parent, "0", { get() { return this.tag; } });
+            Object.setPrototypeOf(values, parent);
+            values.tag = "inherited";
+            values["01"] = "named";
+            console.log(Reflect.get(values, "0"), Reflect.get(values, "01"));
+            delete values[0];
+            Object.defineProperty(values, "1", { get() { return this.tag; } });
+            console.log(Reflect.get(values, "0"), Reflect.get(values, "1", { tag: "receiver" }));
+            """;
+        Assert.Equal("7 named\ninherited receiver\n", TestHarness.Run(source, mode));
+    }
+
     public static IEnumerable<object[]> Cases()
     {
         yield return ["exact-strict-913-inherited-getterless-accessor", """
