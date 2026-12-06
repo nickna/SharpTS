@@ -349,7 +349,7 @@ public partial class Interpreter
             }
         }
 
-        return EvaluateGetOnObject(get, Evaluate(get.Object));
+        return EvaluateGetOnValue(get, EvaluateRV(get.Object));
     }
 
     /// <summary>
@@ -378,8 +378,14 @@ public partial class Interpreter
             }
         }
 
-        object? obj = (await ctx.EvaluateExprAsync(get.Object)).ToObject();
-        return EvaluateGetOnObject(get, obj);
+        return EvaluateGetOnValue(get, await ctx.EvaluateExprAsync(get.Object));
+    }
+
+    private RuntimeValue EvaluateGetOnValue(Expr.Get get, RuntimeValue receiver)
+    {
+        if (receiver.IsString && get.Name.Lexeme == "length")
+            return RuntimeValue.FromNumber(receiver.StringLength);
+        return EvaluateGetOnObject(get, receiver.ToObject());
     }
 
     private bool IsRegistryOnlyNamespace(string name)

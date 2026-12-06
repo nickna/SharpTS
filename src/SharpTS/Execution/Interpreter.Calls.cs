@@ -823,6 +823,8 @@ public partial class Interpreter
         // or Symbol error can be skipped by this specialization.
         if (op.Type == TokenType.PLUS)
         {
+            if (leftRV.IsString && rightRV.IsString)
+                return RuntimeValue.ConcatStrings(leftRV, rightRV);
             if (leftRV.IsString && rightRV.IsNumber)
             {
                 return RuntimeValue.FromString(ConcatStringAndNumber(
@@ -1459,6 +1461,8 @@ public partial class Interpreter
     /// </summary>
     private RuntimeValue ApplyCompoundOperatorRV(TokenType op, RuntimeValue left, RuntimeValue right)
     {
+        if (op == TokenType.PLUS_EQUAL && left.IsString && right.IsString)
+            return RuntimeValue.ConcatStrings(left, right);
         TokenType binaryToken = DotNetOperatorResolver.GetBinaryTokenForCompound(op)
             ?? throw new InterpreterException($"Unknown compound operator: {op}");
         if (TryEvaluateDotNetBinary(
