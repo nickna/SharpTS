@@ -19,7 +19,8 @@ internal static class StableClassLocalScalarReplacementAnalyzer
         TypeMap? typeMap,
         ClosureAnalyzer? closures,
         RuntimeFeatureSet? features,
-        TypeMapper typeMapper)
+        TypeMapper typeMapper,
+        RawCallStorageAnalysis? calls)
     {
         if (typeMap is null
             || features?.UsesDynamicPropertyDescriptors != false
@@ -43,7 +44,7 @@ internal static class StableClassLocalScalarReplacementAnalyzer
         if (eligibleClasses.Count == 0)
             return;
 
-        var visitor = new UsageVisitor(typeMap, eligibleClasses);
+        var visitor = new UsageVisitor(typeMap, eligibleClasses, calls);
         foreach (var statement in program)
             visitor.Visit(statement);
 
@@ -224,7 +225,8 @@ internal static class StableClassLocalScalarReplacementAnalyzer
 
     private sealed class UsageVisitor(
         TypeMap typeMap,
-        Dictionary<string, ClassCandidate> eligibleClasses) : AstVisitorBase
+        Dictionary<string, ClassCandidate> eligibleClasses,
+        RawCallStorageAnalysis? calls) : AstVisitorBase
     {
         private readonly TypeMap _typeMap = typeMap;
         private readonly Dictionary<string, ClassCandidate> _eligibleClasses = eligibleClasses;
@@ -320,8 +322,11 @@ internal static class StableClassLocalScalarReplacementAnalyzer
 
             for (int index = 0; index < construction.Arguments.Count; index++)
             {
-                if (ClassifyKind(_typeMap.Get(construction.Arguments[index]))
-                    != classCandidate.Info.ConstructorParameterKinds[index])
+                var argument = construction.Arguments[index];
+                // A callable's emitted signature describes its declaration. A replaced
+                // or shadowed binding can return a different representation at runtime.
+                if (argument is Expr.Call call && calls?.DirectTarget(call) is not Stmt.Function
+                    || ClassifyKind(_typeMap.Get(argument)) != classCandidate.Info.ConstructorParameterKinds[index])
                     return false;
             }
 

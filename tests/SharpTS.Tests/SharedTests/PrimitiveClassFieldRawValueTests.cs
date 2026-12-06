@@ -24,6 +24,25 @@ public sealed class PrimitiveClassFieldRawValueTests
             }
             read();
             """, "bad\nbad\nbad1\n"];
+        yield return ["constructor-called-through-replaced-and-shadowed-bindings", """
+            class Holder {
+                value: number;
+                constructor(n: number) { this.value = n; }
+            }
+            function numberValue(): number { return 1; }
+            function rawValue(): number { return "raw" as any; }
+            function read() {
+                const direct = new Holder(numberValue());
+                console.log(direct.value);
+            }
+            function shadow(numberValue: () => number) {
+                const local = new Holder(numberValue());
+                console.log(local.value);
+            }
+            var numberValue = rawValue;
+            read();
+            shadow(rawValue);
+            """, "raw\nraw\n"];
         yield return ["original-and-required-constructor", """
             class C {
                 value: number;

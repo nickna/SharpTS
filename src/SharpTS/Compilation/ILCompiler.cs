@@ -695,7 +695,7 @@ public partial class ILCompiler
         StableNumericLoopCaptureAnalyzer.Analyze(
             statements, _typeMap, _closures.Analyzer, _closures.DirectCallArrowBindings);
         StableClassLocalScalarReplacementAnalyzer.Analyze(
-            statements, _typeMap, _closures.Analyzer, _features, _typeMapper);
+            statements, _typeMap, _closures.Analyzer, _features, _typeMapper, _rawCallStorage);
         ArrayLocalPromotionAnalyzer.Analyze(statements, _typeMap, _closures.Analyzer, _features);
         StringAccumulatorPromotionAnalyzer.Analyze(statements, _typeMap, _closures.Analyzer,
             stableStringPrototype: _features?.UsesStringPrototypeMutation == false);

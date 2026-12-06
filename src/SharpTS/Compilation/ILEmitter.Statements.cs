@@ -53,6 +53,7 @@ public partial class ILEmitter
             return IsNativeNumericLiteralBinding(variable.Name.Lexeme);
         if (argument is Expr.Call { Optional: false, Callee: Expr.Variable target } call
             && kind == TokenType.TYPE_NUMBER && !call.Arguments.Any(a => a is Expr.Spread)
+            && _ctx.BuiltInModuleMethodBindings?.ContainsKey(target.Name.Lexeme) != true
             && !_resolver.HasVariable(target.Name.Lexeme)
             && !TryGetClassDefinitionCaptureSlot(target.Name.Lexeme, out _)
             && _ctx.TopLevelStaticVars?.ContainsKey(target.Name.Lexeme) != true
@@ -432,7 +433,7 @@ public partial class ILEmitter
 
         // Exact non-escaping class allocation: when analysis proves that the
         // constructor only copies primitive parameters into declared fields and
-        // the local is observed solely through constant-key field reads, reuse the
+        // the local is used only for known field reads and numeric updates, reuse the
         // generated value-type shape carrier. Evaluate every argument first in
         // source order, then replay the constructor's pure field assignments; no
         // class instance or dynamic property store is allocated.
