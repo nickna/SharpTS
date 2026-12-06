@@ -794,7 +794,7 @@ public partial class Interpreter
     /// <summary>
     /// RuntimeValue-native binary operation — avoids boxing for BigInt, string concat, equality, etc.
     /// </summary>
-    private RuntimeValue EvaluateBinaryOperationRV(Token op, RuntimeValue leftRV, RuntimeValue rightRV)
+    internal RuntimeValue EvaluateBinaryOperationRV(Token op, RuntimeValue leftRV, RuntimeValue rightRV)
     {
         var desc = SemanticOperatorResolver.Resolve(op.Type);
         bool numericOperator = desc is OperatorDescriptor.Plus or OperatorDescriptor.Arithmetic

@@ -654,8 +654,19 @@ public class SharpTSArrowFunction : ISharpTSCallable, ITypeCategorized
             right = interpreter.GetPropertyValue(right, _simpleSortProperty);
         }
 
-        result = interpreter.ToNumberWithPrimitive(left)
-            - interpreter.ToNumberWithPrimitive(right);
+        if (left is double leftNumber && right is double rightNumber)
+        {
+            result = leftNumber - rightNumber;
+        }
+        else
+        {
+            // Subtraction converts both operands with ToNumeric. Sort applies
+            // ToNumber only to the returned difference, which may be a BigInt.
+            var subtraction = (Expr.Binary)_declaration.ExpressionBody!;
+            var difference = interpreter.EvaluateBinaryOperationRV(
+                subtraction.Operator, RuntimeValue.FromBoxed(left), RuntimeValue.FromBoxed(right));
+            result = interpreter.ToNumberWithPrimitive(difference.ToObject());
+        }
         return true;
     }
 
