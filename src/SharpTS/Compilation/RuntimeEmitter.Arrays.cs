@@ -345,6 +345,16 @@ public partial class RuntimeEmitter
         var reflectionLabel = il.DefineLabel();
         var returnEmptyLabel = il.DefineLabel();
         var returnResultLabel = il.DefineLabel();
+        var dictionaryKeys = il.DefineLabel();
+
+        // The guest own-property contract has already had its first chance.
+        // Ordinary records can enter dictionary enumeration directly without
+        // looking up the runtime type name for proxy dispatch.
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Isinst, dictType);
+        il.Emit(OpCodes.Stloc, dictLocal);
+        il.Emit(OpCodes.Ldloc, dictLocal);
+        il.Emit(OpCodes.Brtrue, dictionaryKeys);
 
         // ECMA-262 §20.1.2.18 step 1: Let obj be ? ToObject(O). ToObject throws
         // TypeError on null/undefined. test262 15.2.3.14-1-{4,5} verify each.
@@ -429,12 +439,8 @@ public partial class RuntimeEmitter
         }
         il.MarkLabel(notStrKeysLabel);
 
-        // if (obj is Dictionary<string, object?> dict)
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Isinst, dictType);
-        il.Emit(OpCodes.Stloc, dictLocal);
-        il.Emit(OpCodes.Ldloc, dictLocal);
-        il.Emit(OpCodes.Brfalse, checkListLabel);
+        il.Emit(OpCodes.Br, checkListLabel);
+        il.MarkLabel(dictionaryKeys);
 
         // return dict.Keys.Where(k => isEnumerable(obj, k)).Select(k => (object?)k).ToList();
         // ECMA-262 §19.1.2.18 Object.keys returns OWN enumerable property keys.
