@@ -35,6 +35,32 @@ public partial class ILEmitter
     private static readonly System.Reflection.MethodInfo DoubleSpanGetItem =
         typeof(Span<double>).GetProperty("Item")!.GetGetMethod()!;
 
+    // A declared primitive argument can still be a boxed raw value. Replacing the
+    // constructor must not turn its copy into a conversion (including null to string).
+    private bool HasNativeScalarArgument(Expr argument, TokenType kind)
+    {
+        if (argument is Expr.Literal literal)
+            return literal.Value switch
+            {
+                double => kind == TokenType.TYPE_NUMBER,
+                bool => kind == TokenType.TYPE_BOOLEAN,
+                string => kind == TokenType.TYPE_STRING,
+                _ => false
+            };
+        if (HasRawNumericValue(argument) || _ctx.TypeMap?.IsUndefinedReachableReturn(argument) == true)
+            return false;
+        if (argument is Expr.Variable variable && kind == TokenType.TYPE_NUMBER)
+            return IsNativeNumericLiteralBinding(variable.Name.Lexeme);
+        if (argument is Expr.Call { Optional: false, Callee: Expr.Variable target } call
+            && kind == TokenType.TYPE_NUMBER && !call.Arguments.Any(a => a is Expr.Spread)
+            && !_resolver.HasVariable(target.Name.Lexeme)
+            && !TryGetClassDefinitionCaptureSlot(target.Name.Lexeme, out _)
+            && _ctx.TopLevelStaticVars?.ContainsKey(target.Name.Lexeme) != true
+            && _ctx.Functions.TryGetValue(_ctx.ResolveFunctionName(target.Name.Lexeme), out var method))
+            return _ctx.Types.IsDouble(method.ReturnType);
+        return false;
+    }
+
     private Type PromotedObjectValueClrType(TypeInfo? type) => type switch
     {
         TypeInfo.Primitive { Type: TokenType.TYPE_NUMBER } => _ctx.Types.Double,
@@ -412,7 +438,8 @@ public partial class ILEmitter
         // class instance or dynamic property store is allocated.
         if (_ctx.TypeMap != null && v.Initializer is Expr.New scalarNew
             && _ctx.TypeMap.IsScalarReplaceableClassLocal(v.Name, out var scalarInfo)
-            && _ctx.TryGetObjectShapeType(scalarInfo.Shape.CanonicalKey) is { } scalarShape)
+            && _ctx.TryGetObjectShapeType(scalarInfo.Shape.CanonicalKey) is { } scalarShape
+            && scalarNew.Arguments.Select((a, i) => HasNativeScalarArgument(a, scalarInfo.ConstructorParameterKinds[i])).All(native => native))
         {
             var argumentLocals = new LocalBuilder[scalarNew.Arguments.Count];
             for (int index = 0; index < scalarNew.Arguments.Count; index++)

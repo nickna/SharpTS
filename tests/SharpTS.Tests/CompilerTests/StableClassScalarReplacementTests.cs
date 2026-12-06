@@ -82,7 +82,7 @@ public sealed class StableClassScalarReplacementTests
     }
 
     [Fact]
-    public void EscapesMutationAndConstructorEffects_RetainClassAllocation()
+    public void EscapesAndConstructorEffectsRetainClassAllocationWhileNumericUpdatesUseShapeStorage()
     {
         Assembly assembly = Compile("""
             let effects: number = 0;
@@ -107,7 +107,7 @@ public sealed class StableClassScalarReplacementTests
             }
             function mutated(): number {
                 const mutatedCounter = new Counter(3);
-                mutatedCounter.value = 4;
+                mutatedCounter.value = mutatedCounter.value + 1;
                 return mutatedCounter.value;
             }
             function effectful(): number {
@@ -125,8 +125,10 @@ public sealed class StableClassScalarReplacementTests
             IsNewobjOf(instruction, "Counter"));
         Assert.Contains(ReadInstructions(FindFunction(assembly, "escaped")), instruction =>
             IsNewobjOf(instruction, "Counter"));
-        Assert.Contains(ReadInstructions(FindFunction(assembly, "mutated")), instruction =>
-            IsNewobjOf(instruction, "Counter"));
+        var update = FindFunction(assembly, "mutated");
+        Assert.DoesNotContain(ReadInstructions(update), instruction => IsNewobjOf(instruction, "Counter"));
+        Assert.Contains(ReadInstructions(update), instruction => instruction.OpCode == OpCodes.Stfld);
+        Assert.Equal(4d, update.Invoke(null, []));
         Assert.Contains(ReadInstructions(FindFunction(assembly, "effectful")), instruction =>
             IsNewobjOf(instruction, "Effectful"));
         Assert.Contains(ReadInstructions(FindFunction(assembly, "incremented")), instruction =>

@@ -167,7 +167,12 @@ public sealed class StablePrimitiveClassMethodTests
             var caller = FindFunction(assembly, name);
             Assert.Equal(typeof(double), caller.ReturnType);
             Assert.Equal(2, ReadInstructions(caller).Count(i => i.OpCode == OpCodes.Call && core.Equals(i.Operand)));
-            Assert.DoesNotContain(ReadInstructions(core), i => i.Operand?.Name == "set_Value");
+            var body = ReadInstructions(core).ToArray();
+            Assert.DoesNotContain(body, i => i.Operand?.Name == "set_Value");
+            if (owner == "Base")
+                Assert.Contains(body, i => i.OpCode == OpCodes.Stfld);
+            else
+                Assert.Contains(body, i => i.OpCode == OpCodes.Call && i.Operand?.Name == "<store>value");
         }
         Assert.Equal("5 8 8\n", TestHarness.RunCompiled(source));
         Assert.Empty(TestHarness.CompileAndVerifyOnly(source));

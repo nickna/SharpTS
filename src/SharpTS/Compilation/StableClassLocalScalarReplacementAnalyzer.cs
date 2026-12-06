@@ -312,6 +312,8 @@ internal static class StableClassLocalScalarReplacementAnalyzer
                     Callee: Expr.Variable classVariable
                 } construction
                 || !_eligibleClasses.TryGetValue(classVariable.Name.Lexeme, out var classCandidate)
+                || _typeMap.GetValueBinding(classCandidate.Statement.Name) is not { } declaration
+                || !ReferenceEquals(_typeMap.GetValueBinding(classVariable.Name), declaration)
                 || construction.Arguments.Count != classCandidate.Info.ConstructorParameterKinds.Count
                 || !HasExactClassType(initializer, classVariable.Name.Lexeme))
                 return false;
@@ -348,6 +350,8 @@ internal static class StableClassLocalScalarReplacementAnalyzer
             {
                 if (!expression.Optional
                     && local.Key.Scope == _scope
+                    && _typeMap.GetValueBinding(local.NameToken) is { } owner
+                    && ReferenceEquals(_typeMap.GetValueBinding(variable.Name), owner)
                     && local.Class.FieldKinds.ContainsKey(expression.Name.Lexeme)
                     && HasExactClassType(expression.Object, local.Class.Statement.Name.Lexeme))
                     return;
@@ -355,6 +359,31 @@ internal static class StableClassLocalScalarReplacementAnalyzer
             }
             base.VisitGet(expression);
         }
+
+        protected override void VisitSet(Expr.Set expression)
+        {
+            if (expression.Object is Expr.Variable receiver
+                && TryFindLocal(receiver.Name.Lexeme, out var local)
+                && local.Key.Scope == _scope
+                && _typeMap.GetValueBinding(local.NameToken) is { } owner
+                && ReferenceEquals(_typeMap.GetValueBinding(receiver.Name), owner)
+                && local.Class.FieldKinds.GetValueOrDefault(expression.Name.Lexeme) == TokenType.TYPE_NUMBER
+                && IsNumericUpdate(expression.Value, local, owner))
+                return;
+            base.VisitSet(expression);
+        }
+
+        private bool IsNumericUpdate(Expr value, LocalCandidate local, BindingSymbol owner) => value switch
+        {
+            Expr.Literal { Value: double } => true,
+            Expr.Get { Optional: false, Object: Expr.Variable receiver } read =>
+                ReferenceEquals(_typeMap.GetValueBinding(receiver.Name), owner) &&
+                local.Class.FieldKinds.GetValueOrDefault(read.Name.Lexeme) == TokenType.TYPE_NUMBER,
+            Expr.Grouping group => IsNumericUpdate(group.Expression, local, owner),
+            Expr.Binary { Operator.Type: TokenType.PLUS or TokenType.MINUS or TokenType.STAR or TokenType.SLASH } binary =>
+                IsNumericUpdate(binary.Left, local, owner) && IsNumericUpdate(binary.Right, local, owner),
+            _ => false
+        };
 
         protected override void VisitDelete(Expr.Delete expression)
         {
@@ -372,6 +401,13 @@ internal static class StableClassLocalScalarReplacementAnalyzer
         {
             DisqualifyPropertyMutationOperand(expression.Operand);
             base.VisitPostfixIncrement(expression);
+        }
+
+        protected override void VisitAssign(Expr.Assign expression)
+        {
+            if (_eligibleClasses.TryGetValue(expression.Name.Lexeme, out var constructor))
+                UnsafeClasses.Add(constructor.Statement);
+            base.VisitAssign(expression);
         }
 
         protected override void VisitVariable(Expr.Variable expression)

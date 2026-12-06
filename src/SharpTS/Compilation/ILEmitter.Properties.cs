@@ -2591,7 +2591,10 @@ public partial class ILEmitter
                 // A nonvirtual call to a virtual getter requires the original
                 // this pointer (without a cast) for verifiable IL.
                 IL.Emit(OpCodes.Ldarg_0);
-                IL.Emit(OpCodes.Call, getterTarget);
+                if (guestField is not null && guestField.DeclaringType == _ctx.EmittingTypeBuilder)
+                    IL.Emit(OpCodes.Ldfld, guestField.BackingField);
+                else
+                    IL.Emit(OpCodes.Call, getterTarget);
             }
             else
             {

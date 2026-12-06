@@ -7,6 +7,23 @@ public sealed class PrimitiveClassFieldRawValueTests
 {
     public static IEnumerable<object[]> Cases()
     {
+        yield return ["aliased-raw-scalar-constructor", """
+            class Holder {
+                value: number;
+                constructor(n: number) { this.value = n; }
+            }
+            function read() {
+                const raw: any = "bad";
+                const n: number = raw;
+                const readOnly = new Holder(n);
+                console.log(readOnly.value);
+                const holder = new Holder(n);
+                console.log(holder.value);
+                holder.value = holder.value + 1;
+                console.log(holder.value);
+            }
+            read();
+            """, "bad\nbad\nbad1\n"];
         yield return ["original-and-required-constructor", """
             class C {
                 value: number;
