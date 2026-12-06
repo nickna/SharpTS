@@ -11,8 +11,8 @@ public static partial class ObjectBuiltIns
     private static readonly BuiltInStaticMemberLookup _staticLookup =
         BuiltInStaticBuilder.Create()
             .MethodV2("keys", 0, int.MaxValue, specLength: 1, KeysV2)
-            .MethodV2("values", 1, ValuesV2)
-            .MethodV2("entries", 1, EntriesV2)
+            .MethodV2("values", 0, int.MaxValue, specLength: 1, ValuesV2)
+            .MethodV2("entries", 0, int.MaxValue, specLength: 1, EntriesV2)
             .MethodV2("fromEntries", 0, 1, 1, FromEntriesV2)
             .MethodV2("hasOwn", 2, HasOwnV2)
             .MethodV2("is", 0, 2, 2, IsV2)
@@ -295,14 +295,16 @@ public static partial class ObjectBuiltIns
 
     private static RuntimeValue ValuesV2(Interpreter interpreter, RuntimeValue receiver, ReadOnlySpan<RuntimeValue> args)
     {
-        var values = EnumerateOwnEnumerable(interpreter, args[0].ToObject(), "Object.values()")
+        var target = args.IsEmpty ? SharpTSUndefined.Instance : args[0].ToObject();
+        var values = EnumerateOwnEnumerable(interpreter, target, "Object.values()")
             .Select(kv => kv.Value).ToList();
         return RuntimeValue.FromObject(new SharpTSArray(values));
     }
 
     private static RuntimeValue EntriesV2(Interpreter interpreter, RuntimeValue receiver, ReadOnlySpan<RuntimeValue> args)
     {
-        var entries = EnumerateOwnEnumerable(interpreter, args[0].ToObject(), "Object.entries()")
+        var target = args.IsEmpty ? SharpTSUndefined.Instance : args[0].ToObject();
+        var entries = EnumerateOwnEnumerable(interpreter, target, "Object.entries()")
             .Select(kv => (object?)new SharpTSArray([(object?)kv.Key, kv.Value])).ToList();
         return RuntimeValue.FromObject(new SharpTSArray(entries));
     }

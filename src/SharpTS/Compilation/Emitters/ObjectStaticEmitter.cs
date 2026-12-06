@@ -18,11 +18,17 @@ public sealed class ObjectStaticEmitter : IStaticTypeEmitterStrategy
         var il = ctx.IL;
 
         bool takesPropertyKey = methodName == "getOwnPropertyDescriptor";
-        if (takesPropertyKey || (methodName == "keys" && (arguments.Count != 1 || arguments[0] is Expr.Spread)))
+        bool expandEnumerationArgs = methodName is "keys" or "values" or "entries"
+            && (arguments.Count != 1 || arguments[0] is Expr.Spread);
+        if (takesPropertyKey || expandEnumerationArgs)
         {
-            var method = takesPropertyKey
-                ? ctx.Runtime!.ObjectDescriptors.GetOwnPropertyDescriptorValueForm
-                : ctx.Runtime!.ObjectKeys.Keys;
+            var method = methodName switch
+            {
+                "keys" => ctx.Runtime!.ObjectKeys.Keys,
+                "values" => ctx.Runtime!.ObjectOperations.Values,
+                "entries" => ctx.Runtime!.ObjectOperations.Entries,
+                _ => ctx.Runtime!.ObjectDescriptors.GetOwnPropertyDescriptorValueForm
+            };
             if (arguments.Any(argument => argument is Expr.Spread))
             {
                 emitter.EmitArgsArrayWithSpread(arguments);
