@@ -92,11 +92,20 @@ internal static class StableFunctionBindingAnalyzer
             base.VisitCall(expr);
         }
 
+        protected override void VisitVar(Stmt.Var stmt)
+        {
+            // A script's first var declaration can share an existing function
+            // binding. Only the initializer replaces its value.
+            if (stmt.IsVar && stmt.Initializer is not null)
+                Names.Add(stmt.Name.Lexeme);
+            base.VisitVar(stmt);
+        }
+
         protected override void VisitAssign(Expr.Assign expr)
         {
-            // These two forms are compiler-generated declaration initialization, not later
-            // replacement of an established function binding.
-            if (!expr.IsVarRedeclaration && !expr.IsLexicalInitialization)
+            // VarHoister lowers other initialized var declarations to assignments.
+            // They can replace an existing function just like a source assignment.
+            if (!expr.IsLexicalInitialization)
                 Names.Add(expr.Name.Lexeme);
             base.VisitAssign(expr);
         }
