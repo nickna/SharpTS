@@ -17,8 +17,12 @@ public sealed class ObjectStaticEmitter : IStaticTypeEmitterStrategy
         var ctx = emitter.Context;
         var il = ctx.IL;
 
-        if (methodName == "getOwnPropertyDescriptor")
+        bool takesPropertyKey = methodName == "getOwnPropertyDescriptor";
+        if (takesPropertyKey || (methodName == "keys" && (arguments.Count != 1 || arguments[0] is Expr.Spread)))
         {
+            var method = takesPropertyKey
+                ? ctx.Runtime!.ObjectDescriptors.GetOwnPropertyDescriptorValueForm
+                : ctx.Runtime!.ObjectKeys.Keys;
             if (arguments.Any(argument => argument is Expr.Spread))
             {
                 emitter.EmitArgsArrayWithSpread(arguments);
@@ -42,16 +46,16 @@ public sealed class ObjectStaticEmitter : IStaticTypeEmitterStrategy
                     il.MarkLabel(done);
                 }
                 EmitArgument(0);
-                EmitArgument(1);
-                il.Emit(OpCodes.Call, ctx.Runtime!.ObjectDescriptors.GetOwnPropertyDescriptorValueForm);
+                if (takesPropertyKey) EmitArgument(1);
+                il.Emit(OpCodes.Call, method);
                 return true;
             }
             // Finish argument expressions before ToObject, preserving their
             // values across an await in a later argument. The public entry
             // rejects nullish targets before converting the property key.
             var target = arguments.Count > 0 ? emitter.SpillBoxedArg(arguments[0]) : null;
-            var key = arguments.Count > 1 ? emitter.SpillBoxedArg(arguments[1]) : null;
-            for (int index = 2; index < arguments.Count; index++)
+            var key = takesPropertyKey && arguments.Count > 1 ? emitter.SpillBoxedArg(arguments[1]) : null;
+            for (int index = takesPropertyKey ? 2 : 1; index < arguments.Count; index++)
             {
                 emitter.EmitExpression(arguments[index]);
                 emitter.EmitBoxIfNeeded(arguments[index]);
@@ -59,9 +63,12 @@ public sealed class ObjectStaticEmitter : IStaticTypeEmitterStrategy
             }
             if (target is not null) il.Emit(OpCodes.Ldloc, target);
             else il.Emit(OpCodes.Ldsfld, ctx.Runtime!.Sentinels.UndefinedInstance);
-            if (key is not null) il.Emit(OpCodes.Ldloc, key);
-            else il.Emit(OpCodes.Ldsfld, ctx.Runtime!.Sentinels.UndefinedInstance);
-            il.Emit(OpCodes.Call, ctx.Runtime!.ObjectDescriptors.GetOwnPropertyDescriptorValueForm);
+            if (takesPropertyKey)
+            {
+                if (key is not null) il.Emit(OpCodes.Ldloc, key);
+                else il.Emit(OpCodes.Ldsfld, ctx.Runtime!.Sentinels.UndefinedInstance);
+            }
+            il.Emit(OpCodes.Call, method);
             return true;
         }
 

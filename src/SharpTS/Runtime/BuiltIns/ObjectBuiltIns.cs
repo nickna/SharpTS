@@ -10,7 +10,7 @@ public static partial class ObjectBuiltIns
 {
     private static readonly BuiltInStaticMemberLookup _staticLookup =
         BuiltInStaticBuilder.Create()
-            .MethodV2("keys", 1, KeysV2)
+            .MethodV2("keys", 0, int.MaxValue, specLength: 1, KeysV2)
             .MethodV2("values", 1, ValuesV2)
             .MethodV2("entries", 1, EntriesV2)
             .MethodV2("fromEntries", 0, 1, 1, FromEntriesV2)
@@ -275,7 +275,7 @@ public static partial class ObjectBuiltIns
     {
         // Object.keys performs key/descriptor discovery only; unlike values/entries, it must never
         // perform [[Get]] or invoke accessors/proxy get traps.
-        var target = args[0].ToObject();
+        var target = args.IsEmpty ? SharpTSUndefined.Instance : args[0].ToObject();
         if (target is SharpTSObject { NamespaceDataReader: null } record
             && record.GetType() == typeof(SharpTSObject))
         {
