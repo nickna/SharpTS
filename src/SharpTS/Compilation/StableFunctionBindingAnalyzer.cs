@@ -61,7 +61,7 @@ internal static class StableFunctionBindingAnalyzer
         }
     }
 
-    private sealed class WrittenNameCollector : AstVisitorBase
+    internal class WrittenNameCollector : AstVisitorBase
     {
         public HashSet<string> Names { get; } = [];
         public bool MayWriteUnknownBinding { get; private set; }

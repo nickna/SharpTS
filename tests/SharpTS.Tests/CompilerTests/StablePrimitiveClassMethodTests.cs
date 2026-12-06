@@ -11,7 +11,7 @@ namespace SharpTS.Tests.CompilerTests;
 public sealed class StablePrimitiveClassMethodTests
 {
     [Fact]
-    public void ExactConstReceiver_UsesTypedCoreWhilePublicMethodKeepsObjectAbi()
+    public void ExactLoopReceiver_UsesLocalFieldsWhilePublicMethodKeepsObjectAbi()
     {
         Assembly assembly = Compile("""
             class Counter {
@@ -42,8 +42,10 @@ public sealed class StablePrimitiveClassMethodTests
         Assert.Equal(typeof(object), wrapper.ReturnType);
 
         var exact = ReadInstructions(FindFunction(assembly, "exact")).ToArray();
-        Assert.Contains(exact, instruction =>
-            instruction.Operand is MethodBase method && method.Name == core.Name);
+        Assert.DoesNotContain(exact, instruction =>
+            instruction.Operand is MethodBase method && (method.Name == core.Name || method.Name == wrapper.Name));
+        Assert.Contains(exact, instruction => instruction.Operand is MethodInfo { Name: "get_Value" });
+        Assert.Equal(55d, FindFunction(assembly, "exact").Invoke(null, [10d]));
         int construction = Array.FindIndex(exact, instruction =>
             instruction.OpCode == OpCodes.Newobj
             && instruction.Operand is ConstructorInfo constructor

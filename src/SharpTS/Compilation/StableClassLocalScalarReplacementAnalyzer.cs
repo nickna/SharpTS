@@ -48,18 +48,21 @@ internal static class StableClassLocalScalarReplacementAnalyzer
         foreach (var statement in program)
             visitor.Visit(statement);
 
+        Dictionary<BindingSymbol, LocalCandidate> privateLocals = new(ReferenceEqualityComparer.Instance);
         foreach (var candidate in visitor.Locals.Values)
         {
             if (visitor.DeclarationCounts.GetValueOrDefault(candidate.Key) != 1
                 || visitor.DisqualifiedLocals.Contains(candidate.Key)
                 || visitor.UnsafeClasses.Contains(candidate.Class.Statement)
-                || closures?.IsVariableCaptured(candidate.Key.Name) == true)
+                || closures?.IsVariableCaptured(candidate.Key.Name) == true
+                || typeMap.GetValueBinding(candidate.NameToken) is not { } binding)
                 continue;
 
-            typeMap.MarkScalarReplaceableClassLocal(
-                candidate.NameToken,
-                candidate.Class.Info);
+            privateLocals[binding] = candidate;
         }
+        typeMap.RemoveBindingsWithUntrackedUses(privateLocals, local => local.Uses);
+        foreach (var candidate in privateLocals.Values)
+            typeMap.MarkScalarReplaceableClassLocal(candidate.NameToken, candidate.Class.Info);
     }
 
     private static bool TryBuildClassCandidate(
@@ -330,7 +333,8 @@ internal static class StableClassLocalScalarReplacementAnalyzer
                     return false;
             }
 
-            Locals[key] = new LocalCandidate(key, nameToken, classCandidate);
+            Locals[key] = new LocalCandidate(key, nameToken, classCandidate,
+                new HashSet<Token>(ReferenceEqualityComparer.Instance) { nameToken });
             foreach (var argument in construction.Arguments)
                 Visit(argument);
             return true;
@@ -359,7 +363,10 @@ internal static class StableClassLocalScalarReplacementAnalyzer
                     && ReferenceEquals(_typeMap.GetValueBinding(variable.Name), owner)
                     && local.Class.FieldKinds.ContainsKey(expression.Name.Lexeme)
                     && HasExactClassType(expression.Object, local.Class.Statement.Name.Lexeme))
+                {
+                    local.Uses.Add(variable.Name);
                     return;
+                }
                 Disqualify(local);
             }
             base.VisitGet(expression);
@@ -374,7 +381,12 @@ internal static class StableClassLocalScalarReplacementAnalyzer
                 && ReferenceEquals(_typeMap.GetValueBinding(receiver.Name), owner)
                 && local.Class.FieldKinds.GetValueOrDefault(expression.Name.Lexeme) == TokenType.TYPE_NUMBER
                 && IsNumericUpdate(expression.Value, local, owner))
+            {
+                local.Uses.Add(receiver.Name);
+                // Collect every admitted field read on the validated right hand side.
+                Visit(expression.Value);
                 return;
+            }
             base.VisitSet(expression);
         }
 
@@ -468,5 +480,6 @@ internal static class StableClassLocalScalarReplacementAnalyzer
     private readonly record struct LocalCandidate(
         (int Scope, string Name) Key,
         Token NameToken,
-        ClassCandidate Class);
+        ClassCandidate Class,
+        HashSet<Token> Uses);
 }

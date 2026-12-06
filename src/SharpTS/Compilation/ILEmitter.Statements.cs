@@ -700,6 +700,7 @@ public partial class ILEmitter
                 }
             }
             IL.Emit(OpCodes.Stloc, local);
+            RegisterPrivateLoopMethods(v, local);
             RegisterStableCompactRecordLocal(v, local);
             RegisterStableDestructuringSource(v, local);
 

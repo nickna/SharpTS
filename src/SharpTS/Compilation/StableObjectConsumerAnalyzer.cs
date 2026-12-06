@@ -39,11 +39,18 @@ internal static class StableObjectConsumerAnalyzer
     private static bool TrySummarize(Stmt.Function function, out ObjectConsumerInfo summary)
     {
         summary = null!;
+        if (function.Parameters is not [var parameter] || parameter.IsRest || parameter.IsOptional
+            || parameter.DefaultValue is not null || parameter.DestructuredProperties is not null)
+            return false;
+        return TrySummarizeBody(function, parameter.Name.Lexeme, out summary);
+    }
+
+    // A null parameter means that the fields belong to the exact method receiver.
+    internal static bool TrySummarizeBody(Stmt.Function function, string? parameter, out ObjectConsumerInfo summary)
+    {
+        summary = null!;
         if (function.IsAsync || function.IsGenerator || function.IsDeclare
             || function.TypeParams is { Count: > 0 } || function.Decorators is { Count: > 0 }
-            || function.Parameters is not [var parameter]
-            || parameter.IsRest || parameter.IsOptional || parameter.DefaultValue is not null
-            || parameter.DestructuredProperties is not null
             || function.Body is not { Count: > 0 and <= 8 } body
             || body[^1] is not Stmt.Return { Value: { } result })
             return false;
@@ -54,18 +61,21 @@ internal static class StableObjectConsumerAnalyzer
         foreach (var statement in body.Take(body.Count - 1))
         {
             if (statement is not Stmt.Expression { Expr: Expr.Set write }
-                || write.Object is not Expr.Variable receiver || receiver.Name.Lexeme != parameter.Name.Lexeme
-                || !IsNumericExpression(write.Value, parameter.Name.Lexeme, fields, ref budget))
+                || !IsReceiver(write.Object, parameter)
+                || !IsNumericExpression(write.Value, parameter, fields, ref budget))
                 return false;
             fields.Add(write.Name.Lexeme);
             writes.Add(write);
         }
-        if (!IsNumericExpression(result, parameter.Name.Lexeme, fields, ref budget)) return false;
-        summary = new(parameter.Name.Lexeme, writes, result, fields);
+        if (!IsNumericExpression(result, parameter, fields, ref budget)) return false;
+        summary = new(parameter ?? "this", writes, result, fields);
         return true;
     }
 
-    private static bool IsNumericExpression(Expr expression, string parameter,
+    private static bool IsReceiver(Expr expression, string? parameter) => parameter is null
+        ? expression is Expr.This : expression is Expr.Variable variable && variable.Name.Lexeme == parameter;
+
+    private static bool IsNumericExpression(Expr expression, string? parameter,
         HashSet<string> fields, ref int budget)
     {
         if (--budget < 0) return false;
@@ -73,8 +83,7 @@ internal static class StableObjectConsumerAnalyzer
         {
             case Expr.Literal { Value: double }:
                 return true;
-            case Expr.Get { Optional: false, Object: Expr.Variable receiver } read
-                when receiver.Name.Lexeme == parameter:
+            case Expr.Get { Optional: false } read when IsReceiver(read.Object, parameter):
                 fields.Add(read.Name.Lexeme);
                 return true;
             case Expr.Grouping grouping:

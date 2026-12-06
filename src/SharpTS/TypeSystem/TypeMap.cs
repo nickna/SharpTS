@@ -14,6 +14,17 @@ namespace SharpTS.TypeSystem;
 public class TypeMap
 {
     private IReadOnlyDictionary<Token, BindingSymbol> _valueBindings = new Dictionary<Token, BindingSymbol>();
+    // Source bindings include uses in computed keys, defaults, and static
+    // initializers even when a particular optimization does not visit them.
+    internal void RemoveBindingsWithUntrackedUses<T>(Dictionary<BindingSymbol, T> candidates,
+        Func<T, IReadOnlySet<Token>> trackedUses)
+    {
+        if (candidates.Count == 0) return;
+        foreach (var (token, binding) in _valueBindings)
+            if (candidates.TryGetValue(binding, out var candidate) && !trackedUses(candidate).Contains(token))
+                candidates.Remove(binding);
+    }
+
     internal void SetValueBindings(IReadOnlyDictionary<Token, BindingSymbol> bindings) => _valueBindings = bindings;
     internal BindingSymbol? GetValueBinding(Token token) => _valueBindings.GetValueOrDefault(token);
     private readonly Dictionary<BindingSymbol, TypeInfo> _declaredValueTypes = new(ReferenceEqualityComparer.Instance);
@@ -129,6 +140,15 @@ public class TypeMap
     private readonly HashSet<Stmt.Parameter> _stableNumericStateMachineParameters = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<Expr.Get> _stableExactPrimitiveMethodCalls = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<Expr.Get, int> _nativePrimitiveFieldMethodCalls = new(ReferenceEqualityComparer.Instance);
+
+    private readonly Dictionary<Expr.New, IReadOnlyDictionary<Expr.Get, ObjectConsumerInfo>> _privateLoopMethods =
+        new(ReferenceEqualityComparer.Instance);
+
+    internal void MarkPrivateLoopMethods(Expr.New construction, IReadOnlyDictionary<Expr.Get, ObjectConsumerInfo> methods) =>
+        _privateLoopMethods[construction] = methods;
+
+    internal IReadOnlyDictionary<Expr.Get, ObjectConsumerInfo>? GetPrivateLoopMethods(Expr.New construction) =>
+        _privateLoopMethods.GetValueOrDefault(construction);
 
     // Depth from the exact receiver to the implementation, including transparent super forwarders.
     internal void MarkNativePrimitiveFieldMethodCall(Expr.Get method, int depth) => _nativePrimitiveFieldMethodCalls[method] = depth;
