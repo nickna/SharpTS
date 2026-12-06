@@ -63,6 +63,23 @@ public sealed class PrimitiveStringLiveMethodTests
             } finally { Object.defineProperty(prototype, "indexOf", original); }
             console.log(result, events.join(","));
             """, "17 receiver,get:true,first,second,call:true\n"];
+        yield return ["getter-returns-intrinsic-before-argument-replaces-it", """
+            const prototype: any = String.prototype;
+            const original = Object.getOwnPropertyDescriptor(prototype, "indexOf")!;
+            const events: string[] = [];
+            try {
+                Object.defineProperty(prototype, "indexOf", {
+                    configurable: true,
+                    get() { "use strict"; events.push(typeof this); return original.value; }
+                });
+                function needle(): string {
+                    events.push("argument");
+                    Object.defineProperty(prototype, "indexOf", { configurable: true, value: () => 17 });
+                    return "b";
+                }
+                console.log("abc".indexOf(needle()), "abc".indexOf("b"), events.join(","));
+            } finally { Object.defineProperty(prototype, "indexOf", original); }
+            """, "1 17 string,argument\n"];
         yield return ["throwing-includes-getter-suppresses-arguments", """
             const prototype: any = String.prototype;
             const original = Object.getOwnPropertyDescriptor(prototype, "includes")!;

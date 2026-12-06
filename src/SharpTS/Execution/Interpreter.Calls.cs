@@ -133,6 +133,11 @@ public partial class Interpreter
             && TryBindDotNetExtension(receiver, member.Name.Lexeme, out var extension)
                 ? extension
                 : EvaluateGetOnObject(member, receiver).ToObject();
+        // The live lookup resolved the string prototype adapter. For a
+        // primitive receiver it calls the inner method without any coercion.
+        // Keep the invocation on that method's RuntimeValue argument path.
+        if (receiver is string text && callee is StringPrototypeMethodWrapper stringMethod)
+            return stringMethod.BindPrimitive(text);
         return BindMemberCallReceiver(callee, receiver);
     }
 

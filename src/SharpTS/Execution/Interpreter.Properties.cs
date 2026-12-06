@@ -570,7 +570,9 @@ public partial class Interpreter
 
             if (current is SharpTSStringPrototype stringPrototype)
             {
-                if (TryReadDescriptor(stringPrototype.GetOwnPropertyDescriptor(name),
+                // Only stored overrides can be accessors. Read a virtual
+                // intrinsic's value without synthesizing a public descriptor.
+                if (TryReadDescriptor(stringPrototype.GetStoredOwnPropertyDescriptor(name),
                         receiver, out var prototypeValue))
                     return prototypeValue;
                 if (stringPrototype.HasOwnProperty(name))
