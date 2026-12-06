@@ -20,10 +20,10 @@ public sealed class EmittedDescriptorStorageRuntime
     }
 
     private MethodBuilder? _appendEnumerableExtraKeys;
-    internal MethodBuilder AppendEnumerableExtraKeys
+    public MethodBuilder AppendEnumerableExtraKeys
     {
         get => Require(_appendEnumerableExtraKeys);
-        set => Set(ref _appendEnumerableExtraKeys, value);
+        internal set => Set(ref _appendEnumerableExtraKeys, value);
     }
 
     private MethodBuilder? _getAllExtraKeys;
