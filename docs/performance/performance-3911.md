@@ -4,9 +4,73 @@
 * [Final interpreter replay on 44 unchanged cases](cohort-3911.md)
 * [Interpreter profiles, revision boundaries and queue controls](interpreter-3911.md)
 * [Alternating replays of slower cases](recheck-3911.md)
-* [All four runtimes, individual launches and checksums](matrix-3911.md)
+* [Initial four-runtime run](matrix-3911.md)
+* [Final four-runtime run and checksums](final-matrix-3911.md)
 
-## Full release matrix
+## Final production revision
+
+Review exposed an additional compiler regression after the initial matrix.
+A script can replace a function binding with an initialized `var`. The
+saved program invoked the replacement, then converted its returned string
+to `NaN` because the forwarding function had a CLR double return slot.
+Commit `0333486bff28be27964a9ab2b7d7733af25c391c` invalidates the
+original binding proof on that write (#3945). The script now prints
+`string sentinel`, matching main, the interpreter and Node script mode.
+The pre-initialization hoisting behavior is tracked in #3944.
+
+The final Release build had zero warnings and zero errors. All 8,105
+selected tests passed on the updated PR head. All 698 Test262 outcomes
+still matched main. All 1,344 independent checksum observations passed
+on the final production revision, including every worker case. Moving
+output-only regressions into shared tests also exposed the pre-existing
+interpreter error on `values.length++` (#3946).
+
+All 48 benchmark drivers compiled to matching saved assemblies on the
+initial and final production revisions when each compiler received the same
+source path and assembly name. For each PE file the comparison zeroed
+the four-byte COFF timestamp and the 16-byte module version identifier,
+then hashed the entire file with SHA-256. The metadata GUID stream held
+only that identifier. The [per-driver hashes](assemblies-3911.csv) cover
+the generated programs. The engine itself changed. The paired timings,
+allocations and interpreter profiles below identify the build used.
+
+## Final release matrix
+
+The final run produced **4,032 timing records** across 336 cases in 48
+families. Each runtime recorded a mean for each case in all three launches.
+The repository schema validator accepted the clean snapshot. The
+[final matrix](final-matrix-3911.md) includes the launch means and all
+1,344 observations from the independent checksum replay.
+
+The table compares the same 315 case IDs with the November snapshot.
+Each ratio divides the final median by the November median, and each case
+has equal weight in the geometric mean. The adjusted ratio divides each
+case's ratio by its corresponding Node ratio. The sessions used different
+SDK patches.
+
+| Mode | >5% faster | Within 5% | >5% slower | Final / November | Adjusted by Node |
+|---|---:|---:|---:|---:|---:|
+| Compiled | 299 | 11 | 5 | 0.199 | 0.209 |
+| Interpreter | 287 | 20 | 8 | 0.708 | 0.744 |
+| Node | 181 | 112 | 22 | 0.951 | 1.000 |
+| Bun | 171 | 131 | 13 | 0.946 | 0.995 |
+
+The full run took 2 h 26 min. Compiled Fibonacci(35) fell from 1,052
+to 26.63 ms, the 100,000-element array pipeline from 26.68 to 0.333 ms,
+and depth-16 trees from 43.45 to 1.439 ms. Draining 10,000 elements in
+the interpreter fell from 17,174 to 13.12 ms. Each time is the median of
+the three launch means in its respective full run.
+
+Thirteen SharpTS cases took over 5% longer than November in this run.
+Six already had alternating replays. The other seven ran in six new rounds
+against main. Both factorial sizes, Math.max and both worker cases took
+less time in the median pair. The repeated-stack-read workload took
+11.9% longer (10.9% after Node adjustment) and includes the first read
+tracked in #3941. Compiled regex at 10,000 took longer in four of twelve
+rounds across two blocks. Its pooled median ratio was 0.899. See the
+[rounds and Node controls](recheck-3911.md#final-matrix-follow-up).
+
+## Initial release matrix
 
 The unfiltered suite completed **336 cases in 48 families, with 4,032 of
 4,032 timing records**. Every runtime completed launches 1, 2 and 3 for
@@ -92,7 +156,7 @@ costs and disabled dense shifts. The latter change left Date and arithmetic
 allocations unchanged. Neither boundary explains all 44 cases.
 
 For #3901, the instrumented 1,000-item drain went from 1,000 generic
-shifts to 1,000 dense shifts. The final unfiltered 10,000-item drain took
+shifts to 1,000 dense shifts. The initial unfiltered 10,000-item drain took
 14.093, 13.417 and 12.996 ms. The interpreter appendix gives all four
 sizes, branch counts, allocations, alternating queue and unshift controls.
 
@@ -101,7 +165,7 @@ sizes, branch counts, allocations, alternating queue and unshift controls.
 The comparison starts at main `f1486235bac8b1242dc28762b3efe7fadb81f47e`.
 Its production code and benchmarks match the November snapshot at
 `5bb1e8eb975ab96e0e0f5527a0e4fda1443d2738`. The only intervening change
-updated a CI action. The candidate is `d3654722290dbcdd17f0639e2aea5dd37a4ee99a`.
+updated a CI action. The initial performance candidate is `d3654722290dbcdd17f0639e2aea5dd37a4ee99a`.
 This work started from main independently of the earlier local candidate
 described in the tracker.
 
@@ -329,7 +393,7 @@ strings allocated 11.7 and 20.8 MB. Repeated prefix copies are tracked
 in [#3940](https://github.com/nickna/SharpTS/issues/3940).
 
 The follow-up also covered all 13 SharpTS cases over 5% slower in the
-cross-session matrix. The small interpreted sort timings repeated as above.
+initial full comparison with November. The small interpreted sort timings repeated as above.
 The first error stack read at 100,000 iterations was slower in five of six
 paired rounds, ratio 1.163 (1.196 with Node adjustment), tracked in #3941.
 The other cases had raw median paired ratios under 1.05. The contended
@@ -338,7 +402,9 @@ worker atomic case was 1.036 raw and 1.146 after Node adjustment.
 ## Correctness checks
 
 The clean Release solution build had zero warnings and zero errors. The
-repository code quality gates passed. All 7,935 selected Release tests passed.
+repository code quality gates passed. All 7,935 selected Release tests passed
+in the initial run. The expanded selection passed all 8,105 tests after the
+live-binding fix and shared regression tests.
 All 129 worker and Promise emission tests also passed after updating the
 staged-emission fixture to pass the Promise metadata used in production (#3943).
 The 7,935-test selection covers affected compiler, interpreter, checker, worker and

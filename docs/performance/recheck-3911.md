@@ -1,6 +1,6 @@
 # Alternating replays
 
-These checks cover all SharpTS cases over 5% slower in either the paired tables or the full November comparison. Closures is an additional control. Each round alternates which SharpTS build runs first. Each SharpTS process is followed immediately by its own Node control. Sort and object-keys interpreter launches use the whole family to retain warm-up order. The other launches use the case and size filters. All use the default v3 timing budgets.
+These checks cover all SharpTS cases over 5% slower in either the paired tables or the initial full comparison with November. Closures is an additional control. Each round alternates which SharpTS build runs first. Each SharpTS process is followed immediately by its own Node control. Sort and object-keys interpreter launches use the whole family to retain warm-up order. The other launches use the case and size filters. All use the default v3 timing budgets.
 
 Cells give launch means and the median in ms. The last two columns are the median of the six within-round candidate/main ratios, first raw and then after dividing each time by its adjacent Node time. See the [verification report](performance-3911.md).
 
@@ -35,3 +35,35 @@ Cells give launch means and the median in ms. The last two columns are the media
 | Interpreter `sort(100)` | 0.22008 / 0.32097 / 0.28224 / 0.2633 / 0.25961 / 0.54082 (**0.27277**) | 0.0093795 / 0.010165 / 0.0091234 / 0.010305 / 0.0092253 / 0.010326 (**0.0097721**) | 0.93456 / 0.45511 / 0.43153 / 0.47332 / 0.47099 / 0.70639 (**0.47215**) | 0.010506 / 0.010694 / 0.009659 / 0.0097708 / 0.0091609 / 0.0087258 (**0.0097149**) | 1.663 | 1.686 |
 | Interpreter `sort(1000)` | 0.93941 / 1.0162 / 1.2922 / 1.0276 / 1.3162 / 1.7397 (**1.1599**) | 0.25353 / 0.21284 / 0.22243 / 0.21376 / 0.21365 / 0.22177 (**0.21777**) | 3.0649 / 1.2465 / 1.0148 / 1.5245 / 1.7477 / 3.4547 (**1.6361**) | 0.22466 / 0.22551 / 0.23076 / 0.212 / 0.21398 / 0.21227 (**0.21932**) | 1.406 | 1.411 |
 | Interpreter `sort(10000)` | 24.335 / 24.788 / 29.453 / 24.134 / 26.11 / 31.323 (**25.449**) | 3.0577 / 2.9399 / 3.1861 / 3.0541 / 3.0051 / 3.0737 (**3.0559**) | 24.782 / 22.006 / 20.48 / 22.092 / 25.698 / 27.397 (**23.437**) | 3.0295 / 2.9505 / 3.2473 / 2.9493 / 2.9848 / 2.9618 (**2.9733**) | 0.902 | 0.928 |
+
+## Final matrix follow-up
+
+The final matrix at `0333486bff28be27964a9ab2b7d7733af25c391c` flagged these cases more than 5% slower than November (`5bb1e8eb975ab96e0e0f5527a0e4fda1443d2738`). Each was within the threshold or faster in the initial matrix and lacked a six-round replay. Each case ran six rounds comparing main `f1486235bac8b1242dc28762b3efe7fadb81f47e` and final `0333486bff28be27964a9ab2b7d7733af25c391c` with the final driver sources. Main ran first in odd rounds and final ran first in even rounds. Each SharpTS launch was immediately followed by a Node 22.23.2 launch. Every launch filtered to the single case and size and used the default 100 ms warm-up cap and 300 ms sample target.
+
+Cells show each launch mean in ms, then the median in parentheses. The final two columns give the median of the six within-round final/main ratios, raw and after dividing each time by its adjacent Node time.
+
+| Runtime and case ID | Final/November matrix | Main | Node after main | Final | Node after final | Paired | Adjusted |
+|---|---:|---|---|---|---|---:|---:|
+| Compiled `regex/regex?n=10000` | 1.060 | 13.749 / 30.403 / 18.8 / 16.99 / 17.896 / 16.063 (**17.443**) | 2.4887 / 2.8437 / 2.7094 / 2.5665 / 2.7149 / 2.8683 (**2.7122**) | 17.843 / 17.678 / 30.731 / 16.718 / 20.219 / 13.074 (**17.761**) | 2.6327 / 2.5711 / 2.8305 / 2.8237 / 2.5278 / 2.5267 (**2.6019**) | 1.057 | 1.069 |
+| Compiled `worker-message-port-throughput/worker-message-port-from-worker?n=1000` | 1.081 | 1.0794 / 1.0746 / 1.0144 / 1.2348 / 1.0859 / 1.2806 (**1.0827**) | 0.47158 / 0.48272 / 0.47784 / 0.47971 / 0.49005 / 0.49467 (**0.48121**) | 1.0494 / 1.0148 / 1.1273 / 1.019 / 1.0388 / 1.0271 (**1.033**) | 0.49279 / 0.47911 / 0.47512 / 0.46779 / 0.47884 / 0.4867 (**0.47897**) | 0.950 | 0.941 |
+| Interpreter `exceptions/error-repeated-stack-read-every-1024?n=100000` | 1.056 | 82.501 / 78.913 / 56.951 / 72.084 / 65.498 / 63.826 (**68.791**) | 0.78256 / 0.77466 / 0.78584 / 0.7835 / 0.786 / 0.79803 (**0.78467**) | 56.722 / 70.187 / 86.644 / 80.482 / 84.37 / 71.576 (**76.029**) | 0.80127 / 0.8262 / 0.78123 / 0.81069 / 0.78983 / 0.78509 (**0.79555**) | 1.119 | 1.109 |
+| Interpreter `factorial/factorial?n=10` | 1.172 | 0.040402 / 0.033269 / 0.0366 / 0.01876 / 0.025005 / 0.023237 (**0.029137**) | 4.5e-06 / 4.6e-06 / 4.7e-06 / 4.8e-06 / 4.7e-06 / 4.7e-06 (**4.7e-06**) | 0.017114 / 0.015632 / 0.03192 / 0.018424 / 0.01508 / 0.015275 (**0.016373**) | 4.6e-06 / 4.9e-06 / 4.9e-06 / 4.6e-06 / 4.5e-06 / 5e-06 (**4.75e-06**) | 0.630 | 0.624 |
+| Interpreter `factorial/factorial?n=20` | 1.859 | 0.032471 / 0.029874 / 0.027097 / 0.034509 / 0.034615 / 0.036914 (**0.03349**) | 7.5e-06 / 7.6e-06 / 7.5e-06 / 7.4e-06 / 8.7e-06 / 7.5e-06 (**7.5e-06**) | 0.031889 / 0.028683 / 0.033503 / 0.026883 / 0.024002 / 0.026133 (**0.027783**) | 7.7e-06 / 7.5e-06 / 7.5e-06 / 7.5e-06 / 7.5e-06 / 7.5e-06 (**7.5e-06**) | 0.870 | 0.880 |
+| Interpreter `math-min-max/math-max-one?n=100` | 2.273 | 0.53404 / 0.59071 / 0.54794 / 0.58553 / 0.53649 / 0.46184 (**0.54221**) | 4.33e-05 / 4.31e-05 / 4.38e-05 / 4.33e-05 / 4.47e-05 / 4.33e-05 (**4.33e-05**) | 0.40464 / 0.44422 / 0.43202 / 0.47277 / 0.49301 / 0.35988 (**0.43812**) | 4.44e-05 / 4.49e-05 / 4.41e-05 / 4.3e-05 / 4.48e-05 / 4.35e-05 (**4.425e-05**) | 0.784 | 0.779 |
+| Interpreter `worker-message-port-throughput/worker-message-port-to-worker?n=100` | 1.072 | 1.0963 / 1.055 / 1.0282 / 1.2219 / 1.2086 / 1.157 (**1.1267**) | 0.065284 / 0.073864 / 0.06659 / 0.063232 / 0.064159 / 0.063956 (**0.064722**) | 0.93879 / 1.1169 / 1.0745 / 0.93511 / 1.0818 / 0.96261 (**1.0186**) | 0.063636 / 0.064331 / 0.063569 / 0.063924 / 0.063085 / 0.06423 (**0.06378**) | 0.876 | 0.894 |
+
+### Compiled regex confirmation
+
+A second independent block repeated the six alternating rounds for `regex/regex?n=10000` with the same builds, inputs and budgets.
+
+| Block | Median raw ratio | Raw rounds slower | Median adjusted ratio | Adjusted rounds slower |
+|---|---:|---:|---:|---:|
+| First | 1.0569 | 3/6 | 1.0687 | 3/6 |
+| Second | 0.6470 | 1/6 | 0.6303 | 2/6 |
+| Both | 0.8989 | 4/12 | 0.9092 | 5/12 |
+
+Second-block launch means and medians follow.
+
+| Runtime and case ID | Final/November matrix | Main | Node after main | Final | Node after final | Paired | Adjusted |
+|---|---:|---|---|---|---|---:|---:|
+| Compiled `regex/regex?n=10000` | 1.060 | 28.968 / 28.792 / 28.745 / 28.937 / 15.977 / 15.933 (**28.768**) | 2.487 / 2.5353 / 2.5318 / 2.6613 / 2.5715 / 2.5924 (**2.5534**) | 16.692 / 20.369 / 16.859 / 13.053 / 15.891 / 16.936 (**16.775**) | 2.5723 / 2.5559 / 2.6567 / 2.5371 / 2.5249 / 2.5721 (**2.564**) | 0.647 | 0.630 |

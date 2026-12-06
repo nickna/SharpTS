@@ -11,6 +11,8 @@ public sealed class VarFunctionRedeclarationTests
     [InlineData("if (true) { var f = g; }")]
     public void ForwardedCallUsesTheInitializedScriptBinding(string initializer)
     {
+        // The saved-program compiler chooses invoke's CLR return slot from its
+        // call summary. That slot must carry the replacement function's string.
         var source = $$"""
             function f(x: number): number { return x + 1; }
             function g(x: number): number { return "sentinel" as any; }
