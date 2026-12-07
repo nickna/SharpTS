@@ -340,6 +340,40 @@ public sealed class UnboxedNumberArrayReadTests
             loop.Body, loop.Condition, increment: null, typeMap));
     }
 
+    [Fact]
+    public void LoopReceiver_UsesTheCurrentShadowAndCapturedValue()
+    {
+        const string source = """
+            function read(values: number[], rows: number[][]) {
+                let sum = 0;
+                for (let i = 0; i < 1; i++) {
+                    for (const values of rows) sum += values[i] * 1;
+                }
+                return sum;
+            }
+            function write(values: number[], rows: number[][], n: number) {
+                for (let j = 0; j < 1; j++) {
+                    for (const values of rows) {
+                        for (let i = 0; i < n; i++) values[i] = i + 10;
+                    }
+                }
+            }
+            function external() {
+                let a: number[] = [97, 98];
+                function change() { a = [6, 7]; }
+                let sum = 0;
+                for (let i = 0; i < 2; i++) { change(); sum += a[i] * 1; }
+                return sum;
+            }
+            const outer = [99], inner = [7];
+            console.log(read(outer, [inner]));
+            write(outer, [inner], 1);
+            console.log(outer[0], inner[0], external());
+            """;
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("7\n99 10 13\n", TestHarness.RunCompiled(source));
+    }
+
     private static Assembly Compile(string source)
     {
         var statements = new Parser(new Lexer(source).ScanTokens()).ParseOrThrow();

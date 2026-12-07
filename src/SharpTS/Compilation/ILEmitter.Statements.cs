@@ -2036,7 +2036,14 @@ public partial class ILEmitter
         // fast paths read it directly; hoisting would only emit a dead isinst + local.
         foreach (var name in candidates.Keys.ToList())
         {
-            if (_ctx.TryGetHoistedArray(name) != null || _ctx.TryGetPromotedArrayLocal(name) != null
+            // A closure, mapped arguments object, or another callable can replace
+            // a shared binding even when this loop contains no assignment to it.
+            // Cache only ordinary local/argument storage with no such alias.
+            if ((!_ctx.Locals.HasLocal(name) && !_ctx.TryGetParameter(name, out _))
+                || _ctx.ClosureAnalyzer?.IsVariableCaptured(name) == true
+                || _ctx.ParameterCaptureCells.ContainsKey(name)
+                || _ctx.HasLoopBodyBindingAccess(name)
+                || _ctx.TryGetHoistedArray(name) != null || _ctx.TryGetPromotedArrayLocal(name) != null
                 || _ctx.TryGetPromotedQueueLocal(name) != null)
                 candidates.Remove(name);
         }
@@ -2058,8 +2065,8 @@ public partial class ILEmitter
                 : desc.GetListType(_ctx.Types);
             var typedLocal = IL.DeclareLocal(hoistType);
 
-            // Resolve once at loop entry. This covers parameters and captured
-            // bindings as well as locals; the previous local-only lookup forced
+            // Resolve once at loop entry. This covers parameters as well as
+            // locals; the previous local-only lookup forced
             // helper parameters such as fillIndex(a, n) to cast on every write.
             var loaded = _resolver.TryLoadVariable(varName);
             if (loaded is null) continue;

@@ -1678,7 +1678,7 @@ public partial class ILEmitter
             IL.Emit(OpCodes.Ldloc, receiverLocal);
             IL.Emit(OpCodes.Ldloc, indexInt);
             IL.Emit(OpCodes.Ldloca, boxedValue);
-            IL.Emit(OpCodes.Call, _ctx.Runtime.ArrayStorage.TryGetBoxedDouble);
+            IL.Emit(OpCodes.Call, _ctx.Runtime!.ArrayStorage.TryGetBoxedDouble);
             IL.Emit(OpCodes.Brfalse, fallbackLabel);
             IL.Emit(OpCodes.Ldloc, boxedValue);
             IL.Emit(OpCodes.Br, endLabel);
