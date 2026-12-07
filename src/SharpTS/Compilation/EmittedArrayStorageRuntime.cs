@@ -264,6 +264,20 @@ public sealed class EmittedArrayStorageRuntime
         internal set => SetHandle(ref _tryGetDoubleAtCounter, value);
     }
 
+    private MethodBuilder? _trySumDoublePrefix;
+    public MethodBuilder TrySumDoublePrefix
+    {
+        get => Require(_trySumDoublePrefix);
+        internal set => SetHandle(ref _trySumDoublePrefix, value);
+    }
+
+    private MethodBuilder? _fillScaledIndices;
+    public MethodBuilder FillScaledIndices
+    {
+        get => Require(_fillScaledIndices);
+        internal set => SetHandle(ref _fillScaledIndices, value);
+    }
+
     private MethodBuilder? _getDouble;
     public MethodBuilder GetDouble
     {
@@ -429,6 +443,8 @@ public sealed class EmittedArrayStorageRuntime
         _ = CanGetDouble;
         _ = TryGetBoxedDouble;
         _ = TryGetDoubleAtCounter;
+        _ = TrySumDoublePrefix;
+        _ = FillScaledIndices;
         _ = GetDouble;
         _ = SetDouble;
         _ = SetReservedDouble;

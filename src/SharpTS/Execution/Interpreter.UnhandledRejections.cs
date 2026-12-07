@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using SharpTS.Runtime;
 using SharpTS.Runtime.Exceptions;
 using SharpTS.Runtime.Types;
 
@@ -103,9 +104,20 @@ public partial class Interpreter
         }
     }
 
+    private void ObserveDiscardedReactionResult(RuntimeValue result)
+    {
+        if (result.TryAsObject<SharpTSPromise>(out var promise))
+            ObserveDiscardedReactionResult(promise);
+    }
+
     private void ObserveDiscardedReactionResult(object? result)
     {
         if (result is not SharpTSPromise { IsNativeReactionResult: true } promise) return;
+        ObserveNativeReactionSettlement(promise);
+    }
+
+    private void ObserveNativeReactionSettlement(SharpTSPromise promise)
+    {
         var task = promise.Task;
         void ObserveSettlement()
         {

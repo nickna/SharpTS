@@ -352,5 +352,8 @@ public partial class RuntimeEmitter
         // define an ordinary length property through this helper.
         runtime.Arguments.DefineLength = typeBuilder.DefineMethod("DefineArgumentsLength",
             MethodAttributes.Assembly | MethodAttributes.Static, _types.Void, [_types.Object, _types.Double]);
+
+        // Packed loops poll this field before the remaining runtime bodies are emitted.
+        DefineCancellationFlag(typeBuilder, runtime.Cancellation);
     }
 }

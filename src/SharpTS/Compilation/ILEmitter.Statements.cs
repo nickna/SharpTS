@@ -1037,7 +1037,8 @@ public partial class ILEmitter
 
             // Array hoist preamble: emit isinst checks for loop-invariant arrays
             var hoisted = EmitArrayHoistPreamble(f.Body, f.Condition, f.Increment);
-            var packedWriteComplete = EmitCountedIndexWriteReservation(f, activeIntCounter);
+            var packedLoopComplete = EmitCountedIndexWriteReservation(f, activeIntCounter)
+                ?? EmitPackedPrefixSum(f, activeIntCounter);
             // Typed-array receiver hoist (#928): cast loop-invariant numeric TypedArray receivers once.
             var taHoisted = EmitTypedArrayHoistPreamble(f.Body, f.Condition, f.Increment);
             // Promoted boolean arrays can expose one stable Span<bool> per loop. Direct
@@ -1097,8 +1098,8 @@ public partial class ILEmitter
 
             if (promotedFillComplete.HasValue)
                 builder.MarkLabel(promotedFillComplete.Value);
-            if (packedWriteComplete.HasValue)
-                builder.MarkLabel(packedWriteComplete.Value);
+            if (packedLoopComplete.HasValue)
+                builder.MarkLabel(packedLoopComplete.Value);
 
         }
         finally
@@ -1913,9 +1914,11 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Callvirt, _ctx.Runtime.ArrayStorage.EnsureDoubleCapacity);
 
         Label? complete = null;
+        var scale = nativeCounter != null ? TryGetCounterScale(reservation.Value, nativeCounter) : null;
         if (nativeCounter != null && loop.Initializer is Stmt.Var { IsVar: false }
             && CanWriteArrayStorageDirectly && IsPrimitiveNumericStorage(reservation.Bound.Name.Lexeme)
-            && !HasRawNumericValue(reservation.Bound) && IsNumberCounterExpression(reservation.Value, nativeCounter))
+            && !HasRawNumericValue(reservation.Bound)
+            && (scale != null || IsNumberCounterExpression(reservation.Value, nativeCounter)))
         {
             // Reservation covered [0, count) and neither the bound nor the RHS
             // can call guest code. A failed brand or mutability test takes the
@@ -1923,9 +1926,20 @@ public partial class ILEmitter
             IL.Emit(OpCodes.Ldloc, hoisted.TypedLocal);
             IL.Emit(OpCodes.Callvirt, _ctx.Runtime.ArrayStorage.CanMutateNumericGetter);
             IL.Emit(OpCodes.Brfalse, skip);
+            complete = _ctx.ILBuilder.DefineLabel("packed_write_complete");
+            if (scale != null)
+            {
+                IL.Emit(OpCodes.Ldloc, hoisted.TypedLocal);
+                IL.Emit(OpCodes.Ldloc, count);
+                EmitArrayAssignmentNumber(scale);
+                IL.Emit(OpCodes.Callvirt, _ctx.Runtime.ArrayStorage.FillScaledIndices);
+                IL.Emit(OpCodes.Br, complete.Value);
+                _ctx.ILBuilder.MarkLabel(skip);
+                SetStackUnknown();
+                return complete;
+            }
             var counter = _ctx.Locals.GetLocal(nativeCounter)!;
             var next = IL.DefineLabel();
-            complete = _ctx.ILBuilder.DefineLabel("packed_write_complete");
             IL.MarkLabel(next);
             EmitCancellationCheck();
             IL.Emit(OpCodes.Ldloc, counter);
@@ -2028,31 +2042,35 @@ public partial class ILEmitter
     /// </summary>
     private bool EmitArrayHoistPreamble(Stmt body, Expr? condition, Expr? increment)
     {
-        var candidates = ArrayHoistAnalyzer.AnalyzeFor(body, condition, increment, _ctx.TypeMap);
+        var candidates = ArrayHoistAnalyzer.FindCandidates(body, condition, increment, _ctx.TypeMap);
         if (candidates.Count == 0) return false;
 
         // Exclude variables already hoisted by an outer loop, and promoted typed-array
         // locals (#857/#860) — their slot is already a concrete List<T>, so the index
         // fast paths read it directly; hoisting would only emit a dead isinst + local.
-        foreach (var name in candidates.Keys.ToList())
+        var cache = new Dictionary<string, HoistedArrayEntry>();
+        foreach (var (varName, (desc, indexedRead)) in candidates)
         {
             // A closure, mapped arguments object, or another callable can replace
             // a shared binding even when this loop contains no assignment to it.
             // Cache only ordinary local/argument storage with no such alias.
-            if ((!_ctx.Locals.HasLocal(name) && !_ctx.TryGetParameter(name, out _))
-                || _ctx.ClosureAnalyzer?.IsVariableCaptured(name) == true
-                || _ctx.ParameterCaptureCells.ContainsKey(name)
-                || _ctx.HasLoopBodyBindingAccess(name)
-                || _ctx.TryGetHoistedArray(name) != null || _ctx.TryGetPromotedArrayLocal(name) != null
-                || _ctx.TryGetPromotedQueueLocal(name) != null)
-                candidates.Remove(name);
-        }
-        if (candidates.Count == 0) return false;
+            if ((!_ctx.Locals.HasLocal(varName) && !_ctx.TryGetParameter(varName, out _))
+                || _ctx.ParameterCaptureCells.ContainsKey(varName) || _ctx.HasLoopBodyBindingAccess(varName)
+                || _ctx.TryGetHoistedArray(varName) != null || _ctx.TryGetPromotedArrayLocal(varName) != null
+                || _ctx.TryGetPromotedQueueLocal(varName) != null)
+                continue;
 
-        var cache = new Dictionary<string, HoistedArrayEntry>();
-
-        foreach (var (varName, desc) in candidates)
-        {
+            BindingSymbol? guardedReadBinding = null;
+            if (_ctx.ClosureAnalyzer?.IsVariableCaptured(varName) == true)
+            {
+                if (desc.Kind != ArrayElementsKind.Object || indexedRead == null
+                    || _ctx.RuntimeFeatures is not { UsesDynamicPropertyDescriptors: false, UsesArrayPrototypeMutation: false }
+                    || _ctx.TypeMap?.GetValueBinding(indexedRead.Name) is not { } binding
+                    || !_ctx.ClosureAnalyzer.IsUncapturedFunctionBinding(indexedRead, binding, _ctx.TypeMap)
+                    || _ctx.TryGetHoistedArray(varName, binding) != null)
+                    continue;
+                guardedReadBinding = binding;
+            }
             // Double-kind candidates that reach the hoist are escaping number[] whose runtime value is a
             // $Array (numeric or boxed) — never a bare List<double> (promoted List<double> locals were
             // filtered out above). Hoist the $Array cast so the loop-body index get/set route through the
@@ -2075,7 +2093,7 @@ public partial class ILEmitter
             else if (loaded == StackType.Boolean)
                 IL.Emit(OpCodes.Box, _ctx.Types.Boolean);
 
-            if (desc.Kind == ArrayElementsKind.Object)
+            if (desc.Kind == ArrayElementsKind.Object && guardedReadBinding == null)
             {
                 // A number[] can reach this loop through an any[] alias. The
                 // cached List<object> reads require its boxed representation.
@@ -2094,7 +2112,7 @@ public partial class ILEmitter
             IL.Emit(OpCodes.Isinst, hoistType);
             IL.Emit(OpCodes.Stloc, typedLocal);
 
-            cache[varName] = new HoistedArrayEntry(typedLocal, desc);
+            cache[varName] = new HoistedArrayEntry(typedLocal, desc) { GuardedReadBinding = guardedReadBinding };
         }
 
         if (cache.Count == 0) return false;

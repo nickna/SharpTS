@@ -38,9 +38,7 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Volatile);
             il.Emit(OpCodes.Ldsfld, cancellation.Requested);
             il.Emit(OpCodes.Brfalse, returnLabel);
-            il.Emit(OpCodes.Ldstr, "Compiled execution cancelled.");
-            il.Emit(OpCodes.Newobj,
-                typeof(OperationCanceledException).GetConstructor([typeof(string)])!);
+            EmitNewCancellationException(il);
             il.Emit(OpCodes.Throw);
             il.MarkLabel(returnLabel);
             il.Emit(OpCodes.Ret);
@@ -65,11 +63,15 @@ public partial class RuntimeEmitter
         cancellation.BuildException = buildCancelEx;
         {
             var il = buildCancelEx.GetILGenerator();
-            il.Emit(OpCodes.Ldstr, "Compiled execution cancelled.");
-            il.Emit(OpCodes.Newobj,
-                typeof(OperationCanceledException).GetConstructor([typeof(string)])!);
+            EmitNewCancellationException(il);
             il.Emit(OpCodes.Ret);
         }
         cancellation.MarkBuildExceptionBodyEmitted();
+    }
+
+    private static void EmitNewCancellationException(ILGenerator il)
+    {
+        il.Emit(OpCodes.Ldstr, "Compiled execution cancelled.");
+        il.Emit(OpCodes.Newobj, typeof(OperationCanceledException).GetConstructor([typeof(string)])!);
     }
 }

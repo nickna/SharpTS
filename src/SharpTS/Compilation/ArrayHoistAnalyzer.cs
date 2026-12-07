@@ -24,6 +24,11 @@ public static class ArrayHoistAnalyzer
     /// </summary>
     public static Dictionary<string, ArrayElementsDescriptor> AnalyzeFor(
         Stmt body, Expr? condition, Expr? increment, TypeMap? typeMap)
+        => FindCandidates(body, condition, increment, typeMap)
+            .ToDictionary(entry => entry.Key, entry => entry.Value.Descriptor);
+
+    internal static Dictionary<string, (ArrayElementsDescriptor Descriptor, Expr.Variable? IndexedRead)> FindCandidates(
+        Stmt body, Expr? condition, Expr? increment, TypeMap? typeMap)
     {
         if (typeMap == null) return new();
 
@@ -41,12 +46,16 @@ public static class ArrayHoistAnalyzer
         return visitor.ArrayVariables;
     }
 
+    internal static bool IsSimpleListIndex(Expr index) =>
+        index is Expr.Variable or Expr.Binary { Operator.Type: TokenType.PERCENT, Left: Expr.Variable }
+        || index is Expr.Literal { Value: double n } && n is >= 0 and <= int.MaxValue && n == Math.Truncate(n);
+
     private sealed class ArrayAccessVisitor : VariableWriteVisitor
     {
         private readonly TypeMap _typeMap;
 
         /// <summary>Array variables found with their descriptors.</summary>
-        public Dictionary<string, ArrayElementsDescriptor> ArrayVariables { get; } = new();
+        public Dictionary<string, (ArrayElementsDescriptor Descriptor, Expr.Variable? IndexedRead)> ArrayVariables { get; } = new();
 
         /// <summary>Variables that are reassigned within the loop body.</summary>
         public HashSet<string> ReassignedVariables { get; } = new();
@@ -59,7 +68,7 @@ public static class ArrayHoistAnalyzer
 
         protected override void VisitGetIndex(Expr.GetIndex expr)
         {
-            TryRegisterArrayVariable(expr.Object);
+            TryRegisterArrayVariable(expr.Object, indexedRead: !expr.Optional && IsSimpleListIndex(expr.Index));
             base.VisitGetIndex(expr);
         }
 
@@ -106,15 +115,20 @@ public static class ArrayHoistAnalyzer
             base.Visit(stmt);
         }
 
-        private void TryRegisterArrayVariable(Expr receiver)
+        private void TryRegisterArrayVariable(Expr receiver, bool indexedRead = false)
         {
             if (receiver is not Expr.Variable v) return;
-            if (ArrayVariables.ContainsKey(v.Name.Lexeme)) return;
+            if (ArrayVariables.TryGetValue(v.Name.Lexeme, out var existing))
+            {
+                if (indexedRead && existing.IndexedRead == null)
+                    ArrayVariables[v.Name.Lexeme] = (existing.Descriptor, v);
+                return;
+            }
 
             var typeInfo = _typeMap.Get(receiver);
             var desc = ArrayElements.Resolve(typeInfo);
             if (desc != null)
-                ArrayVariables[v.Name.Lexeme] = desc;
+                ArrayVariables[v.Name.Lexeme] = (desc, indexedRead ? v : null);
         }
     }
 }

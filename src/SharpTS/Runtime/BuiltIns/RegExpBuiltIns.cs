@@ -398,14 +398,22 @@ public static class RegExpBuiltIns
     private static readonly BuiltInMethod _protoTest =
         BuiltInMethod.CreateV2("test", 0, int.MaxValue, static (interp, recv, args) =>
         {
-            if (recv.ToObject() is not SharpTSRegExp regex)
+            if (!recv.IsObject)
                 throw new ThrowException(new SharpTSTypeError(
-                    "RegExp.prototype.test called on non-RegExp"));
+                    "RegExp.prototype.test requires an object"));
+            var receiver = recv.ToObject();
             var argument = args.Length > 0
                 ? args[0].ToObject()
                 : SharpTSUndefined.Instance;
             string input = interp.ToStringForBuiltInArgument(argument);
-            return RuntimeValue.FromBoolean(RegExpExec(interp, regex, input) != null);
+            if (receiver is SharpTSRegExp { Global: false, Sticky: false } regex
+                && HasIntrinsicExec(interp, regex))
+            {
+                // Even when matching starts at zero, lastIndex coercion can run guest code.
+                _ = ReadLastIndex(interp, regex);
+                return RuntimeValue.FromBoolean(regex.InternalRegex.IsMatch(input));
+            }
+            return RuntimeValue.FromBoolean(RegExpExec(interp, receiver, input) != null);
         }).WithSpecLength(1).AsNonConstructor();
 
     private static readonly BuiltInMethod _protoToString =
@@ -525,7 +533,7 @@ public static class RegExpBuiltIns
             var result = FunctionBuiltIns.CallWithThis(interp, callable, rx, [s]);
             if (result is null) return null;
             // Per spec, exec must return Object or Null. Anything else → TypeError.
-            if (result is not (SharpTSObject or SharpTSArray or SharpTSInstance))
+            if (!RuntimeValue.FromBoxed(result).IsObject)
                 throw new ThrowException(new SharpTSTypeError(
                     "RegExp.prototype exec returned a non-object"));
             return result;
@@ -583,8 +591,7 @@ public static class RegExpBuiltIns
     private static SharpTSArray? RegExpBuiltinExec(
         Interpreter interp, SharpTSRegExp regex, string input)
     {
-        object? rawLastIndex = interp.GetPropertyValue(regex, "lastIndex");
-        int lastIndex = ToLengthAsInt(interp, rawLastIndex);
+        int lastIndex = ReadLastIndex(interp, regex);
         bool useLastIndex = regex.Global || regex.Sticky;
         int startIndex = useLastIndex ? lastIndex : 0;
 
@@ -608,6 +615,13 @@ public static class RegExpBuiltIns
             SetLastIndexOrThrow(interp, regex, match.Index + match.Length);
 
         return regex.CreateExecResult(match, input);
+    }
+
+    private static int ReadLastIndex(Interpreter interp, SharpTSRegExp regex)
+    {
+        // lastIndex is a non-configurable own data property of every RegExp.
+        regex.TryGetProperty("lastIndex", out var value);
+        return ToLengthAsInt(interp, value);
     }
 
     private static int ToLengthAsInt(Interpreter interp, object? value)

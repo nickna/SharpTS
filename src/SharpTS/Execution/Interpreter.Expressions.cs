@@ -1285,7 +1285,7 @@ public partial class Interpreter
             && (index is double || RuntimeValue.FromBoxed(index).IsObject
                 || index is string && !IsTypedArrayOrdinaryReferenceKey(index)))
             return RuntimeValue.FromBoxed(
-                ReadTypedArrayReferenceValue(numericTypedArray, ToPropertyKey(index)));
+                ReadTypedArrayReferenceValue(numericTypedArray, TypedArrayReferenceKey(index)));
         if (obj is SharpTSTypedArray && index is SharpTSSymbol typedArraySymbol)
             return RuntimeValue.FromBoxed(GetSymbolPropertyValue(obj, typedArraySymbol));
         // Proxy: intercept index access via get trap
@@ -1749,7 +1749,7 @@ public partial class Interpreter
                 || index is string && !IsTypedArrayOrdinaryReferenceKey(index)))
         {
             WriteTypedArrayReferenceValue(
-                numericTypedArray, ToPropertyKey(index), value, strictMode);
+                numericTypedArray, TypedArrayReferenceKey(index), value, strictMode);
             return RuntimeValue.FromBoxed(value);
         }
 

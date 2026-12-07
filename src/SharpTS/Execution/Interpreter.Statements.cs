@@ -2090,14 +2090,14 @@ public partial class Interpreter
                 return ExecutionResult.Success();
             }
         }
-        object? value = SharpTSUndefined.Instance;
+        RuntimeValue value = RuntimeValue.Undefined;
         if (varStmt.Initializer != null)
         {
             value = EvaluateVariableInitializerCore(_syncContext, varStmt.Initializer, varStmt.Name)
-                .GetAwaiter().GetResult().ToObject();
+                .GetAwaiter().GetResult();
         }
         var target = varStmt.IsVar ? _environment.VarDeclarationTarget ?? _environment : _environment;
-        if (target.TryDefineVmTemporary(varStmt.Name, RuntimeValue.FromBoxed(value)))
+        if (target.TryDefineVmTemporary(varStmt.Name, value))
             return ExecutionResult.Success();
         if (varStmt.IsVar && target != _environment && target.IsGlobalVariableEnvironment
             && !target.IsDefinedLocally(varStmt.Name.Lexeme))
@@ -2105,17 +2105,17 @@ public partial class Interpreter
             // Eval already instantiated the property. Only an initializer writes it.
             if (varStmt.Initializer is not null)
                 WriteGlobalObjectVariable(target.VmGlobalObject ?? GlobalThis, varStmt.Name.Lexeme,
-                    RuntimeValue.FromBoxed(value), _environment.IsStrictMode);
+                    value, _environment.IsStrictMode);
             ObserveDiscardedReactionResult(value);
             return ExecutionResult.Success();
         }
         if (varStmt.IsVar && varStmt.Initializer is null && target.IsDefinedLocally(varStmt.Name.Lexeme))
             return ExecutionResult.Success();
-        target.Define(varStmt.Name.Lexeme, value);
+        target.DefineRV(varStmt.Name.Lexeme, value);
         // The REPL retains its legacy initial publication; classic Interpret
         // bindings were registered at instantiation and already wrote through.
         if (varStmt.IsVar && target.Enclosing is null && !target.HasObjectBinding(varStmt.Name.Lexeme))
-            GlobalThis.SetProperty(varStmt.Name.Lexeme, value);
+            GlobalThis.SetProperty(varStmt.Name.Lexeme, value.ToObject());
         ObserveDiscardedReactionResult(value);
         return ExecutionResult.Success();
     }
@@ -2123,9 +2123,9 @@ public partial class Interpreter
     internal ExecutionResult VisitConst(Stmt.Const constStmt)
     {
         // Const declarations always have an initializer (enforced by parser)
-        object? constValue = EvaluateVariableInitializerCore(_syncContext, constStmt.Initializer, constStmt.Name)
-            .GetAwaiter().GetResult().ToObject();
-        _environment.Define(constStmt.Name.Lexeme, constValue);
+        RuntimeValue constValue = EvaluateVariableInitializerCore(_syncContext, constStmt.Initializer, constStmt.Name)
+            .GetAwaiter().GetResult();
+        _environment.DefineRV(constStmt.Name.Lexeme, constValue);
         ObserveDiscardedReactionResult(constValue);
         return ExecutionResult.Success();
     }

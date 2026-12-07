@@ -40,7 +40,10 @@ public class RuntimeEnvironment : ScopeChain<RuntimeValue, RuntimeEnvironment>
     internal void RequireUnmappedArguments() => _requiresUnmappedArguments = true;
 
     private Dictionary<string, SharpTSNamespace>? _namespaces;
-    private HashSet<string>? _uninitializedLexicalNames;
+    // A reserved binding occupies its eventual value slot. The marker stays
+    // private to the environment and can never be supplied by guest code.
+    private static readonly object UninitializedLexical = new();
+    private static readonly RuntimeValue ReservedLexical = RuntimeValue.FromObject(UninitializedLexical);
     private string? _directBindingName;
     private RuntimeValue _directBindingValue;
     private bool _hasDirectBinding;
@@ -248,17 +251,26 @@ public class RuntimeEnvironment : ScopeChain<RuntimeValue, RuntimeEnvironment>
         if (!replaceExisting && HasLocalBinding(name)) return;
         if (!replaceExisting && (IsGlobalVariableEnvironment || _evalVariableEnvironment == this))
             RecordVariableScopeLexical(name);
-        Values[name] = RuntimeValue.Undefined;
-        (_uninitializedLexicalNames ??= new(StringComparer.Ordinal)).Add(name);
+        if (_hasDirectBinding && name == _directBindingName && !HasObjectBinding(name))
+            _directBindingValue = ReservedLexical;
+        else
+            Values[name] = ReservedLexical;
     }
 
     private void DefineValue(string name, RuntimeValue value)
     {
         if (VmLexicalBindings?.TryInitialize(name, value) == true) return;
-        SetLocalValue(name, value);
-        if (_uninitializedLexicalNames?.Remove(name) == true
-            && _uninitializedLexicalNames.Count == 0)
-            _uninitializedLexicalNames = null;
+        if (_objectBindings?.TryGetValue(name, out var binding) == true)
+        {
+            binding.Write(value, IsStrictMode);
+            // A setter can reenter guest code and delete or redefine this binding.
+            if (_values?.TryGetValue(name, out var slot) == true && IsReserved(slot))
+                _values[name] = RuntimeValue.Undefined;
+        }
+        else if (_hasDirectBinding && name == _directBindingName)
+            _directBindingValue = value;
+        else
+            Values[name] = value;
     }
 
     // Only explicitly registered classic-global vars use object-backed storage.
@@ -267,7 +279,7 @@ public class RuntimeEnvironment : ScopeChain<RuntimeValue, RuntimeEnvironment>
         string name, Func<RuntimeValue> read, Action<RuntimeValue, bool> write)
     {
         if (HasObjectBinding(name)) return;
-        Values[name] = RuntimeValue.Undefined;
+        Values[name] = IsUninitializedLocally(name) ? ReservedLexical : RuntimeValue.Undefined;
         (_objectBindings ??= new(StringComparer.Ordinal))[name] = (read, write);
     }
 
@@ -287,22 +299,6 @@ public class RuntimeEnvironment : ScopeChain<RuntimeValue, RuntimeEnvironment>
         return true;
     }
 
-    private void SetLocalValue(string name, RuntimeValue value, bool? strictMode = null)
-    {
-        if (VmLexicalBindings?.TryAssign(name, value) == true) return;
-        if (_objectBindings?.TryGetValue(name, out var binding) == true)
-        {
-            binding.Write(value, strictMode ?? IsStrictMode);
-            return;
-        }
-        if (_hasDirectBinding && name == _directBindingName)
-        {
-            _directBindingValue = value;
-            return;
-        }
-        Values[name] = value;
-    }
-
     public override RuntimeValue Get(string name)
     {
         if (TryGetLocal(name, out RuntimeValue value))
@@ -318,7 +314,10 @@ public class RuntimeEnvironment : ScopeChain<RuntimeValue, RuntimeEnvironment>
 
     /// <summary>Reports a reserved local binding without reading or initializing its value.</summary>
     internal bool IsUninitializedLocally(string name) =>
-        VmLexicalBindings?.IsUninitialized(name) == true || _uninitializedLexicalNames?.Contains(name) == true;
+        VmLexicalBindings?.IsUninitialized(name) == true
+        || (_hasDirectBinding && name == _directBindingName && !HasObjectBinding(name)
+            ? IsReserved(_directBindingValue)
+            : _values?.TryGetValue(name, out var value) == true && IsReserved(value));
 
     public RuntimeValue Get(Token name)
     {
@@ -358,27 +357,7 @@ public class RuntimeEnvironment : ScopeChain<RuntimeValue, RuntimeEnvironment>
 
     private void AssignCore(Token name, RuntimeValue value, bool strictMode)
     {
-        EnsureInitialized(name.Lexeme);
-        if (VmLexicalBindings?.TryAssign(name.Lexeme, value) == true) return;
-        if (_objectBindings?.TryGetValue(name.Lexeme, out var binding) == true)
-        {
-            binding.Write(value, strictMode);
-            return;
-        }
-        if (_hasDirectBinding && name.Lexeme == _directBindingName)
-        {
-            _directBindingValue = value;
-            return;
-        }
-        if (_values != null)
-        {
-            ref var slot = ref CollectionsMarshal.GetValueRefOrNullRef(_values, name.Lexeme);
-            if (!Unsafe.IsNullRef(ref slot))
-            {
-                slot = value;
-                return;
-            }
-        }
+        if (TryAssignLocal(name.Lexeme, value, strictMode)) return;
 
         if (Enclosing != null)
         {
@@ -413,8 +392,8 @@ public class RuntimeEnvironment : ScopeChain<RuntimeValue, RuntimeEnvironment>
 
     internal void AssignLocal(Token name, RuntimeValue value, bool strictMode)
     {
-        EnsureInitialized(name.Lexeme);
-        SetLocalValue(name.Lexeme, value, strictMode);
+        if (!TryAssignLocal(name.Lexeme, value, strictMode))
+            Values[name.Lexeme] = value;
     }
 
     /// <summary>
@@ -501,31 +480,62 @@ public class RuntimeEnvironment : ScopeChain<RuntimeValue, RuntimeEnvironment>
         || (_hasDirectBinding && name == _directBindingName)
         || _values?.ContainsKey(name) == true;
 
-    private void EnsureInitialized(string name)
+    private static bool IsReserved(RuntimeValue value) =>
+        value.IsObject && ReferenceEquals(value.AsObjectUnsafe<object>(), UninitializedLexical);
+
+    private static void CheckInitialized(RuntimeValue value, string name)
     {
-        if (IsUninitializedLocally(name))
+        if (IsReserved(value))
             throw new ThrowException(new SharpTSReferenceError(
                 $"Cannot access '{name}' before initialization"));
     }
 
-    private bool TryGetLocal(string name, out RuntimeValue value)
+    private bool TryAssignLocal(string name, RuntimeValue value, bool strictMode)
     {
-        EnsureInitialized(name);
-        if (VmLexicalBindings?.TryRead(name, out value) == true) return true;
+        if (VmLexicalBindings?.TryAssign(name, value) == true) return true;
         if (_objectBindings?.TryGetValue(name, out var binding) == true)
         {
-            value = binding.Read();
+            CheckInitialized(Values[name], name);
+            binding.Write(value, strictMode);
             return true;
         }
         if (_hasDirectBinding && name == _directBindingName)
         {
-            value = _directBindingValue;
+            CheckInitialized(_directBindingValue, name);
+            _directBindingValue = value;
             return true;
         }
-        if (_values?.TryGetValue(name, out value) == true)
-            return true;
-        value = default;
+        if (_values is not null)
+        {
+            ref var slot = ref CollectionsMarshal.GetValueRefOrNullRef(_values, name);
+            if (!Unsafe.IsNullRef(ref slot))
+            {
+                CheckInitialized(slot, name);
+                slot = value;
+                return true;
+            }
+        }
         return false;
+    }
+
+    private bool TryGetLocal(string name, out RuntimeValue value)
+    {
+        if (VmLexicalBindings?.TryRead(name, out value) == true) return true;
+        if (_objectBindings?.TryGetValue(name, out var binding) == true)
+        {
+            CheckInitialized(Values[name], name);
+            value = binding.Read();
+            return true;
+        }
+        if (_hasDirectBinding && name == _directBindingName)
+            value = _directBindingValue;
+        else if (_values?.TryGetValue(name, out value) != true)
+        {
+            value = default;
+            return false;
+        }
+        CheckInitialized(value, name);
+        return true;
     }
 
 }

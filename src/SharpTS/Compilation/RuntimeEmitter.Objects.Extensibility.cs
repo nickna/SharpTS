@@ -18,7 +18,7 @@ public partial class RuntimeEmitter
     /// Signature: object ObjectFreeze(object obj)
     /// </summary>
     private void EmitObjectFreeze(TypeBuilder typeBuilder, EmittedObjectStateRuntime objectState, ObjectIntegrityInputs inputs,
-        GeneratorIntegrityInputs generators)
+        GeneratorIntegrityInputs generators, Type? regExpType)
     {
         var method = typeBuilder.DefineMethod(
             "ObjectFreeze",
@@ -36,6 +36,18 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Brfalse, returnLabel);
 
         EmitClassMetadataIntegrity(il, inputs, freeze: true);
+
+        // lastIndex lives on the instance until it needs a descriptor. Freeze
+        // its current value so reflection and strict RegExp writes see the same slot.
+        if (regExpType is not null)
+        {
+            var afterRegExp = il.DefineLabel();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Isinst, regExpType);
+            il.Emit(OpCodes.Brfalse, afterRegExp);
+            EmitOwnIntegrityDescriptor(il, inputs, "lastIndex", freeze: true);
+            il.MarkLabel(afterRegExp);
+        }
 
         // A generator already owns its prototype slot, even when no read has
         // materialized the descriptor. Make that slot visible before freezing.
@@ -257,7 +269,7 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.Type, "IsAssignableFrom", _types.Type));
             il.Emit(OpCodes.Brfalse, done);
             foreach (string key in new[] { "name", "length" })
-                EmitConstructorIntegrityDescriptor(il, inputs, freeze, () => il.Emit(OpCodes.Ldstr, key));
+                EmitOwnIntegrityDescriptor(il, inputs, key, freeze);
         }
         il.MarkLabel(done);
     }
@@ -297,11 +309,11 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Blt, nextName);
     }
 
-    private void EmitConstructorIntegrityDescriptor(ILGenerator il, ObjectIntegrityInputs inputs,
-        bool freeze, Action emitKey)
+    private void EmitOwnIntegrityDescriptor(ILGenerator il, ObjectIntegrityInputs inputs,
+        string key, bool freeze)
     {
         il.Emit(OpCodes.Ldarg_0);
-        emitKey();
+        il.Emit(OpCodes.Ldstr, key);
         il.Emit(OpCodes.Ldc_I4_1);
         il.Emit(freeze ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0);
         il.Emit(OpCodes.Call, inputs.MaterializeOwnDescriptor);
@@ -384,7 +396,9 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Ldloc, descriptor);
-        il.Emit(OpCodes.Call, descriptors.DefineProperty);
+        // The descriptor lookup above already established ownership, including
+        // intrinsic slots on receivers that have previously been made non-extensible.
+        il.Emit(OpCodes.Call, descriptors.DefineValidatedProperty);
         il.Emit(OpCodes.Pop);
         il.MarkLabel(next);
         il.Emit(OpCodes.Ret);

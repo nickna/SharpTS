@@ -187,7 +187,7 @@ public partial class Interpreter
             // GetValue and PutValue each convert the retained raw key. Guest
             // coercion may select a different property after the RHS runs.
             if (typedArrayStringTarget is not null)
-                WriteTypedArrayReferenceValue(typedArrayStringTarget, ToPropertyKey(index),
+                WriteTypedArrayReferenceValue(typedArrayStringTarget, TypedArrayReferenceKey(index),
                     newValue.ToObject(), _environment.IsStrictMode);
             else if (arrayReferenceKey || globalTarget is not null || inputView is not null || obj is SharpTSObjectPrototype)
                 PerformIndexSet(obj, index, newValue.ToObject());
@@ -210,28 +210,13 @@ public partial class Interpreter
             return newValue;
         }
 
-        if (obj is SharpTSTypedArray keyedTypedArray && RuntimeValue.FromBoxed(index).IsObject)
+        if (obj is SharpTSTypedArray typedArray && (index is double || RuntimeValue.FromBoxed(index).IsObject))
         {
             RuntimeValue current = RuntimeValue.FromBoxed(
-                ReadTypedArrayReferenceValue(keyedTypedArray, ToPropertyKey(index)));
+                ReadTypedArrayReferenceValue(typedArray, TypedArrayReferenceKey(index)));
             RuntimeValue addValue = await ctx.EvaluateExprAsync(compound.Value);
             RuntimeValue newValue = ApplyCompoundOperatorRV(compound.Operator.Type, current, addValue);
-            WriteTypedArrayReferenceValue(keyedTypedArray, ToPropertyKey(index),
-                newValue.ToObject(), _environment.IsStrictMode);
-            return newValue;
-        }
-
-        // Normalize numeric keys before checking physical storage. Fractional
-        // and non-finite values must not alias an integer element after a cast.
-        if (obj is SharpTSTypedArray typedArray && index is double)
-        {
-            object key = ToPropertyKey(index);
-            RuntimeValue current = RuntimeValue.FromBoxed(
-                ReadTypedArrayReferenceValue(typedArray, key));
-            RuntimeValue addValue = await ctx.EvaluateExprAsync(compound.Value);
-            RuntimeValue newValue = ApplyCompoundOperatorRV(
-                compound.Operator.Type, current, addValue);
-            WriteTypedArrayReferenceValue(typedArray, key,
+            WriteTypedArrayReferenceValue(typedArray, TypedArrayReferenceKey(index),
                 newValue.ToObject(), _environment.IsStrictMode);
             return newValue;
         }
@@ -249,15 +234,23 @@ public partial class Interpreter
         throw new InterpreterException("Compound index assignment not supported on this type.");
     }
 
-    private int ResolveTypedArrayCompoundIndex(SharpTSTypedArray target, object key)
+    // Every Number already denotes a canonical numeric key. Keep its original
+    // box through the reference operation, including numeric -0 (element 0).
+    private object TypedArrayReferenceKey(object? index) =>
+        index is double ? index : ToPropertyKey(index);
+
+    private int ResolveTypedArrayIndex(SharpTSTypedArray target, object key)
     {
-        if (key is not string name)
-            throw new InterpreterException("Compound index assignment not supported on this type.");
-        if (name == "-0") return -1;
-        double numeric = ToNumber(name);
-        if (Stringify(numeric) != name)
-            throw new InterpreterException("Compound index assignment not supported on this type.");
-        return double.IsFinite(numeric) && numeric >= 0 && numeric < target.Length && Math.Truncate(numeric) == numeric
+        if (key is not double numeric)
+        {
+            if (key is not string name)
+                throw new InterpreterException("Compound index assignment not supported on this type.");
+            if (name == "-0") return -1;
+            numeric = ToNumber(name);
+            if (Stringify(numeric) != name)
+                throw new InterpreterException("Compound index assignment not supported on this type.");
+        }
+        return numeric >= 0 && numeric < target.Length && Math.Truncate(numeric) == numeric
             ? (int)numeric : -1;
     }
 
@@ -265,12 +258,12 @@ public partial class Interpreter
         => key is SharpTSSymbol
             || key is string name && SharpTSTypedArray.IsOrdinaryNamedPropertyKey(name);
 
-    // The caller has already performed this reference phase's ToPropertyKey.
+    // Callers pass a Number or this reference phase's normalized string/Symbol.
     private object? ReadTypedArrayReferenceValue(SharpTSTypedArray target, object key)
     {
         if (IsTypedArrayOrdinaryReferenceKey(key))
             return GetOwnPropertyObjectValue(target, key);
-        int index = ResolveTypedArrayCompoundIndex(target, key);
+        int index = ResolveTypedArrayIndex(target, key);
         return index >= 0 ? target[index] : SharpTSUndefined.Instance;
     }
 
@@ -286,7 +279,7 @@ public partial class Interpreter
         // Integer-indexed writes convert even for invalid numeric indices.
         // Ordinary named/Symbol slots retain their values without narrowing.
         object? stored = ConvertTypedArrayElementValue(target, value);
-        int index = ResolveTypedArrayCompoundIndex(target, key);
+        int index = ResolveTypedArrayIndex(target, key);
         if (index >= 0) target[index] = stored;
     }
 
@@ -427,7 +420,8 @@ public partial class Interpreter
             || UsesTypedArrayOrdinaryIndex(obj, index)
             || obj is ISharpTSOwnPropertyObject or BuiltInMethod or SharpTSObjectNamespace or SharpTSObjectPrototype)
         {
-            object key = globalTarget is null ? ToPropertyKey(index) : globalTarget.Key;
+            object key = typedArrayStringTarget is not null ? TypedArrayReferenceKey(index)
+                : globalTarget is null ? ToPropertyKey(index) : globalTarget.Key;
             RuntimeValue currentRV = RuntimeValue.FromBoxed(inputView is not null
                 ? key is string name ? inputView.Read(name) : throw new InterpreterException("Logical index assignment not supported on this type.")
                 : typedArrayStringTarget is not null
@@ -448,7 +442,7 @@ public partial class Interpreter
 
             RuntimeValue newValue = await ctx.EvaluateExprAsync(logical.Value);
             if (typedArrayStringTarget is not null)
-                WriteTypedArrayReferenceValue(typedArrayStringTarget, ToPropertyKey(index),
+                WriteTypedArrayReferenceValue(typedArrayStringTarget, TypedArrayReferenceKey(index),
                     newValue.ToObject(), _environment.IsStrictMode);
             else if (arrayReferenceKey || globalTarget is not null || inputView is not null || obj is SharpTSObjectPrototype)
                 PerformIndexSet(obj, index, newValue.ToObject());

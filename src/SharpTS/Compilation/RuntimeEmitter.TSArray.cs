@@ -290,6 +290,7 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Ldc_I4_0);
             il.Emit(OpCodes.Ret);
         }
+        EmitTrySumDoublePrefix(typeBuilder, construction, runtime);
         var getDouble = typeBuilder.DefineMethod("GetDouble",
             MethodAttributes.Public | MethodAttributes.HideBySig, _types.Double, [_types.Int32]);
         runtime.ArrayStorage.GetDouble = getDouble;
@@ -329,6 +330,7 @@ public partial class RuntimeEmitter
             il.MarkLabel(done);
             il.Emit(OpCodes.Ret);
         }
+        EmitFillScaledIndices(typeBuilder, runtime);
         var pushDouble = typeBuilder.DefineMethod("PushDouble",
             MethodAttributes.Public | MethodAttributes.HideBySig, _types.Void, [_types.Double]);
         runtime.ArrayStorage.PushDouble = pushDouble;

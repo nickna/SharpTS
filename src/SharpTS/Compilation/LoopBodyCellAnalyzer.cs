@@ -99,6 +99,11 @@ internal sealed class LoopBodyCellAnalyzer : AstVisitorBase
     public bool CanTransportClassSelf(Expr.Variable reference) => _transportedClassSelfReferences.Contains(reference);
     public bool IsReferenceToDeclaration(Expr.Variable reference, Token declaration) =>
         _variableBindings.TryGetValue(reference, out var binding) && ReferenceEquals(binding.Name, declaration);
+
+    public (Token Declaration, object Owner)? UncapturedFunctionBinding(Expr.Variable reference) =>
+        _variableBindings.TryGetValue(reference, out var binding) && !binding.Captured
+        && !_mappedArgumentParameters.Contains(binding.Name) && binding.Owner.Node is Stmt.Function or Expr.ArrowFunction
+            ? (binding.Name, binding.Owner.Node) : null;
     public bool TryGetPrivateSelfCapture(object closure, string name, out Token declaration)
     {
         if (_privateSelfCaptures.TryGetValue(closure, out var captures) && captures.TryGetValue(name, out declaration!))

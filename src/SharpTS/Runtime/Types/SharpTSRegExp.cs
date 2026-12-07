@@ -60,7 +60,11 @@ public class SharpTSRegExp : ITypeCategorized
     // (e.g. minimatch's `Object.assign(new RegExp(...), { _src, _glob })`).
     // internal: emitted $RegExp has its own storage; runtime↔emitted parity
     // tests track public methods only (see RuntimeTypeSyncTests).
-    private readonly SharpTSObject _properties = new([]);
+    // A fresh instance has only the standard lastIndex data property. Materialize
+    // its descriptor store when the instance is mutated or reflected upon.
+    private SharpTSObject? _properties;
+    private SharpTSObject Properties => _properties ??= CreateInitialProperties();
+    private static readonly object InitialLastIndex = 0d;
     // ECMA-262 §22.2 defines `flags`/`global`/`unicode` as configurable
     // getters on RegExp.prototype — user code can override them
     // via `Object.defineProperty(rx, "flags", {get: ...})`. Without per-
@@ -126,6 +130,11 @@ public class SharpTSRegExp : ITypeCategorized
 
     internal bool TryGetProperty(string name, out object? value)
     {
+        if (_properties is null)
+        {
+            value = name == "lastIndex" ? InitialLastIndex : null;
+            return value is not null;
+        }
         var descriptor = _properties.GetOwnPropertyDescriptor(name);
         if (descriptor is { HasGet: false, HasSet: false })
         {
@@ -136,27 +145,27 @@ public class SharpTSRegExp : ITypeCategorized
         return false;
     }
 
-    internal void SetProperty(string name, object? value) => _properties.SetProperty(name, value);
+    internal void SetProperty(string name, object? value) => Properties.SetProperty(name, value);
 
     internal void SetPropertyStrict(string name, object? value, bool strictMode)
-        => _properties.SetPropertyStrict(name, value, strictMode);
+        => Properties.SetPropertyStrict(name, value, strictMode);
 
     internal bool DefineProperty(string name, SharpTSPropertyDescriptor descriptor)
-        => _properties.DefineProperty(name, descriptor);
+        => Properties.DefineProperty(name, descriptor);
 
     internal SharpTSPropertyDescriptor? GetOwnPropertyDescriptor(string name)
-        => _properties.GetOwnPropertyDescriptor(name);
+        => Properties.GetOwnPropertyDescriptor(name);
 
-    internal bool HasOwnProperty(string name) => _properties.HasProperty(name);
+    internal bool HasOwnProperty(string name) => _properties?.HasProperty(name) ?? name == "lastIndex";
 
-    internal bool DeleteProperty(string name) => _properties.DeleteProperty(name);
-    internal bool IsExtensible => _properties.IsExtensible;
-    internal void PreventExtensions() => _properties.PreventExtensions();
+    internal bool DeleteProperty(string name) => Properties.DeleteProperty(name);
+    internal bool IsExtensible => _properties?.IsExtensible ?? true;
+    internal void PreventExtensions() => Properties.PreventExtensions();
 
-    internal IEnumerable<string> OwnEnumerableKeys() => _properties.OwnEnumerableKeys();
-    internal IEnumerable<string> OwnStringKeys() => _properties.OwnStringKeys();
-    internal void FreezeOwnProperties() => _properties.Freeze();
-    internal void SealOwnProperties() => _properties.Seal();
+    internal IEnumerable<string> OwnEnumerableKeys() => Properties.OwnEnumerableKeys();
+    internal IEnumerable<string> OwnStringKeys() => Properties.OwnStringKeys();
+    internal void FreezeOwnProperties() => Properties.Freeze();
+    internal void SealOwnProperties() => Properties.Seal();
 
     /// <summary>
     /// Registers an accessor pair from <c>Object.defineProperty</c>. Either
@@ -166,7 +175,7 @@ public class SharpTSRegExp : ITypeCategorized
     /// </summary>
     public void DefineAccessor(string name, ISharpTSCallable? getter, ISharpTSCallable? setter)
     {
-        _properties.DefineProperty(name, new SharpTSPropertyDescriptor
+        Properties.DefineProperty(name, new SharpTSPropertyDescriptor
         {
             Get = getter,
             Set = setter,
@@ -187,7 +196,7 @@ public class SharpTSRegExp : ITypeCategorized
     /// </summary>
     public bool TryGetAccessor(string name, out ISharpTSCallable? getter, out ISharpTSCallable? setter)
     {
-        var descriptor = _properties.GetOwnPropertyDescriptor(name);
+        var descriptor = _properties?.GetOwnPropertyDescriptor(name);
         if (descriptor is { HasGet: true } or { HasSet: true })
         {
             getter = descriptor.Get;
@@ -223,7 +232,7 @@ public class SharpTSRegExp : ITypeCategorized
             if (number >= int.MaxValue) return int.MaxValue;
             return (int)Math.Truncate(number);
         }
-        set => _properties.SetProperty("lastIndex", (double)value);
+        set => Properties.SetProperty("lastIndex", (double)value);
     }
 
     /// <summary>
@@ -287,13 +296,18 @@ public class SharpTSRegExp : ITypeCategorized
         _global = template.Global;
         _ignoreCase = template.IgnoreCase;
         _multiline = template.Multiline;
+    }
+
+    private static SharpTSObject CreateInitialProperties()
+    {
         // ECMA-262 §22.2.4.2: lastIndex is an own, writable,
         // non-enumerable, non-configurable data property. Keeping its raw
         // value in the descriptor store preserves object identity until exec
         // performs ToLength, and lets Object.defineProperty make it read-only.
-        _properties.DefineProperty("lastIndex", new SharpTSPropertyDescriptor
+        var properties = new SharpTSObject([]);
+        properties.DefineProperty("lastIndex", new SharpTSPropertyDescriptor
         {
-            Value = 0d,
+            Value = InitialLastIndex,
             Writable = true,
             Enumerable = false,
             Configurable = false,
@@ -302,6 +316,7 @@ public class SharpTSRegExp : ITypeCategorized
             HasEnumerable = true,
             HasConfigurable = true,
         });
+        return properties;
     }
 
     /// <summary>

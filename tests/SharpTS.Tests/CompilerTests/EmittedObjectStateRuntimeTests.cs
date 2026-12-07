@@ -128,7 +128,8 @@ public sealed class EmittedObjectStateRuntimeTests
         object?[] arguments = freeze
             ? [type, supplied, inputs, Activator.CreateInstance(method.GetParameters()[3].ParameterType,
                 runtime.FunctionValues.Type, runtime.FunctionValues.GetMethodInfo,
-                runtime.GeneratorPrototypes.Kind, runtime.GeneratorPrototypes.EnsureOwnPrototype)]
+                runtime.GeneratorPrototypes.Kind, runtime.GeneratorPrototypes.EnsureOwnPrototype),
+                runtime.RegExps.Implementation?.Type]
             : [type, supplied, inputs];
         method.Invoke(emitter, arguments); supplied.MarkIsExtensibleBodyEmitted(); supplied.CompleteEmission();
         type.CreateType(); var loaded = SaveVerifyLoad(builder); var probe = loaded.GetType(type.FullName!)!;

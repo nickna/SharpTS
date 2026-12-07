@@ -47,8 +47,6 @@ public partial class RuntimeEmitter
         if (_features.UsesAliasedGlobalEvaluator)
             runtime.Deployment.Require("indirect eval through aliased global object");
 
-        DefineCancellationFlag(typeBuilder, runtime.Cancellation);
-
         // Thread-static "original array-like receiver" — see EmittedArrayOperationsRuntime for
         // full rationale. Set by the Array.prototype.X.call(receiver, ...) pattern
         // matcher; read by EmitCallbackArgsAndInvoke when populating the callback's
@@ -2181,7 +2179,8 @@ public partial class RuntimeEmitter
             new ObjectIntegrityInputs(runtime.ArrayStorage, runtime.DescriptorStorage, runtime.ObjectStorage,
                 materializeConstructorDescriptor, runtime.ObjectKeys.Names, runtime.ObjectFields.Interface),
             new GeneratorIntegrityInputs(runtime.FunctionValues.Type, runtime.FunctionValues.GetMethodInfo,
-                runtime.GeneratorPrototypes.Kind, runtime.GeneratorPrototypes.EnsureOwnPrototype));
+                runtime.GeneratorPrototypes.Kind, runtime.GeneratorPrototypes.EnsureOwnPrototype),
+            runtime.RegExps.Implementation?.Type);
         EmitObjectSeal(typeBuilder, runtime.ObjectState,
             new ObjectIntegrityInputs(runtime.ArrayStorage, runtime.DescriptorStorage, runtime.ObjectStorage,
                 materializeConstructorDescriptor, runtime.ObjectKeys.Names, runtime.ObjectFields.Interface));

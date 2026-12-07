@@ -24,7 +24,9 @@ public sealed class DiscardedNumericArrayWriteTests
         var instructions = ReadInstructions(FindFunction(assembly, "fill")).ToArray();
         Assert.Contains(instructions, instruction =>
             instruction.Operand is MethodBase { Name: "EnsureDoubleCapacity" });
-        Assert.Contains(instructions, instruction =>
+        var fill = Assert.Single(instructions, instruction =>
+            instruction.Operand is MethodInfo { Name: "FillScaledIndices" });
+        Assert.Contains(ReadInstructions((MethodInfo)fill.Operand!), instruction =>
             instruction.Operand is MethodBase { Name: "SetReservedDouble" });
         int setDouble = Array.FindIndex(instructions, instruction =>
             instruction.Operand is MethodBase { Name: "SetDouble" });
@@ -38,6 +40,25 @@ public sealed class DiscardedNumericArrayWriteTests
             instructions[setDouble + 1].OpCode.FlowControl == FlowControl.Branch,
             "The discarded assignment must branch directly after SetDouble instead of reloading and boxing its value. " +
             $"Following IL: {following}");
+    }
+
+    [Fact]
+    public void ScaledIndexFill_PreservesSignedZeroAndExistingTail()
+    {
+        const string source = """
+            function fill(values: number[], n: number): void {
+                for (let i = 0; i < n; i++) values[i] = -0.5 * i;
+            }
+            const values: number[] = [];
+            fill(values, 3.5);
+            fill(values, 1);
+            fill(values, NaN);
+            console.log(1 / values[0], values[1], values[3], values.length);
+            """;
+        Assert.Contains(ReadInstructions(FindFunction(Compile(source), "fill")), instruction =>
+            instruction.Operand is MethodBase { Name: "FillScaledIndices" });
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("-Infinity -0.5 -1.5 4\n", TestHarness.RunCompiled(source));
     }
 
     [Fact]
