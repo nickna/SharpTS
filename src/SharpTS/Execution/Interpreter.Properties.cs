@@ -3724,7 +3724,7 @@ public partial class Interpreter
 
         AssignSelectedVariable(selected, assign.Name, value);
 
-        if (value.IsObject) ObserveDiscardedReactionResult(value.ToObject());
+        ObserveDiscardedReactionResult(value);
         return value;
     }
 

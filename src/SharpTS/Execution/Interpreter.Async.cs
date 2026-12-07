@@ -714,23 +714,23 @@ public partial class Interpreter
 
     internal async ValueTask<ExecutionResult> ExecuteVarAsyncVT(Stmt.Var varStmt)
     {
-        object? value = SharpTSUndefined.Instance;
+        RuntimeValue value = RuntimeValue.Undefined;
         if (varStmt.Initializer != null)
         {
-            value = (await EvaluateVariableInitializerCore(_asyncContext, varStmt.Initializer, varStmt.Name)).ToObject();
+            value = await EvaluateVariableInitializerCore(_asyncContext, varStmt.Initializer, varStmt.Name);
         }
         var target = varStmt.IsVar ? _environment.VarDeclarationTarget ?? _environment : _environment;
         if (varStmt.IsVar && varStmt.Initializer is null && target.IsDefinedLocally(varStmt.Name.Lexeme))
             return ExecutionResult.Success();
-        target.Define(varStmt.Name.Lexeme, value);
+        target.DefineRV(varStmt.Name.Lexeme, value);
         ObserveDiscardedReactionResult(value);
         return ExecutionResult.Success();
     }
 
     internal async ValueTask<ExecutionResult> ExecuteConstAsyncVT(Stmt.Const constStmt)
     {
-        object? constValue = (await EvaluateVariableInitializerCore(_asyncContext, constStmt.Initializer, constStmt.Name)).ToObject();
-        _environment.Define(constStmt.Name.Lexeme, constValue);
+        RuntimeValue constValue = await EvaluateVariableInitializerCore(_asyncContext, constStmt.Initializer, constStmt.Name);
+        _environment.DefineRV(constStmt.Name.Lexeme, constValue);
         ObserveDiscardedReactionResult(constValue);
         return ExecutionResult.Success();
     }
@@ -824,11 +824,9 @@ public partial class Interpreter
         var rv = assign.IsVarRedeclaration
             ? await EvaluateVariableInitializerCore(_asyncContext, assign.Value, assign.Name)
             : await EvaluateAsync(assign.Value);
-        object? value = rv.ToObject();
-
         AssignSelectedVariable(selected, assign.Name, rv);
 
-        ObserveDiscardedReactionResult(value);
+        ObserveDiscardedReactionResult(rv);
         return rv;
     }
 
