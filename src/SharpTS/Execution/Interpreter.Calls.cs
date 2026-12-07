@@ -129,10 +129,15 @@ public partial class Interpreter
 
     private object? BindNamedCallReceiver(Expr.Get member, object? receiver)
     {
-        var callee = _currentModule is { DotNetExtensionTypes.Count: > 0 }
-            && TryBindDotNetExtension(receiver, member.Name.Lexeme, out var extension)
-                ? extension
-                : EvaluateGetOnObject(member, receiver).ToObject();
+        if (_currentModule is { DotNetExtensionTypes.Count: > 0 }
+            && TryBindDotNetExtension(receiver, member.Name.Lexeme, out var extension))
+            return BindMemberCallReceiver(extension, receiver);
+
+        if (receiver is string primitive
+            && GetStringPrototype().GetUnmodifiedMethod(member.Name.Lexeme) is { } intrinsic)
+            return intrinsic.Bind(primitive);
+
+        var callee = EvaluateGetOnObject(member, receiver).ToObject();
         // The live lookup resolved the string prototype adapter. For a
         // primitive receiver it calls the inner method without any coercion.
         // Keep the invocation on that method's RuntimeValue argument path.

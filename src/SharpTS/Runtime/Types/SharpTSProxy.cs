@@ -1020,8 +1020,10 @@ public class SharpTSProxy : ISharpTSCallable
     /// The returned descriptor object is intentionally not read through [[Get]].
     /// </summary>
     public object? TrapGetOwnPropertyDescriptor(string prop, Interpreter? interp)
+        => GetOwnPropertyDescriptorWithTrap(prop, interp, GetTrapCallable("getOwnPropertyDescriptor", interp));
+
+    private object? GetOwnPropertyDescriptorWithTrap(string prop, Interpreter? interp, object? trap)
     {
-        var trap = GetTrapCallable("getOwnPropertyDescriptor", interp);
         if (trap == null)
         {
             if (_target is SharpTSProxy proxy)
@@ -1218,7 +1220,15 @@ public class SharpTSProxy : ISharpTSCallable
         foreach (object? key in TrapOwnPropertyKeys(interpreter))
         {
             if (key is not string name) continue;
-            object? descriptor = TrapGetOwnPropertyDescriptor(name, interpreter);
+            var trap = GetTrapCallable("getOwnPropertyDescriptor", interpreter);
+            if (trap is null && _target is SharpTSObject { NamespaceDataReader: null, IsPrimitiveWrapper: false } record
+                && record.GetType() == typeof(SharpTSObject))
+            {
+                if (record.IsOwnEnumerableProperty(name))
+                    yield return name;
+                continue;
+            }
+            object? descriptor = GetOwnPropertyDescriptorWithTrap(name, interpreter, trap);
             if (descriptor is null or SharpTSUndefined) continue;
             if (SharpTSPropertyDescriptor.FromAnyObject(descriptor).Enumerable)
                 yield return name;
@@ -1733,6 +1743,9 @@ public class SharpTSProxy : ISharpTSCallable
         HashSet<object?> trapKeySet,
         Interpreter? interpreter)
     {
+        if (_target is SharpTSObject { HasUnrestrictedProxyOwnKeys: true })
+            return;
+
         List<object?> targetKeys = ForwardOwnPropertyKeys(interpreter);
         bool extensible = TargetIsExtensible(_target, interpreter);
 

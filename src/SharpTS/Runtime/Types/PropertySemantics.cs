@@ -13,7 +13,7 @@ internal static class PropertySemantics
         // and whitespace-padded numbers out of indexed storage.
         if (key.Length == 0
             || key[0] is < '0' or > '9'
-            || (key.Length > 1 && key[0] == '0'))
+            || (key.Length > 1 && (key[0] == '0' || key[^1] is < '0' or > '9')))
         {
             index = 0;
             return false;

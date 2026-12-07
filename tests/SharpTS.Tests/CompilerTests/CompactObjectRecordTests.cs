@@ -46,6 +46,34 @@ public sealed class CompactObjectRecordTests
     }
 
     [Theory, ModeData]
+    public void RecordRead_ThrowsOnNullishArrayElements(ExecutionMode mode)
+    {
+        const string source = """
+            type Point = { x: number; y: number; name: string };
+            function direct(points: Point[], n: number): number {
+                let checksum = 0;
+                for (let i = 0; i < n; i++) {
+                    const point = points[i % 2];
+                    checksum = checksum + point.x + point.y;
+                }
+                return checksum;
+            }
+            function nameOf(point: Point): string { return point.name; }
+            const points: Point[] = [{ x: 1, y: 2, name: "first" }];
+            console.log(direct(points, 1), nameOf(points[0]));
+            function check() {
+                try { console.log(direct(points, 2)); } catch (e) { console.log(e instanceof TypeError); }
+                try { console.log(nameOf(points[1])); } catch (e) { console.log(e instanceof TypeError); }
+            }
+            check();
+            points.push(null as any);
+            check();
+            """;
+        Assert.Equal("3 first\ntrue\ntrue\ntrue\ntrue\n", TestHarness.Run(source, mode));
+        if (mode == ExecutionMode.Compiled) Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+    }
+
+    [Theory, ModeData]
     public void InterfaceRead_NullishFallbackRetainsTypeError(ExecutionMode mode)
     {
         const string source = """

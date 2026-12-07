@@ -19,6 +19,7 @@ internal sealed class PrototypePropertyOverlay(
     public void PreventExtensions() => _extras.PreventExtensions();
 
     public bool HasExtra(string name) => _extras.HasProperty(name) || _extras.HasSetter(name);
+    internal bool IsUnmodified(string name) => !HasExtra(name) && !_deletedBuiltIns.Contains(name);
     public object? GetProperty(string name) => _extras.GetProperty(name);
 
     // A present null/undefined value (or an accessor) must still shadow a built-in.

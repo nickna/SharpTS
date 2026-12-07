@@ -1120,19 +1120,22 @@ public static class StringBuiltIns
         Interpreter interpreter,
         ReadOnlySpan<RuntimeValue> args,
         int index)
-        => interpreter.ToStringForBuiltInArgument(
-            ArgumentOrUndefined(args, index));
+        => index < args.Length && args[index].IsString
+            ? args[index].AsString()
+            : interpreter.ToStringForBuiltInArgument(ArgumentOrUndefined(args, index));
 
     private static string SearchStringArgument(
         Interpreter interpreter,
         ReadOnlySpan<RuntimeValue> args,
         string methodName)
     {
-        object? value = ArgumentOrUndefined(args, 0);
-        object? matcher = value is null or SharpTSUndefined
-            ? SharpTSUndefined.Instance
-            : interpreter.GetSymbolPropertyValue(value, SharpTSSymbol.Match);
-        bool isRegExp = matcher is null or SharpTSUndefined
+        // IsRegExp only reads @@match for objects. A present null marker is
+        // falsy; only undefined falls back to the RegExp internal slot.
+        if (args.IsEmpty || !args[0].IsObject)
+            return StringArgument(interpreter, args, 0);
+        object value = args[0].ToObject()!;
+        object? matcher = interpreter.GetSymbolPropertyValue(value, SharpTSSymbol.Match);
+        bool isRegExp = matcher is SharpTSUndefined
             ? value is SharpTSRegExp
             : Compilation.RuntimeTypes.IsTruthy(matcher);
         if (isRegExp)
@@ -1150,7 +1153,10 @@ public static class StringBuiltIns
         if (index >= args.Length)
             return defaultValue;
 
-        double number = interpreter.ToNumberWithPrimitive(args[index].ToObject());
+        var argument = args[index];
+        double number = argument.IsNumber
+            ? argument.AsNumber()
+            : interpreter.ToNumberWithPrimitive(argument.ToObject());
         return ToIntegerOrInfinity(number);
     }
 

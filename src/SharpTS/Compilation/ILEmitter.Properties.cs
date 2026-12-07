@@ -386,14 +386,17 @@ public partial class ILEmitter
         }
         else
         {
-            // RequireObjectCoercible: a non-optional read on `undefined` throws a
-            // guest TypeError instead of silently yielding undefined (#701). Also
-            // rejects a genuine value-null (#735) now that sloppy `this` resolves to
-            // the globalThis sentinel.
-            EmitThrowIfUndefinedReceiverOnStack(g.Name.Lexeme);
-            IL.Emit(OpCodes.Ldstr, g.Name.Lexeme);
-            IL.Emit(OpCodes.Call, _ctx.Runtime!.ObjectRead.Property);
+            EmitRequiredPropertyGet(g.Name.Lexeme);
         }
+    }
+
+    // The boxed receiver is already on the stack. Ordinary member reads and
+    // failed record guards must both apply RequireObjectCoercible before [[Get]].
+    private void EmitRequiredPropertyGet(string name)
+    {
+        EmitThrowIfUndefinedReceiverOnStack(name);
+        IL.Emit(OpCodes.Ldstr, name);
+        IL.Emit(OpCodes.Call, _ctx.Runtime!.ObjectRead.Property);
     }
 
     /// <summary>
@@ -516,8 +519,7 @@ public partial class ILEmitter
 
         IL.MarkLabel(fallback);
         IL.Emit(OpCodes.Ldloc, receiver);
-        IL.Emit(OpCodes.Ldstr, g.Name.Lexeme);
-        IL.Emit(OpCodes.Call, runtime.ObjectRead.Property);
+        EmitRequiredPropertyGet(g.Name.Lexeme);
         IL.Emit(OpCodes.Call, runtime.NumericCoercion.ConvertToNumber);
         IL.Emit(OpCodes.Stloc, result);
 
@@ -606,8 +608,7 @@ public partial class ILEmitter
                 IL.Emit(OpCodes.Br, jsonEnd);
                 IL.MarkLabel(jsonFallback);
                 IL.Emit(OpCodes.Ldloc, receiverLocal);
-                IL.Emit(OpCodes.Ldstr, g.Name.Lexeme);
-                IL.Emit(OpCodes.Call, _ctx.Runtime.ObjectRead.Property);
+                EmitRequiredPropertyGet(g.Name.Lexeme);
                 IL.Emit(OpCodes.Call, _ctx.Runtime.NumericCoercion.ConvertToNumber);
                 IL.Emit(OpCodes.Stloc, numberResult);
                 IL.MarkLabel(jsonEnd);
@@ -743,8 +744,7 @@ public partial class ILEmitter
 
         IL.MarkLabel(fallbackLabel);
         IL.Emit(OpCodes.Ldloc, receiverLocal);
-        IL.Emit(OpCodes.Ldstr, g.Name.Lexeme);
-        IL.Emit(OpCodes.Call, _ctx.Runtime!.ObjectRead.Property);
+        EmitRequiredPropertyGet(g.Name.Lexeme);
 
         IL.MarkLabel(endLabel);
         SetStackUnknown();

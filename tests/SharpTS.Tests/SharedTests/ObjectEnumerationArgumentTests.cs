@@ -71,6 +71,48 @@ public sealed class ObjectEnumerationArgumentTests
         AssertOutput(mode, source, expected);
     }
 
+    [Fact]
+    public void RepeatedKeysObserveOrderingFlagsAndResultMutations()
+    {
+        // #4008 tracks creation order after re-adding an accessor in compiled mode.
+        const string source = """
+            const record: any = { first: 1, get middle() { throw 1; } };
+            record["2\u0000"] = 2;
+            record["10"] = 10;
+            record["1"] = 1;
+            const names = Object.keys(record);
+            names[0] = "edited";
+            Object.defineProperty(record, "first", { enumerable: false });
+            delete record.middle;
+            record.middle = 9;
+            const fresh = Object.keys(record);
+            console.log(names.map(x => JSON.stringify(x)).join(","));
+            console.log(fresh.map(x => JSON.stringify(x)).join(","));
+            """;
+        Assert.Equal("\"edited\",\"10\",\"first\",\"middle\",\"2\\u0000\"\n\"1\",\"10\",\"2\\u0000\",\"middle\"\n",
+            TestHarness.Run(source, ExecutionMode.Interpreted));
+    }
+
+    [Theory]
+    [InlineData(ExecutionMode.Interpreted)]
+    [InlineData(ExecutionMode.Compiled)]
+    public void ProxyDescriptorTrapLookupSeesEachKeyAndMayChangeTarget(ExecutionMode mode)
+    {
+        const string source = """
+            const target: any = { a: 1, b: 2 };
+            let calls = 0;
+            const handler = {
+                ownKeys() { return ["a", "b"]; },
+                get getOwnPropertyDescriptor() {
+                    if (++calls === 2) Object.defineProperty(target, "b", { enumerable: false });
+                    return undefined;
+                }
+            };
+            console.log(Object.keys(new Proxy(target, handler)).join(","), calls);
+            """;
+        AssertOutput(mode, source, "a 2\n");
+    }
+
     private static void AssertOutput(ExecutionMode mode, string source, string expected)
     {
         if (mode == ExecutionMode.Compiled)

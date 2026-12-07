@@ -397,12 +397,19 @@ public partial class RuntimeEmitter
             {
                 var il = shouldAutoAwaitPromise.GetILGenerator();
                 var valueLocal = il.DeclareLocal(_types.Object);
-                var nonNullLabel = il.DefineLabel();
+                // Published locals and top-level expressions can contain any guest value.
+                // Only the two carriers recognized by the wait and rejection paths need
+                // the per-instance capability lookup.
+                var checkCapability = il.DefineLabel();
                 il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Brtrue, nonNullLabel);
-                il.Emit(OpCodes.Ldc_I4_1);
+                il.Emit(OpCodes.Isinst, _types.TaskOfObject);
+                il.Emit(OpCodes.Brtrue_S, checkCapability);
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Isinst, runtime.RequirePromise().Type);
+                il.Emit(OpCodes.Brtrue_S, checkCapability);
+                il.Emit(OpCodes.Ldc_I4_0);
                 il.Emit(OpCodes.Ret);
-                il.MarkLabel(nonNullLabel);
+                il.MarkLabel(checkCapability);
                 il.Emit(OpCodes.Ldsfld, nonAutoAwaitPromisesField);
                 il.Emit(OpCodes.Ldarg_0);
                 il.Emit(OpCodes.Ldloca, valueLocal);
