@@ -68,10 +68,8 @@ public partial class RuntimeEmitter
             "CreateListFromArrayLike", MethodAttributes.Public | MethodAttributes.Static,
             _types.ObjectArray, [_types.Object]);
 
-        // The event loop and packed array reductions are emitted before the runtime body.
+        // Preserve the leading runtime declarations while reserving the event-loop guard.
         DefineCancellationCheck(typeBuilder, runtime.Cancellation);
-        DefineCancellationFlag(typeBuilder, runtime.Cancellation);
-        EmitCancellationExceptionFactory(typeBuilder, runtime.Cancellation);
 
         // EventEmitter capture and Promise reactions are emitted before the microtask
         // infrastructure. Reserve the shared FIFO job-enqueue token now; its
@@ -354,5 +352,8 @@ public partial class RuntimeEmitter
         // define an ordinary length property through this helper.
         runtime.Arguments.DefineLength = typeBuilder.DefineMethod("DefineArgumentsLength",
             MethodAttributes.Assembly | MethodAttributes.Static, _types.Void, [_types.Object, _types.Double]);
+
+        // Packed loops poll this field before the remaining runtime bodies are emitted.
+        DefineCancellationFlag(typeBuilder, runtime.Cancellation);
     }
 }

@@ -40,7 +40,7 @@ public partial class RuntimeEmitter
         il.MarkLabel(finished);
         il.Emit(OpCodes.Ret);
         il.MarkLabel(cancelled);
-        il.Emit(OpCodes.Call, runtime.Cancellation.BuildException);
+        EmitNewCancellationException(il);
         il.Emit(OpCodes.Throw);
     }
 
@@ -113,7 +113,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldarg_2);
         il.Emit(OpCodes.Ldloc, sum);
         il.Emit(OpCodes.Stind_R8);
-        il.Emit(OpCodes.Call, runtime.Cancellation.BuildException);
+        EmitNewCancellationException(il);
         il.Emit(OpCodes.Throw);
         il.MarkLabel(miss);
         il.Emit(OpCodes.Ldc_I4_0);

@@ -288,6 +288,7 @@ public partial class RuntimeEmitter
                 runtime.ObjectPrototypes.Prototype);
 
         EmitCancellationCheck(typeBuilder, runtime.Cancellation);
+        EmitCancellationExceptionFactory(typeBuilder, runtime.Cancellation);
         runtime.Cancellation.CompleteEmission();
 
         EmitRunClassDefinition(typeBuilder, runtime.ClassInitialization, runtime.ObjectFields.Interface);
