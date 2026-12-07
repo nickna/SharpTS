@@ -38,11 +38,15 @@ namespace SharpTS.Compilation;
 /// </summary>
 public static class StringAccumulatorPromotionAnalyzer
 {
-    public static void Analyze(List<Stmt> program, TypeMap? typeMap, ClosureAnalyzer? closures)
+    public static void Analyze(List<Stmt> program, TypeMap? typeMap, ClosureAnalyzer? closures) =>
+        Analyze(program, typeMap, closures, stableStringPrototype: true);
+
+    internal static void Analyze(List<Stmt> program, TypeMap? typeMap, ClosureAnalyzer? closures,
+        bool stableStringPrototype)
     {
         if (typeMap == null) return;
 
-        var visitor = new Visitor(typeMap);
+        var visitor = new Visitor(typeMap, stableStringPrototype);
         foreach (var stmt in program)
             visitor.Visit(stmt);
 
@@ -58,7 +62,7 @@ public static class StringAccumulatorPromotionAnalyzer
         }
     }
 
-    private sealed class Visitor(TypeMap typeMap) : AstVisitorBase
+    private sealed class Visitor(TypeMap typeMap, bool stableStringPrototype) : AstVisitorBase
     {
         private readonly TypeMap _typeMap = typeMap;
 
@@ -150,7 +154,7 @@ public static class StringAccumulatorPromotionAnalyzer
                 DirectEvalScopes.Add(_scope);
 
             // `s.charCodeAt(i)` — permitted; visit the index args but skip the receiver variable.
-            if (expr.Callee is Expr.Get { Object: Expr.Variable, Optional: false } get
+            if (stableStringPrototype && expr.Callee is Expr.Get { Object: Expr.Variable, Optional: false } get
                 && get.Name.Lexeme == "charCodeAt")
             {
                 foreach (var arg in expr.Arguments)

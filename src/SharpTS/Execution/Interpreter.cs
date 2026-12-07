@@ -1291,7 +1291,7 @@ public partial class Interpreter : IDisposable
         // Fast path: resolved locals with known depth
         if (_locals.TryGetValue(expr, out int distance))
         {
-            return _environment.GetAt(_environment.ResolveEvalBindingDistance(name.Lexeme, distance), name.Lexeme);
+            return _environment.ResolveEvalBinding(name.Lexeme, distance).GetAt(0, name.Lexeme);
         }
 
         // Scope chain traversal for user-defined variables
@@ -1362,8 +1362,8 @@ public partial class Interpreter : IDisposable
         }
 
         // Check for Node.js module globals (__dirname, __filename)
-        if (name.Lexeme == "__filename") return RuntimeValue.FromString(_currentModule?.Path ?? "");
-        if (name.Lexeme == "__dirname") return RuntimeValue.FromString(Path.GetDirectoryName(_currentModule?.Path) ?? "");
+        if (name.Lexeme == "__filename") return RuntimeValue.FromString(_environment.ModulePath ?? "");
+        if (name.Lexeme == "__dirname") return RuntimeValue.FromString(Path.GetDirectoryName(_environment.ModulePath) ?? "");
 
         // Only typeof on an identifier Reference exempts an unresolvable binding.
         // Reads above still propagate TDZ and accessor abrupt completions.
@@ -1389,19 +1389,29 @@ public partial class Interpreter : IDisposable
             _environment.Assign(name, value);
     }
 
-    private (RuntimeEnvironment Environment, int? Distance, bool ResolvableGlobal) SelectVariableAssignment(Token name, Expr expression)
+    private readonly record struct VariableAssignment(
+        RuntimeEnvironment Environment, RuntimeEnvironment? Owner, bool ResolvableGlobal);
+
+    private VariableAssignment SelectVariableAssignment(Token name, Expr expression)
     {
-        int? bindingDistance = _locals.TryGetValue(expression, out int distance)
-            ? _environment.ResolveEvalBindingDistance(name.Lexeme, distance)
-            : _environment.FindBindingDistance(name.Lexeme);
-        return (_environment, bindingDistance, bindingDistance is null
+        var owner = _locals.TryGetValue(expression, out int distance)
+            ? _environment.ResolveEvalBinding(name.Lexeme, distance)
+            : _environment.FindBinding(name.Lexeme);
+        return new(_environment, owner, owner is null
             && (_environment.VmGlobalObject ?? GlobalThis).HasProperty(name.Lexeme));
     }
 
+    // Compound assignments and increments read and write the same Reference,
+    // even if evaluating the RHS changes which scope would resolve the name.
+    private RuntimeValue ReadSelectedVariable(VariableAssignment selected, Token name, Expr expression) =>
+        selected.Owner is { } owner && !name.IsGeneratedTemporary
+            ? owner.GetAt(0, name.Lexeme)
+            : LookupVariableRV(name, expression);
+
     private void AssignSelectedVariable(
-        (RuntimeEnvironment Environment, int? Distance, bool ResolvableGlobal) selected, Token name, RuntimeValue value)
+        VariableAssignment selected, Token name, RuntimeValue value)
     {
-        if (selected.Distance is { } distance) selected.Environment.AssignAt(distance, name, value);
+        if (selected.Owner is { } owner) owner.AssignLocal(name, value, selected.Environment.IsStrictMode);
         else
         {
             if (name.IsGeneratedTemporary && selected.Environment.TryAssignVmTemporary(name, value)) return;

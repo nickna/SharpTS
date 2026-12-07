@@ -26,6 +26,62 @@ internal sealed partial class RawCallStorageAnalysis
     private readonly Dictionary<BindingSymbol, PossibleProducers> _possibleProducers = new(ReferenceEqualityComparer.Instance);
     private readonly List<ArgumentSite> _argumentSites = [];
     private readonly List<(Expr Result, Expr Operand)> _numericOperations = [];
+    private readonly List<Expr.Variable> _references = [];
+    private bool _hasIndirectBindings;
+    private readonly Dictionary<BindingSymbol, SourceCallable> _directFunctions = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<Stmt.Parameter> _directParameters = new(ReferenceEqualityComparer.Instance);
+
+    // Named imports share the declaration's checker binding. A stable binding used
+    // exclusively as a direct callee cannot be reached by an unrelated indirect
+    // call, setter or callback. Keep the general rule for escaped and unseen bodies.
+    private void IdentifyDirectCalls()
+    {
+        if (_hasIndirectBindings || _references.Any(v => v.Name.Lexeme is
+            "eval" or "globalThis" or "Function" or "require" or "arguments")) return;
+
+        var stable = new HashSet<Stmt.Function>(ReferenceEqualityComparer.Instance);
+        foreach (var module in Modules) StableFunctionBindingAnalyzer.Analyze(module, stable);
+        var callees = new HashSet<Expr>(ReferenceEqualityComparer.Instance);
+        foreach (var call in Calls)
+        {
+            if (call.Optional || call.Callee is not Expr.Variable variable ||
+                _map.GetValueBinding(variable.Name) is not { } binding ||
+                call.Arguments.Any(a => a is Expr.Spread)) continue;
+            if (_possibleProducers.TryGetValue(binding, out var producers) && producers.Values.Count == 1 &&
+                producers.Values.Single() is { Owner: Stmt.Function function } target && stable.Contains(function) &&
+                function.Decorators is not { Count: > 0 })
+                _directFunctions[binding] = target;
+            else if (_map.GetConstInitializer(variable.Name) is Expr.ArrowFunction { Name: null } arrow &&
+                _sourceCallables.TryGetValue(arrow, out var closure))
+                _directFunctions[binding] = closure;
+            else continue;
+            callees.Add(variable);
+        }
+        foreach (var reference in _references)
+            if (!callees.Contains(reference) && _map.GetValueBinding(reference.Name) is { } binding)
+                _directFunctions.Remove(binding);
+        foreach (var function in _directFunctions.Values)
+            _directParameters.UnionWith(function.Parameters);
+    }
+
+    private SourceCallable? DirectCallable(Expr? callee) =>
+        callee is Expr.Variable variable && _map.GetValueBinding(variable.Name) is { } binding
+            ? _directFunctions.GetValueOrDefault(binding) : null;
+
+    internal object? DirectTarget(Expr.Call call) => DirectCallable(call.Callee)?.Owner;
+
+    // Reading the Date constructor itself sets the static-mutation flag. For
+    // instance methods, check the lifetime of this particular fresh receiver.
+    internal bool IsLocalDateReceiver(Expr.Variable date)
+    {
+        if (_map.GetValueBinding(date.Name) is not { } binding) return false;
+        var receivers = new HashSet<Expr>(ReferenceEqualityComparer.Instance);
+        foreach (var call in Calls)
+            if (call.Callee is Expr.Get { Name.Lexeme: "getTime" or "setTime" } method)
+                receivers.Add(method.Object);
+        return _references.All(reference => !ReferenceEquals(_map.GetValueBinding(reference.Name), binding)
+            || receivers.Contains(reference));
+    }
 
     private bool _hasNumericProducer;
     internal bool HasNumericProducer => _hasNumericProducer;
@@ -150,18 +206,23 @@ internal sealed partial class RawCallStorageAnalysis
         foreach (var site in _argumentSites)
         {
             if (!site.Arguments.Any(argument => passesRawValue(argument, Evidence.Numeric))) continue;
-            var producers = site.Callee is Expr.Variable variable && _map.GetValueBinding(variable.Name) is { } binding
-                && _map.IsConstBinding(binding) ? Producers(variable) : new() { Unknown = true };
-            if (producers.Unknown || producers.Values.Count == 0 || site.Arguments.Any(argument => argument is Expr.Spread))
+            IEnumerable<SourceCallable> targets;
+            if (DirectCallable(site.Callee) is { } direct)
+                targets = [direct];
+            else if (site.Callee is Expr.Variable variable && _map.IsConstBinding(variable.Name) &&
+                Producers(variable) is { Unknown: false, Values.Count: > 0 } producers &&
+                !site.Arguments.Any(argument => argument is Expr.Spread))
+                targets = producers.Values;
+            else
             {
-                // No absence-of-escape assumption: every actual source parameter
-                // remains possible. Foreign metadata signatures have no records here.
+                // Indirect calls can still reach every escaping source parameter.
                 bool callRaw = site.Arguments.Any(argument => passesRawValue(argument, Evidence.Call));
                 foreach (var parameter in _sourceParameters)
-                    changed |= MarkRawFlow(parameter.Name, parameter, true, callRaw, true);
+                    if (!_directParameters.Contains(parameter))
+                        changed |= MarkRawFlow(parameter.Name, parameter, true, callRaw, true);
                 continue;
             }
-            foreach (var producer in producers.Values)
+            foreach (var producer in targets)
                 for (int index = 0; index < producer.Parameters.Count; index++)
                 {
                     var parameter = producer.Parameters[index];

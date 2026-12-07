@@ -32,7 +32,7 @@ public partial class Interpreter
     private async ValueTask<RuntimeValue> EvaluateCompoundAssignCore(IEvaluationContext ctx, Expr.CompoundAssign compound)
     {
         var selected = SelectVariableAssignment(compound.Name, compound);
-        RuntimeValue currentValue = LookupVariableRV(compound.Name, compound);
+        RuntimeValue currentValue = ReadSelectedVariable(selected, compound.Name, compound);
         RuntimeValue addValue = await ctx.EvaluateExprAsync(compound.Value);
         RuntimeValue newValue = ApplyCompoundOperatorRV(compound.Operator.Type, currentValue, addValue);
         AssignSelectedVariable(selected, compound.Name, newValue);
@@ -322,7 +322,7 @@ public partial class Interpreter
     private async ValueTask<RuntimeValue> EvaluateLogicalAssignCore(IEvaluationContext ctx, Expr.LogicalAssign logical)
     {
         var selected = SelectVariableAssignment(logical.Name, logical);
-        RuntimeValue currentValue = LookupVariableRV(logical.Name, logical);
+        RuntimeValue currentValue = ReadSelectedVariable(selected, logical.Name, logical);
 
         switch (logical.Operator.Type)
         {
@@ -799,6 +799,7 @@ public partial class Interpreter
     /// </summary>
     internal double ToNumberWithPrimitive(object? value)
     {
+        if (value is double number) return number;
         object? primitive = ToPrimitive(value, PrimitiveHint.Number);
         return CoerceToNumber(RuntimeValue.FromBoxed(primitive));
     }

@@ -1,63 +1,120 @@
 using System.Reflection.Emit;
 using SharpTS.Parsing;
+using SharpTS.TypeSystem;
 
 namespace SharpTS.Compilation;
 
 public partial class ILEmitter
 {
+    private readonly Dictionary<LocalBuilder, (Dictionary<string, LocalBuilder> Fields,
+        IReadOnlyDictionary<Expr.Get, ObjectConsumerInfo> Methods)> _privateLoopReceivers = [];
+
+    private void RegisterPrivateLoopMethods(Stmt.Var declaration, LocalBuilder receiver)
+    {
+        if (declaration.Initializer is not Expr.New { Callee: Expr.Variable name } construction
+            || _ctx.TypeMap?.GetPrivateLoopMethods(construction) is not { } methods
+            || _ctx.ClassRegistry is not { } classes)
+            return;
+
+        // The ordinary constructor has already run. Only its exact receiver's
+        // private numeric lifetime is represented by these CLR locals.
+        string owner = _ctx.ResolveClassName(_ctx.TypeMap.Get(construction), name.Name.Lexeme);
+        if (!_ctx.Classes.TryGetValue(owner, out var receiverType)) return;
+        var getters = new List<PrimitiveGuestField>();
+        foreach (var fieldName in methods.Values.SelectMany(method => method.NumericFields).Distinct(StringComparer.Ordinal))
+        {
+            if (!classes.TryGetPrimitiveGuestField(owner, fieldName, out var field)
+                || !_ctx.Types.IsDouble(field.NativeType) || !classes.CanUseNativePrimitiveField(field))
+                return;
+            getters.Add(field);
+        }
+        Dictionary<string, LocalBuilder> fields = new(StringComparer.Ordinal);
+        foreach (var field in getters)
+        {
+            var slot = IL.DeclareLocal(_ctx.Types.Double);
+            IL.Emit(OpCodes.Ldloc, receiver);
+            IL.Emit(OpCodes.Castclass, receiverType);
+            IL.Emit(OpCodes.Callvirt, field.NativeGetter);
+            IL.Emit(OpCodes.Stloc, slot);
+            fields.Add(field.SourceName, slot);
+        }
+        _privateLoopReceivers[receiver] = (fields, methods);
+    }
+
     private bool TryEmitPromotedObjectConsumer(Expr.Call call)
     {
+        if (call is { Callee: Expr.Get { Object: Expr.Variable target } access, Arguments.Count: 0 }
+            && _ctx.Locals.GetLocal(target.Name.Lexeme) is { } slot
+            && _privateLoopReceivers.TryGetValue(slot, out var copied)
+            && copied.Methods.TryGetValue(access, out var method))
+        {
+            void ReadField(string field) => IL.Emit(OpCodes.Ldloc, copied.Fields[field]);
+            foreach (var write in method.Writes)
+            {
+                EmitConsumerNumber(write.Value, ReadField);
+                IL.Emit(OpCodes.Stloc, copied.Fields[write.Name.Lexeme]);
+            }
+            EmitConsumerNumber(method.Result, ReadField);
+            SetStackType(StackType.Double);
+            return true;
+        }
+
         if (_ctx.TypeMap?.TryGetPromotedObjectCall(call, out var summary) != true
             || call.Arguments is not [Expr.Variable argument]
             || _ctx.TryGetPromotedObjectLocal(argument.Name.Lexeme) is not { } receiver)
             return false;
+
+        void ReadShapeField(string name)
+        {
+            IL.Emit(OpCodes.Ldloca, receiver.Local);
+            IL.Emit(OpCodes.Ldfld, receiver.Shape.FieldBuilders[name]);
+        }
 
         // The sole argument is an exact local, so its evaluation has no effects. Emit the
         // summarized writes against the original slot (not a copied struct), in source order.
         foreach (var write in summary.Writes)
         {
             IL.Emit(OpCodes.Ldloca, receiver.Local);
-            EmitNumeric(write.Value);
+            EmitConsumerNumber(write.Value, ReadShapeField);
             IL.Emit(OpCodes.Stfld, receiver.Shape.FieldBuilders[write.Name.Lexeme]);
         }
-        EmitNumeric(summary.Result);
+        EmitConsumerNumber(summary.Result, ReadShapeField);
         SetStackType(StackType.Double);
         return true;
+    }
 
-        void EmitNumeric(Expr expression)
+    private void EmitConsumerNumber(Expr expression, Action<string> readField)
+    {
+        switch (expression)
         {
-            switch (expression)
-            {
-                case Expr.Literal { Value: double value }:
-                    IL.Emit(OpCodes.Ldc_R8, value);
-                    break;
-                case Expr.Get read:
-                    IL.Emit(OpCodes.Ldloca, receiver.Local);
-                    IL.Emit(OpCodes.Ldfld, receiver.Shape.FieldBuilders[read.Name.Lexeme]);
-                    break;
-                case Expr.Grouping grouping:
-                    EmitNumeric(grouping.Expression);
-                    break;
-                case Expr.Unary unary:
-                    EmitNumeric(unary.Right);
-                    if (unary.Operator.Type == TokenType.MINUS) IL.Emit(OpCodes.Neg);
-                    break;
-                case Expr.Binary binary:
-                    EmitNumeric(binary.Left);
-                    EmitNumeric(binary.Right);
-                    IL.Emit(binary.Operator.Type switch
-                    {
-                        TokenType.PLUS => OpCodes.Add,
-                        TokenType.MINUS => OpCodes.Sub,
-                        TokenType.STAR => OpCodes.Mul,
-                        TokenType.SLASH => OpCodes.Div,
-                        TokenType.PERCENT => OpCodes.Rem,
-                        _ => throw new InvalidOperationException("Invalid numeric object-consumer operator")
-                    });
-                    break;
-                default:
-                    throw new InvalidOperationException("Invalid numeric object-consumer expression");
-            }
+            case Expr.Literal { Value: double value }:
+                IL.Emit(OpCodes.Ldc_R8, value);
+                break;
+            case Expr.Get read:
+                readField(read.Name.Lexeme);
+                break;
+            case Expr.Grouping grouping:
+                EmitConsumerNumber(grouping.Expression, readField);
+                break;
+            case Expr.Unary unary:
+                EmitConsumerNumber(unary.Right, readField);
+                if (unary.Operator.Type == TokenType.MINUS) IL.Emit(OpCodes.Neg);
+                break;
+            case Expr.Binary binary:
+                EmitConsumerNumber(binary.Left, readField);
+                EmitConsumerNumber(binary.Right, readField);
+                IL.Emit(binary.Operator.Type switch
+                {
+                    TokenType.PLUS => OpCodes.Add,
+                    TokenType.MINUS => OpCodes.Sub,
+                    TokenType.STAR => OpCodes.Mul,
+                    TokenType.SLASH => OpCodes.Div,
+                    TokenType.PERCENT => OpCodes.Rem,
+                    _ => throw new InvalidOperationException("Invalid numeric object-consumer operator")
+                });
+                break;
+            default:
+                throw new InvalidOperationException("Invalid numeric object-consumer expression");
         }
     }
 }

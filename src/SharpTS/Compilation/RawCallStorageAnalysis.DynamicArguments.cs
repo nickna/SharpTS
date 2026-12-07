@@ -10,10 +10,6 @@ internal sealed partial class RawCallStorageAnalysis
     private bool SeedDynamicNumericArguments()
     {
         bool changed = false;
-        // These existing binding sets are possible source values, never native
-        // callable authority. Finish const-alias propagation before examining
-        // the actual source parameter records reached by an argument site.
-        while (PropagateCallableValues()) { }
         foreach (var flow in _flows)
             if (IsNumericDestination(_map.GetDeclaredValueType(flow.Target))
                 && !HasUnclassifiedNumericOperation(flow.Value)
@@ -45,6 +41,17 @@ internal sealed partial class RawCallStorageAnalysis
                 {
                     var parameter = producer.Parameters[index];
                     var argument = site.Arguments[index];
+                    if (parameter.IsRest && _map.GetDeclaredValueType(parameter.Name) is TypeInfo.Array array
+                        && IsNumericDestination(array.ElementType))
+                    {
+                        // An assertion on any rest element can hide a non-number.
+                        // Widen the public array and disqualify just that call from
+                        // the private double companion, including positions past
+                        // the last declared parameter.
+                        foreach (var element in site.Arguments.Skip(index))
+                            if (!IsProvenNumericArgument(element))
+                                changed |= MarkDynamicNumericArgument(element);
+                    }
                     if (IsNumericDestination(_map.GetDeclaredValueType(parameter.Name))
                         && !IsProvenNumericArgument(argument))
                         changed |= MarkDynamicNumericArgument(argument);

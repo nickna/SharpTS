@@ -308,6 +308,22 @@ public class SharpTSWorker : SharpTSEventEmitter, IDisposable
             eventLoopRef, eventLoopUnref, eventLoopSchedule, runCompiledWorker: true);
     }
 
+    // Compiled guest calls resolve public members on the concrete CLR type.
+    // Adapt only that surface. Host callers, including Dispose, still receive
+    // SharpTSPromise and both wrappers observe the same event-loop-owned join.
+    public static SharpTSWorker CreateForCompiledPromiseLoop(
+        string filename, object? options, Action eventLoopRef, Action eventLoopUnref,
+        Action<Action> eventLoopSchedule, Func<Task<object?>, object> wrapPromise) =>
+        new CompiledWorker(filename, options, eventLoopRef, eventLoopUnref, eventLoopSchedule, wrapPromise);
+
+    private sealed class CompiledWorker(
+        string filename, object? options, Action eventLoopRef, Action eventLoopUnref,
+        Action<Action> eventLoopSchedule, Func<Task<object?>, object> wrapPromise)
+        : SharpTSWorker(filename, options, null, eventLoopRef, eventLoopUnref, eventLoopSchedule, runCompiledWorker: true)
+    {
+        public new object Terminate() => wrapPromise(base.Terminate().Task);
+    }
+
     /// <summary>
     /// Drops the running-worker keep-alive Ref against the parent loop and marks it
     /// permanently released, so a later <see cref="Ref"/>/<see cref="Unref"/> from

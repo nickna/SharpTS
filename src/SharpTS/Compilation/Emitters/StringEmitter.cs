@@ -18,14 +18,15 @@ public sealed class StringEmitter : ITypeEmitterStrategy
         var il = ctx.IL;
 
         // Keep observable prototype lookup ahead of type-directed shortcuts.
-        if (methodName is "indexOf" or "includes" or "slice" or "substring"
+        if (methodName is "indexOf" or "includes" or "slice" or "substring" or "charCodeAt"
             && ctx.RuntimeFeatures?.UsesStringPrototypeMutation != false)
         {
             EmitDynamicMethodCall(emitter, receiver, methodName, arguments);
             return true;
         }
 
-        if (RequiresRuntimeStringReceiver(ctx.TypeMap, receiver))
+        if (RequiresRuntimeStringReceiver(ctx.TypeMap, receiver)
+            || methodName == "replace" && ctx.RuntimeFeatures?.UsesStringPrototypeMutation != false)
         {
             emitter.EmitRuntimeStringReceiverCall(receiver, methodName, arguments);
             return true;
@@ -444,6 +445,19 @@ public sealed class StringEmitter : ITypeEmitterStrategy
         // Unwrap only after selecting the stable native path. Ordinary
         // protocol calls retain the receiver object for @@replace dispatch.
         ctx.IL.Emit(OpCodes.Call, ctx.Runtime.BoxedPrimitives.UnwrapStringReceiver);
+        // With no metacharacters, flags other than g, or substitution tokens,
+        // every match is an ordinal, non-overlapping occurrence of the pattern.
+        if (literal.Flags == "g" && literal.Pattern.Length != 0
+            && literal.Pattern.AsSpan().IndexOfAny(@"^$\.*+?()[]{}|") < 0
+            && arguments[1] is Expr.Literal { Value: string replacement } && !replacement.Contains('$'))
+        {
+            ctx.IL.Emit(OpCodes.Ldstr, literal.Pattern);
+            ctx.IL.Emit(OpCodes.Ldstr, replacement);
+            ctx.IL.Emit(OpCodes.Callvirt, ctx.Types.GetMethod(ctx.Types.String, "Replace", ctx.Types.String, ctx.Types.String));
+            emitter.SetStackType(StackType.String);
+            return true;
+        }
+
         var inputLocal = ctx.IL.DeclareLocal(ctx.Types.String);
         ctx.IL.Emit(OpCodes.Stloc, inputLocal);
 

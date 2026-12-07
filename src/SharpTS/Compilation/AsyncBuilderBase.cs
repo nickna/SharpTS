@@ -72,11 +72,13 @@ public abstract class AsyncBuilderBase : StateMachineBuilderBase
     /// Gets AwaitUnsafeOnCompleted&lt;TAwaiter, TStateMachine&gt;(ref TAwaiter, ref TStateMachine)
     /// instantiated for this state machine's awaiter and struct.
     /// </summary>
-    public MethodInfo GetBuilderAwaitUnsafeOnCompletedMethod()
+    public MethodInfo GetBuilderAwaitUnsafeOnCompletedMethod() => GetBuilderAwaitUnsafeOnCompletedMethod(AwaiterType);
+
+    internal MethodInfo GetBuilderAwaitUnsafeOnCompletedMethod(Type awaiterType)
     {
         var methods = Types.GetMethods(BuilderType, BindingFlags.Public | BindingFlags.Instance);
         var awaitMethod = methods.First(m => m.Name == "AwaitUnsafeOnCompleted" && m.IsGenericMethod);
-        return EmitGenerics.MakeGenericMethod(awaitMethod, AwaiterType, StateMachineType);
+        return EmitGenerics.MakeGenericMethod(awaitMethod, awaiterType, StateMachineType);
     }
 
     // GetBuilderSetResultMethod stays specialized in each subclass: the non-generic

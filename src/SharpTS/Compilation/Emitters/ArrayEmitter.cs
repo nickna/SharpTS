@@ -9,6 +9,10 @@ namespace SharpTS.Compilation.Emitters;
 /// </summary>
 public sealed class ArrayEmitter : ITypeEmitterStrategy
 {
+    internal static bool RequiresLiveMethod(RuntimeFeatureSet? features, string methodName) =>
+        methodName is "shift" or "unshift" or "includes" or "map" or "filter" or "reduce" or "sort" &&
+        (features?.UsesDynamicPropertyDescriptors != false || features.UsesArrayPrototypeMutation);
+
     /// <summary>
     /// Attempts to emit IL for a method call on an array receiver.
     /// </summary>
@@ -26,17 +30,9 @@ public sealed class ArrayEmitter : ITypeEmitterStrategy
         var ctx = emitter.Context;
         var il = ctx.IL;
 
-        if (methodName is "shift" or "unshift"
-            && (ctx.RuntimeFeatures?.UsesDynamicPropertyDescriptors != false
-                || ctx.RuntimeFeatures.UsesArrayPrototypeMutation))
-            return false;
-
-        // includes may observe holes through inherited indexed properties and
-        // its prototype binding is writable/deletable. Programs that touch
-        // either surface must resolve and invoke the live method value.
-        if (methodName == "includes"
-            && (ctx.RuntimeFeatures?.UsesDynamicPropertyDescriptors != false
-                || ctx.RuntimeFeatures.UsesArrayPrototypeMutation))
+        // Also applies to recursive chaining, which otherwise bypasses the
+        // ordinary method dispatcher and could skip a replaced prototype method.
+        if (RequiresLiveMethod(ctx.RuntimeFeatures, methodName))
             return false;
 
         if (methodName == "slice" && TryEmitNumericSliceCall(emitter, receiver, arguments))
@@ -1044,29 +1040,26 @@ public sealed class ArrayEmitter : ITypeEmitterStrategy
             || !IsPureNumericDifference(af)
             || ctx.DisplayClasses.ContainsKey(af)
             || !ctx.ArrowMethods.TryGetValue(af, out var arrowMethod)
-            || arrowMethod.ReturnType != ctx.Types.Double
-            || arrowMethod.GetParameters() is not { Length: 2 } parameters
-            || parameters[0].ParameterType != ctx.Types.Double
-            || parameters[1].ParameterType != ctx.Types.Double
-            || arrowMethod.DeclaringType is not TypeBuilder programType)
+            || arrowMethod.DeclaringType is not TypeBuilder programType
+            || !ctx.ArrowBoxedAdapters.NumericCallbacks.TryGet(af, arrowMethod, ctx.Types.Double,
+                [ctx.Types.Double, ctx.Types.Double], out var numericMethod))
         {
             return false;
         }
 
         var typedComparator = typeof(Func<double, double, double>);
-        var boxedComparator = typeof(Func<object, object, double>);
+        var boxedComparator = typeof(Func<object, object, object>);
         var boxedAdapter = ctx.ArrowBoxedAdapters.GetOrEmit(
             programType,
             arrowMethod,
             funcArity: 2,
             instance: false,
-            boolReturn: false,
-            numberReturn: true);
+            boolReturn: false);
 
         emitter.EmitExpression(receiver);
         emitter.EmitBoxIfNeeded(receiver);
         ctx.IL.Emit(OpCodes.Ldnull);
-        ctx.IL.Emit(OpCodes.Ldftn, arrowMethod);
+        ctx.IL.Emit(OpCodes.Ldftn, numericMethod);
         ctx.IL.Emit(OpCodes.Newobj,
             typedComparator.GetConstructor([typeof(object), typeof(IntPtr)])!);
         ctx.IL.Emit(OpCodes.Ldnull);
@@ -1325,7 +1318,12 @@ public sealed class ArrayEmitter : ITypeEmitterStrategy
         }
 
         bool numberReturn = staticMethod.ReturnType == ctx.Types.Double;
-        if (allObject)
+        if (allObject && arguments[0] is Expr.ArrowFunction &&
+            TryEmitRecordDifferenceComparator(ctx, af, staticMethod))
+        {
+            numberReturn = true;
+        }
+        else if (allObject)
         {
             if (!emitter.TryEmitArrowAsDelegate(af, typeof(Func<object, object, object>)))
                 return false;
@@ -1344,6 +1342,74 @@ public sealed class ArrayEmitter : ITypeEmitterStrategy
         ctx.IL.Emit(OpCodes.Call, ctx.Runtime!.ArrayOperations.WithReceiverScope(numberReturn
             ? ctx.Runtime.ArrayOperations.SortDirectNumber
             : ctx.Runtime.ArrayOperations.SortDirect));
+        return true;
+    }
+
+    // A record annotation alone cannot exclude getters or BigInt values.
+    // Check both carriers before reading either field. A miss invokes the
+    // original comparator in full, including left-to-right getter ordering.
+    private static bool TryEmitRecordDifferenceComparator(
+        CompilationContext ctx, Expr.ArrowFunction arrow, MethodBuilder original)
+    {
+        if (!original.IsStatic || original.DeclaringType is not TypeBuilder owner ||
+            ctx.DisplayClasses.ContainsKey(arrow) || ctx.RuntimeFeatures?.UsesDynamicPropertyDescriptors != false ||
+            arrow.ExpressionBody is not Expr.Binary
+            {
+                Operator.Type: TokenType.MINUS,
+                Left: Expr.Get { Optional: false, Object: Expr.Variable a } left,
+                Right: Expr.Get { Optional: false, Object: Expr.Variable b } right
+            } ||
+            a.Name.Lexeme != arrow.Parameters[0].Name.Lexeme ||
+            b.Name.Lexeme != arrow.Parameters[1].Name.Lexeme ||
+            left.Name.Lexeme != right.Name.Lexeme ||
+            ctx.TypeMap?.Get(a) is not { } type || !ILCompiler.TryGetCompactRecordShape(type, out var shape))
+            return false;
+
+        var records = ctx.Runtime!.Records;
+        string fingerprint = JsonSerializationShapeAnalyzer.Fingerprint(shape);
+        int index = 0;
+        while (index < shape.Fields.Count && shape.Fields[index].Key != left.Name.Lexeme) index++;
+        if (!records.CompactTypes.TryGetValue(fingerprint, out var carrier) ||
+            !records.CompactValueFields.TryGetValue((fingerprint, index), out var field) ||
+            field.FieldType != ctx.Types.Double ||
+            !records.CompactIsMaterializedGetters.TryGetValue(fingerprint, out var materialized))
+            return false;
+
+        var adapter = owner.DefineMethod(original.Name + "$compare",
+            System.Reflection.MethodAttributes.Assembly | System.Reflection.MethodAttributes.Static,
+            ctx.Types.Double, [ctx.Types.Object, ctx.Types.Object]);
+        var il = adapter.GetILGenerator();
+        var fallback = il.DefineLabel();
+        var operands = new[] { il.DeclareLocal(carrier), il.DeclareLocal(carrier) };
+        for (short i = 0; i < operands.Length; i++)
+        {
+            il.Emit(OpCodes.Ldarg, i);
+            il.Emit(OpCodes.Isinst, carrier);
+            il.Emit(OpCodes.Stloc, operands[i]);
+            il.Emit(OpCodes.Ldloc, operands[i]);
+            il.Emit(OpCodes.Brfalse, fallback);
+            il.Emit(OpCodes.Ldloc, operands[i]);
+            il.Emit(OpCodes.Call, materialized);
+            il.Emit(OpCodes.Brtrue, fallback);
+        }
+        foreach (var operand in operands)
+        {
+            il.Emit(OpCodes.Ldloc, operand);
+            il.Emit(OpCodes.Ldfld, field);
+        }
+        il.Emit(OpCodes.Sub);
+        il.Emit(OpCodes.Ret);
+        il.MarkLabel(fallback);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Call, original);
+        il.Emit(OpCodes.Call, ctx.Runtime.NumericCoercion.ToNumber);
+        il.Emit(OpCodes.Ret);
+
+        ctx.IL.Emit(OpCodes.Ldnull);
+        ctx.IL.Emit(OpCodes.Ldftn, adapter);
+        ctx.IL.Emit(OpCodes.Newobj,
+            typeof(Func<object, object, double>).GetConstructor([typeof(object), typeof(IntPtr)])!);
         return true;
     }
 

@@ -7,6 +7,76 @@ public sealed class PrimitiveClassFieldRawValueTests
 {
     public static IEnumerable<object[]> Cases()
     {
+        yield return ["aliased-raw-scalar-constructor", """
+            class Holder {
+                value: number;
+                constructor(n: number) { this.value = n; }
+            }
+            function read() {
+                const raw: any = "bad";
+                const n: number = raw;
+                const readOnly = new Holder(n);
+                console.log(readOnly.value);
+                const holder = new Holder(n);
+                console.log(holder.value);
+                holder.value = holder.value + 1;
+                console.log(holder.value);
+            }
+            read();
+            """, "bad\nbad\nbad1\n"];
+        yield return ["constructor-called-through-replaced-and-shadowed-bindings", """
+            class Holder {
+                value: number;
+                constructor(n: number) { this.value = n; }
+            }
+            function numberValue(): number { return 1; }
+            function rawValue(): number { return "raw" as any; }
+            function read() {
+                const direct = new Holder(numberValue());
+                console.log(direct.value);
+            }
+            function shadow(numberValue: () => number) {
+                const local = new Holder(numberValue());
+                console.log(local.value);
+            }
+            var numberValue = rawValue;
+            read();
+            shadow(rawValue);
+            """, "raw\nraw\n"];
+        yield return ["numeric-loop-methods-share-field-updates", """
+            class Pair {
+                left: number = 1;
+                right: number = 3;
+                step(): number {
+                    this.left = this.left + this.right;
+                    this.right = 2 * this.left;
+                    return this.right;
+                }
+                sum(): number { return this.left + this.right; }
+            }
+            class Leaf extends Pair { step(): number { return super.step(); } }
+            function privatePair(n: number) {
+                const pair = new Leaf();
+                let sum = 0;
+                for (let i = 0; i < n; i++) sum += pair.step();
+                console.log(sum, pair.sum());
+            }
+            function visiblePair(n: number) {
+                const pair = new Leaf();
+                const observed = pair;
+                for (let i = 0; i < n; i++) pair.step();
+                console.log(observed.left, observed.right);
+            }
+            function observedInStaticBlock() {
+                const pair = new Leaf();
+                for (let i = 0; i < 2; i++) pair.step();
+                class Observation { static { console.log(pair.left, pair.right); } }
+            }
+            privatePair(0);
+            privatePair(2);
+            visiblePair(2);
+            observedInStaticBlock();
+            """, "0 4\n32 36\n12 24\n12 24\n"];
         yield return ["original-and-required-constructor", """
             class C {
                 value: number;

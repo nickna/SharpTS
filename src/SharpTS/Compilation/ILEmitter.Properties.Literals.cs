@@ -268,8 +268,6 @@ public partial class ILEmitter
         }
         else
         {
-            // Keep promoted source storage, but complete every copied/explicit
-            // data property through the same own-definition path.
             // A record's merged field count is only a bounded capacity hint, never a proof
             // of runtime keys: optional/deleted fields and structurally wider values still
             // go through the full copy operation. Cap the hint to avoid large speculative
@@ -287,7 +285,26 @@ public partial class ILEmitter
                 IL.Emit(OpCodes.Newobj, _ctx.Types.GetConstructor(_ctx.Types.DictionaryStringObject));
             }
 
+            // A fresh dictionary already represents ordinary writable, enumerable,
+            // configurable own data properties. Copy exact, promoted sources straight
+            // into it. An unknown spread still needs the full property-definition path.
+            bool plainCopy = o.Properties.All(p => !p.IsSpread ||
+                p.Value is Expr.Variable v && _ctx.TryGetPromotedObjectLocal(v.Name.Lexeme) is not null);
             var target = _helpers.SpillStoreObject();
+            void DefineData(LocalBuilder key, LocalBuilder value)
+            {
+                if (!plainCopy)
+                {
+                    EmitLiteralDataDefinition(target, key, value);
+                    return;
+                }
+                IL.Emit(OpCodes.Ldloc, target);
+                IL.Emit(OpCodes.Castclass, _ctx.Types.DictionaryStringObject);
+                IL.Emit(OpCodes.Ldloc, key);
+                IL.Emit(OpCodes.Castclass, _ctx.Types.String);
+                IL.Emit(OpCodes.Ldloc, value);
+                IL.Emit(OpCodes.Callvirt, _ctx.Types.GetMethod(_ctx.Types.DictionaryStringObject, "set_Item", _ctx.Types.String, _ctx.Types.Object));
+            }
             foreach (var prop in o.Properties)
             {
                 if (prop.IsSpread)
@@ -307,7 +324,7 @@ public partial class ILEmitter
                             if (builder.FieldType.IsValueType)
                                 IL.Emit(OpCodes.Box, builder.FieldType);
                             var value = _helpers.SpillStoreObject();
-                            EmitLiteralDataDefinition(target, key, value);
+                            DefineData(key, value);
                         }
                         continue;
                     }
@@ -325,7 +342,7 @@ public partial class ILEmitter
                 {
                     var key = SpillObjectLiteralKey(prop.Key!);
                     var value = SpillBoxed(prop.Value);
-                    EmitLiteralDataDefinition(target, key, value);
+                    DefineData(key, value);
                 }
             }
             IL.Emit(OpCodes.Ldloc, target);

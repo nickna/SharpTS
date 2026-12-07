@@ -349,7 +349,7 @@ public partial class Interpreter
             }
         }
 
-        return EvaluateGetOnObject(get, Evaluate(get.Object));
+        return EvaluateGetOnValue(get, EvaluateRV(get.Object));
     }
 
     /// <summary>
@@ -378,8 +378,14 @@ public partial class Interpreter
             }
         }
 
-        object? obj = (await ctx.EvaluateExprAsync(get.Object)).ToObject();
-        return EvaluateGetOnObject(get, obj);
+        return EvaluateGetOnValue(get, await ctx.EvaluateExprAsync(get.Object));
+    }
+
+    private RuntimeValue EvaluateGetOnValue(Expr.Get get, RuntimeValue receiver)
+    {
+        if (receiver.IsString && get.Name.Lexeme == "length")
+            return RuntimeValue.FromNumber(receiver.StringLength);
+        return EvaluateGetOnObject(get, receiver.ToObject());
     }
 
     private bool IsRegistryOnlyNamespace(string name)
@@ -466,7 +472,14 @@ public partial class Interpreter
 
     private object? GetPropertyValueFromChain(
         object? current, string name, object? receiver)
-        => LocalizeBuiltInValue(GetPropertyValueFromChainCore(current, name, receiver));
+    {
+        // Comparators and other built-ins use this Get operation for records.
+        // An ordinary own data property can be read before walking the chain.
+        if (current is SharpTSObject record && record.GetType() == typeof(SharpTSObject)
+            && record.TryGetOrdinaryDataProperty(name, out var value))
+            return LocalizeBuiltInValue(value);
+        return LocalizeBuiltInValue(GetPropertyValueFromChainCore(current, name, receiver));
+    }
 
     private object? GetPropertyValueFromChainCore(
         object? current, string name, object? receiver)
@@ -557,7 +570,9 @@ public partial class Interpreter
 
             if (current is SharpTSStringPrototype stringPrototype)
             {
-                if (TryReadDescriptor(stringPrototype.GetOwnPropertyDescriptor(name),
+                // Only stored overrides can be accessors. Read a virtual
+                // intrinsic's value without synthesizing a public descriptor.
+                if (TryReadDescriptor(stringPrototype.GetStoredOwnPropertyDescriptor(name),
                         receiver, out var prototypeValue))
                     return prototypeValue;
                 if (stringPrototype.HasOwnProperty(name))
@@ -624,6 +639,13 @@ public partial class Interpreter
 
             if (current is SharpTSArray array)
             {
+                // A present data slot supplies its value without materializing
+                // a descriptor. Holes and accessors still need the full lookup
+                // with the original receiver, including on the prototype chain.
+                if (array.GetType() == typeof(SharpTSArray)
+                    && PropertySemantics.TryGetArrayIndex(name, out uint arrayIndex)
+                    && array.TryGetPresentDataIndex(arrayIndex, out var dataValue))
+                    return dataValue;
                 if (TryReadDescriptor(array.GetOwnPropertyDescriptor(name), receiver, out var ownValue))
                     return ownValue;
                 current = ObjectBuiltIns.PrototypeOf(this, array);
@@ -2127,7 +2149,7 @@ public partial class Interpreter
             // methods need additional live Get/Set semantics before copied calls can
             // be rebound without changing their observable behavior.
             ArrayPrototypeMethodWrapper m when m.FunctionName is
-                "join" or "slice" or "concat" or "pop" or "push" or "shift" or "unshift" or "reverse" or "fill" or "copyWithin" or "sort" or "splice" or "toLocaleString" or "toReversed" or "toSpliced"
+                "join" or "slice" or "concat" or "pop" or "push" or "shift" or "unshift" or "reverse" or "fill" or "copyWithin" or "sort" or "splice" or "includes" or "toLocaleString" or "toReversed" or "toSpliced"
                 => m.Bind(receiver),
             StringPrototypeMethodWrapper m => m.Bind(receiver),
             NumberPrototypeMethodWrapper m => m.Bind(receiver),

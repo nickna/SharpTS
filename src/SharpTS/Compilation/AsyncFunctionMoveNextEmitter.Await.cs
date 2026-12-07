@@ -82,8 +82,17 @@ public abstract partial class AsyncFunctionMoveNextEmitter
     /// </summary>
     internal void EmitAwaitFromValueOnStack(int stateNumber)
     {
-        IL.Emit(OpCodes.Call, Ctx.Runtime!.RequirePromise().AwaitValueToTaskMethod);
-        EmitAwaitTaskOnStack(stateNumber);
+        var promise = Ctx.Runtime!.RequirePromise();
+        if (Ctx.Runtime.EventLoop.Hosted is not null)
+        {
+            IL.Emit(OpCodes.Call, promise.AwaitValueToTaskMethod);
+            EmitAwaitTaskOnStack(stateNumber);
+            return;
+        }
+        var enqueue = IL.DeclareLocal(Types.Boolean);
+        IL.Emit(OpCodes.Ldloca, enqueue);
+        IL.Emit(OpCodes.Call, promise.PrepareAwait);
+        EmitAwaitTaskOnStack(stateNumber, enqueue: enqueue);
     }
 
     /// <summary>
@@ -147,7 +156,7 @@ public abstract partial class AsyncFunctionMoveNextEmitter
 
     // Shared suspension machinery for an already-normalized Task<object>. Completion resolution
     // and explicit await have different normalization policies but identical resume ownership.
-    private void EmitAwaitTaskOnStack(int stateNumber, LocalBuilder? publicRoot = null)
+    private void EmitAwaitTaskOnStack(int stateNumber, LocalBuilder? publicRoot = null, LocalBuilder? enqueue = null)
     {
         var continueLabel = IL.DefineLabel();
         var awaiterField = AwaiterFieldForState(stateNumber);
@@ -168,13 +177,20 @@ public abstract partial class AsyncFunctionMoveNextEmitter
         IL.Emit(OpCodes.Ldloc, awaiterLocal);
         IL.Emit(OpCodes.Stfld, awaiterField);
 
-        // 5. Check IsCompleted
+        // 5. A fulfilled explicit await must suspend for exactly one FIFO job.
+        var suspend = IL.DefineLabel();
+        if (enqueue is not null)
+        {
+            IL.Emit(OpCodes.Ldloc, enqueue);
+            IL.Emit(OpCodes.Brtrue, suspend);
+        }
         IL.Emit(OpCodes.Ldarg_0);
         IL.Emit(OpCodes.Ldflda, awaiterField);
         IL.Emit(OpCodes.Call, AsyncBuilder.GetAwaiterIsCompletedGetter());
         IL.Emit(OpCodes.Brtrue, continueLabel);
 
-        // 6. Not completed - suspend
+        // 6. Suspend
+        IL.MarkLabel(suspend);
         IL.Emit(OpCodes.Ldarg_0);
         IL.Emit(OpCodes.Ldc_I4, stateNumber);
         IL.Emit(OpCodes.Stfld, AsyncStateField);
@@ -185,12 +201,32 @@ public abstract partial class AsyncFunctionMoveNextEmitter
         _helpers.PersistLiveSpillsBeforeSuspend();
 
         int yieldOffset = IL.ILOffset;
+        var scheduled = IL.DefineLabel();
+        if (enqueue is not null)
+        {
+            // Retain the task awaiter for GetResult, but hand the continuation
+            // straight to the job queue without allocating a forwarding Promise.
+            var awaitTask = IL.DefineLabel();
+            IL.Emit(OpCodes.Ldloc, enqueue);
+            IL.Emit(OpCodes.Brfalse, awaitTask);
+            var job = IL.DeclareLocal(Ctx.Runtime.RequirePromise().JobAwaiterType);
+            IL.Emit(OpCodes.Ldloca, job);
+            IL.Emit(OpCodes.Initobj, job.LocalType);
+            IL.Emit(OpCodes.Ldarg_0);
+            IL.Emit(OpCodes.Ldflda, AsyncBuilderField);
+            IL.Emit(OpCodes.Ldloca, job);
+            IL.Emit(OpCodes.Ldarg_0);
+            IL.Emit(OpCodes.Call, AsyncBuilder.GetBuilderAwaitUnsafeOnCompletedMethod(job.LocalType));
+            IL.Emit(OpCodes.Br, scheduled);
+            IL.MarkLabel(awaitTask);
+        }
         IL.Emit(OpCodes.Ldarg_0);
         IL.Emit(OpCodes.Ldflda, AsyncBuilderField);
         IL.Emit(OpCodes.Ldarg_0);
         IL.Emit(OpCodes.Ldflda, awaiterField);
         IL.Emit(OpCodes.Ldarg_0);
         IL.Emit(OpCodes.Call, BuilderAwaitUnsafeOnCompletedMethod());
+        IL.MarkLabel(scheduled);
 
         if (publicRoot is not null)
         {

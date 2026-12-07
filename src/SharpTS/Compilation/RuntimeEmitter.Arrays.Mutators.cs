@@ -2138,7 +2138,7 @@ public partial class RuntimeEmitter
     private void EmitArraySortNumeric(TypeBuilder typeBuilder, EmittedRuntime runtime)
     {
         var typedComparator = typeof(Func<double, double, double>);
-        var boxedComparator = typeof(Func<object, object, double>);
+        var boxedComparator = typeof(Func<object, object, object>);
         var method = typeBuilder.DefineMethod(
             "ArraySortNumeric",
             MethodAttributes.Public | MethodAttributes.Static,
@@ -2194,7 +2194,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Castclass, _types.ListOfObject);
         il.Emit(OpCodes.Ldarg_2);
-        il.Emit(OpCodes.Call, runtime.ArrayOperations.SortDirectNumber);
+        il.Emit(OpCodes.Call, runtime.ArrayOperations.SortDirect);
         il.Emit(OpCodes.Pop);
 
         il.MarkLabel(returnReceiver);
@@ -2524,7 +2524,6 @@ public partial class RuntimeEmitter
         var sortLengthLocal = il.DeclareLocal(_types.Int32);
         var iLocal = il.DeclareLocal(_types.Int32);
         var jLocal = il.DeclareLocal(_types.Int32);
-        var compareResultLocal = il.DeclareLocal(_types.Int32);
         var str1Local = il.DeclareLocal(_types.String);
         var str2Local = il.DeclareLocal(_types.String);
         var elementLocal = il.DeclareLocal(_types.Object);
@@ -2790,10 +2789,8 @@ public partial class RuntimeEmitter
 
         il.Emit(OpCodes.Br, mergeCond);
 
-        // --- merge body: compare src[i] vs src[j] -> compareResultLocal ---
+        // --- merge body: compare src[i] vs src[j] ---
         il.MarkLabel(mergeBody);
-
-        var checkCompareResult = il.DefineLabel();
 
         if (numericDirectComparator)
         {
@@ -2810,9 +2807,6 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Ldelem_Ref);
             il.Emit(OpCodes.Callvirt,
                 typeof(Func<object, object, double>).GetMethod("Invoke")!);
-            il.Emit(OpCodes.Ldc_R8, 0.0);
-            il.Emit(OpCodes.Bgt, takeRight);
-            il.Emit(OpCodes.Br, takeLeft);
         }
         else if (directComparator)
         {
@@ -2858,8 +2852,9 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Ldloc, str1Local);
             il.Emit(OpCodes.Ldloc, str2Local);
             il.Emit(OpCodes.Call, typeof(string).GetMethod("CompareOrdinal", [typeof(string), typeof(string)])!);
-            il.Emit(OpCodes.Stloc, compareResultLocal);
-            il.Emit(OpCodes.Br, checkCompareResult);
+            il.Emit(OpCodes.Ldc_I4_0);
+            il.Emit(OpCodes.Bgt, takeRight);
+            il.Emit(OpCodes.Br, takeLeft);
 
             il.MarkLabel(hasCompareFn);
             // result = InvokeValue(compareFn, argsBuf) with argsBuf[0]=src[i], argsBuf[1]=src[j].
@@ -2882,53 +2877,12 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Call, runtime.Invocation.Method);
         }
 
-        // Convert compare result to a sign in compareResultLocal:
-        // double -> sign (<0 / 0 / >0); NaN or non-double -> 0 (equal -> take left -> stable).
-        var resultIsNotDouble = il.DefineLabel();
-        var notNaN = il.DefineLabel();
-        var isZero = il.DefineLabel();
-        var isPositive = il.DefineLabel();
-        var resultLocal = il.DeclareLocal(_types.Object);
-        var doubleResultLocal = il.DeclareLocal(_types.Double);
-        il.Emit(OpCodes.Stloc, resultLocal);
-        il.Emit(OpCodes.Ldloc, resultLocal);
-        il.Emit(OpCodes.Isinst, _types.Double);
-        il.Emit(OpCodes.Brfalse, resultIsNotDouble);
-        il.Emit(OpCodes.Ldloc, resultLocal);
-        il.Emit(OpCodes.Unbox_Any, _types.Double);
-        il.Emit(OpCodes.Stloc, doubleResultLocal);
-        il.Emit(OpCodes.Ldloc, doubleResultLocal);
-        il.Emit(OpCodes.Call, _types.DoubleIsNaN);
-        il.Emit(OpCodes.Brfalse, notNaN);
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Stloc, compareResultLocal);
-        il.Emit(OpCodes.Br, checkCompareResult);
-        il.MarkLabel(notNaN);
-        il.Emit(OpCodes.Ldloc, doubleResultLocal);
+        // CompareArrayElements applies ToNumber to the callback result. This
+        // can invoke guest coercion hooks or throw. Ordered bgt keeps equal
+        // and NaN results on the left, preserving the input order.
+        if (!numericDirectComparator)
+            il.Emit(OpCodes.Call, runtime.NumericCoercion.ToNumber);
         il.Emit(OpCodes.Ldc_R8, 0.0);
-        il.Emit(OpCodes.Beq, isZero);
-        il.Emit(OpCodes.Ldloc, doubleResultLocal);
-        il.Emit(OpCodes.Ldc_R8, 0.0);
-        il.Emit(OpCodes.Bgt, isPositive);
-        il.Emit(OpCodes.Ldc_I4_M1);
-        il.Emit(OpCodes.Stloc, compareResultLocal);
-        il.Emit(OpCodes.Br, checkCompareResult);
-        il.MarkLabel(isPositive);
-        il.Emit(OpCodes.Ldc_I4_1);
-        il.Emit(OpCodes.Stloc, compareResultLocal);
-        il.Emit(OpCodes.Br, checkCompareResult);
-        il.MarkLabel(isZero);
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Stloc, compareResultLocal);
-        il.Emit(OpCodes.Br, checkCompareResult);
-        il.MarkLabel(resultIsNotDouble);
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Stloc, compareResultLocal);
-
-        il.MarkLabel(checkCompareResult);
-        // compareResult > 0  => src[i] sorts AFTER src[j] => take right; else take left (stable).
-        il.Emit(OpCodes.Ldloc, compareResultLocal);
-        il.Emit(OpCodes.Ldc_I4_0);
         il.Emit(OpCodes.Bgt, takeRight);
 
         il.MarkLabel(takeLeft);

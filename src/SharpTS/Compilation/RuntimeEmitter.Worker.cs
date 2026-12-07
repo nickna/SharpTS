@@ -36,7 +36,7 @@ public partial class RuntimeEmitter
         // $Runtime.StructuredClone (#222).
 
         // Worker constructor helper
-        EmitWorkerHelper(runtimeType, runtime.Workers, runtime.EventLoop);
+        EmitWorkerHelper(runtimeType, runtime.Workers, runtime.EventLoop, runtime.Promise);
 
         // StructuredClone helper
         EmitStructuredCloneHelper(runtimeType, runtime.StructuredClone, runtime.ArrayStorage, runtime.Sentinels.UndefinedType,
@@ -1168,9 +1168,27 @@ public partial class RuntimeEmitter
         }
 
         // Not a buffer - treat as length, use emitted length constructor
+        var primitiveLength = il.DeclareLocal(_types.Double);
+        var numericLength = il.DefineLabel();
+        var readyLength = il.DefineLabel();
         il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Call, _types.GetMethod(_types.Convert, "ToDouble", _types.Object));
+        il.Emit(OpCodes.Call, runtime.NumericCoercion.ToNumber);
+        il.Emit(OpCodes.Call, typeof(Math).GetMethod(nameof(Math.Truncate), [typeof(double)])!);
+        il.Emit(OpCodes.Stloc, primitiveLength);
+        il.Emit(OpCodes.Ldloc, primitiveLength);
+        il.Emit(OpCodes.Call, _types.DoubleIsNaN);
+        il.Emit(OpCodes.Brfalse, numericLength);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Br, readyLength);
+        il.MarkLabel(numericLength);
+        // Clamp to invalid constructor arguments before narrowing. This keeps
+        // an out-of-range Number from wrapping to a supported element count.
+        il.Emit(OpCodes.Ldloc, primitiveLength);
+        il.Emit(OpCodes.Ldc_R8, -1d);
+        il.Emit(OpCodes.Ldc_R8, (double)int.MaxValue);
+        il.Emit(OpCodes.Call, typeof(Math).GetMethod(nameof(Math.Clamp), [typeof(double), typeof(double), typeof(double)])!);
         il.Emit(OpCodes.Conv_I4);
+        il.MarkLabel(readyLength);
         NativePrototypeFieldsLookup.EmitCarrierCreate(_nativePrototypeFields, il, lengthCtor);
         il.Emit(OpCodes.Br, endLabel);
 
@@ -1486,7 +1504,8 @@ public partial class RuntimeEmitter
     /// Emits Worker constructor helper.
     /// Uses direct constructor invocation.
     /// </summary>
-    private void EmitWorkerHelper(TypeBuilder runtimeType, EmittedWorkerRuntime workers, EmittedEventLoopRuntime eventLoop)
+    private void EmitWorkerHelper(TypeBuilder runtimeType, EmittedWorkerRuntime workers, EmittedEventLoopRuntime eventLoop,
+        EmittedPromiseRuntime? promise)
     {
         // CreateWorker(string filename, object? options, object? parentInterpreter)
         //
@@ -1553,8 +1572,9 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Newobj, actionOfActionCtor);
         il.Emit(OpCodes.Stloc, scheduleLocal);
 
-        // object[] args = { filename, options, ref, unref, schedule };
-        il.Emit(OpCodes.Ldc_I4_5);
+        // Supply the caller's Promise factory without a hard assembly reference.
+        // This helper is also emitted in programs with no worker or Promise use.
+        il.Emit(promise is null ? OpCodes.Ldc_I4_5 : OpCodes.Ldc_I4_6);
         il.Emit(OpCodes.Newarr, _types.Object);
         il.Emit(OpCodes.Stloc, argsLocal);
         il.Emit(OpCodes.Ldloc, argsLocal);
@@ -1578,10 +1598,19 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldloc, scheduleLocal);
         il.Emit(OpCodes.Stelem_Ref);
 
-        // return t.GetMethod("CreateForCompiledLoop").Invoke(null, args);
+        if (promise is not null)
+        {
+            il.Emit(OpCodes.Ldloc, argsLocal);
+            il.Emit(OpCodes.Ldc_I4_5);
+            il.Emit(OpCodes.Ldnull);
+            il.Emit(OpCodes.Ldftn, promise.WrapTaskAsPromise);
+            il.Emit(OpCodes.Newobj, typeof(Func<Task<object>, object>).GetConstructor([typeof(object), typeof(IntPtr)])!);
+            il.Emit(OpCodes.Stelem_Ref);
+        }
+
         // (arg 2, parentInterpreter, is unused in compiled mode — always null.)
         il.Emit(OpCodes.Ldloc, typeLocal);
-        il.Emit(OpCodes.Ldstr, "CreateForCompiledLoop");
+        il.Emit(OpCodes.Ldstr, promise is null ? "CreateForCompiledLoop" : "CreateForCompiledPromiseLoop");
         il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.Type, "GetMethod", _types.String));
         il.Emit(OpCodes.Ldnull);
         il.Emit(OpCodes.Ldloc, argsLocal);

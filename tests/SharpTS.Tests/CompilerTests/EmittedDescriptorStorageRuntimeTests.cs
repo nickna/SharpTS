@@ -39,11 +39,11 @@ public class EmittedDescriptorStorageRuntimeTests
         Assert.NotSame(first, new EmittedRuntime().DescriptorStorage);
         Assert.False(first.IsComplete);
         Assert.Null(first.DescriptorParameterCell);
-        Assert.Equal(36, Handles.Length);
+        Assert.Equal(37, Handles.Length);
         Assert.Equal(3, Handles.Count(property => property.PropertyType == typeof(Type)));
         Assert.Equal(10, Handles.Count(property => property.PropertyType == typeof(PropertyInfo)));
         Assert.Single(Handles, property => property.PropertyType == typeof(ConstructorInfo));
-        Assert.Equal(22, Handles.Count(property => property.PropertyType == typeof(MethodBuilder)));
+        Assert.Equal(23, Handles.Count(property => property.PropertyType == typeof(MethodBuilder)));
         Assert.Null(typeof(EmittedRuntime).GetProperty(nameof(EmittedRuntime.DescriptorStorage))!.SetMethod);
     }
 
@@ -165,6 +165,7 @@ public class EmittedDescriptorStorageRuntimeTests
             ("HasIndexedOwnProperty", typeof(bool), [typeof(object), typeof(int)]),
             ("GetStaticShadow", descriptorType, [typeof(object), typeof(string)]),
             ("GetEnumerableExtraKeys", typeof(List<object>), [typeof(object), typeof(Dictionary<string, object>)]),
+            ("AppendEnumerableExtraKeys", typeof(void), [typeof(object), typeof(Dictionary<string, object>), typeof(List<object>)]),
             ("GetAllExtraKeys", typeof(List<object>), [typeof(object), typeof(Dictionary<string, object>)])
         };
         var tokens = new List<int>();
@@ -255,6 +256,9 @@ public class EmittedDescriptorStorageRuntimeTests
         descriptorType.GetProperty("Getter")!.SetValue(descriptor, assembly.GetType("$Undefined")!.GetField("Instance")!.GetValue(null));
         Assert.True(Equals(Call(type, "TryGetGetter", getterArgs), false) && getterArgs[2] is null, "Undefined getter sentinel");
         Assert.True(((IEnumerable<object>)Call(type, "GetEnumerableExtraKeys", sharedKey, sharedKey)!).SequenceEqual(new object[] { "value" }), "Enumerable extras");
+        var snapshot = new List<object> { "first" };
+        Call(type, "AppendEnumerableExtraKeys", sharedKey, sharedKey, snapshot);
+        Assert.Equal(new object[] { "first", "value" }, snapshot);
         descriptorType.GetProperty("Enumerable")!.SetValue(descriptor, false);
         Assert.True(!((IEnumerable<object>)Call(type, "GetEnumerableExtraKeys", sharedKey, sharedKey)!).Any(), "Non-enumerable filtering");
         Assert.True(((IEnumerable<object>)Call(type, "GetAllExtraKeys", sharedKey, sharedKey)!).SequenceEqual(new object[] { "value" }), "All extras");

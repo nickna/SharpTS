@@ -1593,9 +1593,7 @@ public abstract partial class ExpressionEmitterBase
             return true;
         }
         if (objType is TypeSystem.TypeInfo.Array
-            && methodName == "includes"
-            && (Ctx.RuntimeFeatures?.UsesDynamicPropertyDescriptors != false
-                || Ctx.RuntimeFeatures.UsesArrayPrototypeMutation))
+            && Emitters.ArrayEmitter.RequiresLiveMethod(Ctx.RuntimeFeatures, methodName))
         {
             EmitDynamicMethodCallPreservingThis(methodGet.Object, methodName, c.Arguments);
             return true;

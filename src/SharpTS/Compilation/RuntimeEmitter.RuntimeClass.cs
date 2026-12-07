@@ -857,6 +857,11 @@ public partial class RuntimeEmitter
                 MethodAttributes.Public | MethodAttributes.Static,
                 _types.TaskOfObject,
                 [_types.Object]);
+            runtime.RequirePromise().PrepareAwait = typeBuilder.DefineMethod(
+                "AwaitValueToTask",
+                MethodAttributes.Assembly | MethodAttributes.Static,
+                _types.TaskOfObject,
+                [_types.Object, _types.Boolean.MakeByRefType()]);
             runtime.RequirePromise().ResolveValueMethod = typeBuilder.DefineMethod(
                 "PromiseResolveValue",
                 MethodAttributes.Public | MethodAttributes.Static,

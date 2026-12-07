@@ -257,6 +257,13 @@ public sealed class EmittedArrayStorageRuntime
         internal set => SetHandle(ref _tryGetBoxedDouble, value);
     }
 
+    private MethodBuilder? _tryGetDoubleAtCounter;
+    public MethodBuilder TryGetDoubleAtCounter
+    {
+        get => Require(_tryGetDoubleAtCounter);
+        internal set => SetHandle(ref _tryGetDoubleAtCounter, value);
+    }
+
     private MethodBuilder? _getDouble;
     public MethodBuilder GetDouble
     {
@@ -269,6 +276,13 @@ public sealed class EmittedArrayStorageRuntime
     {
         get => Require(_setDouble);
         internal set => SetHandle(ref _setDouble, value);
+    }
+
+    private MethodBuilder? _setReservedDouble;
+    public MethodBuilder SetReservedDouble
+    {
+        get => Require(_setReservedDouble);
+        internal set => SetHandle(ref _setReservedDouble, value);
     }
 
     private MethodBuilder? _pushDouble;
@@ -414,8 +428,10 @@ public sealed class EmittedArrayStorageRuntime
         _ = DeleteAt;
         _ = CanGetDouble;
         _ = TryGetBoxedDouble;
+        _ = TryGetDoubleAtCounter;
         _ = GetDouble;
         _ = SetDouble;
+        _ = SetReservedDouble;
         _ = PushDouble;
         _ = EnsureDoubleCapacity;
         _ = EnsureBoxed;

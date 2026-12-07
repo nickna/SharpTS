@@ -31,12 +31,20 @@ internal sealed partial class ForwardedReturnValueAnalyzer
                     when !source.Bindings.Contains("Math")
                         && MathStaticEmitter.EmitsUnboxedFixedArityMinMax(map, features, method.Name.Lexeme, call.Arguments)
                     => TokenType.TYPE_NUMBER,
+                Expr.Get { Optional: false, Object: Expr.Variable { Name.Lexeme: "Date" }, Name.Lexeme: "now" }
+                    when !source.Bindings.Contains("Date") && features?.UsesDateConstructorMutation == false
+                        && call.Arguments.Count == 0 => TokenType.TYPE_NUMBER,
+                // DateEmitter leaves the helper's double on the stack. Restrict
+                // the proof to a fresh, fixed receiver with intact intrinsics.
+                Expr.Get { Optional: false, Object: Expr.Variable date, Name.Lexeme: "getTime" }
+                    when !source.Bindings.Contains("Date") && call.Arguments.Count == 0 && features?.UsesDatePrototypeMutation == false
+                        && !features.UsesDynamicPropertyDescriptors && storage?.IsLocalDateReceiver(date) == true
+                        && map.Get(date) is TypeSystem.TypeInfo.Date
+                        && map.GetConstInitializer(date.Name) is Expr.New { Callee: Expr.Variable { Name.Lexeme: "Date" } }
+                    => TokenType.TYPE_NUMBER,
                 Expr.Get { Optional: false } method
                     when StringEmitter.EmitsUnboxedPrimitiveSearch(map, features, method.Object, method.Name.Lexeme, call.Arguments)
                     => method.Name.Lexeme == "includes" ? TokenType.TYPE_BOOLEAN : TokenType.TYPE_NUMBER,
-                Expr.Get { Optional: false, Name.Lexeme: "charCodeAt" } method
-                    when StringEmitter.EmitsUnboxedCharCodeAt(map, method.Object, call.Arguments)
-                    => TokenType.TYPE_NUMBER,
                 _ => null
             };
             if (kind is { } native && PrimitiveKind(map.Get(call)) == native) _nativeIntrinsics[call] = native;
@@ -55,7 +63,7 @@ internal sealed partial class ForwardedReturnValueAnalyzer
 
         private void Add(Token? name)
         {
-            if (name?.Lexeme is "parseInt" or "Number" or "Math") Bindings.Add(name.Lexeme);
+            if (name?.Lexeme is "parseInt" or "Number" or "Math" or "Date") Bindings.Add(name.Lexeme);
         }
 
         public override void Visit(Stmt statement)

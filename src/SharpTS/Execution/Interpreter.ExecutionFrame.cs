@@ -28,6 +28,11 @@ public partial class Interpreter
     private RuntimeEnvironment _environment
     {
         get => CurrentExecutionFrame.Environment;
-        set => CurrentExecutionFrame = CurrentExecutionFrame with { Environment = value };
+        set
+        {
+            var frame = CurrentExecutionFrame;
+            if (_isDisposed || !ReferenceEquals(frame.Environment, value))
+                CurrentExecutionFrame = frame with { Environment = value };
+        }
     }
 }

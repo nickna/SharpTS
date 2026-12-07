@@ -1151,14 +1151,25 @@ public partial class ILCompiler
             MarkCompilerGenerated(boxedBody);
             EmitSynchronousInstanceMethodBody(typeBuilder, method, fieldsField, boxedBody, nativeFieldReads: false);
         }
+        HashSet<string>? guardedFields = null;
+        if (boxedBody is not null && !typeBuilder.IsGenericType &&
+            rawFields.All(field => field.NativeType == _types.Double && !field.DeclaringType.IsGenericType) &&
+            PrimitiveFieldValueAnalysis.OnlyUsesNumericFields(method, _typeMap))
+        {
+            // The wrapper checks these fields for presence and raw overrides.
+            // No operation in this body can expose the receiver or call guest code.
+            var names = rawFields.Select(field => field.SourceName).ToHashSet(StringComparer.Ordinal);
+            if (method.Body!.OfType<Stmt.Expression>().All(s => s.Expr is Expr.Set set && names.Contains(set.Name.Lexeme)))
+                guardedFields = names;
+        }
         EmitSynchronousInstanceMethodBody(typeBuilder, method, fieldsField,
-            typedCoreBuilder ?? methodBuilder, nativeFieldReads: typedCoreBuilder is not null && rawFields.Length > 0);
+            typedCoreBuilder ?? methodBuilder, nativeFieldReads: boxedBody is not null, guardedFields);
         if (typedCoreBuilder is not null)
-            EmitTypedPrimitiveMethodWrapper(methodBuilder, typedCoreBuilder, boxedBody, rawFields);
+            EmitTypedPrimitiveMethodWrapper(methodBuilder, typedCoreBuilder, boxedBody, rawFields, guardedFields is not null);
     }
 
     private void EmitSynchronousInstanceMethodBody(TypeBuilder typeBuilder, Stmt.Function method,
-        FieldInfo fieldsField, MethodBuilder bodyBuilder, bool nativeFieldReads)
+        FieldInfo fieldsField, MethodBuilder bodyBuilder, bool nativeFieldReads, IReadOnlySet<string>? guardedFields = null)
     {
         // Check if method has @lock decorator
         bool hasLock = HasLockDecorator(method);
@@ -1169,6 +1180,7 @@ public partial class ILCompiler
         ctx.FieldsField = fieldsField;
         ctx.IsInstanceMethod = true;
         ctx.NativePrimitiveFieldReads = nativeFieldReads;
+        ctx.GuardedNumericFields = guardedFields;
         // Async arrow support (for async arrows inside non-async methods)
         ctx.AsyncArrowBuilders = _async.ArrowBuilders.Count > 0 ? _async.ArrowBuilders : null;
         ctx.AsyncArrowOuterBuilders = _async.ArrowOuterBuilders;
@@ -1337,9 +1349,10 @@ public partial class ILCompiler
         {
             emitter.FinalizeReturns();
         }
-        else
+        else if (guardedFields is null)
         {
-            // Falling off the end completes with `undefined` (ECMA-262). Route through
+            // Guarded numeric bodies end in an unconditional return. Other bodies
+            // can fall off the end and complete with `undefined` (ECMA-262). Route through
             // EmitDefaultReturnValue so an `object` slot materializes the `$Undefined`
             // sentinel instead of CLR null. (#588)
             EmitDefaultReturnValue(il, bodyBuilder.ReturnType);
@@ -1352,7 +1365,8 @@ public partial class ILCompiler
         MethodBuilder wrapper,
         MethodBuilder core,
         MethodBuilder? boxedBody,
-        IReadOnlyList<PrimitiveGuestField> rawFields)
+        IReadOnlyList<PrimitiveGuestField> rawFields,
+        bool requiresExactStorage)
     {
         if (core.GetParameters().Length > 0)
             wrapper.SetCustomAttribute(_runtime!.FunctionAttributes.SourceParametersCtor,
@@ -1364,6 +1378,16 @@ public partial class ILCompiler
             if (_features?.UsesDynamicPropertyDescriptors != false ||
                 _features.UsesClassPrototypeMutation || _features.UsesObjectIntegrityMutation)
                 il.Emit(OpCodes.Br, fallback);
+            if (requiresExactStorage)
+            {
+                // Direct callers prove no intervening subclass shadows a field.
+                // At the public ABI, a subclass can override even CLR accessors.
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Callvirt, _types.GetMethodNoParams(_types.Object, "GetType"));
+                il.Emit(OpCodes.Ldtoken, wrapper.DeclaringType!);
+                il.Emit(OpCodes.Call, _types.TypeGetTypeFromHandle);
+                il.Emit(OpCodes.Bne_Un, fallback);
+            }
             foreach (var field in rawFields)
             {
                 if (!GetClassRegistry().CanUseNativePrimitiveField(field) ||

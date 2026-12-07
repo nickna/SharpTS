@@ -396,7 +396,7 @@ public partial class Interpreter
     private RuntimeValue IncrementVariable(Expr.Variable variable, double delta, bool returnOld)
     {
         var selected = SelectVariableAssignment(variable.Name, variable);
-        RuntimeValue oldValue = LookupVariableRV(variable.Name, variable);
+        RuntimeValue oldValue = ReadSelectedVariable(selected, variable.Name, variable);
         if (TryEvaluateDotNetIncrement(
                 oldValue,
                 delta > 0 ? TokenType.PLUS_PLUS : TokenType.MINUS_MINUS,
@@ -425,7 +425,7 @@ public partial class Interpreter
         TokenType token,
         out RuntimeValue result)
     {
-        if (current.ToObject() is not SharpTS.Runtime.DotNet.DotNetInstance instance)
+        if (!current.IsObject || current.ToObject() is not SharpTS.Runtime.DotNet.DotNetInstance instance)
         {
             result = default;
             return false;
@@ -615,6 +615,7 @@ public partial class Interpreter
             _interpreter = interpreter;
             _previousEnvironment = interpreter._environment;
             _previousModule = interpreter._currentModule;
+            newEnvironment.ModulePath = newModule?.Path;
             interpreter._environment = newEnvironment;
             interpreter._currentModule = newModule;
         }
@@ -655,6 +656,7 @@ public partial class Interpreter
             _previousEnvironment = interpreter._environment;
             _previousModule = interpreter._currentModule;
             _previousModuleInstance = interpreter._currentModuleInstance;
+            newEnvironment.ModulePath = newModule?.Path;
             interpreter._environment = newEnvironment;
             interpreter._currentModule = newModule;
             interpreter._currentModuleInstance = newModuleInstance;

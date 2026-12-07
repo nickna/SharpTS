@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Reflection;
 using System.Reflection.Emit;
 using SharpTS.Parsing;
 
@@ -91,6 +92,22 @@ public sealed partial class ClassRegistry
     internal bool HasOwnGuestAccessorBarrier(TypeBuilder owner, string name) =>
         _instancePrototypeBarriers.TryGetValue(owner, out var names) && (names.Contains(name) || names.Contains(null))
         || _sourceInstanceGetters.Any(entry => entry.Key.DeclaringType == owner && (entry.Value == name || entry.Value == null));
+
+    private readonly Dictionary<FieldBuilder, MethodBuilder> _guardedStores = [];
+
+    // Keep the backing field private, including for writes from derived cores.
+    internal MethodBuilder GuardedStore(PrimitiveGuestField field)
+    {
+        if (_guardedStores.TryGetValue(field.BackingField, out var existing)) return existing;
+        var store = field.DeclaringType.DefineMethod("<store>" + field.SourceName,
+            MethodAttributes.Assembly | MethodAttributes.HideBySig, typeof(void), [field.NativeType]);
+        var il = store.GetILGenerator();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Stfld, field.BackingField);
+        il.Emit(OpCodes.Ret);
+        return _guardedStores[field.BackingField] = store;
+    }
 
     public bool CanUseNativePrimitiveField(PrimitiveGuestField field)
     {

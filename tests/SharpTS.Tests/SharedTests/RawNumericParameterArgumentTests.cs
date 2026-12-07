@@ -36,6 +36,78 @@ public sealed class RawNumericParameterArgumentTests
         yield return ["omitted-raw-default", "const raw:any={};function identity(input:number=raw):any{return input}console.log(identity()===raw);", "true\n"];
         yield return ["numeric-fresh-spread-control", "function update(input:number):number{return input+1}console.log(update(...([7] as [number])));", "8\n"];
         yield return ["numeric-tuple-spread-control", "const args:[number]=[7];function update(input:number):number{return input+1}console.log(update(...args));", "8\n"];
+
+        yield return ["indexed-inputs-across-direct-calls", """
+            function next(n: number): number { return n + 1; }
+            const values: number[] = [1, 2];
+            const alias: any = values;
+            alias[0] = "s";
+            const copy: number = values[0];
+            function read(): number { return values[0]; }
+            console.log(next(copy), next(values[5]), next(values[0] ?? 0), next(read()));
+            const record: { n: number } = { n: 1 };
+            (record as any).n = "r";
+            console.log(next(record.n));
+            """, "s1 NaN s1 s1\nr1\n"];
+
+        foreach (var (name, baseCase) in new[]
+        {
+            ("recursive-indexed-read", "return values[0];"),
+            ("recursive-copied-element", "const copy = values[0]; return copy;")
+        })
+        {
+            yield return [name, $$"""
+                const values: number[] = [1];
+                const alias: any = values;
+                alias[0] = "raw";
+                function read(n: number): number {
+                    if (n > 0) return read(n - 1);
+                    {{baseCase}}
+                }
+                console.log(read(2));
+                """, "raw\n"];
+        }
+
+        const string numericSetup = """
+            const values: number[] = [1];
+            const alias: any = values;
+            alias[0] = "raw";
+            """;
+        yield return ["iterate-declared-variable", numericSetup +
+            "function next(n: number): number { return n + 1; } for (const n of values) console.log(next(n));", "raw1\n"];
+        yield return ["iterate-existing-variable", numericSetup +
+            "function next(n: number): number { return n + 1; } let n = 0; for (n of values) {} console.log(next(n));", "raw1\n"];
+        yield return ["iterate-into-rest-parameter", numericSetup +
+            "function next(...ns: number[]): number { return ns[0] + 1; } for (const n of values) console.log(next(n));", "raw1\n"];
+        yield return ["indexed-parameter-default", numericSetup +
+            "function next(n: number = values[0]): number { return n + 1; } console.log(next());", "raw1\n"];
+        yield return ["copied-element-parameter-default", numericSetup +
+            "const copy = values[0]; function next(n: number = copy): number { return n + 1; } console.log(next());", "raw1\n"];
+
+        const string stringSetup = """
+            const names: string[] = ["ok"];
+            const alias: any = names;
+            alias[0] = { charCodeAt: () => 777 };
+            """;
+        yield return ["iterate-string-receiver", stringSetup +
+            "function read(s: string): number { return s.charCodeAt(0); } for (const s of names) console.log(read(s));", "777\n"];
+        yield return ["string-receiver-parameter-default", stringSetup +
+            "function read(s: string = names[0]): number { return s.charCodeAt(0); } console.log(read());", "777\n"];
+
+        foreach (var (name, mutation, index, expected) in new[]
+        {
+            ("popped-element", "values[\"pop\"]();", "1", "NaN\n"),
+            ("increased-length", "values.length = values.length + 1;", "i", "2\n3\nNaN\n"),
+            ("deleted-element", "delete (values as any)[0];", "i", "NaN\n3\n")
+        })
+        {
+            yield return [name, $$"""
+                function next(n: number): number { return n + 1; }
+                const values: number[] = [1, 2];
+                {{mutation}}
+                for (let i = 0; i < values.length; i++) console.log(next(values[{{index}}]));
+                """, expected];
+        }
     }
 
     public static IEnumerable<object[]> ModeCases() => Cases().SelectMany(row =>

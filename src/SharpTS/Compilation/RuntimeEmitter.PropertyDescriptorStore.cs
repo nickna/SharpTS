@@ -1525,16 +1525,27 @@ public partial class RuntimeEmitter
         );
         storage.GetEnumerableExtraKeys = method;
 
-        var il = method.GetILGenerator();
-        var resultLocal = il.DeclareLocal(_types.ListOfObject);
+        var append = typeBuilder.DefineMethod(
+            "AppendEnumerableExtraKeys", MethodAttributes.Public | MethodAttributes.Static,
+            _types.Void, [_types.Object, _types.DictionaryStringObject, _types.ListOfObject]);
+        storage.AppendEnumerableExtraKeys = append;
+        var create = method.GetILGenerator();
+        var result = create.DeclareLocal(_types.ListOfObject);
+        create.Emit(OpCodes.Newobj, _types.GetDefaultConstructor(_types.ListOfObject));
+        create.Emit(OpCodes.Stloc, result);
+        create.Emit(OpCodes.Ldarg_0);
+        create.Emit(OpCodes.Ldarg_1);
+        create.Emit(OpCodes.Ldloc, result);
+        create.Emit(OpCodes.Call, append);
+        create.Emit(OpCodes.Ldloc, result);
+        create.Emit(OpCodes.Ret);
+
+        var il = append.GetILGenerator();
         var pdsDictLocal = il.DeclareLocal(descriptorsDictType);
         var keyLocal = il.DeclareLocal(_types.Object);
         EmitNormalizePDSKey(il, keys, keyLocal);
 
-        il.Emit(OpCodes.Newobj, _types.GetDefaultConstructor(_types.ListOfObject));
-        il.Emit(OpCodes.Stloc, resultLocal);
-
-        // if (!_descriptors.TryGetValue(key, out pdsDict)) return resultLocal;
+        // A receiver without descriptors has no extra keys to append.
         il.Emit(OpCodes.Ldsfld, descriptorsField);
         il.Emit(OpCodes.Ldloc, keyLocal);
         il.Emit(OpCodes.Ldloca, pdsDictLocal);
@@ -1602,7 +1613,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Callvirt, storage.DescriptorEnumerable.GetGetMethod()!);
         il.Emit(OpCodes.Brfalse, loopStart);
         // result.Add(currentKey)
-        il.Emit(OpCodes.Ldloc, resultLocal);
+        il.Emit(OpCodes.Ldarg_2);
         il.Emit(OpCodes.Ldloc, currentKeyLocal);
         il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.ListOfObject, "Add", [_types.Object])!);
         il.Emit(OpCodes.Br, loopStart);
@@ -1611,7 +1622,6 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Call, resolvedEnumDispose);
 
         il.MarkLabel(returnResultLabel);
-        il.Emit(OpCodes.Ldloc, resultLocal);
         il.Emit(OpCodes.Ret);
     }
 

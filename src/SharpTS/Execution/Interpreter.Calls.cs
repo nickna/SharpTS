@@ -127,6 +127,20 @@ public partial class Interpreter
         }
     }
 
+    private object? BindNamedCallReceiver(Expr.Get member, object? receiver)
+    {
+        var callee = _currentModule is { DotNetExtensionTypes.Count: > 0 }
+            && TryBindDotNetExtension(receiver, member.Name.Lexeme, out var extension)
+                ? extension
+                : EvaluateGetOnObject(member, receiver).ToObject();
+        // The live lookup resolved the string prototype adapter. For a
+        // primitive receiver it calls the inner method without any coercion.
+        // Keep the invocation on that method's RuntimeValue argument path.
+        if (receiver is string text && callee is StringPrototypeMethodWrapper stringMethod)
+            return stringMethod.BindPrimitive(text);
+        return BindMemberCallReceiver(callee, receiver);
+    }
+
     // Transparent syntax preserves a property Reference's receiver. Value
     // expressions (including comma, conditional and logical operators) do not.
     // Optional-chain propagation remains a decision of the original call AST.
@@ -137,11 +151,7 @@ public partial class Interpreter
         if (reference is Expr.Get memberGet)
         {
             object? receiver = (await ctx.EvaluateExprAsync(memberGet.Object)).ToObject();
-            callee = _currentModule is { DotNetExtensionTypes.Count: > 0 }
-                && TryBindDotNetExtension(receiver, memberGet.Name.Lexeme, out var extension)
-                    ? extension
-                    : EvaluateGetOnObject(memberGet, receiver).ToObject();
-            return BindMemberCallReceiver(callee, receiver);
+            return BindNamedCallReceiver(memberGet, receiver);
         }
         if (reference is Expr.GetIndex memberIndex)
         {
@@ -563,7 +573,11 @@ public partial class Interpreter
             }
         }
 
-        object? callee = EvaluateMemberCallReference(_syncContext, call.Callee).GetAwaiter().GetResult();
+        // Ordinary named calls never suspend in this evaluator. Keep the same
+        // live property lookup and receiver binding without the async frame.
+        object? callee = call.Callee is Expr.Get member
+            ? BindNamedCallReceiver(member, Evaluate(member.Object))
+            : EvaluateMemberCallReference(_syncContext, call.Callee).GetAwaiter().GetResult();
 
         // Optional call: return undefined if callee is nullish.
         // Per ECMA-262 §13.3.9, the short-circuit extends to the entire chain:
@@ -785,7 +799,7 @@ public partial class Interpreter
     /// <summary>
     /// RuntimeValue-native binary operation — avoids boxing for BigInt, string concat, equality, etc.
     /// </summary>
-    private RuntimeValue EvaluateBinaryOperationRV(Token op, RuntimeValue leftRV, RuntimeValue rightRV)
+    internal RuntimeValue EvaluateBinaryOperationRV(Token op, RuntimeValue leftRV, RuntimeValue rightRV)
     {
         var desc = SemanticOperatorResolver.Resolve(op.Type);
         bool numericOperator = desc is OperatorDescriptor.Plus or OperatorDescriptor.Arithmetic
@@ -814,6 +828,8 @@ public partial class Interpreter
         // or Symbol error can be skipped by this specialization.
         if (op.Type == TokenType.PLUS)
         {
+            if (leftRV.IsString && rightRV.IsString)
+                return RuntimeValue.ConcatStrings(leftRV, rightRV);
             if (leftRV.IsString && rightRV.IsNumber)
             {
                 return RuntimeValue.FromString(ConcatStringAndNumber(
@@ -1450,6 +1466,8 @@ public partial class Interpreter
     /// </summary>
     private RuntimeValue ApplyCompoundOperatorRV(TokenType op, RuntimeValue left, RuntimeValue right)
     {
+        if (op == TokenType.PLUS_EQUAL && left.IsString && right.IsString)
+            return RuntimeValue.ConcatStrings(left, right);
         TokenType binaryToken = DotNetOperatorResolver.GetBinaryTokenForCompound(op)
             ?? throw new InterpreterException($"Unknown compound operator: {op}");
         if (TryEvaluateDotNetBinary(

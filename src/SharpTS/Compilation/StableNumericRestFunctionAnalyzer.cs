@@ -24,6 +24,27 @@ internal static class StableNumericRestFunctionAnalyzer
 
     private static readonly IReadOnlyDictionary<string, double> EmptyConstants = new Dictionary<string, double>();
 
+    // The public rest array may be short or contain arbitrary values. A private
+    // variant replaces each admitted read with an actual double argument.
+    internal static bool IsNumericExpression(Expr value, Func<Expr.GetIndex, bool> provenRead) => value switch
+    {
+        Expr.GetIndex read => provenRead(read),
+        Expr.Literal { Value: double } => true,
+        Expr.Grouping group => IsNumericExpression(group.Expression, provenRead),
+        Expr.Binary binary when binary.Operator.Type is TokenType.PLUS or TokenType.MINUS
+            or TokenType.STAR or TokenType.SLASH or TokenType.PERCENT =>
+            IsNumericExpression(binary.Left, provenRead) && IsNumericExpression(binary.Right, provenRead),
+        _ => false
+    };
+
+    internal static bool ReturnsNumberForArity(Stmt.Function function, int arity) =>
+        function.Parameters is [{ IsRest: true } rest] &&
+        function.Body is [Stmt.Return { Value: { } value }] &&
+        IsNumericExpression(value, read => !read.Optional && read.Object is Expr.Variable variable &&
+            variable.Name.Lexeme == rest.Name.Lexeme &&
+            TryEvaluateIndex(read.Index, EmptyConstants, out double index) &&
+            index >= 0 && index < arity && index == Math.Truncate(index));
+
     internal sealed record Info(string RestName, int RegularParameterCount,
         IReadOnlyList<Variant> Variants);
 

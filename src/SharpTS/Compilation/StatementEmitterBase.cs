@@ -78,6 +78,24 @@ public abstract partial class StatementEmitterBase : ExpressionEmitterBase
 
     // GetHoistedVariableField moved to ExpressionEmitterBase for EmitStoreVariable access.
 
+    // An escaping number[] uses the guest array's packed double storage.
+    // Non-escaping typed lists and specialized Promise inputs choose their
+    // own storage before declaration initialization.
+    internal bool TryEmitNumericEmptyArrayInit(string? annotation, Expr? initializer)
+    {
+        if (annotation != "number[]" || initializer is not Expr.ArrayLiteral { Elements.Count: 0 } literal ||
+            Ctx.TypeMap?.IsStablePrimitivePromiseAllInputInitializer(literal) == true)
+            return false;
+
+        IL.Emit(OpCodes.Ldc_I4_0);
+        IL.Emit(OpCodes.Newarr, Types.Object);
+        IL.Emit(OpCodes.Call, Ctx.Runtime!.ArrayOperations.Create);
+        IL.Emit(OpCodes.Dup);
+        IL.Emit(OpCodes.Callvirt, Ctx.Runtime.ArrayStorage.MarkNumeric);
+        SetStackUnknown();
+        return true;
+    }
+
     /// <summary>
     /// Declares and initializes a variable.
     /// Default implementation handles hoisted fields (via GetHoistedVariableField) and

@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Reflection.Emit;
 using SharpTS.Compilation;
 using SharpTS.Parsing;
+using SharpTS.Tests.Infrastructure;
 using SharpTS.TypeSystem;
 using Xunit;
 
@@ -83,6 +84,58 @@ public sealed class TypedArrayBackingHoistTests
         Assert.Contains(instructions, instruction =>
             instruction.Operand is MethodBase { Name: "DoubleToInt64Bits" });
         Assert.DoesNotContain(instructions, IsUnboxedAccessorCall);
+    }
+
+    [Fact]
+    public void Float64Stencil_PreservesFractionalArithmeticAndMissingNeighbors()
+    {
+        MethodInfo hot = CompileFunction("""
+            function hot(n: number, middle: number): number {
+                const data = new Float64Array(n);
+                if (n > 1) data[1] = middle;
+                let sum: number = 0;
+                for (let i: number = 1; i < 2; i++)
+                    sum = sum + (data[i - 1] - 2 * data[i] + data[i + 1]);
+                return sum;
+            }
+            """, "hot");
+        Assert.Contains(ReadInstructions(hot), instruction =>
+            instruction.Operand is MethodBase { Name: "GetArrayDataReference" });
+        Assert.Equal(-0.5d, hot.Invoke(null, [3d, 0.25d]));
+        Assert.Equal(double.NegativeInfinity, hot.Invoke(null, [3d, double.PositiveInfinity]));
+        Assert.True(double.IsNaN((double)hot.Invoke(null, [2d, 0.25d])!));
+    }
+
+    [Fact]
+    public void CountedFloat64Update_PreservesNestedBoundsAndFractionalFallback()
+    {
+        MethodInfo hot = CompileFunction("""
+            function hot(length: number, bound: number): number {
+                const data = new Float64Array(length);
+                for (let i = 0; i < bound; i++) data[i] = i;
+                for (let pass = 0; pass < 2; pass++)
+                    for (let i = 0; i < bound; i++) data[i] += i * 0.5;
+                let sum = 0;
+                for (let i = 0; i < length; i++) sum += data[i];
+                return sum;
+            }
+            """, "hot");
+        Assert.Equal(12d, hot.Invoke(null, [4d, 4d]));
+        Assert.Equal(6d, hot.Invoke(null, [3d, 5d]));
+        Assert.Equal(6d, hot.Invoke(null, [4d, 2.5d]));
+        Assert.Equal(0d, hot.Invoke(null, [4d, double.NaN]));
+    }
+
+    [Fact]
+    public void LengthConstructor_RejectsUnsupportedByteCapacityBeforeAllocation()
+    {
+        Assert.Equal("true\ntrue\ntrue\n0 0 2\n", TestHarness.RunCompiled("""
+            for (const n of [2147483647, Infinity, -1]) {
+                try { new Float64Array(n); console.log("accepted"); }
+                catch (e) { console.log(e instanceof RangeError); }
+            }
+            console.log(new Float64Array(NaN).length, new Int32Array(-0.5).length, new Int16Array(2.75).length);
+            """));
     }
 
     [Fact]

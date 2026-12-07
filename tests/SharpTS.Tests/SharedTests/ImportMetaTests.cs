@@ -9,6 +9,34 @@ namespace SharpTS.Tests.SharedTests;
 public class ImportMetaTests
 {
     [Theory, ModeData]
+    public void ImportedFunctionsRetainLexicalModuleAcrossInterleavedAwaits(ExecutionMode mode)
+    {
+        const string module = """
+            const expected = import.meta.dirname;
+            export async function check(): Promise<boolean> {
+                const before = import.meta.dirname;
+                await Promise.resolve(0);
+                const after = import.meta.dirname;
+                await Promise.resolve(1);
+                return expected.length > 0 && before === expected && after === expected
+                    && import.meta.dirname === expected;
+            }
+            """;
+        var files = new Dictionary<string, string>
+        {
+            ["left/check.ts"] = module,
+            ["right/check.ts"] = module,
+            ["main.ts"] = """
+                import { check as left } from "./left/check";
+                import { check as right } from "./right/check";
+                Promise.all([left(), right()]).then(results => console.log(results[0], results[1]));
+                """
+        };
+
+        Assert.Equal("true true\n", TestHarness.RunModules(files, "main.ts", mode));
+    }
+
+    [Theory, ModeData]
     public void ImportMeta_UrlProperty_ReturnsString(ExecutionMode mode)
     {
         var source = """

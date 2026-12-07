@@ -248,8 +248,11 @@ public abstract partial class StatementEmitterBase
 
         if (declaration.Initializer is { } initializer)
         {
-            EmitExpression(initializer);
-            EnsureBoxed();
+            if (!TryEmitNumericEmptyArrayInit(declaration.TypeAnnotation, initializer))
+            {
+                EmitExpression(initializer);
+                EnsureBoxed();
+            }
         }
         else IL.Emit(OpCodes.Ldsfld, Ctx.Runtime!.Sentinels.UndefinedInstance);
         var value = IL.DeclareLocal(Types.Object);

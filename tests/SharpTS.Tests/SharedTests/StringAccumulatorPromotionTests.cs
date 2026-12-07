@@ -18,6 +18,28 @@ namespace SharpTS.Tests.SharedTests;
 public class StringAccumulatorPromotionTests
 {
     [Theory, ModeData]
+    public void AppendedStringsRetainEarlierValuesAcrossReadsAndBranches(ExecutionMode mode)
+    {
+        const string source = """
+            function build() {
+                let s = "";
+                for (let i = 0; i < 100; i++) s += "ab";
+                const saved = s;
+                const read = () => saved;
+                const branch = s + "left";
+                s += "right";
+                const seen = new Set<string>([read(), branch, s, "ab".repeat(100)]);
+                console.log(saved.length, branch.slice(-4), s.slice(-5), seen.size);
+                const piece = { toString() { s = "overwritten"; return "!"; } };
+                s += piece as any;
+                console.log(s.length, s.slice(-6), saved === read());
+            }
+            build();
+            """;
+        Assert.Equal("200 left right 3\n206 right! true\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
     public void ReadOnlyScans_RefreshAfterBothAppendFormsAndLoopReentry(ExecutionMode mode)
     {
         const string source = """

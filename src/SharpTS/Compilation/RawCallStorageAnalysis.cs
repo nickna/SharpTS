@@ -48,6 +48,10 @@ internal sealed partial class RawCallStorageAnalysis
             ?? [Statements];
         var inventory = new Inventory(this);
         foreach (var statement in Statements) inventory.Visit(statement);
+        IdentifyDirectCalls();
+        // Callable identities depend only on the captured source flows. Resolve
+        // aliases once, before iterating the independent storage facts.
+        while (PropagateCallableValues()) { }
         foreach (var slot in _slots)
         {
             bool raw = slot.Parameter is { } parameter
@@ -67,6 +71,7 @@ internal sealed partial class RawCallStorageAnalysis
 
     internal void Analyze(List<Stmt> rewritten, RuntimeFeatureSet? features)
     {
+        SeedIndexedArguments();
         // A replaced Date static can return any guest value despite its checked
         // number result. Keep its actual call and lifted equivalents boxed,
         // including values forwarded through locals, returns and arguments.
@@ -142,7 +147,6 @@ internal sealed partial class RawCallStorageAnalysis
     internal bool Propagate(Func<Expr, Evidence, bool> passesRawValue)
     {
         bool changed = SeedNumericOperations();
-        if (HasNumericProducer) changed |= PropagateCallableValues();
         foreach (var flow in _flows)
             changed |= MarkRawFlow(flow.Target, flow.Declaration,
                 passesRawValue(flow.Value, Evidence.Any), passesRawValue(flow.Value, Evidence.Call),
@@ -267,19 +271,43 @@ internal sealed partial class RawCallStorageAnalysis
         }
     }
 
-    private class Inventory(RawCallStorageAnalysis analysis, bool collect = true) : AstVisitorBase
+    private partial class Inventory(RawCallStorageAnalysis analysis, bool collect = true) : AstVisitorBase
     {
         protected RawCallStorageAnalysis Analysis { get; } = analysis;
+        protected override void VisitVariable(Expr.Variable expression)
+        {
+            if (collect) Analysis._references.Add(expression);
+        }
+        protected override void VisitDynamicImport(Expr.DynamicImport expression)
+        {
+            if (collect) Analysis._hasIndirectBindings = true;
+            base.VisitDynamicImport(expression);
+        }
         private readonly HashSet<object> _seen = new(ReferenceEqualityComparer.Instance);
         private bool _emittedSourceBody = true;
+        private Stmt.Function? _currentFunction;
         protected override void VisitGet(Expr.Get expression)
         {
+            if (collect && expression.Name.Lexeme == "length") Analysis._arrayReadReceivers.Add(expression.Object);
             if (collect && _emittedSourceBody && PrimitiveFieldValueAnalysis.IsErasedGenericField(expression, Analysis._map))
                 Analysis._erasedGenericFieldReads.Add(expression);
             base.VisitGet(expression);
         }
         protected override void VisitGetIndex(Expr.GetIndex expression)
         {
+            if (collect)
+            {
+                if (expression.Index is Expr.Literal { Value: double })
+                    Analysis._arrayReadReceivers.Add(expression.Object);
+                if (_boundedLoop is { } loop && expression.Object is Expr.Variable array &&
+                    expression.Index is Expr.Variable index &&
+                    ReferenceEquals(loop.Array, Analysis._map.GetValueBinding(array.Name)) &&
+                    ReferenceEquals(loop.Index, Analysis._map.GetValueBinding(index.Name)))
+                {
+                    Analysis._arrayReadReceivers.Add(expression.Object);
+                    Analysis._boundedReads[expression] = loop.Index;
+                }
+            }
             if (collect && _emittedSourceBody && PrimitiveFieldValueAnalysis.IsErasedGenericField(expression, Analysis._map))
                 Analysis._erasedGenericFieldReads.Add(expression);
             if (collect && _emittedSourceBody && Analysis._map.IsRawNumericResult(expression)
@@ -298,6 +326,11 @@ internal sealed partial class RawCallStorageAnalysis
         protected override void VisitCall(Expr.Call call)
         {
             if (collect && _emittedSourceBody) Analysis.Calls.Add(call);
+            if (collect && _currentFunction is { Body: not null } owner &&
+                ExpressionUnwrapper.Unwrap(call.Callee) is Expr.Variable variable &&
+                Analysis._map.GetValueBinding(variable.Name) is { } binding &&
+                ReferenceEquals(binding, Analysis._map.GetValueBinding(owner.Name)))
+                Analysis._recursiveFunctions.Add(owner);
             if (collect && _emittedSourceBody && call.Callee is Expr.Get
                 {
                     Object: Expr.Variable { Name.Lexeme: "Date" },
@@ -325,6 +358,7 @@ internal sealed partial class RawCallStorageAnalysis
         }
         protected override void VisitPrefixIncrement(Expr.PrefixIncrement update)
         {
+            if (update.Operand is Expr.Variable variable) RecordWrite(variable.Name);
             if (collect && _emittedSourceBody)
             {
                 Analysis._numericOperations.Add((update, update.Operand));
@@ -332,9 +366,12 @@ internal sealed partial class RawCallStorageAnalysis
                     Analysis._argumentSites.Add(new(null, Array.AsReadOnly<Expr>([update])));
             }
             base.VisitPrefixIncrement(update);
+            RejectMutatedReceiver(update.Operand);
         }
         protected override void VisitPostfixIncrement(Expr.PostfixIncrement update)
         {
+            if (!ReferenceEquals(_boundedLoop?.Increment, update) && update.Operand is Expr.Variable variable)
+                RecordWrite(variable.Name);
             if (collect && _emittedSourceBody)
             {
                 Analysis._numericOperations.Add((update, update.Operand));
@@ -342,8 +379,16 @@ internal sealed partial class RawCallStorageAnalysis
                     Analysis._argumentSites.Add(new(null, Array.AsReadOnly<Expr>([update])));
             }
             base.VisitPostfixIncrement(update);
+            RejectMutatedReceiver(update.Operand);
         }
-        public override void Visit(Stmt statement) { if (_seen.Add(statement)) base.Visit(statement); }
+        public override void Visit(Stmt statement)
+        {
+            if (!_seen.Add(statement)) return;
+            if (collect && statement is Stmt.Import { NamespaceImport: not null } or Stmt.ImportAlias
+                or Stmt.ImportRequire or Stmt.Export { NamespaceExportName: not null })
+                Analysis._hasIndirectBindings = true;
+            base.Visit(statement);
+        }
         public override void Visit(Expr expression)
         {
             if (!_seen.Add(expression)) return;
@@ -373,6 +418,7 @@ internal sealed partial class RawCallStorageAnalysis
         protected override void VisitConst(Stmt.Const statement) { Slot(statement, statement.Name, statement.Initializer); base.VisitConst(statement); }
         protected override void VisitAssign(Expr.Assign expression)
         {
+            RecordWrite(expression.Name);
             if (collect) Analysis._flows.Add(new(expression.Name, expression.Value, null));
             base.VisitAssign(expression);
         }
@@ -394,6 +440,7 @@ internal sealed partial class RawCallStorageAnalysis
         }
         protected override void VisitLogicalAssign(Expr.LogicalAssign expression)
         {
+            RecordWrite(expression.Name);
             if (collect) Analysis._flows.Add(new(expression.Name, expression.Value, null));
             base.VisitLogicalAssign(expression);
         }
@@ -428,7 +475,10 @@ internal sealed partial class RawCallStorageAnalysis
                 Analysis.RegisterCallable(function, function.Parameters, function.Name);
             Parameters(function.Parameters); Decorators(function.Decorators);
             if (function.ComputedKey is { } key) Visit(key);
+            var previous = _currentFunction;
+            _currentFunction = function;
             foreach (var statement in function.Body ?? []) Visit(statement);
+            _currentFunction = previous;
         }
         protected override void VisitArrowFunction(Expr.ArrowFunction arrow)
         {

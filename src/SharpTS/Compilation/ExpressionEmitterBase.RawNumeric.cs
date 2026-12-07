@@ -40,6 +40,8 @@ public abstract partial class ExpressionEmitterBase
 
     protected bool HasRawNumericValue(Expr expression)
     {
+        if (Ctx.FlattenedNumericRestParameter is { } rest &&
+            StableNumericRestFunctionAnalyzer.IsNumericExpression(expression, rest.Reads.ContainsKey)) return false;
         if (Ctx.TypeMap?.IsRawNumericResult(expression) == true) return true;
         return expression switch
         {

@@ -20,6 +20,15 @@ public class RuntimeEnvironment : ScopeChain<RuntimeValue, RuntimeEnvironment>
 {
     private bool? _requiresUnmappedArguments;
 
+    // Follow the function's closure, including after an await or a call
+    // from another module, instead of the currently executing module body.
+    private string? _modulePath;
+    internal string? ModulePath
+    {
+        get => _modulePath ?? Enclosing?.ModulePath;
+        set => _modulePath = value;
+    }
+
     // Module-owned functions inherit this even when invoked from another
     // source file or after the module's execution context has been restored.
     internal bool RequiresUnmappedArguments
@@ -112,22 +121,21 @@ public class RuntimeEnvironment : ScopeChain<RuntimeValue, RuntimeEnvironment>
         (_evalVarNames ??= new(StringComparer.Ordinal)).Add(name);
     }
 
-    internal int ResolveEvalBindingDistance(string name, int resolvedDistance)
+    internal RuntimeEnvironment ResolveEvalBinding(string name, int resolvedDistance)
     {
-        RuntimeEnvironment? environment = this;
-        for (int distance = 0; distance < resolvedDistance && environment is not null; distance++)
+        RuntimeEnvironment environment = this;
+        for (int distance = 0; distance < resolvedDistance; distance++)
         {
-            if (environment._evalVarNames?.Contains(name) == true) return distance;
-            environment = environment.Enclosing;
+            if (environment._evalVarNames?.Contains(name) == true) break;
+            environment = environment.Enclosing!;
         }
-        return resolvedDistance;
+        return environment;
     }
 
-    internal int? FindBindingDistance(string name)
+    internal RuntimeEnvironment? FindBinding(string name)
     {
-        RuntimeEnvironment? environment = this;
-        for (int distance = 0; environment is not null; distance++, environment = environment.Enclosing)
-            if (environment.IsDefinedLocally(name)) return distance;
+        for (RuntimeEnvironment? environment = this; environment is not null; environment = environment.Enclosing)
+            if (environment.IsDefinedLocally(name)) return environment;
         return null;
     }
 
@@ -401,10 +409,12 @@ public class RuntimeEnvironment : ScopeChain<RuntimeValue, RuntimeEnvironment>
     /// Assigns a variable at a specific scope distance.
     /// </summary>
     public void AssignAt(int distance, Token name, RuntimeValue value)
+        => Ancestor(distance).AssignLocal(name, value, IsStrictMode);
+
+    internal void AssignLocal(Token name, RuntimeValue value, bool strictMode)
     {
-        RuntimeEnvironment environment = Ancestor(distance);
-        environment.EnsureInitialized(name.Lexeme);
-        environment.SetLocalValue(name.Lexeme, value, IsStrictMode);
+        EnsureInitialized(name.Lexeme);
+        SetLocalValue(name.Lexeme, value, strictMode);
     }
 
     /// <summary>

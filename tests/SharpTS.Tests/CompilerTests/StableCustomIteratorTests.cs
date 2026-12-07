@@ -89,6 +89,32 @@ public sealed class StableCustomIteratorTests
     }
 
     [Theory, ModeData]
+    public void ContinueInsideTryClosesOnlyOnAnEscapingCompletion(ExecutionMode mode)
+    {
+        const string source = """
+            function iterate(fail: boolean) {
+                let current: number = 0;
+                const iterable = {
+                    [Symbol.iterator]() { return this; },
+                    next() {
+                        current = current + 1;
+                        return { value: current, done: current > 3 };
+                    },
+                    return() { console.log("closed"); return { value: 0, done: true }; }
+                };
+                for (const value of iterable) {
+                    try { if (value === 2) continue; }
+                    finally { if (fail && value === 2) throw "failed"; }
+                    console.log(value);
+                }
+            }
+            iterate(false);
+            try { iterate(true); } catch (e) { console.log(e); }
+            """;
+        Assert.Equal("1\n3\n1\nclosed\nfailed\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
     public void EscapedAndReassignedNext_RetainsGenericProtocol(ExecutionMode mode)
     {
         const string source = """

@@ -32,9 +32,13 @@ function runLifecycle(workerCount: number, workerPath: string): Promise<number> 
             exits.push(workers[i].terminate());
         }
         return Promise.all(exits).then((codes: any) => {
+            if (codes.length !== workerCount) throw new Error("Missing worker exit code");
             let checksum: number = readyCount;
             for (let i: number = 0; i < codes.length; i++) {
-                checksum = checksum + codes[i];
+                const code: any = codes[i];
+                // Some Bun versions report 0 for termination. Node and SharpTS report 1.
+                if (code !== 0 && code !== 1) throw new Error("Invalid worker exit code");
+                checksum = checksum + code;
             }
             return checksum;
         });

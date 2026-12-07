@@ -249,7 +249,7 @@ public sealed class SuspensionFreePrimitiveAsyncTests
     }
 
     [Fact]
-    public void ImmediatelyAwaitedDirectCall_UsesTypedCoreWithoutTaskCall()
+    public void ImmediatelyAwaitedDirectCall_QueuesFulfilledContinuationAndRetainsTaskCall()
     {
         Assembly assembly = Compile("""
             async function identity(value: number): Promise<number> {
@@ -272,10 +272,33 @@ public sealed class SuspensionFreePrimitiveAsyncTests
         Assert.DoesNotContain(calls, method => method.Name.Contains(
             "$asyncCore$identity", StringComparison.Ordinal));
         Assert.Contains(calls, method => method.Name == "identity");
+        Assert.Contains(calls.OfType<MethodInfo>(), method =>
+            method.Name == "AwaitUnsafeOnCompleted" &&
+            method.GetGenericArguments()[0].Name == "$PromiseJobAwaiter");
         Assert.Contains(calls, method => method.Name == "AwaitValueToTask");
         Assert.DoesNotContain(assembly.GetType("$Program")!.GetMethods(
             BindingFlags.NonPublic | BindingFlags.Static), method =>
             method.Name.Contains("$asyncCore$run", StringComparison.Ordinal));
+    }
+
+    [Theory, ModeData]
+    public void FulfilledAwait_QueuesExactlyOneJobPerResume(ExecutionMode mode)
+    {
+        const string source = """
+            async function leaf(n: number): Promise<number> { return n; }
+            async function run(): Promise<void> {
+                console.log(await leaf(1));
+                console.log(await Promise.resolve(2));
+                console.log(await 3);
+            }
+            const pending = run();
+            queueMicrotask(() => {
+                console.log("a");
+                queueMicrotask(() => console.log("b"));
+            });
+            console.log("start");
+            """;
+        Assert.Equal("start\n1\na\n2\nb\n3\n", TestHarness.Run(source, mode));
     }
 
     [Theory]

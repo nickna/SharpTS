@@ -680,9 +680,9 @@ public partial class ILCompiler
         if (_rawCallStorage is not null) _rawCallStorage.Analyze(statements, _features);
         else ForwardedReturnValueAnalyzer.Analyze(statements, _typeMap, _features, modules);
         StableMapIterationAnalyzer.Analyze(statements, _typeMap, _closures.Analyzer);
+        StableNumericFunctionCaptureAnalyzer.Analyze(statements, _typeMap, _closures.Analyzer);
         StableCustomIteratorAnalyzer.Analyze(
             statements, _typeMap, _closures.Analyzer, _features);
-        StableNumericFunctionCaptureAnalyzer.Analyze(statements, _typeMap, _closures.Analyzer);
         NumericMapLocalPromotionAnalyzer.Analyze(statements, _typeMap, _closures.Analyzer);
         bool hasObservablePromiseMutation = _typeMap is not null
             && PromiseMutationAnalyzer.HasObservableMutation(statements, _typeMap);
@@ -695,9 +695,10 @@ public partial class ILCompiler
         StableNumericLoopCaptureAnalyzer.Analyze(
             statements, _typeMap, _closures.Analyzer, _closures.DirectCallArrowBindings);
         StableClassLocalScalarReplacementAnalyzer.Analyze(
-            statements, _typeMap, _closures.Analyzer, _features, _typeMapper);
+            statements, _typeMap, _closures.Analyzer, _features, _typeMapper, _rawCallStorage);
         ArrayLocalPromotionAnalyzer.Analyze(statements, _typeMap, _closures.Analyzer, _features);
-        StringAccumulatorPromotionAnalyzer.Analyze(statements, _typeMap, _closures.Analyzer);
+        StringAccumulatorPromotionAnalyzer.Analyze(statements, _typeMap, _closures.Analyzer,
+            stableStringPrototype: _features?.UsesStringPrototypeMutation == false);
         // Callee identity proofs stay inside their module. The combined object-local pass
         // still handles global name/capture conflicts conservatively across all modules.
         Dictionary<Expr.Call, ObjectConsumerInfo>? consumers = null;
@@ -1219,7 +1220,7 @@ public partial class ILCompiler
     /// </summary>
     private void DefineHoistedRegexFields(List<Stmt> statements)
     {
-        var hoistable = RegexLiteralHoistAnalyzer.Analyze(statements);
+        var hoistable = RegexLiteralHoistAnalyzer.Analyze(statements, _typeMap, _features);
         var cache = _runtime.RegexLiteralCache;
         cache.BeginDeclarations(hoistable);
         int index = 0;

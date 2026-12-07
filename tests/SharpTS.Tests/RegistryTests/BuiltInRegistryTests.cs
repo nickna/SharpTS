@@ -89,31 +89,17 @@ public class BuiltInRegistryTests
 
     #region Static Method Tests
 
-    [Fact]
-    public void GetStaticMethod_ObjectKeys_ReturnsMethod()
+    [Theory]
+    [InlineData("keys")]
+    [InlineData("values")]
+    [InlineData("entries")]
+    public void ObjectEnumerationMethodsAcceptAnyArgumentCountAndExposeLengthOne(string name)
     {
-        var method = BuiltInRegistry.Instance.GetStaticMethod("Object", "keys");
+        var method = Assert.IsType<BuiltInMethod>(BuiltInRegistry.Instance.GetStaticMethod("Object", name));
 
-        Assert.NotNull(method);
-        Assert.Equal(1, method.Arity());
-    }
-
-    [Fact]
-    public void GetStaticMethod_ObjectValues_ReturnsMethod()
-    {
-        var method = BuiltInRegistry.Instance.GetStaticMethod("Object", "values");
-
-        Assert.NotNull(method);
-        Assert.Equal(1, method.Arity());
-    }
-
-    [Fact]
-    public void GetStaticMethod_ObjectEntries_ReturnsMethod()
-    {
-        var method = BuiltInRegistry.Instance.GetStaticMethod("Object", "entries");
-
-        Assert.NotNull(method);
-        Assert.Equal(1, method.Arity());
+        Assert.Equal(0, method.MinArity);
+        Assert.Equal(int.MaxValue, method.MaxArity);
+        Assert.Equal(1, method.SpecLength);
     }
 
     [Fact]

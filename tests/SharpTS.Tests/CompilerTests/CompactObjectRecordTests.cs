@@ -179,6 +179,29 @@ public sealed class CompactObjectRecordTests
         """;
 
     [Fact]
+    public void UnrelatedDynamicValue_PreservesBothRecursiveLiteralSites()
+    {
+        const string source = TreeSource + """
+
+            console.log(binaryTrees(8));
+            const unrelated: any = 1;
+            const annotated: number = unrelated;
+            """;
+        var assembly = Compile(source);
+        var build = FindFunction(assembly, "buildTree");
+        var check = FindFunction(assembly, "itemCheck");
+        Assert.StartsWith("$CompactObjectRecord", build.ReturnType.Name, StringComparison.Ordinal);
+        Assert.Equal(2, ReadMembers(build).Count(i =>
+            i.OpCode == OpCodes.Newobj && i.Member?.DeclaringType == build.ReturnType));
+        Assert.Equal(typeof(double), check.ReturnType);
+        Assert.Equal(2, ReadMembers(check).Count(i =>
+            i.OpCode == OpCodes.Ldfld && i.Member?.DeclaringType == build.ReturnType));
+        Assert.DoesNotContain(ReadMembers(check), i => i.Member?.Name is "GetProperty" or "Add");
+        Assert.Equal("1023\n", TestHarness.RunCompiled(source));
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+    }
+
+    [Fact]
     public void TypedRecursiveRecord_ReadsAndAllocationsUseExactSlotCarrier()
     {
         Assembly assembly = Compile(TreeSource);

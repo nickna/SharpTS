@@ -132,6 +132,12 @@ public class SharpTSArray : ITypeCategorized, IReadOnlyList<object?>
     /// <summary>Creates an empty array.</summary>
     public SharpTSArray() : this(new Deque<object?>()) { _ownsDenseStorage = true; }
 
+    internal SharpTSArray(int capacity)
+    {
+        _dense = new Deque<object?>(capacity);
+        _ownsDenseStorage = true;
+    }
+
     /// <summary>Creates an array from a deque (the deque becomes the dense backing).</summary>
     public SharpTSArray(Deque<object?> elements)
     {
@@ -152,6 +158,22 @@ public class SharpTSArray : ITypeCategorized, IReadOnlyList<object?>
         && _numericStore is null && _sparse is null
         && _length == expectedLength && _dense.Count == expectedLength
         && (_indexAccessors?.Count ?? 0) == 0 && (_descriptors?.Count ?? 0) == 0;
+
+    // Every index in these spans is an own data property. The caller may use the
+    // spans only while executing operations that cannot call guest code.
+    internal bool TryGetPackedReadSegments(long expectedLength, long start,
+        out ReadOnlySpan<object?> first, out ReadOnlySpan<object?> second)
+    {
+        if (GetType() == typeof(SharpTSArray) && _ownsDenseStorage && !_mayHaveHoles
+            && _numericStore is null && _sparse is null && _length == expectedLength
+            && _dense.Count == expectedLength && (_indexAccessors?.Count ?? 0) == 0)
+        {
+            _dense.GetReadSegments((int)start, out first, out second);
+            return true;
+        }
+        first = second = default;
+        return false;
+    }
 
     /// <summary>
     /// ECMA-262 array length clamped to <see cref="int.MaxValue"/>.
@@ -261,6 +283,8 @@ public class SharpTSArray : ITypeCategorized, IReadOnlyList<object?>
             return true;
         }
         if ((ulong)index >= (ulong)_length
+            // A borrowed deque can be shortened independently of JS length.
+            || (!_ownsDenseStorage && _sparse is null && index >= _dense.Count)
             || index <= uint.MaxValue
                 && (_indexAccessors?.ContainsKey((uint)index) ?? false))
         {
@@ -1626,11 +1650,14 @@ public class SharpTSArray : ITypeCategorized, IReadOnlyList<object?>
                 }
             }
 
-            _descriptors ??= new Dictionary<string, PropertyDescriptorFlags>();
-            _descriptors[name] = PropertyDescriptorFlags.ForDefineProperty(
-                writable,
-                enumerable,
-                configurable);
+            // Dense slots already have all three attributes. Recording the
+            // default again for every ordinary indexed write makes even a
+            // freshly pushed queue require descriptor-aware moves on shift.
+            if (!becomesAccessor && writable && enumerable && configurable)
+                _descriptors?.Remove(name);
+            else
+                (_descriptors ??= [])[name] = PropertyDescriptorFlags.ForDefineProperty(
+                    writable, enumerable, configurable);
             return true;
         }
 

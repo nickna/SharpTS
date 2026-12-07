@@ -280,6 +280,74 @@ public sealed class ArraySortDirectComparatorTests
     }
 
     [Fact]
+    public void RawRecordComparator_GuardsCompactFieldsAndFallsBackOnOtherReceivers()
+    {
+        Assembly assembly = Compile("""
+            const anyValue: any = 1;
+            const raw: number = anyValue;
+            console.log(raw);
+            function records(): { key: number; tag: string }[] {
+                const data: { key: number; tag: string }[] = [];
+                data.push({ key: 3, tag: "three" });
+                data.push({ key: 1, tag: "one" });
+                return data;
+            }
+            function first(data: { key: number; tag: string }[]): number {
+                data.sort((a: { key: number; tag: string }, b: { key: number; tag: string }): number => a.key - b.key);
+                return data[0].key;
+            }
+            """);
+        MethodInfo first = FindFunction(assembly, "first");
+        Assert.Contains(CalledMethods(first), call => call.Name == "ArraySortDirectNumber");
+        Assert.Equal(1d, first.Invoke(null, [FindFunction(assembly, "records").Invoke(null, [])]));
+        var other = new List<object>
+        {
+            new Dictionary<string, object> { ["key"] = 7d },
+            new Dictionary<string, object> { ["key"] = 2d }
+        };
+        Assert.Equal(2d, first.Invoke(null, [other]));
+    }
+
+    [Fact]
+    public void DynamicArguments_KeepPackedSortAndClosedPipelineNumeric()
+    {
+        Assembly assembly = Compile("""
+            const value: any = "unrelated";
+            const raw: number = value;
+            console.log(raw);
+            function sortFirst(source: number[]): number {
+                const copy: number[] = source.slice();
+                copy.sort((a: number, b: number): number => a - b);
+                return copy[0];
+            }
+            function pipeline(n: number): number {
+                const data: number[] = [];
+                for (let i: number = 0; i < n; i++) { data.push(i); }
+                const mapped = data.map((x: number): number => x * 3);
+                const filtered = mapped.filter((x: number): boolean => x % 2 === 0);
+                return filtered.reduce((s: number, x: number): number => s + x, 1);
+            }
+            console.log(pipeline(10));
+            """);
+
+        MethodInfo sort = FindFunction(assembly, "sortFirst");
+        Assert.Contains(CalledMethods(sort), call => call.Name == "ArraySortNumeric");
+        Assert.Equal(1d, sort.Invoke(null, [new List<object> { 4d, 1d, 2d }]));
+
+        MethodInfo pipeline = FindFunction(assembly, "pipeline");
+        Assert.Equal(61d, pipeline.Invoke(null, [10d]));
+        Assert.Equal(1d, pipeline.Invoke(null, [0d]));
+        var callbacks = CalledMethods(pipeline).OfType<MethodInfo>()
+            .Where(call => call.DeclaringType == pipeline.DeclaringType).ToArray();
+        Assert.Equal(3, callbacks.Length);
+        Assert.All(callbacks, callback =>
+        {
+            Assert.All(callback.GetParameters(), parameter => Assert.Equal(typeof(double), parameter.ParameterType));
+            Assert.DoesNotContain(Instructions(callback), instruction => instruction.OpCode == OpCodes.Box);
+        });
+    }
+
+    [Fact]
     public void FreshNumericSliceSort_HolesAndUndefinedUseRuntimeFallback()
     {
         Assembly assembly = Compile("""
