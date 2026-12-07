@@ -259,6 +259,15 @@ public partial class ClosureAnalyzer : AstVisitorBase
         return _allCapturedVariables.Contains(name);
     }
 
+    internal bool IsUncapturedFunctionBinding(Expr.Variable reference, BindingSymbol symbol, TypeMap typeMap)
+    {
+        // The cell analysis resolves the source reference and the checker declaration independently.
+        // Also respect captures in prepared eval programs, which the ordinary closure visitor visits.
+        return _bodyCells.UncapturedFunctionBinding(reference) is { } binding
+            && ReferenceEquals(typeMap.GetValueBinding(binding.Declaration), symbol)
+            && (!_functionCapturedLocals.TryGetValue(binding.Owner, out var captured) || !captured.Contains(symbol.Name));
+    }
+
     /// <summary>
     /// Gets the set of local variables for a function that are captured by inner closures.
     /// These variables need to be hoisted to a display class for proper mutation propagation.

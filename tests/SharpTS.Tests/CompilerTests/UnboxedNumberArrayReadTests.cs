@@ -374,6 +374,119 @@ public sealed class UnboxedNumberArrayReadTests
         Assert.Equal("7\n99 10 13\n", TestHarness.RunCompiled(source));
     }
 
+    [Fact]
+    public void UnrelatedCapturedName_DoesNotDisableGuardedObjectArrayReads()
+    {
+        const string source = """
+            type Point = { x: number, y: number };
+            function sum(points: Point[], n: number) {
+                let result = 0;
+                for (let i = 0; i < n; i++) {
+                    const { x, y } = points[i % 2];
+                    result += x + y;
+                }
+                return result;
+            }
+            const points = [{x: 1, y: 2}, {x: 3, y: 4}];
+            const run = () => sum(points, 4);
+            console.log(run());
+            """;
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("20\n", TestHarness.RunCompiled(source));
+        var il = ReadInstructions(FindFunction(Compile(source), "sum")).ToArray();
+        Assert.Single(il, i => i.OpCode == OpCodes.Isinst && Equals(i.Operand, typeof(List<object>)));
+        Assert.Contains(il, i => i.Operand is MethodInfo { Name: "get_Item" } getter
+            && getter.DeclaringType == typeof(List<object>));
+        Assert.Contains(il, i => i.OpCode == OpCodes.Bge_Un);
+        Assert.Contains(il, i => i.Operand is MethodInfo { Name: "GetIndex" });
+    }
+
+    [Fact]
+    public void GuardedObjectArrayRead_PreservesMissingElementsAndLiveBindings()
+    {
+        const string source = """
+            const points: string[] = ["outer"];
+            const outer = () => points[0];
+            function collect(points: string[]) {
+                let text = "";
+                for (let i = 0; i < 4; i++) text += String(points[i]) + ",";
+                return text;
+            }
+            function captured(points: string[]) {
+                const replace = () => { points = ["new", "second"]; };
+                let text = "";
+                for (let i = 0; i < 2; i++) { text += points[i]; replace(); }
+                return text;
+            }
+            function mapped(points: string[]) {
+                const args = arguments;
+                let text = "";
+                for (let i = 0; i < 2; i++) {
+                    text += points[i];
+                    args[0] = ["new", "second"];
+                }
+                return text;
+            }
+            function evalCapture(points: string[]) {
+                function replace() { eval('points = ["new", "second"]'); }
+                let text = "";
+                for (let i = 0; i < 2; i++) { text += points[i]; replace(); }
+                return text;
+            }
+            const values: string[] = ["first", "hole", "third"];
+            delete (values as any)[1];
+            console.log(outer(), collect(values), captured(values), mapped(values), evalCapture(values));
+            """;
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("outer first,undefined,third,undefined, firstsecond firstsecond firstsecond\n",
+            TestHarness.RunCompiled(source));
+    }
+
+    [Fact]
+    public void OrdinaryObjectArrayLoop_UsesGuestIndexSemanticsForMisses()
+    {
+        const string source = """
+            function collect(items: string[]) {
+                let text = "";
+                for (let i = 0; i < 4; i++) text += String(items[i]) + ",";
+                return text;
+            }
+            function fractional(items: string[]) {
+                let text = "";
+                for (let i = 0; i < 2; i++) text += items[i + 0.5];
+                return text;
+            }
+            const values = ["first", "hole", "third"];
+            delete (values as any)[1];
+            (values as any)[0.5] = "a";
+            (values as any)[1.5] = "b";
+            console.log(collect(values), fractional(values));
+            """;
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("first,undefined,third,undefined, ab\n", TestHarness.RunCompiled(source));
+    }
+
+    [Fact]
+    public void OrdinaryObjectArrayLoop_ObservesInheritedIndexedGetter()
+    {
+        const string source = """
+            function collect(items: string[]) {
+                let text = "";
+                for (let i = 0; i < 2; i++) text += items[i];
+                return text;
+            }
+            const values = ["first"];
+            Object.defineProperty(Array.prototype, "1", {
+                configurable: true, get: function() { return "inherited"; }
+            });
+            const result = collect(values);
+            delete (Array.prototype as any)[1];
+            console.log(result);
+            """;
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("firstinherited\n", TestHarness.RunCompiled(source));
+    }
+
     private static Assembly Compile(string source)
     {
         var statements = new Parser(new Lexer(source).ScanTokens()).ParseOrThrow();

@@ -28,7 +28,11 @@ public enum StackType
 /// <summary>
 /// Entry in the hoisted array cache: a typed local variable and its descriptor.
 /// </summary>
-public record struct HoistedArrayEntry(LocalBuilder TypedLocal, ArrayElementsDescriptor Descriptor);
+public record struct HoistedArrayEntry(LocalBuilder TypedLocal, ArrayElementsDescriptor Descriptor)
+{
+    // A guarded object read can use its cached list only at references to this exact binding.
+    internal BindingSymbol? GuardedReadBinding { get; init; }
+}
 
 /// <summary>
 /// A loop-scoped span over a promoted <c>List&lt;bool&gt;</c>. Indexed writes that
@@ -457,12 +461,15 @@ public partial class CompilationContext
     /// Looks up a hoisted array cache entry for the given variable name,
     /// searching from innermost to outermost loop scope.
     /// </summary>
-    public HoistedArrayEntry? TryGetHoistedArray(string variableName)
+    public HoistedArrayEntry? TryGetHoistedArray(string variableName) =>
+        TryGetHoistedArray(variableName, null);
+
+    internal HoistedArrayEntry? TryGetHoistedArray(string variableName, BindingSymbol? guardedReadBinding)
     {
         foreach (var cache in HoistedArrayCaches)
         {
             if (cache.TryGetValue(variableName, out var entry))
-                return entry;
+                return ReferenceEquals(entry.GuardedReadBinding, guardedReadBinding) ? entry : null;
         }
         return null;
     }

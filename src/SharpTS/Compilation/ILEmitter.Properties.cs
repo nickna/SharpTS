@@ -1353,6 +1353,21 @@ public partial class ILEmitter
         if (TryEmitGuardedTypedArrayRead(gi, numericConsumer: false))
             return;
 
+        if (gi.Object is Expr.Variable receiver)
+        {
+            var binding = _ctx.TypeMap?.GetValueBinding(receiver.Name);
+            var cached = _ctx.TryGetHoistedArray(receiver.Name.Lexeme, binding)
+                ?? _ctx.TryGetHoistedArray(receiver.Name.Lexeme);
+            if (cached is { Descriptor.Kind: ArrayElementsKind.Object } list)
+            {
+                if (_ctx.RuntimeFeatures is not { UsesDynamicPropertyDescriptors: false, UsesArrayPrototypeMutation: false }
+                    || !TryEmitHoistedObjectElement(gi, list.TypedLocal))
+                    EmitGenericIndexRead(gi);
+                SetStackUnknown();
+                return;
+            }
+        }
+
         // Descriptor-driven fast path: when receiver is statically known to be an array,
         // emit direct List<T> access — skips runtime type dispatch,
         // index boxing, and Convert.ToInt32(object) overhead.
@@ -1496,7 +1511,12 @@ public partial class ILEmitter
             return;
         }
 
-        // Generic (non-array) dynamic bracket read. Spill both operands so the
+        EmitGenericIndexRead(gi);
+    }
+
+    private void EmitGenericIndexRead(Expr.GetIndex gi)
+    {
+        // Generic dynamic bracket read. Spill both operands so the
         // RequireObjectCoercible guard can inspect the receiver and splice the key
         // into the TypeError message: `undefined[k]` throws instead of silently
         // yielding undefined (#701), and `null[k]` too now that sloppy `this` is the
@@ -1698,6 +1718,43 @@ public partial class ILEmitter
         IL.MarkLabel(endLabel);
         if (boxResult) SetStackUnknown();
         else SetStackType(StackType.Double);
+        return true;
+    }
+
+    private bool TryEmitHoistedObjectElement(Expr.GetIndex read, LocalBuilder list)
+    {
+        // These keys are pure: the fallback can read the stable receiver and use the original
+        // Number after the list, bounds, or hole check fails. Keep the full width until then.
+        if (!ArrayHoistAnalyzer.IsSimpleListIndex(read.Index)) return false;
+        if (read.Index is Expr.Literal { Value: double literal })
+            IL.Emit(OpCodes.Ldc_I8, (long)literal);
+        else if (!TryEmitIntegerCounterValueI8(read.Index))
+            return false;
+
+        var index = IL.DeclareLocal(_ctx.Types.Int64);
+        var fallback = IL.DefineLabel();
+        var done = IL.DefineLabel();
+        IL.Emit(OpCodes.Stloc, index);
+        IL.Emit(OpCodes.Ldloc, list);
+        IL.Emit(OpCodes.Brfalse, fallback);
+        IL.Emit(OpCodes.Ldloc, index);
+        IL.Emit(OpCodes.Ldloc, list);
+        IL.Emit(OpCodes.Callvirt, _ctx.Types.GetProperty(list.LocalType, "Count").GetGetMethod()!);
+        IL.Emit(OpCodes.Conv_I8);
+        IL.Emit(OpCodes.Bge_Un, fallback);
+        IL.Emit(OpCodes.Ldloc, list);
+        IL.Emit(OpCodes.Ldloc, index);
+        IL.Emit(OpCodes.Conv_I4);
+        IL.Emit(OpCodes.Callvirt, _ctx.Types.GetMethod(list.LocalType, "get_Item", _ctx.Types.Int32));
+        IL.Emit(OpCodes.Dup);
+        IL.Emit(OpCodes.Ldsfld, _ctx.Runtime!.ArrayStorage.HoleInstance);
+        IL.Emit(OpCodes.Bne_Un, done);
+        IL.Emit(OpCodes.Pop);
+
+        IL.MarkLabel(fallback);
+        EmitGenericIndexRead(read);
+        IL.MarkLabel(done);
+        SetStackUnknown();
         return true;
     }
 
