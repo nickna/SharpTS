@@ -25,6 +25,19 @@ public sealed class LexicalTdzTests
     public static IEnumerable<object[]> Cases()
     {
         yield return ["outer-shadow", ShadowSource, "ReferenceError\n42\n100\n"];
+        yield return ["loop-destructuring", """
+            const left = 100;
+            const right = 200;
+            for (let i = 0; i < 2; i++) {
+                const readLeft = () => left;
+                const readRight = () => right;
+                try { readLeft(); } catch (error: any) { console.log(error.name); }
+                try { readRight(); } catch (error: any) { console.log(error.name); }
+                const [left, right] = [i, i + 1];
+                console.log(readLeft(), readRight());
+            }
+            console.log(left, right);
+            """, "ReferenceError\nReferenceError\n0 1\nReferenceError\nReferenceError\n1 2\n100 200\n"];
         yield return ["async-no-initializer", """
             let value = 100;
             async function run() {

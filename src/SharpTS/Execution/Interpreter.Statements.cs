@@ -276,15 +276,37 @@ public partial class Interpreter
 
     private void ReserveLexicalDeclarations(IEnumerable<Stmt> statements)
     {
-        // Nested blocks and control flow do not declare lexical bindings in this
-        // statement list. Sequences and exports can contain owned declarations.
-        if (statements is List<Stmt> list && !list.Exists(static s => s is
-                Stmt.Var or Stmt.Const or Stmt.Using or Stmt.Sequence or Stmt.Export or Stmt.Class))
+        if (statements is List<Stmt> list)
+        {
+            // Function and loop bodies execute the same declarations repeatedly.
+            // The syntax already carries their names, including desugared sequences.
+            ReserveList(list);
+            foreach (var statement in list)
+                if (statement is Stmt.Class { IsDeclare: false } declaration)
+                    Reserve(declaration.Name);
             return;
+        }
 
         foreach (var name in ScopeLexicalNames(statements))
+            Reserve(name);
+
+        void ReserveList(List<Stmt> body)
         {
-            if (name.IsGeneratedTemporary && _environment.VmLexicalBindings is not null) continue;
+            foreach (var statement in body)
+            {
+                if (LexicalDeclarationBindings.SingleBinding(statement) is { } name)
+                    Reserve(name);
+                else if (statement is Stmt.Sequence sequence)
+                    ReserveList(sequence.Statements);
+                else if (statement is Stmt.Using or Stmt.Export)
+                    foreach (var binding in LexicalDeclarationBindings.Collect(statement))
+                        Reserve(binding);
+            }
+        }
+
+        void Reserve(Token name)
+        {
+            if (name.IsGeneratedTemporary && _environment.VmLexicalBindings is not null) return;
             _environment.ReserveLexical(name.Lexeme);
         }
     }
