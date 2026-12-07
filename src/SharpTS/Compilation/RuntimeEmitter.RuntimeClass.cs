@@ -47,8 +47,6 @@ public partial class RuntimeEmitter
         if (_features.UsesAliasedGlobalEvaluator)
             runtime.Deployment.Require("indirect eval through aliased global object");
 
-        DefineCancellationFlag(typeBuilder, runtime.Cancellation);
-
         // Thread-static "original array-like receiver" — see EmittedArrayOperationsRuntime for
         // full rationale. Set by the Array.prototype.X.call(receiver, ...) pattern
         // matcher; read by EmitCallbackArgsAndInvoke when populating the callback's
@@ -290,7 +288,6 @@ public partial class RuntimeEmitter
                 runtime.ObjectPrototypes.Prototype);
 
         EmitCancellationCheck(typeBuilder, runtime.Cancellation);
-        EmitCancellationExceptionFactory(typeBuilder, runtime.Cancellation);
         runtime.Cancellation.CompleteEmission();
 
         EmitRunClassDefinition(typeBuilder, runtime.ClassInitialization, runtime.ObjectFields.Interface);

@@ -68,8 +68,10 @@ public partial class RuntimeEmitter
             "CreateListFromArrayLike", MethodAttributes.Public | MethodAttributes.Static,
             _types.ObjectArray, [_types.Object]);
 
-        // Preserve the leading runtime declarations while reserving the event-loop guard.
+        // The event loop and packed array reductions are emitted before the runtime body.
         DefineCancellationCheck(typeBuilder, runtime.Cancellation);
+        DefineCancellationFlag(typeBuilder, runtime.Cancellation);
+        EmitCancellationExceptionFactory(typeBuilder, runtime.Cancellation);
 
         // EventEmitter capture and Promise reactions are emitted before the microtask
         // infrastructure. Reserve the shared FIFO job-enqueue token now; its

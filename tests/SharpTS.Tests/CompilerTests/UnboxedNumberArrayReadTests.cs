@@ -170,6 +170,58 @@ public sealed class UnboxedNumberArrayReadTests
     }
 
     [Fact]
+    public void PackedPrefixSum_PreservesOrderFractionalLimitsAndFallbackReads()
+    {
+        const string source = """
+            function add(values: number[], limit: number, initial: number): number {
+                let sum = initial;
+                for (let i = 0; i < limit; i++) sum = sum + values[i];
+                return sum;
+            }
+            function growingLimit(values: number[]): number {
+                let sum = 1;
+                for (let i = 0; i < sum; i++) sum = sum + values[i];
+                return sum;
+            }
+            const values: number[] = [];
+            values.push(10000000000000000); values.push(1); values.push(-10000000000000000);
+            console.log(add(values, 3, 0), add(values, 0.5, 0), add(values, 4, 0));
+            console.log(add(values, NaN, 7), add(values, -1, 6), 1 / add([-0], 1, -0));
+            let calls = 0;
+            const record: any = { get 0() { calls++; return 5; }, get 1() { calls++; return 6; } };
+            console.log(add(record, 1.5, 2), calls, growingLimit([1, 1, -2]));
+            """;
+        var assembly = Compile(source);
+        Assert.Contains(ReadInstructions(FindFunction(assembly, "add")), instruction =>
+            instruction.Operand is MethodBase { Name: "TrySumDoublePrefix" });
+        Assert.DoesNotContain(ReadInstructions(FindFunction(assembly, "growingLimit")), instruction =>
+            instruction.Operand is MethodBase { Name: "TrySumDoublePrefix" });
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("0 10000000000000000 NaN\n7 6 -Infinity\n13 2 1\n", TestHarness.RunCompiled(source));
+    }
+
+    [Fact]
+    public void PrefixSum_CoercesAnObjectBoundAtEachCondition()
+    {
+        const string source = """
+            function add(values: number[], limit: number): number {
+                let sum = 0;
+                for (let i = 0; i < limit; i++) sum = sum + values[i];
+                return sum;
+            }
+            const values: number[] = [];
+            values.push(3); values.push(4);
+            let checks = 0;
+            const bound: any = { valueOf() { checks++; return 2; } };
+            console.log(add(values, bound), checks);
+            """;
+        Assert.DoesNotContain(ReadInstructions(FindFunction(Compile(source), "add")), instruction =>
+            instruction.Operand is MethodBase { Name: "TrySumDoublePrefix" });
+        Assert.Equal("7 3\n", TestHarness.RunCompiled(source));
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+    }
+
+    [Fact]
     public void NumericConsumer_UsesGuardedGetDoubleWithoutBoxingHotResult()
     {
         Assembly assembly = Compile("""
