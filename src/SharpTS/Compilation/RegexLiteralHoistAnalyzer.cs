@@ -1,5 +1,7 @@
+using SharpTS.Compilation.Emitters;
 using SharpTS.Parsing;
 using SharpTS.Parsing.Visitors;
+using SharpTS.TypeSystem;
 
 namespace SharpTS.Compilation;
 
@@ -25,7 +27,8 @@ namespace SharpTS.Compilation;
 /// <c>g</c> nor <c>y</c> is set (otherwise a shared <c>lastIndex</c> would leak
 /// across evaluations).</item>
 /// <item><c>str.match/matchAll/replace/replaceAll/search/split(/lit/, …)</c> —
-/// always safe: <c>SharpTSRegExp</c>'s <c>MatchAll</c>/<c>Replace</c>/<c>Search</c>/
+/// require the intrinsic methods of a primitive string. <c>SharpTSRegExp</c>'s
+/// <c>MatchAll</c>/<c>Replace</c>/<c>Search</c>/
 /// <c>Split</c> scan from position 0 and never read the instance
 /// <c>LastIndex</c>.</item>
 /// </list>
@@ -34,7 +37,7 @@ namespace SharpTS.Compilation;
 /// mutated, compared) is left as a fresh per-evaluation construction.
 /// </para>
 /// </remarks>
-internal sealed class RegexLiteralHoistAnalyzer : AstVisitorBase
+internal sealed class RegexLiteralHoistAnalyzer(TypeMap? typeMap, bool stableStrings) : AstVisitorBase
 {
     // Expr.RegexLiteral is a record (value equality). Keying by value would (a)
     // merge two distinct literal sites that happen to share /pat/flags and, far
@@ -47,11 +50,13 @@ internal sealed class RegexLiteralHoistAnalyzer : AstVisitorBase
     /// Walks <paramref name="statements"/> and returns the set of regex-literal
     /// nodes (by identity) that are safe to hoist.
     /// </summary>
-    public static HashSet<Expr.RegexLiteral> Analyze(List<Stmt> statements)
+    public static HashSet<Expr.RegexLiteral> Analyze(List<Stmt> statements, TypeMap? typeMap, RuntimeFeatureSet? features)
     {
-        var analyzer = new RegexLiteralHoistAnalyzer();
-        foreach (var stmt in statements)
-            analyzer.Visit(stmt);
+        var analyzer = new RegexLiteralHoistAnalyzer(typeMap, features?.UsesStringPrototypeMutation == false);
+        // Custom exec or symbol methods can retain the literal and observe its identity.
+        if (features?.UsesRegExpPrototypeMutation == false)
+            foreach (var stmt in statements)
+                analyzer.Visit(stmt);
         return analyzer._hoistable;
     }
 
@@ -72,7 +77,8 @@ internal sealed class RegexLiteralHoistAnalyzer : AstVisitorBase
                     _hoistable.Add(receiver);
             }
             // Argument position: str.<consumer>(/lit/, …) — the regex is arg 0.
-            else if (IsStatelessStringConsumer(method)
+            else if (stableStrings && IsStatelessStringConsumer(method)
+                     && !StringEmitter.RequiresRuntimeStringReceiver(typeMap, get.Object)
                      && call.Arguments.Count >= 1
                      && call.Arguments[0] is Expr.RegexLiteral arg)
             {

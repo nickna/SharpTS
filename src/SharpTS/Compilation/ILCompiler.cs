@@ -1220,7 +1220,7 @@ public partial class ILCompiler
     /// </summary>
     private void DefineHoistedRegexFields(List<Stmt> statements)
     {
-        var hoistable = RegexLiteralHoistAnalyzer.Analyze(statements);
+        var hoistable = RegexLiteralHoistAnalyzer.Analyze(statements, _typeMap, _features);
         var cache = _runtime.RegexLiteralCache;
         cache.BeginDeclarations(hoistable);
         int index = 0;
