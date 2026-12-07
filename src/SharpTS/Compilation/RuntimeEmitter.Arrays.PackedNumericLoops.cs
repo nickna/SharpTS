@@ -55,7 +55,7 @@ public partial class RuntimeEmitter
         var il = method.GetILGenerator();
         var limit = il.DeclareLocal(_types.Int32);
         var index = il.DeclareLocal(_types.Int32);
-        var store = il.DeclareLocal(_types.Double.MakeArrayType());
+        var store = il.DeclareLocal(_types.DoubleArray);
         var sum = il.DeclareLocal(_types.Double);
         var miss = il.DefineLabel();
         var next = il.DefineLabel();
