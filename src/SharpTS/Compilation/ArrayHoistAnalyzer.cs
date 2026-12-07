@@ -1,5 +1,4 @@
 using SharpTS.Parsing;
-using SharpTS.Parsing.Visitors;
 using SharpTS.TypeSystem;
 
 namespace SharpTS.Compilation;
@@ -16,25 +15,8 @@ public static class ArrayHoistAnalyzer
     /// <summary>
     /// Analyzes a loop body and returns the set of array variables that can be hoisted.
     /// </summary>
-    public static Dictionary<string, ArrayElementsDescriptor> Analyze(Stmt body, TypeMap? typeMap)
-    {
-        if (typeMap == null) return new();
-
-        var visitor = new ArrayAccessVisitor(typeMap);
-        visitor.Visit(body);
-
-        // Direct eval executes in the current lexical environment and can
-        // replace an array binding without an Assign node in the outer AST.
-        // A loop-entry receiver cache would then become stale.
-        if (visitor.ContainsDirectEval)
-            return new();
-
-        // Remove any variables that are reassigned within the loop
-        foreach (var reassigned in visitor.ReassignedVariables)
-            visitor.ArrayVariables.Remove(reassigned);
-
-        return visitor.ArrayVariables;
-    }
+    public static Dictionary<string, ArrayElementsDescriptor> Analyze(Stmt body, TypeMap? typeMap) =>
+        AnalyzeFor(body, null, null, typeMap);
 
     /// <summary>
     /// Analyzes a loop body and condition/increment for hoistable arrays.
@@ -50,7 +32,7 @@ public static class ArrayHoistAnalyzer
         if (condition != null) visitor.VisitExpr(condition);
         if (increment != null) visitor.VisitExpr(increment);
 
-        if (visitor.ContainsDirectEval)
+        if (visitor.CannotHoist)
             return new();
 
         foreach (var reassigned in visitor.ReassignedVariables)
@@ -59,7 +41,7 @@ public static class ArrayHoistAnalyzer
         return visitor.ArrayVariables;
     }
 
-    private sealed class ArrayAccessVisitor : AstVisitorBase
+    private sealed class ArrayAccessVisitor : VariableWriteVisitor
     {
         private readonly TypeMap _typeMap;
 
@@ -69,7 +51,7 @@ public static class ArrayHoistAnalyzer
         /// <summary>Variables that are reassigned within the loop body.</summary>
         public HashSet<string> ReassignedVariables { get; } = new();
 
-        public bool ContainsDirectEval { get; private set; }
+        public bool CannotHoist { get; private set; }
 
         public ArrayAccessVisitor(TypeMap typeMap) => _typeMap = typeMap;
 
@@ -95,30 +77,33 @@ public static class ArrayHoistAnalyzer
             base.VisitGet(expr);
         }
 
-        protected override void VisitAssign(Expr.Assign expr)
-        {
-            ReassignedVariables.Add(expr.Name.Lexeme);
-            base.VisitAssign(expr);
-        }
-
-        protected override void VisitCompoundAssign(Expr.CompoundAssign expr)
-        {
-            ReassignedVariables.Add(expr.Name.Lexeme);
-            base.VisitCompoundAssign(expr);
-        }
+        protected override void OnVariableWrite(Token name) => ReassignedVariables.Add(name.Lexeme);
 
         protected override void VisitCall(Expr.Call expr)
         {
             if (expr.Callee is Expr.Variable { Name.Lexeme: "eval" })
-                ContainsDirectEval = true;
+                CannotHoist = true;
             base.VisitCall(expr);
         }
 
-        protected override void VisitVar(Stmt.Var stmt)
+        public override void Visit(Stmt stmt)
         {
-            // Variable shadowing — treat as reassignment
-            ReassignedVariables.Add(stmt.Name.Lexeme);
-            base.VisitVar(stmt);
+            // A preamble outside an inner declaration cannot resolve its binding.
+            // for-of/in without a declaration instead writes the existing binding.
+            Token? declared = stmt switch
+            {
+                Stmt.Var variable => variable.Name,
+                Stmt.Const constant => constant.Name,
+                Stmt.ForOf forOf => forOf.Variable,
+                Stmt.ForIn forIn => forIn.Variable,
+                Stmt.TryCatch handler => handler.CatchParam,
+                Stmt.Function function => function.Name,
+                _ => null
+            };
+            if (declared != null) OnVariableWrite(declared);
+            if (stmt is Stmt.Class or Stmt.Enum or Stmt.Namespace or Stmt.Using)
+                CannotHoist = true;
+            base.Visit(stmt);
         }
 
         private void TryRegisterArrayVariable(Expr receiver)

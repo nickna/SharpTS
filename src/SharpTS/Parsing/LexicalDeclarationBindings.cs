@@ -10,27 +10,33 @@ internal static class LexicalDeclarationBindings
                 yield return name;
     }
 
-    private static IEnumerable<Token> Collect(Stmt statement)
+    internal static Token? SingleBinding(Stmt statement) => statement switch
     {
+        Stmt.Var { IsVar: false, IsDeclare: false } variable => variable.Name,
+        Stmt.Const constant => constant.Name,
+        _ => null
+    };
+
+    internal static IEnumerable<Token> Collect(Stmt statement)
+    {
+        if (SingleBinding(statement) is { } name)
+        {
+            yield return name;
+            yield break;
+        }
         switch (statement)
         {
-            case Stmt.Var { IsVar: false, IsDeclare: false } variable:
-                yield return variable.Name;
-                break;
-            case Stmt.Const constant:
-                yield return constant.Name;
-                break;
             case Stmt.Using resource:
                 foreach (var binding in resource.Bindings)
-                    if (binding.Name is { } name) yield return name;
+                    if (binding.Name is { } resourceName) yield return resourceName;
                 break;
             case Stmt.Sequence sequence:
-                foreach (var name in Collect(sequence.Statements))
-                    yield return name;
+                foreach (var nested in Collect(sequence.Statements))
+                    yield return nested;
                 break;
             case Stmt.Export { Declaration: { } declaration }:
-                foreach (var name in Collect(declaration))
-                    yield return name;
+                foreach (var nested in Collect(declaration))
+                    yield return nested;
                 break;
         }
     }

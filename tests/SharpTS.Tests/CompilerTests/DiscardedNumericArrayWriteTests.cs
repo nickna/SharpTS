@@ -24,6 +24,8 @@ public sealed class DiscardedNumericArrayWriteTests
         var instructions = ReadInstructions(FindFunction(assembly, "fill")).ToArray();
         Assert.Contains(instructions, instruction =>
             instruction.Operand is MethodBase { Name: "EnsureDoubleCapacity" });
+        Assert.Contains(instructions, instruction =>
+            instruction.Operand is MethodBase { Name: "SetReservedDouble" });
         int setDouble = Array.FindIndex(instructions, instruction =>
             instruction.Operand is MethodBase { Name: "SetDouble" });
 
@@ -36,6 +38,23 @@ public sealed class DiscardedNumericArrayWriteTests
             instructions[setDouble + 1].OpCode.FlowControl == FlowControl.Branch,
             "The discarded assignment must branch directly after SetDouble instead of reloading and boxing its value. " +
             $"Following IL: {following}");
+    }
+
+    [Fact]
+    public void CountedWrite_PreservesSignedZeroAndLengthAcrossGrowAndOverwrite()
+    {
+        const string source = """
+            function fill(values: number[], n: number): void {
+                for (let i = 0; i < n; i++) values[i] = i * (0 - 1);
+            }
+            const values: number[] = [];
+            fill(values, 2.5);
+            fill(values, 1);
+            fill(values, NaN);
+            console.log(values.length, 1 / values[0], values[1], values[2]);
+            """;
+        Assert.Equal("3 -Infinity -1 -2\n", TestHarness.RunCompiled(source));
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
     }
 
     [Fact]

@@ -12,7 +12,8 @@ internal static class CountedIndexWriteLoopAnalyzer
 {
     internal readonly record struct Reservation(
         Expr.Variable Array,
-        Expr.Variable Bound);
+        Expr.Variable Bound,
+        Expr Value);
 
     internal static bool TryAnalyze(Stmt.For loop, out Reservation reservation)
     {
@@ -58,7 +59,7 @@ internal static class CountedIndexWriteLoopAnalyzer
             return false;
         }
 
-        reservation = new Reservation(array, bound);
+        reservation = new Reservation(array, bound, value);
         return true;
     }
 

@@ -70,6 +70,63 @@ public class RegExpLiteralHoistingTests
         Assert.Equal(line + line + line, output);
     }
 
+    [Theory, ModeData]
+    public void PlainGlobalReplacementUsesOrdinalNonOverlappingMatches(ExecutionMode mode)
+    {
+        const string source = """
+            console.log("aaaaa".replace(/aa/g, "xy"));
+            console.log("a-⚡a-⚡".replace(/a-⚡/g, "!"));
+            console.log("a\u0301á".replace(/á/g, "X"));
+            console.log("no match".replace(/never/g, ""));
+            console.log("aabaab".replace(/ab/g, ""));
+            console.log("xy".replace(/x/g, "xx"));
+            console.log("a.a".replace(/\./g, "$$"));
+            console.log("Aa".replace(/a/gi, "x"));
+            """;
+        Assert.Equal("xyxya\n!!\na\u0301X\nno match\naa\nxxy\na$a\nxx\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void ReplacedStringMethodReceivesFreshRegExpAtEachEvaluation(ExecutionMode mode)
+    {
+        const string source = """
+            let previous: any;
+            let trace = "";
+            Object.defineProperty(String.prototype, "replace", {
+                get() {
+                    trace += "get ";
+                    return function(pattern: any, replacement: any): string {
+                        trace += "call ";
+                        const fresh = previous !== pattern;
+                        previous = pattern;
+                        return pattern.source + replacement + fresh;
+                    };
+                }
+            });
+            function replacement(): string { trace += "arg "; return "Q"; }
+            function run(): string { return "abc".replace(/b/g, replacement()); }
+            function generic(receiver: any): any { return receiver.replace(/b/g, replacement()); }
+            console.log(run(), run(), generic("abc"), generic("abc"), trace);
+            """;
+        Assert.Equal("bQtrue bQtrue bQtrue bQtrue get arg call get arg call get arg call get arg call \n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void UserDefinedStringConsumerNameDoesNotShareRegExpArgument(ExecutionMode mode)
+    {
+        const string source = """
+            let previous: any;
+            const receiver = { replace(pattern: any) {
+                const fresh = previous !== pattern;
+                previous = pattern;
+                return fresh;
+            } };
+            function run() { return receiver.replace(/ab/g); }
+            console.log(run(), run());
+            """;
+        Assert.Equal("true true\n", TestHarness.Run(source, mode));
+    }
+
     // An escaping literal that is value-equal to a hoisted one must stay a fresh,
     // independent instance (the analyzer keys by node identity, not value). Here
     // `/a/` is hoisted via `.test`; the value-equal `const r = /a/` is mutated and

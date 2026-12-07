@@ -61,7 +61,7 @@ public partial class ILEmitter
                 IL.Emit(OpCodes.Stloc, numericIndex);
             }
         }
-        EmitTypedArrayAssignmentNumber(write.Value);
+        EmitArrayAssignmentNumber(write.Value);
         var value = IL.DeclareLocal(_ctx.Types.Double);
         IL.Emit(OpCodes.Stloc, value);
         var ordinary = IL.DefineLabel();
@@ -131,7 +131,7 @@ public partial class ILEmitter
 
     private bool _preserveCounterNumberSign;
 
-    private void EmitTypedArrayAssignmentNumber(Expr value)
+    private void EmitArrayAssignmentNumber(Expr value)
     {
         // Evaluate the RHS as a Number before element conversion. Native Int64
         // multiplication and remainder cannot represent its observable -0.

@@ -134,11 +134,15 @@ public class VariableResolver : AstVisitorBase
 
     protected override void VisitBlock(Stmt.Block stmt)
     {
-        BeginScope();
-        PredeclareLexicalBindings(stmt.Statements);
+        bool needsScope = !stmt.IsExpressionOnly;
+        if (needsScope)
+        {
+            BeginScope();
+            PredeclareLexicalBindings(stmt.Statements);
+        }
         foreach (var s in stmt.Statements)
             Visit(s);
-        EndScope();
+        if (needsScope) EndScope();
     }
 
     protected override void VisitSequence(Stmt.Sequence stmt)

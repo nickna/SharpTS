@@ -527,7 +527,12 @@ public abstract record Stmt
     /// <param name="ReturnType">The return type annotation.</param>
     /// <param name="ReturnTypeNode">Node twin of <paramref name="ReturnType"/> (type-AST migration), when the parser produced one.</param>
     public record ConstructorSignature(List<TypeParam>? TypeParams, List<Parameter> Parameters, string ReturnType, TypeNode? ReturnTypeNode = null);
-    public record Block(List<Stmt> Statements) : Stmt;
+    public record Block(List<Stmt> Statements) : Stmt
+    {
+        // The interpreter and its resolver must agree on lexical distances.
+        // Expression statements cannot introduce bindings into this block.
+        internal bool IsExpressionOnly => Statements.TrueForAll(static s => s is Expression);
+    }
     // ParameterName identifies a lowered destructuring prologue without inferring meaning from a generated name.
     public record Sequence(List<Stmt> Statements, Token? ParameterName = null) : Stmt;  // Like Block but without creating a new scope
     public record Return(Token Keyword, Expr? Value) : Stmt;

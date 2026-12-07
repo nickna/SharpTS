@@ -1537,7 +1537,7 @@ public partial class ILEmitter
 
         IL.MarkLabel(slow);
         // An invalid integer-indexed write still evaluates and returns its RHS.
-        EmitTypedArrayAssignmentNumber(value);
+        EmitArrayAssignmentNumber(value);
 
         IL.MarkLabel(end);
         SetStackType(StackType.Double);
