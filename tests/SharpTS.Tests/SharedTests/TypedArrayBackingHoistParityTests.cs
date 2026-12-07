@@ -7,6 +7,30 @@ namespace SharpTS.Tests.SharedTests;
 public sealed class TypedArrayBackingHoistParityTests
 {
     [Theory, ModeData]
+    public void CounterAssignmentsPreserveSignedZeroBeforeElementConversion(ExecutionMode mode)
+    {
+        const string source = """
+            function exercise() {
+                const data = new Int32Array(2);
+                for (let i = 0; i < 2; i++) {
+                    const left = (data[i] = i * -1);
+                    const right = (data[i] = -1 * i);
+                    const nested = (data[i] = (i - 1) * i);
+                    const positive = (data[i] = i * 3);
+                    console.log(1 / left, 1 / right, 1 / nested, positive, data[i]);
+                }
+                for (let j = -2; j < 0; j++) {
+                    const invalid = (data[j] = j % 2);
+                    console.log(1 / invalid, data[0]);
+                }
+            }
+            exercise();
+            """;
+        Assert.Equal("-Infinity -Infinity -Infinity 0 0\n-1 -1 Infinity 3 3\n-Infinity 0\n-1 0\n",
+            TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
     public void ExactNumericLoops_PreserveNarrowingAndAccumulation(ExecutionMode mode)
     {
         const string source = """

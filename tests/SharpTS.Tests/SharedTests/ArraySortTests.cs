@@ -225,6 +225,58 @@ public class ArraySortTests
     }
 
     [Theory, ModeData]
+    public void Array_Sort_PropertyComparatorThrowsOnNullBase(ExecutionMode mode)
+    {
+        const string source = """
+            const items: any[] = [{ key: 1 }, null];
+            try {
+                items.sort((a: any, b: any): number => a.key - b.key);
+                console.log("accepted");
+            } catch (error) {
+                console.log(error instanceof TypeError);
+            }
+            """;
+        Assert.Equal("true\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void Array_Sort_SubtractionConvertsBothKeysBeforeConvertingComparatorResult(ExecutionMode mode)
+    {
+        const string source = """
+            let calls = 0;
+            const operand: any = { valueOf() { calls++; return 1n; } };
+            try { [operand, operand].sort((a: any, b: any): number => a - b); }
+            catch (error) { console.log(error instanceof TypeError, calls); }
+
+            const steps: string[] = [];
+            const marker = {};
+            let reads = 0;
+            let throwOn = 0;
+            const row: any = { get key() {
+                const n = ++reads;
+                steps.push("get" + n);
+                return { valueOf() {
+                    steps.push("coerce" + n);
+                    if (throwOn === n) throw marker;
+                    return 1n;
+                } };
+            } };
+            for (let i = 0; i < 3; i++) {
+                reads = 0;
+                throwOn = i;
+                steps.length = 0;
+                try { [row, row].sort((a: any, b: any): number => a.key - b.key); }
+                catch (error) {
+                    console.log(error instanceof TypeError, error === marker, steps.join(","));
+                }
+            }
+            """;
+        Assert.Equal("true 2\ntrue false get1,get2,coerce1,coerce2\n"
+            + "false true get1,get2,coerce1\nfalse true get1,get2,coerce1,coerce2\n",
+            TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
     public void Array_Sort_ComparatorReceivesUndefinedThis(ExecutionMode mode)
     {
         var source = """

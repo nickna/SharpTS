@@ -24,6 +24,8 @@ public sealed class DiscardedNumericArrayWriteTests
         var instructions = ReadInstructions(FindFunction(assembly, "fill")).ToArray();
         Assert.Contains(instructions, instruction =>
             instruction.Operand is MethodBase { Name: "EnsureDoubleCapacity" });
+        Assert.Contains(instructions, instruction =>
+            instruction.Operand is MethodBase { Name: "SetReservedDouble" });
         int setDouble = Array.FindIndex(instructions, instruction =>
             instruction.Operand is MethodBase { Name: "SetDouble" });
 
@@ -36,6 +38,72 @@ public sealed class DiscardedNumericArrayWriteTests
             instructions[setDouble + 1].OpCode.FlowControl == FlowControl.Branch,
             "The discarded assignment must branch directly after SetDouble instead of reloading and boxing its value. " +
             $"Following IL: {following}");
+    }
+
+    [Fact]
+    public void CountedWrite_PreservesSignedZeroAndLengthAcrossGrowAndOverwrite()
+    {
+        const string source = """
+            function fill(values: number[], n: number): void {
+                for (let i = 0; i < n; i++) values[i] = i * (0 - 1);
+            }
+            const values: number[] = [];
+            fill(values, 2.5);
+            fill(values, 1);
+            fill(values, NaN);
+            console.log(values.length, 1 / values[0], values[1], values[2]);
+            """;
+        Assert.Equal("3 -Infinity -1 -2\n", TestHarness.RunCompiled(source));
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+    }
+
+    [Fact]
+    public void CapturedEmptyNumericArray_RetainsPackedStorageAcrossFills()
+    {
+        const string source = """
+            function fill(a: number[], n: number) {
+                for (let i = 0; i < n; i++) a[i] = i + 1;
+            }
+            function make() {
+                for (let round = 0; round < 1; round++) {
+                    const a: number[] = [];
+                    const captured = () => a;
+                    fill(a, 4);
+                    fill(a, 3);
+                    return captured();
+                }
+                return [];
+            }
+            """;
+        var assembly = Compile(source);
+        var array = FindFunction(assembly, "make").Invoke(null, null)!;
+        Assert.Equal("$Array", array.GetType().Name);
+        var isNumeric = array.GetType().GetMethod("get_IsNumeric", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        Assert.True((bool)isNumeric.Invoke(array, null)!);
+        Assert.Equal(4L, array.GetType().GetProperty("LongLength")!.GetValue(array));
+    }
+
+    [Theory]
+    [InlineData("\"use strict\";", "true\ntrue\n1\n")]
+    [InlineData("", "wrote\n3\n1\n")]
+    public void FrozenCapturedArray_ObservesWriteModeAndAssignmentResult(string directive, string expected)
+    {
+        string source = directive + """
+            function discard(a: number[], n: number) { a[0] = n; }
+            function observed(a: number[], n: number) { return a[0] = n; }
+            for (let i = 0; i < 1; i++) {
+                const a: number[] = [];
+                const captured = () => a;
+                discard(a, 1);
+                Object.freeze(a);
+                try { discard(captured(), 2); console.log("wrote"); }
+                catch (e) { console.log(e instanceof TypeError); }
+                try { console.log(observed(captured(), 3)); }
+                catch (e) { console.log(e instanceof TypeError); }
+                console.log(a[0]);
+            }
+            """;
+        Assert.Equal(expected, TestHarness.RunCompiled(source));
     }
 
     [Fact]

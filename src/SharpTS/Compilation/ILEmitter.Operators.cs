@@ -44,7 +44,7 @@ public partial class ILEmitter
             return;
         }
 
-        if (TryEmitDirectInt32TypedArrayStencil(b))
+        if (TryEmitDirectTypedArrayStencil(b))
             return;
 
         // instanceof/in are valid with any operand type — bypass bigint-arithmetic path
@@ -128,7 +128,7 @@ public partial class ILEmitter
                 // Integer-counter products/additions used to initialize and advance
                 // nested loops can remain native Int64 until an ordinary numeric
                 // consumer needs the JavaScript Number value.
-                if ((arith.Opcode == OpCodes.Add
+                if (!_preserveCounterNumberSign && (arith.Opcode == OpCodes.Add
                         || arith.Opcode == OpCodes.Sub
                         || arith.Opcode == OpCodes.Mul)
                     && IsIntegerCounterValueI8(b))
@@ -142,7 +142,7 @@ public partial class ILEmitter
                 // #928: `counter % intLiteral` → native int64 rem instead of FP fmod (the dominant
                 // per-iteration write-kernel cost). Sound within the int-counter gate (truncated
                 // remainder matches JS for |i| ≤ 2^53). Falls through to the double path otherwise.
-                if (arith.Opcode == OpCodes.Rem && TryEmitIntegerCounterModulo(b))
+                if (!_preserveCounterNumberSign && arith.Opcode == OpCodes.Rem && TryEmitIntegerCounterModulo(b))
                 {
                     SetStackType(StackType.Double);
                     break;
@@ -1298,24 +1298,17 @@ public partial class ILEmitter
     }
 
     /// <summary>
-    /// Emits the common three-point Int32 stencil with one element-range guard and unchecked
-    /// neighboring reads. The ordinary lowering independently checks <c>i - 1</c>, <c>i</c>, and
-    /// <c>i + 1</c> against the byte array. For an exact non-escaping backing all three indexes and
-    /// reads are pure, so one unsigned center/range check selects NaN for invalid neighbors
-    /// while letting RyuJIT use a single base-plus-scaled-index address in the valid hot body.
-    /// <summary>
-    /// Emits a direct Int32 typed-array stencil calculation for a supported expression.
+    /// An Int32 or Float64 three-point stencil over an exact non-escaping backing
+    /// can check all three pure reads together. An invalid neighbor makes the
+    /// numeric result NaN. Float64 retains the source order of Number operations.
     /// </summary>
-    /// <param name="expression">The binary expression to match and emit.</param>
-    /// <returns><c>true</c> if the expression was emitted, <c>false</c> if it is not a supported Int32 typed-array stencil.</returns>
-    private bool TryEmitDirectInt32TypedArrayStencil(Expr.Binary expression)
+    private bool TryEmitDirectTypedArrayStencil(Expr.Binary expression)
     {
-        if (!TryMatchExactInt32StencilShape(
+        if (!TryMatchExactStencilShape(
                 expression, requiredCounterName: null, out var counterName, out var receiver)
             || !IsIntegerCounterLocal(counterName)
-            || !TryGetDirectTypedArrayBacking(receiver, "Int32", out var backing)
-            || backing.Layout is not
-                { BytesPerElement: 4, Signed: true, IsFloat: false })
+            || _ctx.TypeMap?.Get(receiver) is not TypeInfo.TypedArray { ElementType: var kind }
+            || !TryGetDirectTypedArrayBacking(receiver, kind, out var backing))
         {
             return false;
         }
@@ -1334,7 +1327,7 @@ public partial class ILEmitter
         var centerIndex = IL.DeclareLocal(_ctx.Types.Int32);
         IL.Emit(OpCodes.Stloc, centerIndex);
 
-        var inRange = EmitInt32StencilRangeTest(backing, centerIndex);
+        var inRange = EmitStencilRangeTest(backing, centerIndex);
         IL.MarkLabel(invalidIndex);
         // An invalid neighbor reads undefined; the pure numeric stencil is NaN.
         IL.Emit(OpCodes.Ldc_R8, double.NaN);
@@ -1345,20 +1338,13 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Ldloc, backing.BufferLocal);
         IL.Emit(OpCodes.Call, RuntimeEmitter.GetByteArrayDataReference());
         IL.Emit(OpCodes.Ldloc, centerIndex);
-        IL.Emit(OpCodes.Ldc_I4_4);
+        IL.Emit(OpCodes.Ldc_I4, backing.Layout.BytesPerElement);
         IL.Emit(OpCodes.Mul);
         IL.Emit(OpCodes.Call, RuntimeEmitter.UnsafeAddByteOffset());
         IL.Emit(OpCodes.Stloc, centerReference);
 
-        EmitDirectInt32ReadAsInt64(centerReference, -4);
-        EmitDirectInt32ReadAsInt64(centerReference, 0);
-        IL.Emit(OpCodes.Ldc_I4_2);
-        IL.Emit(OpCodes.Conv_I8);
-        IL.Emit(OpCodes.Mul);
-        IL.Emit(OpCodes.Sub);
-        EmitDirectInt32ReadAsInt64(centerReference, 4);
-        IL.Emit(OpCodes.Add);
-        IL.Emit(OpCodes.Conv_R8);
+        EmitStencilValue(centerReference, backing.Layout);
+        if (!backing.Layout.IsFloat) IL.Emit(OpCodes.Conv_R8);
         IL.MarkLabel(done);
         SetStackType(StackType.Double);
         return true;
@@ -1368,13 +1354,11 @@ public partial class ILEmitter
     /// Branches to the returned label when <paramref name="centerIndex"/> and both neighbors are
     /// valid element indexes. Lengths below the three-element stencil width are rejected before
     /// the unsigned comparison, whose <c>length - 2</c> operand would otherwise underflow.
-    /// <summary>
-    /// Emits a range check for a stencil center index and its neighboring elements.
     /// </summary>
     /// <param name="backing">The typed-array backing storage whose length is checked.</param>
     /// <param name="centerIndex">The index of the stencil's center element.</param>
     /// <returns>A label reached when the center index and both neighbors are in range.</returns>
-    private Label EmitInt32StencilRangeTest(
+    private Label EmitStencilRangeTest(
         HoistedTypedArrayBacking backing,
         LocalBuilder centerIndex)
     {
@@ -1397,11 +1381,11 @@ public partial class ILEmitter
     }
 
     /// <summary>
-    /// Recognizes the exact three-point Int32 stencil without emitting IL. The whole-loop
+    /// Recognizes the exact three-point stencil without emitting IL. The whole-loop
     /// reduction fast path and the ordinary expression fast path share this proof so their
     /// accepted syntax and typed-array identity cannot drift apart.
     /// </summary>
-    private bool TryMatchExactInt32StencilShape(
+    private bool TryMatchExactStencilShape(
         Expr expression,
         string? requiredCounterName,
         out string counterName,
@@ -1426,9 +1410,9 @@ public partial class ILEmitter
             && (requiredCounterName == null || counter.Name.Lexeme == requiredCounterName)
             && MatchesCounterOffset(left.Index, counter.Name.Lexeme, -1)
             && MatchesCounterOffset(right.Index, counter.Name.Lexeme, 1)
-            && TryMatchExactInt32Receiver(left, out var receiverName)
-            && TryMatchExactInt32Receiver(center, out var centerReceiver)
-            && TryMatchExactInt32Receiver(right, out var rightReceiver)
+            && TryMatchStencilReceiver(left, out var receiverName)
+            && TryMatchStencilReceiver(center, out var centerReceiver)
+            && TryMatchStencilReceiver(right, out var rightReceiver)
             && centerReceiver == receiverName
             && rightReceiver == receiverName
             && left.Object is Expr.Variable receiverVariable)
@@ -1443,11 +1427,11 @@ public partial class ILEmitter
         return false;
     }
 
-    private bool TryMatchExactInt32Receiver(Expr.GetIndex access, out string receiverName)
+    private bool TryMatchStencilReceiver(Expr.GetIndex access, out string receiverName)
     {
         if (!access.Optional
             && access.Object is Expr.Variable receiver
-            && _ctx.TypeMap?.Get(access.Object) is TypeInfo.TypedArray { ElementType: "Int32" })
+            && _ctx.TypeMap?.Get(access.Object) is TypeInfo.TypedArray { ElementType: "Int32" or "Float64" })
         {
             receiverName = receiver.Name.Lexeme;
             return true;
@@ -1491,49 +1475,55 @@ public partial class ILEmitter
             ? value
             : -value) == offset;
 
-    private void EmitDirectInt32ReadAsInt64(LocalBuilder centerReference, int byteOffset)
+    private void EmitStencilValue(LocalBuilder centerReference, TypedArrayElementLayout layout)
     {
-        IL.Emit(OpCodes.Ldloc, centerReference);
-        if (byteOffset != 0)
+        void Read(int byteOffset)
         {
-            IL.Emit(OpCodes.Ldc_I4, byteOffset);
-            IL.Emit(OpCodes.Call, RuntimeEmitter.UnsafeAddByteOffset());
+            IL.Emit(OpCodes.Ldloc, centerReference);
+            if (byteOffset != 0)
+            {
+                IL.Emit(OpCodes.Ldc_I4, byteOffset);
+                IL.Emit(OpCodes.Call, RuntimeEmitter.UnsafeAddByteOffset());
+            }
+            if (layout.IsFloat) RuntimeEmitter.EmitReadElementAsDouble(IL, layout.BytesPerElement, layout.Signed, true);
+            else RuntimeEmitter.EmitReadInt32AsInt64(IL);
         }
-        RuntimeEmitter.EmitReadInt32AsInt64(IL);
+        Read(-layout.BytesPerElement);
+        Read(0);
+        if (layout.IsFloat) IL.Emit(OpCodes.Ldc_R8, 2d);
+        else IL.Emit(OpCodes.Ldc_I8, 2L);
+        IL.Emit(OpCodes.Mul);
+        IL.Emit(OpCodes.Sub);
+        Read(layout.BytesPerElement);
+        IL.Emit(OpCodes.Add);
     }
 
     /// <summary>
     /// Keeps a pure, statically range-safe integer-counter expression native through an exact
-    /// Int32Array write. The counter round-trip guard preserves the existing behavior after an
-    /// Int64 counter leaves the Int32 range; the cold branch then evaluates and narrows the original
-    /// double expression. For an in-range array index, the range proof guarantees every arithmetic
+    /// Int32Array write. An invalid index evaluates the original RHS without storing it.
+    /// For an in-range array index, the range proof guarantees every arithmetic
     /// intermediate and the assignment result are exactly representable as both Int32 and double.
     /// </summary>
-    private bool TryEmitDirectInt32CounterWrite(
-        Expr index,
+    private void EmitDirectInt32CounterWrite(
+        string counter,
         Expr value,
         HoistedTypedArrayBacking backing,
         LocalBuilder indexLocal)
     {
-        if (backing.Layout is not { BytesPerElement: 4, Signed: true, IsFloat: false }
-            || index is not Expr.Variable counter
-            || !IsIntegerCounterLocal(counter.Name.Lexeme)
-            || !TryAnalyzeInt32CounterExpression(value, counter.Name.Lexeme, out _))
-        {
-            return false;
-        }
-
         var slow = IL.DefineLabel();
         var end = IL.DefineLabel();
 
         // A native Int64 counter can exceed Int32 even though its typed-array index is Conv_I4.
         // Take the specialized path only while that conversion is lossless.
-        IL.Emit(OpCodes.Ldloc, _ctx.Locals.GetLocal(counter.Name.Lexeme)!);
+        IL.Emit(OpCodes.Ldloc, _ctx.Locals.GetLocal(counter)!);
         IL.Emit(OpCodes.Ldloc, indexLocal);
         IL.Emit(OpCodes.Conv_I8);
         IL.Emit(OpCodes.Bne_Un, slow);
+        IL.Emit(OpCodes.Ldloc, indexLocal);
+        IL.Emit(OpCodes.Ldloc, backing.LengthLocal);
+        IL.Emit(OpCodes.Bge_Un, slow);
 
-        EmitInt32CounterExpression(value, counter.Name.Lexeme, indexLocal);
+        EmitInt32CounterExpression(value, counter, indexLocal);
         var nativeValue = IL.DeclareLocal(_ctx.Types.Int32);
         IL.Emit(OpCodes.Stloc, nativeValue);
 
@@ -1546,19 +1536,17 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Br, end);
 
         IL.MarkLabel(slow);
-        EmitExpression(value);
-        EnsureDouble();
-        var doubleValue = IL.DeclareLocal(_ctx.Types.Double);
-        IL.Emit(OpCodes.Stloc, doubleValue);
-        EmitDirectTypedArrayWrite(backing, indexLocal, doubleValue);
-        IL.Emit(OpCodes.Ldloc, doubleValue);
+        // An invalid integer-indexed write still evaluates and returns its RHS.
+        EmitArrayAssignmentNumber(value);
 
         IL.MarkLabel(end);
         SetStackType(StackType.Double);
-        return true;
     }
 
-    private readonly record struct Int32ExpressionRange(long Minimum, long Maximum);
+    private readonly record struct Int32ExpressionRange(long Minimum, long Maximum)
+    {
+        public bool ContainsZero => Minimum <= 0 && Maximum >= 0;
+    }
 
     private static bool TryAnalyzeInt32CounterExpression(
         Expr expression,
@@ -1617,7 +1605,9 @@ public partial class ILEmitter
                     minimum = checked(left.Minimum - right.Maximum);
                     maximum = checked(left.Maximum - right.Minimum);
                     break;
-                case TokenType.STAR:
+                // A negative factor and zero can produce -0. The element stores
+                // 0, but the assignment must return the original Number.
+                case TokenType.STAR when !(left.Minimum < 0 && right.ContainsZero || right.Minimum < 0 && left.ContainsZero):
                     long a = checked(left.Minimum * right.Minimum);
                     long b = checked(left.Minimum * right.Maximum);
                     long c = checked(left.Maximum * right.Minimum);
@@ -3133,10 +3123,7 @@ public partial class ILEmitter
 
             // Preserve the original primitive Number once. Only a valid
             // physical index can reach the existing unboxed accessors.
-            EmitExpressionAsDouble(csi.Index);
-            var numericIndex = IL.DeclareLocal(_ctx.Types.Double);
             var idxLocal = IL.DeclareLocal(_ctx.Types.Int32);
-            IL.Emit(OpCodes.Stloc, numericIndex);
             void LoadPhysicalLength()
             {
                 if (directBacking is { } lengthBacking) IL.Emit(OpCodes.Ldloc, lengthBacking.LengthLocal);
@@ -3150,12 +3137,20 @@ public partial class ILEmitter
             var currentReady = IL.DefineLabel();
             var ordinary = IL.DefineLabel();
             var done = IL.DefineLabel();
-            if (originalReceiver is not null)
+            LocalBuilder? numericIndex = null;
+            if (directBacking is not { } stable ||
+                !TryEmitTypedArrayCounterIndex(csi.Index, stable, idxLocal, missingRead))
             {
-                IL.Emit(OpCodes.Ldloc, recvLocal!);
-                IL.Emit(OpCodes.Brfalse, ordinary);
+                EmitExpressionAsDouble(csi.Index);
+                numericIndex = IL.DeclareLocal(_ctx.Types.Double);
+                IL.Emit(OpCodes.Stloc, numericIndex);
+                if (originalReceiver is not null)
+                {
+                    IL.Emit(OpCodes.Ldloc, recvLocal!);
+                    IL.Emit(OpCodes.Brfalse, ordinary);
+                }
+                EmitTypedArrayNumericIndexGuard(numericIndex, idxLocal, missingRead, LoadPhysicalLength);
             }
-            EmitTypedArrayNumericIndexGuard(numericIndex, idxLocal, missingRead, LoadPhysicalLength);
 
             // cur = direct backing read, or recv.GetUnboxed(idx) on the fallback path.
             if (directBacking is { } directRead)
@@ -3171,6 +3166,11 @@ public partial class ILEmitter
 
             IL.Emit(OpCodes.Br, currentReady);
             IL.MarkLabel(missingRead);
+            if (directBacking is not null)
+            {
+                IL.Emit(OpCodes.Ldc_I4_M1);
+                IL.Emit(OpCodes.Stloc, idxLocal);
+            }
             // Numeric compound consumption converts the missing value to NaN.
             IL.Emit(OpCodes.Ldc_R8, double.NaN);
             IL.MarkLabel(currentReady);
@@ -3182,14 +3182,18 @@ public partial class ILEmitter
             var resLocal = IL.DeclareLocal(_ctx.Types.Double);
             IL.Emit(OpCodes.Stloc, resLocal);
             var skipStore = IL.DefineLabel();
-            EmitTypedArrayNumericIndexGuard(numericIndex, idxLocal, skipStore, LoadPhysicalLength);
-
             if (directBacking is { } directWrite)
             {
+                // The hoisted buffer is fixed and cannot escape. The RHS cannot
+                // change whether this index was in range.
+                IL.Emit(OpCodes.Ldloc, idxLocal);
+                IL.Emit(OpCodes.Ldc_I4_0);
+                IL.Emit(OpCodes.Blt, skipStore);
                 EmitDirectTypedArrayWrite(directWrite, idxLocal, resLocal);
             }
             else
             {
+                EmitTypedArrayNumericIndexGuard(numericIndex!, idxLocal, skipStore, LoadPhysicalLength);
                 IL.Emit(OpCodes.Ldloc, recvLocal!);
                 IL.Emit(OpCodes.Ldloc, idxLocal);
                 IL.Emit(OpCodes.Ldloc, resLocal);
@@ -3207,7 +3211,7 @@ public partial class ILEmitter
                 IL.Emit(OpCodes.Br, done);
                 IL.MarkLabel(ordinary);
                 var boxedIndex = IL.DeclareLocal(_ctx.Types.Object);
-                IL.Emit(OpCodes.Ldloc, numericIndex);
+                IL.Emit(OpCodes.Ldloc, numericIndex!);
                 IL.Emit(OpCodes.Box, _ctx.Types.Double);
                 IL.Emit(OpCodes.Stloc, boxedIndex);
                 EmitThrowIfUndefinedIndexReceiver(originalReceiver, boxedIndex, isWrite: false);

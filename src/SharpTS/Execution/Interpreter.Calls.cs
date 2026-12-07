@@ -133,6 +133,11 @@ public partial class Interpreter
             && TryBindDotNetExtension(receiver, member.Name.Lexeme, out var extension)
                 ? extension
                 : EvaluateGetOnObject(member, receiver).ToObject();
+        // The live lookup resolved the string prototype adapter. For a
+        // primitive receiver it calls the inner method without any coercion.
+        // Keep the invocation on that method's RuntimeValue argument path.
+        if (receiver is string text && callee is StringPrototypeMethodWrapper stringMethod)
+            return stringMethod.BindPrimitive(text);
         return BindMemberCallReceiver(callee, receiver);
     }
 
@@ -794,7 +799,7 @@ public partial class Interpreter
     /// <summary>
     /// RuntimeValue-native binary operation — avoids boxing for BigInt, string concat, equality, etc.
     /// </summary>
-    private RuntimeValue EvaluateBinaryOperationRV(Token op, RuntimeValue leftRV, RuntimeValue rightRV)
+    internal RuntimeValue EvaluateBinaryOperationRV(Token op, RuntimeValue leftRV, RuntimeValue rightRV)
     {
         var desc = SemanticOperatorResolver.Resolve(op.Type);
         bool numericOperator = desc is OperatorDescriptor.Plus or OperatorDescriptor.Arithmetic
@@ -823,6 +828,8 @@ public partial class Interpreter
         // or Symbol error can be skipped by this specialization.
         if (op.Type == TokenType.PLUS)
         {
+            if (leftRV.IsString && rightRV.IsString)
+                return RuntimeValue.ConcatStrings(leftRV, rightRV);
             if (leftRV.IsString && rightRV.IsNumber)
             {
                 return RuntimeValue.FromString(ConcatStringAndNumber(
@@ -1459,6 +1466,8 @@ public partial class Interpreter
     /// </summary>
     private RuntimeValue ApplyCompoundOperatorRV(TokenType op, RuntimeValue left, RuntimeValue right)
     {
+        if (op == TokenType.PLUS_EQUAL && left.IsString && right.IsString)
+            return RuntimeValue.ConcatStrings(left, right);
         TokenType binaryToken = DotNetOperatorResolver.GetBinaryTokenForCompound(op)
             ?? throw new InterpreterException($"Unknown compound operator: {op}");
         if (TryEvaluateDotNetBinary(

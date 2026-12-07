@@ -33,7 +33,7 @@ public static class ArrayBuiltIns
             .MethodV2("every", 0, int.MaxValue, specLength: 1, EveryV2)
             .MethodV2("reduce", 0, int.MaxValue, specLength: 1, ReduceV2)
             .MethodV2("reduceRight", 0, int.MaxValue, specLength: 1, ReduceRightV2)
-            .MethodV2("includes", 0, 2, specLength: 1, IncludesV2)
+            .MethodV2("includes", 0, int.MaxValue, specLength: 1, IncludesV2)
             .MethodV2("indexOf", 0, 2, specLength: 1, IndexOfV2)
             .MethodV2("lastIndexOf", 0, 2, specLength: 1, LastIndexOfV2)
             .MethodV2("join", 0, 1, specLength: 1, JoinV2)
@@ -329,31 +329,60 @@ public static class ArrayBuiltIns
             interpreter, arr, CallableInterop.ToBoxedList(args)));
 
     private static RuntimeValue IncludesV2(Interpreter interpreter, SharpTSArray arr, ReadOnlySpan<RuntimeValue> args)
+        => RuntimeValue.FromBoolean(IncludesArrayLike(interpreter, arr,
+            args.IsEmpty ? RuntimeValue.Undefined : args[0], args.Length > 1 ? args[1].ToObject() : null));
+
+    internal static bool IncludesArrayLike(
+        Interpreter interpreter, object receiver, RuntimeValue search, object? fromIndexValue)
     {
-        // ECMA-262 23.1.3.14: does NOT skip holes — holes compare as undefined
-        // under SameValueZero, so [,].includes(undefined) === true.
-        int len = arr.Length;
-        if (len == 0) return RuntimeValue.False;
+        var array = receiver.GetType() == typeof(SharpTSArray) ? (SharpTSArray)receiver : null;
+        long length = array?.LongLength ?? ToLength(interpreter.GetPropertyValue(receiver, "length"), interpreter);
+        if (length == 0) return false;
+        double from = fromIndexValue is null ? 0 : ToIntegerOrInfinity(interpreter, fromIndexValue);
+        if (from >= length) return false;
+        long start = from < 0 ? (long)Math.Max(0, length + from) : (long)from;
 
-        var searchElement = args.Length > 0
-            ? args[0].ToObject()
-            : SharpTSUndefined.Instance;
-        double fromIndex = args.Length > 1
-            ? ToIntegerOrInfinity(interpreter, args[1].ToObject())
-            : 0;
-        if (double.IsPositiveInfinity(fromIndex) || fromIndex >= len)
-            return RuntimeValue.False;
-        int start = double.IsNegativeInfinity(fromIndex) || fromIndex < -len
-            ? 0
-            : fromIndex >= 0 ? (int)fromIndex : (int)(len + fromIndex);
+        // Validation follows fromIndex coercion, which may change length or install a getter.
+        if (array is not null && array.TryGetPackedReadSegments(length, start, out var first, out var second))
+            return Contains(first, search) || Contains(second, search);
 
-        for (int i = start; i < len; i++)
+        for (long i = start; i < length; i++)
         {
-            if (IsEqual(arr[i], searchElement))  // arr[i] unhole's to undefined
-                return RuntimeValue.True;
+            if (array is null || !array.TryGetPresentDataIndexRV(i, out var item))
+            {
+                string key = i.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                item = RuntimeValue.FromBoxed(interpreter.GetPropertyValue(receiver, key));
+            }
+            if (SameValueZero(item, search)) return true;
         }
-        return RuntimeValue.False;
+        return false;
     }
+
+    private static bool Contains(ReadOnlySpan<object?> elements, RuntimeValue search)
+    {
+        if (search.Kind == ValueKind.Number)
+        {
+            double wanted = search.AsNumberUnsafe();
+            foreach (var item in elements)
+            {
+                if (item is double number)
+                {
+                    if (number.Equals(wanted)) return true;
+                }
+                else if (SameValueZero(RuntimeValue.FromBoxed(item), search))
+                    return true;
+            }
+            return false;
+        }
+        foreach (var item in elements)
+            if (search.StrictEquals(RuntimeValue.FromBoxed(item))) return true;
+        return false;
+    }
+
+    private static bool SameValueZero(RuntimeValue item, RuntimeValue search) =>
+        item.Kind == ValueKind.Number && search.Kind == ValueKind.Number
+            ? item.AsNumberUnsafe().Equals(search.AsNumberUnsafe())
+            : item.StrictEquals(search);
 
     private static RuntimeValue IndexOfV2(
         Interpreter interpreter, SharpTSArray arr, ReadOnlySpan<RuntimeValue> args)
@@ -1219,6 +1248,15 @@ public static class ArrayBuiltIns
         if (count > SharpTSArray.MaxLength)
             throw new ThrowException(new SharpTSRangeError("Invalid array length."));
 
+        // Recheck after start/end coercion, which may mutate the receiver.
+        // On a packed ordinary array every index is an own data property.
+        if (receiver is SharpTSArray dense && dense.CanUseDenseQueueFastPath(length))
+        {
+            var copy = new SharpTSArray((int)count) { IntrinsicPrototype = interpreter.GetArrayPrototype() };
+            for (long index = start; index < end; index++)
+                copy.Add(interpreter.LocalizeBuiltInValue(dense.GetRaw(index)));
+            return copy;
+        }
         var result = new SharpTSArray() { IntrinsicPrototype = interpreter.GetArrayPrototype() };
         result.SetLength(count);
         for (long index = 0; index < count; index++)
@@ -1835,13 +1873,6 @@ public static class ArrayBuiltIns
 
     private static ThrowException TypeError(string message)
         => new(new SharpTSTypeError(message));
-
-    private static bool IsEqual(object? a, object? b)
-    {
-        if (a == null && b == null) return true;
-        if (a == null) return false;
-        return a.Equals(b);
-    }
 
     private static bool TryGetPresentElement(
         Interpreter interpreter, SharpTSArray array, int index, out object? value)

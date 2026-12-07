@@ -20,15 +20,25 @@ public sealed class StableRegExpReplaceTests
         }
         """;
 
-    [Fact]
-    public void StableLiteralReplace_UsesTypedHelperWithoutProtocolDispatch()
+    [Theory]
+    [InlineData("/foo/g", "bar", true)]
+    [InlineData("/f.o/g", "bar", false)]
+    [InlineData("/foo/gi", "bar", false)]
+    [InlineData("/foo/", "bar", false)]
+    [InlineData("/foo/g", "[$&]", false)]
+    public void StableLiteralReplace_SelectsOrdinalOrRegExpReplacement(
+        string pattern, string replacement, bool ordinal)
     {
-        MethodInfo replaceLoop = FindFunction(Compile(ReplaceLoopSource), "replaceLoop");
+        string source = ReplaceLoopSource.Replace("/foo/g", pattern).Replace("bar", replacement);
+        MethodInfo replaceLoop = FindFunction(Compile(source), "replaceLoop");
         var instructions = ReadInstructions(replaceLoop).ToArray();
 
-        Assert.Contains(instructions, instruction =>
+        Assert.Equal(ordinal, instructions.Any(instruction =>
+            instruction.OpCode == OpCodes.Callvirt
+            && instruction.Operand is MethodBase { Name: "Replace", DeclaringType: var owner } && owner == typeof(string)));
+        Assert.Equal(!ordinal, instructions.Any(instruction =>
             instruction.OpCode == OpCodes.Call
-            && instruction.Operand is MethodBase { Name: "StableRegExpReplace" });
+            && instruction.Operand is MethodBase { Name: "StableRegExpReplace" }));
         Assert.DoesNotContain(instructions, instruction =>
             instruction.Operand is MethodBase
             {

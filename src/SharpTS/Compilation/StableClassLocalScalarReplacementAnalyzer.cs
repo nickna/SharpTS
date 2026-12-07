@@ -19,7 +19,8 @@ internal static class StableClassLocalScalarReplacementAnalyzer
         TypeMap? typeMap,
         ClosureAnalyzer? closures,
         RuntimeFeatureSet? features,
-        TypeMapper typeMapper)
+        TypeMapper typeMapper,
+        RawCallStorageAnalysis? calls)
     {
         if (typeMap is null
             || features?.UsesDynamicPropertyDescriptors != false
@@ -43,22 +44,25 @@ internal static class StableClassLocalScalarReplacementAnalyzer
         if (eligibleClasses.Count == 0)
             return;
 
-        var visitor = new UsageVisitor(typeMap, eligibleClasses);
+        var visitor = new UsageVisitor(typeMap, eligibleClasses, calls);
         foreach (var statement in program)
             visitor.Visit(statement);
 
+        Dictionary<BindingSymbol, LocalCandidate> privateLocals = new(ReferenceEqualityComparer.Instance);
         foreach (var candidate in visitor.Locals.Values)
         {
             if (visitor.DeclarationCounts.GetValueOrDefault(candidate.Key) != 1
                 || visitor.DisqualifiedLocals.Contains(candidate.Key)
                 || visitor.UnsafeClasses.Contains(candidate.Class.Statement)
-                || closures?.IsVariableCaptured(candidate.Key.Name) == true)
+                || closures?.IsVariableCaptured(candidate.Key.Name) == true
+                || typeMap.GetValueBinding(candidate.NameToken) is not { } binding)
                 continue;
 
-            typeMap.MarkScalarReplaceableClassLocal(
-                candidate.NameToken,
-                candidate.Class.Info);
+            privateLocals[binding] = candidate;
         }
+        typeMap.RemoveBindingsWithUntrackedUses(privateLocals, local => local.Uses);
+        foreach (var candidate in privateLocals.Values)
+            typeMap.MarkScalarReplaceableClassLocal(candidate.NameToken, candidate.Class.Info);
     }
 
     private static bool TryBuildClassCandidate(
@@ -224,7 +228,8 @@ internal static class StableClassLocalScalarReplacementAnalyzer
 
     private sealed class UsageVisitor(
         TypeMap typeMap,
-        Dictionary<string, ClassCandidate> eligibleClasses) : AstVisitorBase
+        Dictionary<string, ClassCandidate> eligibleClasses,
+        RawCallStorageAnalysis? calls) : AstVisitorBase
     {
         private readonly TypeMap _typeMap = typeMap;
         private readonly Dictionary<string, ClassCandidate> _eligibleClasses = eligibleClasses;
@@ -312,18 +317,24 @@ internal static class StableClassLocalScalarReplacementAnalyzer
                     Callee: Expr.Variable classVariable
                 } construction
                 || !_eligibleClasses.TryGetValue(classVariable.Name.Lexeme, out var classCandidate)
+                || _typeMap.GetValueBinding(classCandidate.Statement.Name) is not { } declaration
+                || !ReferenceEquals(_typeMap.GetValueBinding(classVariable.Name), declaration)
                 || construction.Arguments.Count != classCandidate.Info.ConstructorParameterKinds.Count
                 || !HasExactClassType(initializer, classVariable.Name.Lexeme))
                 return false;
 
             for (int index = 0; index < construction.Arguments.Count; index++)
             {
-                if (ClassifyKind(_typeMap.Get(construction.Arguments[index]))
-                    != classCandidate.Info.ConstructorParameterKinds[index])
+                var argument = construction.Arguments[index];
+                // A callable's emitted signature describes its declaration. A replaced
+                // or shadowed binding can return a different representation at runtime.
+                if (argument is Expr.Call call && calls?.DirectTarget(call) is not Stmt.Function
+                    || ClassifyKind(_typeMap.Get(argument)) != classCandidate.Info.ConstructorParameterKinds[index])
                     return false;
             }
 
-            Locals[key] = new LocalCandidate(key, nameToken, classCandidate);
+            Locals[key] = new LocalCandidate(key, nameToken, classCandidate,
+                new HashSet<Token>(ReferenceEqualityComparer.Instance) { nameToken });
             foreach (var argument in construction.Arguments)
                 Visit(argument);
             return true;
@@ -348,13 +359,48 @@ internal static class StableClassLocalScalarReplacementAnalyzer
             {
                 if (!expression.Optional
                     && local.Key.Scope == _scope
+                    && _typeMap.GetValueBinding(local.NameToken) is { } owner
+                    && ReferenceEquals(_typeMap.GetValueBinding(variable.Name), owner)
                     && local.Class.FieldKinds.ContainsKey(expression.Name.Lexeme)
                     && HasExactClassType(expression.Object, local.Class.Statement.Name.Lexeme))
+                {
+                    local.Uses.Add(variable.Name);
                     return;
+                }
                 Disqualify(local);
             }
             base.VisitGet(expression);
         }
+
+        protected override void VisitSet(Expr.Set expression)
+        {
+            if (expression.Object is Expr.Variable receiver
+                && TryFindLocal(receiver.Name.Lexeme, out var local)
+                && local.Key.Scope == _scope
+                && _typeMap.GetValueBinding(local.NameToken) is { } owner
+                && ReferenceEquals(_typeMap.GetValueBinding(receiver.Name), owner)
+                && local.Class.FieldKinds.GetValueOrDefault(expression.Name.Lexeme) == TokenType.TYPE_NUMBER
+                && IsNumericUpdate(expression.Value, local, owner))
+            {
+                local.Uses.Add(receiver.Name);
+                // Collect every admitted field read on the validated right hand side.
+                Visit(expression.Value);
+                return;
+            }
+            base.VisitSet(expression);
+        }
+
+        private bool IsNumericUpdate(Expr value, LocalCandidate local, BindingSymbol owner) => value switch
+        {
+            Expr.Literal { Value: double } => true,
+            Expr.Get { Optional: false, Object: Expr.Variable receiver } read =>
+                ReferenceEquals(_typeMap.GetValueBinding(receiver.Name), owner) &&
+                local.Class.FieldKinds.GetValueOrDefault(read.Name.Lexeme) == TokenType.TYPE_NUMBER,
+            Expr.Grouping group => IsNumericUpdate(group.Expression, local, owner),
+            Expr.Binary { Operator.Type: TokenType.PLUS or TokenType.MINUS or TokenType.STAR or TokenType.SLASH } binary =>
+                IsNumericUpdate(binary.Left, local, owner) && IsNumericUpdate(binary.Right, local, owner),
+            _ => false
+        };
 
         protected override void VisitDelete(Expr.Delete expression)
         {
@@ -372,6 +418,13 @@ internal static class StableClassLocalScalarReplacementAnalyzer
         {
             DisqualifyPropertyMutationOperand(expression.Operand);
             base.VisitPostfixIncrement(expression);
+        }
+
+        protected override void VisitAssign(Expr.Assign expression)
+        {
+            if (_eligibleClasses.TryGetValue(expression.Name.Lexeme, out var constructor))
+                UnsafeClasses.Add(constructor.Statement);
+            base.VisitAssign(expression);
         }
 
         protected override void VisitVariable(Expr.Variable expression)
@@ -427,5 +480,6 @@ internal static class StableClassLocalScalarReplacementAnalyzer
     private readonly record struct LocalCandidate(
         (int Scope, string Name) Key,
         Token NameToken,
-        ClassCandidate Class);
+        ClassCandidate Class,
+        HashSet<Token> Uses);
 }

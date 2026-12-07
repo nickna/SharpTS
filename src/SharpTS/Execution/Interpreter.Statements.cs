@@ -276,14 +276,37 @@ public partial class Interpreter
 
     private void ReserveLexicalDeclarations(IEnumerable<Stmt> statements)
     {
-        // Expression-only loop bodies cannot introduce lexical declarations.
-        // Avoid building and walking the declaration iterators on every turn.
-        if (statements is List<Stmt> list && list.TrueForAll(static s => s is Stmt.Expression))
+        if (statements is List<Stmt> list)
+        {
+            // Function and loop bodies execute the same declarations repeatedly.
+            // The syntax already carries their names, including desugared sequences.
+            ReserveList(list);
+            foreach (var statement in list)
+                if (statement is Stmt.Class { IsDeclare: false } declaration)
+                    Reserve(declaration.Name);
             return;
+        }
 
         foreach (var name in ScopeLexicalNames(statements))
+            Reserve(name);
+
+        void ReserveList(List<Stmt> body)
         {
-            if (name.IsGeneratedTemporary && _environment.VmLexicalBindings is not null) continue;
+            foreach (var statement in body)
+            {
+                if (LexicalDeclarationBindings.SingleBinding(statement) is { } name)
+                    Reserve(name);
+                else if (statement is Stmt.Sequence sequence)
+                    ReserveList(sequence.Statements);
+                else if (statement is Stmt.Using or Stmt.Export)
+                    foreach (var binding in LexicalDeclarationBindings.Collect(statement))
+                        Reserve(binding);
+            }
+        }
+
+        void Reserve(Token name)
+        {
+            if (name.IsGeneratedTemporary && _environment.VmLexicalBindings is not null) return;
             _environment.ReserveLexical(name.Lexeme);
         }
     }
@@ -1827,7 +1850,10 @@ public partial class Interpreter
     // Statement handlers - called by the dispatch switch
 
     internal ExecutionResult VisitBlock(Stmt.Block block) =>
-        ExecuteBlock(block.Statements, new RuntimeEnvironment(_environment));
+        ExecuteBlock(block.Statements, GetBlockEnvironment(block));
+
+    private RuntimeEnvironment GetBlockEnvironment(Stmt.Block block) =>
+        block.IsExpressionOnly ? _environment : new RuntimeEnvironment(_environment);
 
     internal ExecutionResult VisitLabeledStatement(Stmt.LabeledStatement labeledStmt) =>
         ExecuteLabeledStatement(labeledStmt);
@@ -1853,7 +1879,7 @@ public partial class Interpreter
 
     internal ExecutionResult VisitIf(Stmt.If ifStmt)
     {
-        if (IsTruthy(Evaluate(ifStmt.Condition)))
+        if (EvaluateRV(ifStmt.Condition).IsTruthy())
         {
             return Execute(ifStmt.ThenBranch).UpdateEmpty(ExecutionResult.Success(RuntimeValue.Undefined));
         }
@@ -1910,25 +1936,12 @@ public partial class Interpreter
             {
                 ThrowIfExecutionCancelled();
                 ExecutionResult result = UpdateLoopCompletion(ref completion, Execute(forStmt.Body));
-                var (shouldBreak, shouldContinue, abruptResult) =
-                    HandleLoopResult(result, labels);
-                if (shouldBreak)
-                    break;
-
-                if (shouldContinue)
+                if (result.IsAbrupt)
                 {
-                    if (perIterationNames is not null)
-                        CreatePerIterationEnvironment(
-                            loopEnv, perIterationNames);
-                    if (forStmt.Increment is not null)
-                        EvaluateRV(forStmt.Increment);
-                    if (HasPendingLoopCallbacks)
-                        ProcessPendingCallbacks(processMicrotasks: false);
-                    continue;
+                    var (shouldBreak, _, abruptResult) = HandleLoopResult(result, labels);
+                    if (shouldBreak) break;
+                    if (abruptResult.HasValue) return abruptResult.Value;
                 }
-
-                if (abruptResult.HasValue)
-                    return abruptResult.Value;
 
                 if (perIterationNames is not null)
                     CreatePerIterationEnvironment(loopEnv, perIterationNames);

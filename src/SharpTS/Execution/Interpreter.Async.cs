@@ -582,7 +582,7 @@ public partial class Interpreter
 
     internal async ValueTask<ExecutionResult> ExecuteBlockAsyncVT(Stmt.Block block)
     {
-        return await ExecuteBlockAsync(block.Statements, new RuntimeEnvironment(_environment));
+        return await ExecuteBlockAsync(block.Statements, GetBlockEnvironment(block));
     }
 
     internal async ValueTask<ExecutionResult> ExecuteSequenceAsyncVT(Stmt.Sequence seq)

@@ -65,6 +65,15 @@ public sealed class Deque<T> : IList<T>, IReadOnlyList<T>
     /// </summary>
     public int Count => _count;
 
+    internal void GetReadSegments(int start, out ReadOnlySpan<T> first, out ReadOnlySpan<T> second)
+    {
+        int offset = ToBufferIndex(start);
+        int count = _count - start;
+        int contiguous = Math.Min(count, _buffer.Length - offset);
+        first = _buffer.AsSpan(offset, contiguous);
+        second = _buffer.AsSpan(0, count - contiguous);
+    }
+
     /// <summary>
     /// Gets the current capacity of the internal buffer.
     /// </summary>

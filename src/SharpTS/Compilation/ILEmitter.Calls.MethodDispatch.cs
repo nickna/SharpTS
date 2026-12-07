@@ -12,6 +12,22 @@ public partial class ILEmitter
 {
     protected override bool TryEmitDiscardedExpression(Expr expression)
     {
+        // The public wrapper has checked all fields read by this numeric-only
+        // body. A discarded store needs no temporary receiver or result slot.
+        if (expression is Expr.Set { Object: Expr.This } set
+            && _ctx.GuardedNumericFields?.Contains(set.Name.Lexeme) == true
+            && _ctx.ClassRegistry!.TryGetPrimitiveGuestField(_ctx.CurrentClassName!, set.Name.Lexeme, out var field))
+        {
+            IL.Emit(OpCodes.Ldarg_0);
+            EmitExpressionAsDouble(set.Value);
+            if (field.DeclaringType == _ctx.EmittingTypeBuilder)
+                IL.Emit(OpCodes.Stfld, field.BackingField);
+            else
+                IL.Emit(OpCodes.Call, _ctx.ClassRegistry.GuardedStore(field));
+            SetStackUnknown();
+            return true;
+        }
+
         if (expression is Expr.Call
             {
                 Optional: false, Arguments.Count: 0,

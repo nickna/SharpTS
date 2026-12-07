@@ -80,10 +80,11 @@ public sealed class EmittedRegexLiteralCacheRuntimeTests
         {
             var builder = NewAssembly(); var module = builder.DefineDynamicModule("main");
             var statements = new Parser(new Lexer(source).ScanTokens()).ParseOrThrow();
-            var runtime = emitter.EmitAll(module, new RuntimeFeatureDetector().Detect(statements));
+            var features = new RuntimeFeatureDetector().Detect(statements);
+            var runtime = emitter.EmitAll(module, features);
             var owner = runtime.RegexLiteralCache; Assert.True(owners.Add(owner)); Assert.False(owner.IsComplete);
             Assert.Throws<InvalidOperationException>(() => owner.Fields);
-            var sites = RegexLiteralHoistAnalyzer.Analyze(statements); owner.BeginDeclarations(sites);
+            var sites = RegexLiteralHoistAnalyzer.Analyze(statements, new TypeChecker().Check(statements), features); owner.BeginDeclarations(sites);
             var program = module.DefineType("$Program"); int index = 0;
             foreach (var site in sites) owner.DeclareField(site, program.DefineField("$rx_" + index++, typeof(object), FieldAttributes.Public | FieldAttributes.Static));
             owner.CompleteEmission(); program.CreateType();

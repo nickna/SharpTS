@@ -6,6 +6,24 @@ namespace SharpTS.Tests.SharedTests;
 public class ObjectSpreadCopyTests
 {
     [Theory, ModeData]
+    public void RetainedCopiesUseOwnDataPropertiesInSourceOrder(ExecutionMode mode)
+    {
+        const string source = """
+            const copies: any[] = [];
+            for (let i = 0; i < 2; i++) {
+                const initial = { a: i, b: 2 };
+                const copy = { b: 4, ...initial, c: 3 };
+                copies.push(copy);
+            }
+            const descriptor = Object.getOwnPropertyDescriptor(copies[0], "b")!;
+            copies[0].b++;
+            console.log(Object.keys(copies[0]).join(","), copies[0].b, copies[1].b);
+            console.log(descriptor.value, descriptor.writable, descriptor.enumerable, descriptor.configurable);
+            """;
+        Assert.Equal("b,a,c 3 2\n2 true true true\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
     public void PlainCopy_PreservesOverwriteOrderAndIndependentIdentity(ExecutionMode mode)
     {
         const string source = """

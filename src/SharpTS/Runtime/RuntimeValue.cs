@@ -223,6 +223,23 @@ public readonly struct RuntimeValue : IEquatable<RuntimeValue>
         return new RuntimeValue(value);
     }
 
+    internal static RuntimeValue ConcatStrings(RuntimeValue left, RuntimeValue right)
+    {
+        int prefixLength = left.StringLength;
+        if (prefixLength == 0) return right;
+        if (right.StringLength == 0) return left;
+        string suffix = right.AsStringUnsafe();
+        // A small prefix costs less to copy than a chain and its eventual
+        // materialization. Delegate very large allocations to String.Concat.
+        long length = (long)prefixLength + suffix.Length;
+        if (prefixLength < 64 || length > int.MaxValue / 4)
+            return FromString(string.Concat(left.AsStringUnsafe(), suffix));
+
+        return new RuntimeValue(ValueKind.String, new AppendedString(left._objectValue!, (int)length, suffix));
+    }
+
+    internal int StringLength => _objectValue is string text ? text.Length : ((AppendedString)_objectValue!).Length;
+
     /// <summary>
     /// Creates a RuntimeValue from a Symbol.
     /// </summary>
@@ -342,7 +359,7 @@ public readonly struct RuntimeValue : IEquatable<RuntimeValue>
     {
         if (Kind != ValueKind.String)
             ThrowInvalidKind(ValueKind.String);
-        return (string)_objectValue!;
+        return AsStringUnsafe();
     }
 
     /// <summary>
@@ -352,7 +369,7 @@ public readonly struct RuntimeValue : IEquatable<RuntimeValue>
     /// Use only when you have already verified Kind == String.
     /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public string AsStringUnsafe() => (string)_objectValue!;
+    public string AsStringUnsafe() => _objectValue is string text ? text : ((AppendedString)_objectValue!).Materialize();
 
     /// <summary>
     /// Gets the object value cast to type T. Throws if Kind is not Object or cast fails.
@@ -423,7 +440,7 @@ public readonly struct RuntimeValue : IEquatable<RuntimeValue>
     /// For Null and Undefined kinds, returns null.
     /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public object? GetObjectReference() => _objectValue;
+    public object? GetObjectReference() => IsString ? AsStringUnsafe() : _objectValue;
 
     #endregion
 
@@ -444,7 +461,7 @@ public readonly struct RuntimeValue : IEquatable<RuntimeValue>
             ValueKind.Null => null,
             ValueKind.Boolean => _numberValue != 0.0,
             ValueKind.Number => _numberValue,
-            ValueKind.String => _objectValue,
+            ValueKind.String => AsStringUnsafe(),
             ValueKind.Symbol => _objectValue,
             ValueKind.BigInt => _objectValue,
             ValueKind.Object => _objectValue,
@@ -521,7 +538,7 @@ public readonly struct RuntimeValue : IEquatable<RuntimeValue>
             ValueKind.Null => false,
             ValueKind.Boolean => _numberValue != 0.0,
             ValueKind.Number => _numberValue != 0.0 && !double.IsNaN(_numberValue),
-            ValueKind.String => ((string)_objectValue!).Length > 0,
+            ValueKind.String => StringLength > 0,
             ValueKind.BigInt => ((SharpTSBigInt)_objectValue!).Value != 0,
             _ => true // Objects, symbols are always truthy
         };
@@ -620,7 +637,7 @@ public readonly struct RuntimeValue : IEquatable<RuntimeValue>
             ValueKind.Null => true,
             ValueKind.Boolean => _numberValue == other._numberValue,
             ValueKind.Number => _numberValue == other._numberValue, // NaN != NaN handled by IEEE 754
-            ValueKind.String => string.Equals((string)_objectValue!, (string)other._objectValue!, StringComparison.Ordinal),
+            ValueKind.String => string.Equals(AsStringUnsafe(), other.AsStringUnsafe(), StringComparison.Ordinal),
             ValueKind.Symbol => ReferenceEquals(_objectValue, other._objectValue),
             ValueKind.BigInt => ((SharpTSBigInt)_objectValue!).Value == ((SharpTSBigInt)other._objectValue!).Value,
             ValueKind.Object => ReferenceEquals(_objectValue, other._objectValue),
@@ -643,7 +660,7 @@ public readonly struct RuntimeValue : IEquatable<RuntimeValue>
             ValueKind.Null => 1,
             ValueKind.Boolean => _numberValue != 0.0 ? 2 : 3,
             ValueKind.Number => _numberValue.GetHashCode(),
-            ValueKind.String => ((string)_objectValue!).GetHashCode(),
+            ValueKind.String => AsStringUnsafe().GetHashCode(),
             ValueKind.Symbol => RuntimeHelpers.GetHashCode(_objectValue!),
             ValueKind.BigInt => ((SharpTSBigInt)_objectValue!).Value.GetHashCode(),
             ValueKind.Object => RuntimeHelpers.GetHashCode(_objectValue!),
@@ -674,7 +691,7 @@ public readonly struct RuntimeValue : IEquatable<RuntimeValue>
             ValueKind.Null => "null",
             ValueKind.Boolean => _numberValue != 0.0 ? "true" : "false",
             ValueKind.Number => FormatNumber(_numberValue),
-            ValueKind.String => (string)_objectValue!,
+            ValueKind.String => AsStringUnsafe(),
             ValueKind.Symbol => _objectValue?.ToString() ?? "Symbol()",
             ValueKind.BigInt => ((SharpTSBigInt)_objectValue!).Value.ToString() + "n",
             ValueKind.Object => _objectValue?.ToString() ?? "null",

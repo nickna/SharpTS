@@ -11,6 +11,28 @@ namespace SharpTS.Tests.SharedTests;
 /// </summary>
 public class AsyncBlockScopeShadowTests
 {
+    [Fact]
+    public void Interpreter_ExpressionOnlyBlocksKeepResolvedLocalsAcrossAwaitAndCapture()
+    {
+        var source = """
+            async function run() {
+                let value = 40;
+                const callbacks: any[] = [];
+                for (let i = 0; i < 2; i++) {
+                    let value = i;
+                    {
+                        await Promise.resolve(0);
+                        value = value + 1;
+                        callbacks.push(() => value);
+                    }
+                }
+                console.log(value, callbacks[0](), callbacks[1]());
+            }
+            run();
+            """;
+        Assert.Equal("40 1 2\n", TestHarness.RunInterpreted(source));
+    }
+
     #region Async function (#766)
 
     [Theory, ModeData]

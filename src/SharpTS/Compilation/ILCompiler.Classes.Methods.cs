@@ -1349,9 +1349,10 @@ public partial class ILCompiler
         {
             emitter.FinalizeReturns();
         }
-        else
+        else if (guardedFields is null)
         {
-            // Falling off the end completes with `undefined` (ECMA-262). Route through
+            // Guarded numeric bodies end in an unconditional return. Other bodies
+            // can fall off the end and complete with `undefined` (ECMA-262). Route through
             // EmitDefaultReturnValue so an `object` slot materializes the `$Undefined`
             // sentinel instead of CLR null. (#588)
             EmitDefaultReturnValue(il, bodyBuilder.ReturnType);

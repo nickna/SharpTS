@@ -47,27 +47,31 @@ public partial class ILEmitter
             IL.Emit(OpCodes.Stloc, receiver);
         }
 
-        EmitExpressionAsDouble(read.Index);
-        var numericIndex = IL.DeclareLocal(_ctx.Types.Double);
         var physicalIndex = IL.DeclareLocal(_ctx.Types.Int32);
-        IL.Emit(OpCodes.Stloc, numericIndex);
         var invalid = IL.DefineLabel();
         var done = IL.DefineLabel();
         var ordinary = IL.DefineLabel();
-        if (originalReceiver is not null)
+        LocalBuilder? numericIndex = null;
+        if (direct is not { } stable || !TryEmitTypedArrayCounterIndex(read.Index, stable, physicalIndex, invalid))
         {
-            IL.Emit(OpCodes.Ldloc, receiver!);
-            IL.Emit(OpCodes.Brfalse, ordinary);
-        }
-        EmitTypedArrayNumericIndexGuard(numericIndex, physicalIndex, invalid, () =>
-        {
-            if (direct is { } lengthBacking) IL.Emit(OpCodes.Ldloc, lengthBacking.LengthLocal);
-            else
+            EmitExpressionAsDouble(read.Index);
+            numericIndex = IL.DeclareLocal(_ctx.Types.Double);
+            IL.Emit(OpCodes.Stloc, numericIndex);
+            if (originalReceiver is not null)
             {
                 IL.Emit(OpCodes.Ldloc, receiver!);
-                IL.Emit(OpCodes.Callvirt, arrays.LengthGetter);
+                IL.Emit(OpCodes.Brfalse, ordinary);
             }
-        });
+            EmitTypedArrayNumericIndexGuard(numericIndex, physicalIndex, invalid, () =>
+            {
+                if (direct is { } lengthBacking) IL.Emit(OpCodes.Ldloc, lengthBacking.LengthLocal);
+                else
+                {
+                    IL.Emit(OpCodes.Ldloc, receiver!);
+                    IL.Emit(OpCodes.Callvirt, arrays.LengthGetter);
+                }
+            });
+        }
 
         if (direct is { } directRead)
             EmitDirectTypedArrayRead(directRead, physicalIndex);
@@ -87,7 +91,7 @@ public partial class ILEmitter
         {
             IL.Emit(OpCodes.Br, done);
             IL.MarkLabel(ordinary);
-            IL.Emit(OpCodes.Ldloc, numericIndex);
+            IL.Emit(OpCodes.Ldloc, numericIndex!);
             IL.Emit(OpCodes.Box, _ctx.Types.Double);
             var boxedIndex = IL.DeclareLocal(_ctx.Types.Object);
             IL.Emit(OpCodes.Stloc, boxedIndex);
@@ -99,6 +103,35 @@ public partial class ILEmitter
         }
         IL.MarkLabel(done);
         SetStackType(numericConsumer ? StackType.Double : StackType.Unknown);
+        return true;
+    }
+
+    // Check a native counter before narrowing it. Adding an Int32 displacement
+    // can only reach the physical array from the exactly representable part of
+    // the Number range. Larger expressions retain ordinary floating arithmetic.
+    private bool IsTypedArrayCounterIndex(Expr index)
+    {
+        bool counter = index is Expr.Variable v && IsIntegerCounterLocal(v.Name.Lexeme);
+        bool displaced = index is Expr.Binary { Operator.Type: TokenType.PLUS or TokenType.MINUS,
+            Left: Expr.Variable left } binary && IsIntegerCounterLocal(left.Name.Lexeme) &&
+            TryGetIntLiteralValue(binary.Right, out var offset) && offset is >= int.MinValue and <= int.MaxValue;
+        return counter || displaced;
+    }
+
+    private bool TryEmitTypedArrayCounterIndex(Expr index, HoistedTypedArrayBacking backing,
+        LocalBuilder physicalIndex, Label invalid)
+    {
+        if (!IsTypedArrayCounterIndex(index)) return false;
+        _ = TryEmitIntegerCounterValueI8(index);
+        var wide = IL.DeclareLocal(_ctx.Types.Int64);
+        IL.Emit(OpCodes.Stloc, wide);
+        IL.Emit(OpCodes.Ldloc, wide);
+        IL.Emit(OpCodes.Ldloc, backing.LengthLocal);
+        IL.Emit(OpCodes.Conv_I8);
+        IL.Emit(OpCodes.Bge_Un, invalid);
+        IL.Emit(OpCodes.Ldloc, wide);
+        IL.Emit(OpCodes.Conv_I4);
+        IL.Emit(OpCodes.Stloc, physicalIndex);
         return true;
     }
 

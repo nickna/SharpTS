@@ -35,6 +35,33 @@ public partial class ILEmitter
     private static readonly System.Reflection.MethodInfo DoubleSpanGetItem =
         typeof(Span<double>).GetProperty("Item")!.GetGetMethod()!;
 
+    // A declared primitive argument can still be a boxed raw value. Replacing the
+    // constructor must not turn its copy into a conversion (including null to string).
+    private bool HasNativeScalarArgument(Expr argument, TokenType kind)
+    {
+        if (argument is Expr.Literal literal)
+            return literal.Value switch
+            {
+                double => kind == TokenType.TYPE_NUMBER,
+                bool => kind == TokenType.TYPE_BOOLEAN,
+                string => kind == TokenType.TYPE_STRING,
+                _ => false
+            };
+        if (HasRawNumericValue(argument) || _ctx.TypeMap?.IsUndefinedReachableReturn(argument) == true)
+            return false;
+        if (argument is Expr.Variable variable && kind == TokenType.TYPE_NUMBER)
+            return IsNativeNumericLiteralBinding(variable.Name.Lexeme);
+        if (argument is Expr.Call { Optional: false, Callee: Expr.Variable target } call
+            && kind == TokenType.TYPE_NUMBER && !call.Arguments.Any(a => a is Expr.Spread)
+            && _ctx.BuiltInModuleMethodBindings?.ContainsKey(target.Name.Lexeme) != true
+            && !_resolver.HasVariable(target.Name.Lexeme)
+            && !TryGetClassDefinitionCaptureSlot(target.Name.Lexeme, out _)
+            && _ctx.TopLevelStaticVars?.ContainsKey(target.Name.Lexeme) != true
+            && _ctx.Functions.TryGetValue(_ctx.ResolveFunctionName(target.Name.Lexeme), out var method))
+            return _ctx.Types.IsDouble(method.ReturnType);
+        return false;
+    }
+
     private Type PromotedObjectValueClrType(TypeInfo? type) => type switch
     {
         TypeInfo.Primitive { Type: TokenType.TYPE_NUMBER } => _ctx.Types.Double,
@@ -251,7 +278,7 @@ public partial class ILEmitter
             {
                 if (v.Initializer != null)
                 {
-                    if (!TryEmitNumericEmptyArrayInit(v))
+                    if (!TryEmitNumericEmptyArrayInit(v.TypeAnnotation, v.Initializer))
                     {
                         EmitExpression(v.Initializer);
                         EmitBoxIfNeeded(v.Initializer);
@@ -406,13 +433,14 @@ public partial class ILEmitter
 
         // Exact non-escaping class allocation: when analysis proves that the
         // constructor only copies primitive parameters into declared fields and
-        // the local is observed solely through constant-key field reads, reuse the
+        // the local is used only for known field reads and numeric updates, reuse the
         // generated value-type shape carrier. Evaluate every argument first in
         // source order, then replay the constructor's pure field assignments; no
         // class instance or dynamic property store is allocated.
         if (_ctx.TypeMap != null && v.Initializer is Expr.New scalarNew
             && _ctx.TypeMap.IsScalarReplaceableClassLocal(v.Name, out var scalarInfo)
-            && _ctx.TryGetObjectShapeType(scalarInfo.Shape.CanonicalKey) is { } scalarShape)
+            && _ctx.TryGetObjectShapeType(scalarInfo.Shape.CanonicalKey) is { } scalarShape
+            && scalarNew.Arguments.Select((a, i) => HasNativeScalarArgument(a, scalarInfo.ConstructorParameterKinds[i])).All(native => native))
         {
             var argumentLocals = new LocalBuilder[scalarNew.Arguments.Count];
             for (int index = 0; index < scalarNew.Arguments.Count; index++)
@@ -652,7 +680,7 @@ public partial class ILEmitter
 
             // number[] unboxing: a non-promoted (escaping) `number[]` local with an empty-array
             // initializer is created as a NUMERIC $Array; otherwise emit the initializer normally.
-            if (!TryEmitNumericEmptyArrayInit(v))
+            if (!TryEmitNumericEmptyArrayInit(v.TypeAnnotation, v.Initializer))
             {
                 if (_ctx.Types.IsDouble(localType))
                     EmitExpressionAsDouble(v.Initializer);
@@ -672,6 +700,7 @@ public partial class ILEmitter
                 }
             }
             IL.Emit(OpCodes.Stloc, local);
+            RegisterPrivateLoopMethods(v, local);
             RegisterStableCompactRecordLocal(v, local);
             RegisterStableDestructuringSource(v, local);
 
@@ -918,54 +947,6 @@ public partial class ILEmitter
     }
 
     /// <summary>
-    /// Numeric-mode array creation (number[] unboxing project): a statically-typed
-    /// <c>number[]</c> declaration initialized with an empty array literal (<c>[]</c>)
-    /// is created as a NUMERIC <c>$Array</c> (unboxed <c>double[]</c> elements-kind)
-    /// instead of a boxed one. Escaping <c>number[]</c> arrays (params/fields/
-    /// module-level) live on the <c>$Array</c> path — the win is that their index
-    /// writes go straight into an unboxed <c>double[]</c> via the <c>SetDouble</c>
-    /// fast path, with no per-element boxing. Non-escaping <c>number[]</c> locals are
-    /// promoted to <c>List&lt;double&gt;</c> upstream (the IsPromotableArrayLocal
-    /// branch) and return before reaching the storage sites that consult this.
-    ///
-    /// <para>Returns true and leaves a numeric (empty) <c>$Array</c> on the stack
-    /// (as <c>object</c>) when applicable; the caller stores it. Returns false
-    /// otherwise — the caller emits the initializer normally. Any operation the
-    /// numeric fast paths don't cover deopts the array back to boxed on first
-    /// touch, so this is purely a representation choice, never a semantic one.</para>
-    /// </summary>
-    private bool TryEmitNumericEmptyArrayInit(Stmt.Var v)
-        => TryEmitNumericEmptyArrayInit(v.TypeAnnotation, v.Initializer);
-
-    /// <summary>
-    /// Component overload of <see cref="TryEmitNumericEmptyArrayInit(Stmt.Var)"/> so class
-    /// field initializers (<c>arr: number[] = []</c>) can reuse the same numeric-creation hook.
-    /// </summary>
-    internal bool TryEmitNumericEmptyArrayInit(string? typeAnnotation, Expr? initializer)
-    {
-        if (typeAnnotation != "number[]") return false;
-        if (initializer is not Expr.ArrayLiteral { Elements.Count: 0 }) return false;
-        EmitNumericEmptyArray();
-        return true;
-    }
-
-    /// <summary>
-    /// Emits an empty numeric <c>$Array</c> onto the stack: <c>$Runtime.Create(new
-    /// object[0])</c> (a fresh empty <c>$Array</c>) followed by <c>MarkNumeric()</c>,
-    /// which flips it into unboxed <c>double[]</c> mode. Leaves the <c>$Array</c>
-    /// reference on the stack.
-    /// </summary>
-    private void EmitNumericEmptyArray()
-    {
-        IL.Emit(OpCodes.Ldc_I4_0);
-        IL.Emit(OpCodes.Newarr, _ctx.Types.Object);
-        IL.Emit(OpCodes.Call, _ctx.Runtime!.ArrayOperations.Create);            // [$Array] (empty)
-        IL.Emit(OpCodes.Dup);                                        // [$Array, $Array]
-        IL.Emit(OpCodes.Callvirt, _ctx.Runtime!.ArrayStorage.MarkNumeric); // [$Array]
-        SetStackUnknown();
-    }
-
-    /// <summary>
     /// Emits a for loop with unboxed counter and array hoist optimizations.
     /// </summary>
     protected override void EmitFor(Stmt.For f)
@@ -1005,7 +986,7 @@ public partial class ILEmitter
                 return;
             }
             if (activeIntCounter != null
-                && TryEmitExactInt32FillLoop(f, activeIntCounter))
+                && TryEmitCountedTypedArrayWriteLoop(f, activeIntCounter))
             {
                 return;
             }
@@ -1056,7 +1037,7 @@ public partial class ILEmitter
 
             // Array hoist preamble: emit isinst checks for loop-invariant arrays
             var hoisted = EmitArrayHoistPreamble(f.Body, f.Condition, f.Increment);
-            EmitCountedIndexWriteReservation(f);
+            var packedWriteComplete = EmitCountedIndexWriteReservation(f, activeIntCounter);
             // Typed-array receiver hoist (#928): cast loop-invariant numeric TypedArray receivers once.
             var taHoisted = EmitTypedArrayHoistPreamble(f.Body, f.Condition, f.Increment);
             // Promoted boolean arrays can expose one stable Span<bool> per loop. Direct
@@ -1116,6 +1097,8 @@ public partial class ILEmitter
 
             if (promotedFillComplete.HasValue)
                 builder.MarkLabel(promotedFillComplete.Value);
+            if (packedWriteComplete.HasValue)
+                builder.MarkLabel(packedWriteComplete.Value);
 
         }
         finally
@@ -1243,6 +1226,13 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Conv_I8);
         IL.Emit(OpCodes.Stloc, boundInteger);
 
+        // The greatest element read is the exclusive counter bound itself
+        // (the last center plus one). A fixed backing needs this check once.
+        IL.Emit(OpCodes.Ldloc, boundInteger);
+        IL.Emit(OpCodes.Ldloc, backing.LengthLocal);
+        IL.Emit(OpCodes.Conv_I8);
+        IL.Emit(OpCodes.Bge, slowStart);
+
         // A safe integer can be accumulated exactly in Int64. Negative zero must remain on
         // the double path because its sign is observable when the loop has no iterations.
         EmitExactIntegerGuard(
@@ -1279,15 +1269,6 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Conv_I4);
         IL.Emit(OpCodes.Stloc, centerIndex);
 
-        var inRange = EmitInt32StencilRangeTest(backing, centerIndex);
-        EmitInt64AccumulatorStore(accumulatorDouble, accumulatorInteger);
-        // Resume the same iteration in the semantic Number body. Invalid reads
-        // produce NaN there; the stale integer accumulator must never overwrite it.
-        IL.Emit(OpCodes.Ldc_I4_0);
-        IL.Emit(OpCodes.Stloc, fastActive);
-        IL.Emit(OpCodes.Br, slowStart);
-        IL.MarkLabel(inRange);
-
         IL.Emit(OpCodes.Ldloc, backing.BufferLocal);
         IL.Emit(OpCodes.Call, RuntimeEmitter.GetByteArrayDataReference());
         IL.Emit(OpCodes.Ldloc, centerIndex);
@@ -1297,14 +1278,7 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Stloc, centerReference);
 
         IL.Emit(OpCodes.Ldloc, accumulatorInteger);
-        EmitDirectInt32ReadAsInt64(centerReference, -4);
-        EmitDirectInt32ReadAsInt64(centerReference, 0);
-        IL.Emit(OpCodes.Ldc_I4_2);
-        IL.Emit(OpCodes.Conv_I8);
-        IL.Emit(OpCodes.Mul);
-        IL.Emit(OpCodes.Sub);
-        EmitDirectInt32ReadAsInt64(centerReference, 4);
-        IL.Emit(OpCodes.Add);
+        EmitStencilValue(centerReference, backing.Layout);
         IL.Emit(OpCodes.Add);
         IL.Emit(OpCodes.Stloc, candidateInteger);
 
@@ -1364,17 +1338,24 @@ public partial class ILEmitter
     }
 
     /// <summary>
-    /// Versions the fill phase of the Int32 kernel. Once the typed parameter bound is
-    /// proven to be an Int32 integer, the loop uses a native comparison and writes the
-    /// analyzer-proven counter expression directly to the backing buffer. The assignment's
-    /// discarded Number result is never materialized.
+    /// A counted loop over a fixed backing can check its entire write range before
+    /// entering the loop. Float64 compound writes reuse the same element reference
+    /// for the read and write. A fractional or oversized bound keeps ordinary lowering.
     /// </summary>
-    private bool TryEmitExactInt32FillLoop(Stmt.For loop, string counterName)
+    private bool TryEmitCountedTypedArrayWriteLoop(Stmt.For loop, string counterName)
     {
         Stmt bodyStatement = loop.Body is Stmt.Block { Statements.Count: 1 } block
             ? block.Statements[0]
             : loop.Body;
-        if (_ctx.ExceptionBlockDepth != 0
+        if (bodyStatement is not Stmt.Expression statement) return false;
+        var (target, key, value, compound) = statement.Expr switch
+        {
+            Expr.SetIndex set => (set.Object, set.Index, set.Value, (TokenType?)null),
+            Expr.CompoundSetIndex set when IsArithmeticCompound(set.Operator.Type)
+                => (set.Object, set.Index, set.Value, (TokenType?)set.Operator.Type),
+            _ => (null, null, null, null)
+        };
+        if (_ctx.ExceptionBlockDepth != 0 || value is null
             || loop.Initializer is not Stmt.Var counterDeclaration
             || counterDeclaration.Name.Lexeme != counterName
             || !TryGetIntegerCounterInit(counterDeclaration.Initializer, out long initialCounter)
@@ -1394,18 +1375,13 @@ public partial class ILEmitter
             || conditionCounter.Name.Lexeme != counterName
             || !_ctx.TryGetParameterType(boundVariable.Name.Lexeme, out var boundParameterType)
             || boundParameterType != _ctx.Types.Double
-            || bodyStatement is not Stmt.Expression
-            {
-                Expr: Expr.SetIndex
-                {
-                    Object: Expr.Variable receiver,
-                    Index: Expr.Variable index,
-                    Value: var value
-                }
-            }
-            || index.Name.Lexeme != counterName
-            || _ctx.TypeMap?.Get(receiver) is not TypeInfo.TypedArray { ElementType: "Int32" }
-            || !TryAnalyzeInt32CounterExpression(value, counterName, out _)
+            || !IsPrimitiveNumericStorage(boundVariable.Name.Lexeme)
+            || key is not Expr.Variable index || index.Name.Lexeme != counterName
+            || target is not Expr.Variable receiver
+            || _ctx.TypeMap?.Get(receiver) is not TypeInfo.TypedArray { ElementType: "Int32" or "Float64" } array
+            || (array.ElementType == "Int32"
+                ? compound.HasValue || !TryAnalyzeInt32CounterExpression(value, counterName, out _)
+                : !IsNumberCounterExpression(value, counterName))
             || _ctx.Locals.GetLocal(receiver.Name.Lexeme) == null
             || _ctx.Runtime == null)
         {
@@ -1415,7 +1391,7 @@ public partial class ILEmitter
         var candidates = TypedArrayHoistAnalyzer.AnalyzeFor(
             loop.Body, loop.Condition, loop.Increment, _ctx.TypeMap);
         if (!candidates.TryGetValue(receiver.Name.Lexeme, out var candidate)
-            || candidate is not { ElementType: "Int32", CanHoistBacking: true })
+            || !candidate.CanHoistBacking || candidate.ElementType != array.ElementType)
         {
             return false;
         }
@@ -1424,20 +1400,16 @@ public partial class ILEmitter
         EmitStatement(loop.Initializer);
         bool typedArrayHoisted = EmitTypedArrayHoistPreamble(
             loop.Body, loop.Condition, loop.Increment);
-        if (!typedArrayHoisted
-            || !TryGetDirectTypedArrayBacking(receiver, "Int32", out var backing)
-            || backing.Layout is not
-                { BytesPerElement: 4, Signed: true, IsFloat: false })
+        if (!TryGetDirectTypedArrayBacking(receiver, array.ElementType, out var backing))
         {
             throw new InvalidOperationException(
-                "Exact Int32 fill proof did not produce its direct backing.");
+                "Counted typed-array write did not produce its direct backing.");
         }
 
         var counter = _ctx.Locals.GetLocal(counterName)!;
         var boundDouble = IL.DeclareLocal(_ctx.Types.Double);
         var boundInteger = IL.DeclareLocal(_ctx.Types.Int64);
         var indexInteger = IL.DeclareLocal(_ctx.Types.Int32);
-        var nativeValue = IL.DeclareLocal(_ctx.Types.Int32);
         var slowStart = IL.DefineLabel();
         var fastStart = IL.DefineLabel();
         var fastContinue = IL.DefineLabel();
@@ -1447,7 +1419,7 @@ public partial class ILEmitter
 
         var loadedBound = _resolver.TryLoadVariable(boundVariable.Name.Lexeme);
         if (loadedBound == null)
-            throw new InvalidOperationException("Unable to load Int32 fill bound.");
+            throw new InvalidOperationException("Unable to load typed-array loop bound.");
         SetStackType(loadedBound.Value);
         EnsureDouble();
         IL.Emit(OpCodes.Stloc, boundDouble);
@@ -1455,6 +1427,10 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Ldloc, boundDouble);
         IL.Emit(OpCodes.Conv_I8);
         IL.Emit(OpCodes.Stloc, boundInteger);
+        IL.Emit(OpCodes.Ldloc, boundInteger);
+        IL.Emit(OpCodes.Ldloc, backing.LengthLocal);
+        IL.Emit(OpCodes.Conv_I8);
+        IL.Emit(OpCodes.Bgt, slowStart);
 
         IL.MarkLabel(fastStart);
         EmitCancellationCheck();
@@ -1465,20 +1441,25 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Ldloc, counter);
         IL.Emit(OpCodes.Conv_I4);
         IL.Emit(OpCodes.Stloc, indexInteger);
-        var inRange = IL.DefineLabel();
-        IL.Emit(OpCodes.Ldloc, indexInteger);
-        IL.Emit(OpCodes.Ldloc, backing.LengthLocal);
-        IL.Emit(OpCodes.Blt_Un, inRange);
-        IL.Emit(OpCodes.Newobj, _ctx.Types.GetDefaultConstructor(typeof(IndexOutOfRangeException)));
-        IL.Emit(OpCodes.Throw);
-        IL.MarkLabel(inRange);
-
-        EmitInt32CounterExpression(value, counterName, indexInteger);
-        IL.Emit(OpCodes.Stloc, nativeValue);
         EmitDirectTypedArrayElementReference(backing, indexInteger);
-        IL.Emit(OpCodes.Ldloc, nativeValue);
-        IL.Emit(OpCodes.Unaligned, (byte)1);
-        IL.Emit(OpCodes.Stind_I4);
+        if (backing.Layout.IsFloat)
+        {
+            if (compound is { } op)
+            {
+                IL.Emit(OpCodes.Dup);
+                RuntimeEmitter.EmitReadElementAsDouble(IL, 8, false, true);
+                SetStackType(StackType.Double);
+                EmitCompoundArithmeticDoubleOnStack(op, value);
+            }
+            else EmitExpressionAsDouble(value);
+            RuntimeEmitter.EmitNarrowDoubleAndWrite(IL, 8, false, true);
+        }
+        else
+        {
+            EmitInt32CounterExpression(value, counterName, indexInteger);
+            IL.Emit(OpCodes.Unaligned, (byte)1);
+            IL.Emit(OpCodes.Stind_I4);
+        }
 
         IL.MarkLabel(fastContinue);
         IL.Emit(OpCodes.Ldloc, counter);
@@ -1499,11 +1480,22 @@ public partial class ILEmitter
 
         IL.MarkLabel(end);
         _ctx.ExitLoop();
-        _ctx.HoistedTypedArrayCaches.Pop();
+        if (typedArrayHoisted) _ctx.HoistedTypedArrayCaches.Pop();
         _ctx.Locals.ExitScope();
         SetStackUnknown();
         return true;
     }
+
+    private static bool IsNumberCounterExpression(Expr value, string counter) => value switch
+    {
+        Expr.Literal { Value: double } => true,
+        Expr.Variable variable => variable.Name.Lexeme == counter,
+        Expr.Grouping grouping => IsNumberCounterExpression(grouping.Expression, counter),
+        Expr.Binary { Operator.Type: TokenType.PLUS or TokenType.MINUS or TokenType.STAR or
+            TokenType.SLASH or TokenType.PERCENT } binary => IsNumberCounterExpression(binary.Left, counter)
+                && IsNumberCounterExpression(binary.Right, counter),
+        _ => false
+    };
 
     private bool TryMatchInt32StencilAccumulator(
         Stmt body,
@@ -1528,8 +1520,8 @@ public partial class ILEmitter
                 }
             }
             && accumulatorRead.Name.Lexeme == accumulatorToken.Lexeme
-            && TryMatchExactInt32StencilShape(
-                stencilExpression, counterName, out _, out receiver))
+            && TryMatchExactStencilShape(stencilExpression, counterName, out _, out receiver)
+            && _ctx.TypeMap?.Get(receiver) is TypeInfo.TypedArray { ElementType: "Int32" })
         {
             accumulatorName = accumulatorToken.Lexeme;
             return true;
@@ -1872,7 +1864,7 @@ public partial class ILEmitter
         SetStackUnknown();
     }
 
-    private void EmitCountedIndexWriteReservation(Stmt.For loop)
+    private Label? EmitCountedIndexWriteReservation(Stmt.For loop, string? nativeCounter)
     {
         if (!CountedIndexWriteLoopAnalyzer.TryAnalyze(loop, out var reservation)
             || _ctx.TypeMap?.Get(reservation.Array) is not TypeInfo.Array
@@ -1883,7 +1875,7 @@ public partial class ILEmitter
                 { Descriptor.Kind: ArrayElementsKind.Double } hoisted
             || _ctx.Runtime is null)
         {
-            return;
+            return null;
         }
 
         var boundLocal = IL.DeclareLocal(_ctx.Types.Double);
@@ -1898,7 +1890,7 @@ public partial class ILEmitter
             IL.Emit(OpCodes.Pop);
             _ctx.ILBuilder.MarkLabel(skip);
             SetStackUnknown();
-            return;
+            return null;
         }
         IL.Emit(OpCodes.Stloc, boundLocal);
         IL.Emit(OpCodes.Ldloc, boundLocal);
@@ -1915,10 +1907,46 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Call, typeof(Math).GetMethod(
             nameof(Math.Ceiling), [_ctx.Types.Double])!);
         IL.Emit(OpCodes.Conv_I4);
+        var count = IL.DeclareLocal(_ctx.Types.Int32);
+        IL.Emit(OpCodes.Dup);
+        IL.Emit(OpCodes.Stloc, count);
         IL.Emit(OpCodes.Callvirt, _ctx.Runtime.ArrayStorage.EnsureDoubleCapacity);
 
+        Label? complete = null;
+        if (nativeCounter != null && loop.Initializer is Stmt.Var { IsVar: false }
+            && CanWriteArrayStorageDirectly && IsPrimitiveNumericStorage(reservation.Bound.Name.Lexeme)
+            && !HasRawNumericValue(reservation.Bound) && IsNumberCounterExpression(reservation.Value, nativeCounter))
+        {
+            // Reservation covered [0, count) and neither the bound nor the RHS
+            // can call guest code. A failed brand or mutability test takes the
+            // ordinary loop, including its prototype/descriptor-aware setter.
+            IL.Emit(OpCodes.Ldloc, hoisted.TypedLocal);
+            IL.Emit(OpCodes.Callvirt, _ctx.Runtime.ArrayStorage.CanMutateNumericGetter);
+            IL.Emit(OpCodes.Brfalse, skip);
+            var counter = _ctx.Locals.GetLocal(nativeCounter)!;
+            var next = IL.DefineLabel();
+            complete = _ctx.ILBuilder.DefineLabel("packed_write_complete");
+            IL.MarkLabel(next);
+            EmitCancellationCheck();
+            IL.Emit(OpCodes.Ldloc, counter);
+            IL.Emit(OpCodes.Ldloc, count);
+            IL.Emit(OpCodes.Conv_I8);
+            IL.Emit(OpCodes.Bge, complete.Value);
+            IL.Emit(OpCodes.Ldloc, hoisted.TypedLocal);
+            IL.Emit(OpCodes.Ldloc, counter);
+            IL.Emit(OpCodes.Conv_I4);
+            EmitArrayAssignmentNumber(reservation.Value);
+            IL.Emit(OpCodes.Callvirt, _ctx.Runtime.ArrayStorage.SetReservedDouble);
+            IL.Emit(OpCodes.Ldloc, counter);
+            IL.Emit(OpCodes.Ldc_I4_1);
+            IL.Emit(OpCodes.Conv_I8);
+            IL.Emit(OpCodes.Add);
+            IL.Emit(OpCodes.Stloc, counter);
+            IL.Emit(OpCodes.Br, next);
+        }
         _ctx.ILBuilder.MarkLabel(skip);
         SetStackUnknown();
+        return complete;
     }
 
     protected override void EmitIf(Stmt.If i)
@@ -2008,7 +2036,14 @@ public partial class ILEmitter
         // fast paths read it directly; hoisting would only emit a dead isinst + local.
         foreach (var name in candidates.Keys.ToList())
         {
-            if (_ctx.TryGetHoistedArray(name) != null || _ctx.TryGetPromotedArrayLocal(name) != null
+            // A closure, mapped arguments object, or another callable can replace
+            // a shared binding even when this loop contains no assignment to it.
+            // Cache only ordinary local/argument storage with no such alias.
+            if ((!_ctx.Locals.HasLocal(name) && !_ctx.TryGetParameter(name, out _))
+                || _ctx.ClosureAnalyzer?.IsVariableCaptured(name) == true
+                || _ctx.ParameterCaptureCells.ContainsKey(name)
+                || _ctx.HasLoopBodyBindingAccess(name)
+                || _ctx.TryGetHoistedArray(name) != null || _ctx.TryGetPromotedArrayLocal(name) != null
                 || _ctx.TryGetPromotedQueueLocal(name) != null)
                 candidates.Remove(name);
         }
@@ -2030,8 +2065,8 @@ public partial class ILEmitter
                 : desc.GetListType(_ctx.Types);
             var typedLocal = IL.DeclareLocal(hoistType);
 
-            // Resolve once at loop entry. This covers parameters and captured
-            // bindings as well as locals; the previous local-only lookup forced
+            // Resolve once at loop entry. This covers parameters as well as
+            // locals; the previous local-only lookup forced
             // helper parameters such as fillIndex(a, n) to cast on every write.
             var loaded = _resolver.TryLoadVariable(varName);
             if (loaded is null) continue;
@@ -2707,6 +2742,11 @@ public partial class ILEmitter
                 $"(method={nextMethod?.ReturnType}, result={resultType}, " +
                 $"value={valueField?.FieldType}, done={doneField?.FieldType}).");
         }
+
+        // The loop consumes this exact method's struct result immediately.
+        // Inlining lets the JIT pass value and done directly to the loop body.
+        nextMethod.SetImplementationFlags(nextMethod.GetMethodImplementationFlags() |
+            System.Reflection.MethodImplAttributes.AggressiveInlining);
 
         var builder = _ctx.ILBuilder;
 
@@ -3411,9 +3451,8 @@ public partial class ILEmitter
                 && _ctx.FunctionDisplayClassFields?.TryGetValue(name, out var functionField) == true
                 && _ctx.FunctionDisplayClassLocal != null)
             {
-                // A value-type slot is emitted only after proving initialization
-                // precedes creation of its sole iterator closure, so it cannot be
-                // observed in TDZ and cannot hold the sentinel.
+                // A promoted capture has no use before initialization and
+                // cannot hold the object-valued sentinel.
                 if (functionField.FieldType.IsValueType)
                     continue;
                 IL.Emit(OpCodes.Ldloc, _ctx.FunctionDisplayClassLocal);

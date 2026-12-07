@@ -31,6 +31,12 @@ public partial class ILEmitter
     /// </summary>
     private void EmitStringOnlyMethodCall(Expr obj, string methodName, List<Expr> arguments)
     {
+        if (methodName == "replace" && _ctx.RuntimeFeatures?.UsesStringPrototypeMutation != false)
+        {
+            base.EmitRuntimeStringReceiverCall(obj, methodName, arguments);
+            return;
+        }
+
         // Emit the object and store in local
         EmitExpression(obj);
         EmitBoxIfNeeded(obj);

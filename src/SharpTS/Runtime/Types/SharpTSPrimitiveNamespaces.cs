@@ -233,6 +233,8 @@ public sealed class SharpTSStringPrototype : ISharpTSMutableBuiltIn, ISharpTSSym
     internal void SealOwnProperties() => _overlay.Seal();
     public SharpTSPropertyDescriptor? GetOwnPropertyDescriptor(string name)
         => _overlay.GetOwnPropertyDescriptor(name, GetMember);
+    internal SharpTSPropertyDescriptor? GetStoredOwnPropertyDescriptor(string name)
+        => _overlay.GetOwnPropertyDescriptor(name);
     public ISharpTSCallable? GetExtraGetter(string name) => _overlay.GetGetter(name);
     public ISharpTSCallable? GetExtraSetter(string name) => _overlay.GetSetter(name);
     internal IEnumerable<SharpTSSymbol> GetSymbolPropertyNames()
@@ -273,7 +275,8 @@ public sealed class SharpTSStringPrototype : ISharpTSMutableBuiltIn, ISharpTSSym
         if (name == "constructor") return RealmConstructor ?? (object)SharpTSStringNamespace.Instance;
         var method = StringBuiltIns.GetPrototypeMethod(name);
         if (method is null) return null;
-        return _methodCache.GetOrAdd(name, _ => new StringPrototypeMethodWrapper(name, method));
+        return _methodCache.GetOrAdd(name,
+            static (key, implementation) => new StringPrototypeMethodWrapper(key, implementation), method);
     }
 
     public override string ToString() => "[object String]";
@@ -318,6 +321,8 @@ internal sealed class StringPrototypeMethodWrapper : ISharpTSCallable, IBuiltInF
     public StringPrototypeMethodWrapper Bind(object? receiver)
         => new(_name, _inner, _deletedMetadataProperties, receiver);
 
+    internal BuiltInMethod BindPrimitive(string receiver) => _inner.Bind(receiver);
+
     public string FunctionName => _name;
 
     public bool HasMetadataProperty(string name)
@@ -344,7 +349,7 @@ internal sealed class StringPrototypeMethodWrapper : ISharpTSCallable, IBuiltInF
         // observable argument reads. Use it directly when no receiver coercion
         // is needed, rather than repeating those operations in the generic adapter.
         if (_receiver is string text)
-            return _inner.Bind(text).Call(interpreter, arguments);
+            return BindPrimitive(text).Call(interpreter, arguments);
 
         if (_name is "replace" or "replaceAll"
             && StringBuiltIns.TryInvokeCustomReplace(

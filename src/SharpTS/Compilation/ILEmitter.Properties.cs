@@ -1585,6 +1585,28 @@ public partial class ILEmitter
         // non-hoisted locals are spilled at this read site.
         var receiverLocal = IL.DeclareLocal(_ctx.Types.Object);
         LocalBuilder? arrayLocal = null;
+        var endLabel = IL.DefineLabel();
+        bool usedNativeCounter = false;
+        if (!boxResult && hoisted is { } dense
+            && gi.Index is Expr.Variable index && IsIntegerCounterLocal(index.Name.Lexeme))
+        {
+            // A packed receiver accepts the native counter without a Number
+            // round-trip. A brand, storage or bounds miss still uses normal
+            // property lookup, including the original key and its conversion.
+            var miss = IL.DefineLabel();
+            var value = IL.DeclareLocal(_ctx.Types.Double);
+            IL.Emit(OpCodes.Ldloc, dense.TypedLocal);
+            IL.Emit(OpCodes.Brfalse, miss);
+            IL.Emit(OpCodes.Ldloc, dense.TypedLocal);
+            IL.Emit(OpCodes.Ldloc, _ctx.Locals.GetLocal(index.Name.Lexeme)!);
+            IL.Emit(OpCodes.Ldloca, value);
+            IL.Emit(OpCodes.Callvirt, _ctx.Runtime!.ArrayStorage.TryGetDoubleAtCounter);
+            IL.Emit(OpCodes.Brfalse, miss);
+            IL.Emit(OpCodes.Ldloc, value);
+            IL.Emit(OpCodes.Br, endLabel);
+            IL.MarkLabel(miss);
+            usedNativeCounter = true;
+        }
         if (hoisted is null)
         {
             EmitExpression(gi.Object);
@@ -1621,7 +1643,6 @@ public partial class ILEmitter
 
         var fallbackLabel = IL.DefineLabel();
         var boxedLabel = IL.DefineLabel();
-        var endLabel = IL.DefineLabel();
 
         // Conv_I4 is used only as a candidate. Round-tripping to double proves
         // exact integrality and Int32 range; Bne_Un also rejects NaN.
@@ -1631,21 +1652,24 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Bne_Un, fallbackLabel);
 
         var guardedArray = hoisted?.TypedLocal ?? arrayLocal!;
-        IL.Emit(OpCodes.Ldloc, guardedArray);
-        IL.Emit(OpCodes.Brfalse, boxResult ? fallbackLabel : boxedLabel);
-        if (!boxResult)
+        if (!usedNativeCounter)
         {
             IL.Emit(OpCodes.Ldloc, guardedArray);
-            IL.Emit(OpCodes.Ldloc, indexInt);
-            IL.Emit(OpCodes.Callvirt, _ctx.Runtime!.ArrayStorage.CanGetDouble);
-            IL.Emit(OpCodes.Brfalse, boxedLabel);
-        }
+            IL.Emit(OpCodes.Brfalse, boxResult ? fallbackLabel : boxedLabel);
+            if (!boxResult)
+            {
+                IL.Emit(OpCodes.Ldloc, guardedArray);
+                IL.Emit(OpCodes.Ldloc, indexInt);
+                IL.Emit(OpCodes.Callvirt, _ctx.Runtime!.ArrayStorage.CanGetDouble);
+                IL.Emit(OpCodes.Brfalse, boxedLabel);
+            }
 
-        IL.Emit(OpCodes.Ldloc, guardedArray);
-        IL.Emit(OpCodes.Ldloc, indexInt);
-        if (boxResult) IL.Emit(OpCodes.Conv_I8);
-        IL.Emit(OpCodes.Callvirt, boxResult ? _ctx.Runtime!.ArrayStorage.GetLong : _ctx.Runtime!.ArrayStorage.GetDouble);
-        IL.Emit(OpCodes.Br, endLabel);
+            IL.Emit(OpCodes.Ldloc, guardedArray);
+            IL.Emit(OpCodes.Ldloc, indexInt);
+            if (boxResult) IL.Emit(OpCodes.Conv_I8);
+            IL.Emit(OpCodes.Callvirt, boxResult ? _ctx.Runtime!.ArrayStorage.GetLong : _ctx.Runtime!.ArrayStorage.GetDouble);
+            IL.Emit(OpCodes.Br, endLabel);
+        }
 
         if (!boxResult)
         {
@@ -1654,7 +1678,7 @@ public partial class ILEmitter
             IL.Emit(OpCodes.Ldloc, receiverLocal);
             IL.Emit(OpCodes.Ldloc, indexInt);
             IL.Emit(OpCodes.Ldloca, boxedValue);
-            IL.Emit(OpCodes.Call, _ctx.Runtime.ArrayStorage.TryGetBoxedDouble);
+            IL.Emit(OpCodes.Call, _ctx.Runtime!.ArrayStorage.TryGetBoxedDouble);
             IL.Emit(OpCodes.Brfalse, fallbackLabel);
             IL.Emit(OpCodes.Ldloc, boxedValue);
             IL.Emit(OpCodes.Br, endLabel);
@@ -1677,6 +1701,10 @@ public partial class ILEmitter
         return true;
     }
 
+    // Direct storage writes cannot observe frozen or inherited properties.
+    private bool CanWriteArrayStorageDirectly => _ctx.RuntimeFeatures is
+        { UsesDynamicPropertyDescriptors: false, UsesObjectIntegrityMutation: false, UsesArrayPrototypeMutation: false };
+
     /// <summary>
     /// Emits a write through a guarded numeric <c>$Array</c>, optionally leaving
     /// the assigned double as the expression result. Discarded expressions leave
@@ -1688,7 +1716,7 @@ public partial class ILEmitter
     {
         if (_ctx.TypeMap?.Get(si.Index) is not (TypeInfo.Primitive { Type: TokenType.TYPE_NUMBER } or TypeInfo.NumberLiteral))
             return false;
-        if (_ctx.RuntimeFeatures?.UsesDynamicPropertyDescriptors == true)
+        if (!CanWriteArrayStorageDirectly)
             return false;
 
         var hoisted = si.Object is Expr.Variable arrayVariable
@@ -1924,129 +1952,8 @@ public partial class ILEmitter
             return;
         }
 
-        // Numeric typed-array fast path (#3, generalizing #878 past Float64): variable statically
-        // typed as a numeric typed array with a statically-numeric RHS — write the element UNBOXED
-        // via $XArray.SetUnboxed. Eliminates the Runtime.SetIndex dispatch, the isinst, the value
-        // box, and the Convert.ToDouble coercion; the double→element narrowing lives in SetUnboxed
-        // and matches the boxed Set. A non-numeric RHS (or BigInt/Uint8Clamped) falls through to the
-        // boxed path, which performs JS ToNumber coercion. OOB faults exactly as the boxed path does.
-        // Evaluate index then value (the receiver var is side-effect-free).
-        if (si.Object is Expr.Variable
-            && _ctx.TypeMap?.Get(si.Object) is TypeInfo.TypedArray sta
-            && _ctx.Runtime!.TypedArrays.Implementation?.GetNumericType(sta.ElementType) is { } staType
-            && _ctx.Runtime!.TypedArrays.RequireImplementation().SetUnboxedByElement.TryGetValue(sta.ElementType, out var taSetU)
-            && _ctx.TypeMap?.Get(si.Value) is TypeInfo.Primitive { Type: TokenType.TYPE_NUMBER } or TypeInfo.NumberLiteral
-            && !HasRawNumericValue(si.Value))
-        {
-            bool provenCarrier = TryGetDirectTypedArrayBacking(si.Object, sta.ElementType, out _)
-                || si.Object is Expr.Variable known
-                    && _ctx.TypeMap!.IsStableTypedArrayBackingReceiver(known);
-            if (!provenCarrier)
-            {
-                // Preserve the actual reference before either index or RHS effects. A source
-                // annotation permits the fast branch only after the concrete carrier matches.
-                var originalReceiver = SpillBoxed(si.Object);
-                LocalBuilder? originalIndex = null;
-                var numericIndex = IL.DeclareLocal(_ctx.Types.Double);
-                if (IsPrimitiveNumericCompoundIndex(si.Index))
-                {
-                    EmitExpressionAsDouble(si.Index);
-                    IL.Emit(OpCodes.Stloc, numericIndex);
-                }
-                else originalIndex = SpillBoxed(si.Index);
-                EmitExpression(si.Value);
-                EnsureDouble();
-                var assignedValue = IL.DeclareLocal(_ctx.Types.Double);
-                IL.Emit(OpCodes.Stloc, assignedValue);
-                var typedReceiver = IL.DeclareLocal(staType);
-                IL.Emit(OpCodes.Ldloc, originalReceiver);
-                IL.Emit(OpCodes.Isinst, staType);
-                IL.Emit(OpCodes.Stloc, typedReceiver);
-                var ordinary = IL.DefineLabel();
-                var done = IL.DefineLabel();
-                IL.Emit(OpCodes.Ldloc, typedReceiver);
-                IL.Emit(OpCodes.Brfalse, ordinary);
-                if (originalIndex is not null)
-                {
-                    IL.Emit(OpCodes.Ldloc, originalIndex);
-                    IL.Emit(OpCodes.Isinst, _ctx.Types.Double);
-                    IL.Emit(OpCodes.Brfalse, ordinary);
-                    IL.Emit(OpCodes.Ldloc, originalIndex);
-                    IL.Emit(OpCodes.Unbox_Any, _ctx.Types.Double);
-                    IL.Emit(OpCodes.Stloc, numericIndex);
-                }
-                IL.Emit(OpCodes.Ldloc, typedReceiver);
-                IL.Emit(OpCodes.Ldloc, numericIndex);
-                IL.Emit(OpCodes.Conv_I4);
-                IL.Emit(OpCodes.Ldloc, assignedValue);
-                IL.Emit(OpCodes.Call, taSetU);
-                IL.Emit(OpCodes.Br, done);
-                IL.MarkLabel(ordinary);
-                var boxedIndex = originalIndex ?? IL.DeclareLocal(_ctx.Types.Object);
-                if (originalIndex is null)
-                {
-                    IL.Emit(OpCodes.Ldloc, numericIndex);
-                    IL.Emit(OpCodes.Box, _ctx.Types.Double);
-                    IL.Emit(OpCodes.Stloc, boxedIndex);
-                }
-                EmitPropertyWriteOperation(() =>
-                {
-                    EmitThrowIfUndefinedIndexReceiver(originalReceiver, boxedIndex, isWrite: true);
-                    IL.Emit(OpCodes.Ldloc, originalReceiver);
-                    IL.Emit(OpCodes.Ldloc, boxedIndex);
-                    IL.Emit(OpCodes.Ldloc, assignedValue);
-                    IL.Emit(OpCodes.Box, _ctx.Types.Double);
-                    if (_ctx.IsStrictMode)
-                    {
-                        IL.Emit(OpCodes.Ldc_I4_1);
-                        IL.Emit(OpCodes.Call, _ctx.Runtime.ObjectWrite.IndexStrict);
-                    }
-                    else IL.Emit(OpCodes.Call, _ctx.Runtime.ObjectWrite.Index);
-                });
-                IL.MarkLabel(done);
-                IL.Emit(OpCodes.Ldloc, assignedValue);
-                SetStackType(StackType.Double);
-                return;
-            }
-
-            // Native-int fast path when the index is an integer loop counter (#928).
-            EmitIndexAsInt32(si.Index);
-            var idxLocal = IL.DeclareLocal(_ctx.Types.Int32);
-            IL.Emit(OpCodes.Stloc, idxLocal);
-
-            bool hasDirectBacking =
-                TryGetDirectTypedArrayBacking(si.Object, sta.ElementType, out var backing);
-            if (hasDirectBacking
-                && TryEmitDirectInt32CounterWrite(si.Index, si.Value, backing, idxLocal))
-            {
-                return;
-            }
-
-            EmitExpression(si.Value);
-            EnsureDouble();
-            var valLocal = IL.DeclareLocal(_ctx.Types.Double);
-            IL.Emit(OpCodes.Stloc, valLocal);
-
-            if (hasDirectBacking)
-            {
-                EmitDirectTypedArrayWrite(backing, idxLocal, valLocal);
-                IL.Emit(OpCodes.Ldloc, valLocal);
-                SetStackType(StackType.Double);
-                return;
-            }
-
-            // Receiver: hoisted loop-invariant cast when available, else per-access cast (#928).
-            EmitTypedArrayReceiver(si.Object, staType);
-            IL.Emit(OpCodes.Ldloc, idxLocal);
-            IL.Emit(OpCodes.Ldloc, valLocal);
-            // Non-virtual call to the sealed-type accessor → the JIT inlines it (AggressiveInlining).
-            IL.Emit(OpCodes.Call, taSetU);
-
-            // Assignment expression result: the (unboxed) assigned value (the RHS, JS semantics).
-            IL.Emit(OpCodes.Ldloc, valLocal);
-            SetStackType(StackType.Double);
+        if (TryEmitNumericTypedArrayWrite(si))
             return;
-        }
 
         if (TryEmitDiscardedNumberArraySetIndex(si, discardResult: false))
             return;
@@ -2055,8 +1962,7 @@ public partial class ILEmitter
         // emit direct List<T> access with auto-extension — skips runtime type dispatch,
         // index boxing, and Convert.ToInt32(object) overhead.
         // Try hoisted path first — works even when TypeMap doesn't have the receiver type
-        if (_ctx.RuntimeFeatures?.UsesDynamicPropertyDescriptors != true
-            && si.Object is Expr.Variable arrVarSiEarly)
+        if (CanWriteArrayStorageDirectly && si.Object is Expr.Variable arrVarSiEarly)
         {
             var hoistedEarly = _ctx.TryGetHoistedArray(arrVarSiEarly.Name.Lexeme);
             if (hoistedEarly.HasValue)
@@ -2128,7 +2034,7 @@ public partial class ILEmitter
         var siTypeInfo = _ctx.TypeMap?.Get(si.Object);
         var desc = ArrayElements.Resolve(siTypeInfo);
 
-        if (desc != null && _ctx.RuntimeFeatures?.UsesDynamicPropertyDescriptors != true)
+        if (desc != null && CanWriteArrayStorageDirectly)
         {
             // Non-hoisted path: per-access isinst guard
             var fallbackLabelNH = IL.DefineLabel();
@@ -2250,6 +2156,7 @@ public partial class ILEmitter
         }
 
         IL.Emit(OpCodes.Ldloc, valueLocalGeneric);
+        SetStackUnknown();
     }
 
     /// <summary>
@@ -2591,7 +2498,10 @@ public partial class ILEmitter
                 // A nonvirtual call to a virtual getter requires the original
                 // this pointer (without a cast) for verifiable IL.
                 IL.Emit(OpCodes.Ldarg_0);
-                IL.Emit(OpCodes.Call, getterTarget);
+                if (guestField is not null && guestField.DeclaringType == _ctx.EmittingTypeBuilder)
+                    IL.Emit(OpCodes.Ldfld, guestField.BackingField);
+                else
+                    IL.Emit(OpCodes.Call, getterTarget);
             }
             else
             {

@@ -384,7 +384,7 @@ public class LocalVariableResolver : IVariableResolver
             if (_ctx.FunctionDisplayClassLocal != null)
             {
                 // Direct access from function body - use the local
-                EmitCapturedLexicalStoreGuard(name, () =>
+                EmitCapturedLexicalStoreGuard(name, funcDCField.FieldType, () =>
                 {
                     _il.Emit(OpCodes.Ldloc, _ctx.FunctionDisplayClassLocal);
                     _il.Emit(OpCodes.Ldfld, funcDCField);
@@ -405,7 +405,7 @@ public class LocalVariableResolver : IVariableResolver
 
             if (_ctx.CurrentArrowFunctionDCField != null)
             {
-                EmitCapturedLexicalStoreGuard(name, () =>
+                EmitCapturedLexicalStoreGuard(name, funcDCField.FieldType, () =>
                 {
                     _il.Emit(OpCodes.Ldarg_0);
                     _il.Emit(OpCodes.Ldfld, _ctx.CurrentArrowFunctionDCField);
@@ -455,7 +455,7 @@ public class LocalVariableResolver : IVariableResolver
         {
             var tempArrow = _il.DeclareLocal(_types.Object);
             _il.Emit(OpCodes.Stloc, tempArrow);
-            EmitCapturedLexicalStoreGuard(name, () =>
+            EmitCapturedLexicalStoreGuard(name, arrowDCFieldStore.FieldType, () =>
             {
                 _il.Emit(OpCodes.Ldloc, _ctx.ArrowScopeDisplayClassLocal);
                 _il.Emit(OpCodes.Ldfld, arrowDCFieldStore);
@@ -498,7 +498,7 @@ public class LocalVariableResolver : IVariableResolver
             {
                 var tempArrow = _il.DeclareLocal(_types.Object);
                 _il.Emit(OpCodes.Stloc, tempArrow);
-                EmitCapturedLexicalStoreGuard(name, () =>
+                EmitCapturedLexicalStoreGuard(name, storeField.FieldType, () =>
                 {
                     _il.Emit(OpCodes.Ldarg_0);
                     _il.Emit(OpCodes.Ldfld, _ctx.CurrentArrowScopeDCField);
@@ -517,7 +517,7 @@ public class LocalVariableResolver : IVariableResolver
         {
             var tempExtra = _il.DeclareLocal(_types.Object);
             _il.Emit(OpCodes.Stloc, tempExtra);
-            EmitCapturedLexicalStoreGuard(name, () =>
+            EmitCapturedLexicalStoreGuard(name, extraStoreBinding.VarField.FieldType, () =>
             {
                 _il.Emit(OpCodes.Ldarg_0);
                 _il.Emit(OpCodes.Ldfld, extraStoreBinding.RefField);
@@ -555,7 +555,7 @@ public class LocalVariableResolver : IVariableResolver
             // write through Value so the loop body and sibling closures see the update.
             if (_ctx.CellCapturedFieldNames?.Contains(name) == true)
             {
-                EmitCapturedLexicalStoreGuard(name, () =>
+                EmitCapturedLexicalStoreGuard(name, _types.StrongBoxOfObjectValueField.FieldType, () =>
                 {
                     _il.Emit(OpCodes.Ldarg_0);
                     _il.Emit(OpCodes.Ldfld, field);
@@ -569,7 +569,7 @@ public class LocalVariableResolver : IVariableResolver
                 _il.Emit(OpCodes.Stfld, _types.StrongBoxOfObjectValueField);
                 return true;
             }
-            EmitCapturedLexicalStoreGuard(name, () =>
+            EmitCapturedLexicalStoreGuard(name, field.FieldType, () =>
             {
                 _il.Emit(OpCodes.Ldarg_0);
                 _il.Emit(OpCodes.Ldfld, field);
@@ -637,9 +637,10 @@ public class LocalVariableResolver : IVariableResolver
 
     private bool TryStoreLoopBodyBinding(string name) => LexicalEnvironmentCellAccess.TryStore(_il, _ctx, name);
 
-    private void EmitCapturedLexicalStoreGuard(string name, Action emitCurrentValue)
+    private void EmitCapturedLexicalStoreGuard(string name, Type fieldType, Action emitCurrentValue)
     {
-        if (_ctx.LexicalTdzNames?.Contains(name) != true)
+        // A promoted value-type field cannot contain the object-valued TDZ sentinel.
+        if (fieldType.IsValueType || _ctx.LexicalTdzNames?.Contains(name) != true)
             return;
 
         emitCurrentValue();

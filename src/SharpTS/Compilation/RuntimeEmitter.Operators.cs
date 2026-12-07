@@ -1621,6 +1621,24 @@ public partial class RuntimeEmitter
         var stringConcatLabel = il.DefineLabel();
         var undefinedNanLabel = il.DefineLabel();
 
+        // A dynamic accumulator can still hold two primitive Numbers. Their
+        // addition is fully determined before either ToPrimitive conversion.
+        var coerce = il.DefineLabel();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Isinst, _types.Double);
+        il.Emit(OpCodes.Brfalse, coerce);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Isinst, _types.Double);
+        il.Emit(OpCodes.Brfalse, coerce);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Unbox_Any, _types.Double);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Unbox_Any, _types.Double);
+        il.Emit(OpCodes.Add);
+        il.Emit(OpCodes.Box, _types.Double);
+        il.Emit(OpCodes.Ret);
+        il.MarkLabel(coerce);
+
         // ECMA-262 §13.10.1 step 1-2: ToPrimitive both operands (default hint)
         // before the string-vs-numeric branch. UnwrapIfBoxed handles boxed
         // primitives and the observable valueOf/toString conversion for plain

@@ -765,6 +765,23 @@ public class ArrayMethodTests
     }
 
     [Theory, ModeData]
+    public void Array_Slice_ObservesIndexedChangesDuringBoundCoercion(ExecutionMode mode)
+    {
+        const string source = """
+            const values: any = [10, 20, 30];
+            const end = { valueOf() {
+                delete values[0];
+                Object.defineProperty(values, "1", { get() { return this[2] + 1; } });
+                return 3;
+            } };
+            const copied = values.slice(0, end);
+            values[2] = 40;
+            console.log(copied.length, 0 in copied, copied[1], copied[2]);
+            """;
+        Assert.Equal("3 false 31 30\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
     public void Array_Slice_UsesSafeIntegerSourceIndices(ExecutionMode mode)
     {
         var source = """
