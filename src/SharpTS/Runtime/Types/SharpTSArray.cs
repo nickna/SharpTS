@@ -159,6 +159,22 @@ public class SharpTSArray : ITypeCategorized, IReadOnlyList<object?>
         && _length == expectedLength && _dense.Count == expectedLength
         && (_indexAccessors?.Count ?? 0) == 0 && (_descriptors?.Count ?? 0) == 0;
 
+    // Every index in these spans is an own data property. The caller may use the
+    // spans only while executing operations that cannot call guest code.
+    internal bool TryGetPackedReadSegments(long expectedLength, long start,
+        out ReadOnlySpan<object?> first, out ReadOnlySpan<object?> second)
+    {
+        if (GetType() == typeof(SharpTSArray) && _ownsDenseStorage && !_mayHaveHoles
+            && _numericStore is null && _sparse is null && _length == expectedLength
+            && _dense.Count == expectedLength && (_indexAccessors?.Count ?? 0) == 0)
+        {
+            _dense.GetReadSegments((int)start, out first, out second);
+            return true;
+        }
+        first = second = default;
+        return false;
+    }
+
     /// <summary>
     /// ECMA-262 array length clamped to <see cref="int.MaxValue"/>.
     /// Most C# callers iterate <c>for (int i = 0; i &lt; arr.Length; i++)</c> and

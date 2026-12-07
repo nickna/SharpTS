@@ -263,6 +263,11 @@ internal sealed class ArrayPrototypeMethodWrapper : ISharpTSCallable, IBuiltInFu
         // not the bare `"ab"`. Objects/arrays are returned unchanged. (#454)
         object? receiver = BuiltIns.BuiltInConstructorFactory.ToObject(_receiver);
 
+        if (_name == "includes")
+            return ArrayBuiltIns.IncludesArrayLike(interpreter, receiver!,
+                arguments.Count > 0 ? RuntimeValue.FromBoxed(arguments[0]) : RuntimeValue.Undefined,
+                arguments.Count > 1 ? arguments[1] : null);
+
         // indexOf/lastIndexOf are deliberately not routed through the eager
         // materialization below. Their HasProperty/Get steps must observe
         // mutations caused by fromIndex coercion and by earlier indexed getters.
