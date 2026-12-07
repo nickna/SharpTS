@@ -202,7 +202,7 @@ public partial class Interpreter
         if (obj is SharpTSTypedArray typedArray
             && (index is double || RuntimeValue.FromBoxed(index).IsObject))
         {
-            value = ReadTypedArrayReferenceValue(typedArray, ToPropertyKey(index));
+            value = ReadTypedArrayReferenceValue(typedArray, TypedArrayReferenceKey(index));
             return true;
         }
         if (obj is VmInputPropertyView inputView)
@@ -252,7 +252,7 @@ public partial class Interpreter
         if (obj is SharpTSTypedArray typedArray
             && (index is double || RuntimeValue.FromBoxed(index).IsObject))
         {
-            WriteTypedArrayReferenceValue(typedArray, ToPropertyKey(index), value, _environment.IsStrictMode);
+            WriteTypedArrayReferenceValue(typedArray, TypedArrayReferenceKey(index), value, _environment.IsStrictMode);
             return true;
         }
         if (obj is VmInputPropertyView inputView)
