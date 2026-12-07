@@ -1585,6 +1585,28 @@ public partial class ILEmitter
         // non-hoisted locals are spilled at this read site.
         var receiverLocal = IL.DeclareLocal(_ctx.Types.Object);
         LocalBuilder? arrayLocal = null;
+        var endLabel = IL.DefineLabel();
+        bool usedNativeCounter = false;
+        if (!boxResult && hoisted is { } dense
+            && gi.Index is Expr.Variable index && IsIntegerCounterLocal(index.Name.Lexeme))
+        {
+            // A packed receiver accepts the native counter without a Number
+            // round-trip. A brand, storage or bounds miss still uses normal
+            // property lookup, including the original key and its conversion.
+            var miss = IL.DefineLabel();
+            var value = IL.DeclareLocal(_ctx.Types.Double);
+            IL.Emit(OpCodes.Ldloc, dense.TypedLocal);
+            IL.Emit(OpCodes.Brfalse, miss);
+            IL.Emit(OpCodes.Ldloc, dense.TypedLocal);
+            IL.Emit(OpCodes.Ldloc, _ctx.Locals.GetLocal(index.Name.Lexeme)!);
+            IL.Emit(OpCodes.Ldloca, value);
+            IL.Emit(OpCodes.Callvirt, _ctx.Runtime!.ArrayStorage.TryGetDoubleAtCounter);
+            IL.Emit(OpCodes.Brfalse, miss);
+            IL.Emit(OpCodes.Ldloc, value);
+            IL.Emit(OpCodes.Br, endLabel);
+            IL.MarkLabel(miss);
+            usedNativeCounter = true;
+        }
         if (hoisted is null)
         {
             EmitExpression(gi.Object);
@@ -1621,7 +1643,6 @@ public partial class ILEmitter
 
         var fallbackLabel = IL.DefineLabel();
         var boxedLabel = IL.DefineLabel();
-        var endLabel = IL.DefineLabel();
 
         // Conv_I4 is used only as a candidate. Round-tripping to double proves
         // exact integrality and Int32 range; Bne_Un also rejects NaN.
@@ -1631,21 +1652,24 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Bne_Un, fallbackLabel);
 
         var guardedArray = hoisted?.TypedLocal ?? arrayLocal!;
-        IL.Emit(OpCodes.Ldloc, guardedArray);
-        IL.Emit(OpCodes.Brfalse, boxResult ? fallbackLabel : boxedLabel);
-        if (!boxResult)
+        if (!usedNativeCounter)
         {
             IL.Emit(OpCodes.Ldloc, guardedArray);
-            IL.Emit(OpCodes.Ldloc, indexInt);
-            IL.Emit(OpCodes.Callvirt, _ctx.Runtime!.ArrayStorage.CanGetDouble);
-            IL.Emit(OpCodes.Brfalse, boxedLabel);
-        }
+            IL.Emit(OpCodes.Brfalse, boxResult ? fallbackLabel : boxedLabel);
+            if (!boxResult)
+            {
+                IL.Emit(OpCodes.Ldloc, guardedArray);
+                IL.Emit(OpCodes.Ldloc, indexInt);
+                IL.Emit(OpCodes.Callvirt, _ctx.Runtime!.ArrayStorage.CanGetDouble);
+                IL.Emit(OpCodes.Brfalse, boxedLabel);
+            }
 
-        IL.Emit(OpCodes.Ldloc, guardedArray);
-        IL.Emit(OpCodes.Ldloc, indexInt);
-        if (boxResult) IL.Emit(OpCodes.Conv_I8);
-        IL.Emit(OpCodes.Callvirt, boxResult ? _ctx.Runtime!.ArrayStorage.GetLong : _ctx.Runtime!.ArrayStorage.GetDouble);
-        IL.Emit(OpCodes.Br, endLabel);
+            IL.Emit(OpCodes.Ldloc, guardedArray);
+            IL.Emit(OpCodes.Ldloc, indexInt);
+            if (boxResult) IL.Emit(OpCodes.Conv_I8);
+            IL.Emit(OpCodes.Callvirt, boxResult ? _ctx.Runtime!.ArrayStorage.GetLong : _ctx.Runtime!.ArrayStorage.GetDouble);
+            IL.Emit(OpCodes.Br, endLabel);
+        }
 
         if (!boxResult)
         {

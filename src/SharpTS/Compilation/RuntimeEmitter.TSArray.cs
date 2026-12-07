@@ -261,6 +261,35 @@ public partial class RuntimeEmitter
         var canGetDouble = typeBuilder.DefineMethod("CanGetDouble",
             MethodAttributes.Public | MethodAttributes.HideBySig, _types.Boolean, [_types.Int32]);
         runtime.ArrayStorage.CanGetDouble = canGetDouble;
+        var tryGetDoubleAtCounter = typeBuilder.DefineMethod("TryGetDoubleAtCounter",
+            MethodAttributes.Assembly | MethodAttributes.HideBySig, _types.Boolean,
+            [_types.Int64, _types.Double.MakeByRefType()]);
+        runtime.ArrayStorage.TryGetDoubleAtCounter = tryGetDoubleAtCounter;
+        tryGetDoubleAtCounter.SetImplementationFlags(MethodImplAttributes.AggressiveInlining);
+        {
+            var il = tryGetDoubleAtCounter.GetILGenerator();
+            var miss = il.DefineLabel();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldfld, construction.IsNumeric);
+            il.Emit(OpCodes.Brfalse, miss);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldfld, construction.NumCount);
+            il.Emit(OpCodes.Conv_I8);
+            il.Emit(OpCodes.Bge_Un, miss);
+            il.Emit(OpCodes.Ldarg_2);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldfld, construction.NumStore);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Conv_I4);
+            il.Emit(OpCodes.Ldelem_R8);
+            il.Emit(OpCodes.Stind_R8);
+            il.Emit(OpCodes.Ldc_I4_1);
+            il.Emit(OpCodes.Ret);
+            il.MarkLabel(miss);
+            il.Emit(OpCodes.Ldc_I4_0);
+            il.Emit(OpCodes.Ret);
+        }
         var getDouble = typeBuilder.DefineMethod("GetDouble",
             MethodAttributes.Public | MethodAttributes.HideBySig, _types.Double, [_types.Int32]);
         runtime.ArrayStorage.GetDouble = getDouble;
@@ -268,6 +297,38 @@ public partial class RuntimeEmitter
         var setDouble = typeBuilder.DefineMethod("SetDouble",
             MethodAttributes.Public | MethodAttributes.HideBySig, _types.Void, [_types.Int32, _types.Double]);
         runtime.ArrayStorage.SetDouble = setDouble;
+        var setReservedDouble = typeBuilder.DefineMethod("SetReservedDouble",
+            MethodAttributes.Assembly | MethodAttributes.HideBySig, _types.Void, [_types.Int32, _types.Double]);
+        runtime.ArrayStorage.SetReservedDouble = setReservedDouble;
+        setReservedDouble.SetImplementationFlags(MethodImplAttributes.AggressiveInlining);
+        // Counted writes visit every index from zero on a mutable packed array
+        // with enough capacity. Publish any new length at the individual write
+        // so cancellation leaves the same visible prefix as ordinary indexing.
+        {
+            var il = setReservedDouble.GetILGenerator();
+            var done = il.DefineLabel();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldfld, construction.NumStore);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Ldarg_2);
+            il.Emit(OpCodes.Stelem_R8);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldfld, construction.NumCount);
+            il.Emit(OpCodes.Blt, done);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Ldc_I4_1);
+            il.Emit(OpCodes.Add);
+            il.Emit(OpCodes.Stfld, construction.NumCount);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldfld, construction.NumCount);
+            il.Emit(OpCodes.Conv_I8);
+            il.Emit(OpCodes.Stfld, construction.Length);
+            il.MarkLabel(done);
+            il.Emit(OpCodes.Ret);
+        }
         var pushDouble = typeBuilder.DefineMethod("PushDouble",
             MethodAttributes.Public | MethodAttributes.HideBySig, _types.Void, [_types.Double]);
         runtime.ArrayStorage.PushDouble = pushDouble;

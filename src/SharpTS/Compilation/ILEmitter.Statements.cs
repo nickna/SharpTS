@@ -1037,7 +1037,7 @@ public partial class ILEmitter
 
             // Array hoist preamble: emit isinst checks for loop-invariant arrays
             var hoisted = EmitArrayHoistPreamble(f.Body, f.Condition, f.Increment);
-            EmitCountedIndexWriteReservation(f);
+            var packedWriteComplete = EmitCountedIndexWriteReservation(f, activeIntCounter);
             // Typed-array receiver hoist (#928): cast loop-invariant numeric TypedArray receivers once.
             var taHoisted = EmitTypedArrayHoistPreamble(f.Body, f.Condition, f.Increment);
             // Promoted boolean arrays can expose one stable Span<bool> per loop. Direct
@@ -1097,6 +1097,8 @@ public partial class ILEmitter
 
             if (promotedFillComplete.HasValue)
                 builder.MarkLabel(promotedFillComplete.Value);
+            if (packedWriteComplete.HasValue)
+                builder.MarkLabel(packedWriteComplete.Value);
 
         }
         finally
@@ -1379,7 +1381,7 @@ public partial class ILEmitter
             || _ctx.TypeMap?.Get(receiver) is not TypeInfo.TypedArray { ElementType: "Int32" or "Float64" } array
             || (array.ElementType == "Int32"
                 ? compound.HasValue || !TryAnalyzeInt32CounterExpression(value, counterName, out _)
-                : !IsFloat64CounterExpression(value, counterName))
+                : !IsNumberCounterExpression(value, counterName))
             || _ctx.Locals.GetLocal(receiver.Name.Lexeme) == null
             || _ctx.Runtime == null)
         {
@@ -1484,14 +1486,14 @@ public partial class ILEmitter
         return true;
     }
 
-    private static bool IsFloat64CounterExpression(Expr value, string counter) => value switch
+    private static bool IsNumberCounterExpression(Expr value, string counter) => value switch
     {
         Expr.Literal { Value: double } => true,
         Expr.Variable variable => variable.Name.Lexeme == counter,
-        Expr.Grouping grouping => IsFloat64CounterExpression(grouping.Expression, counter),
+        Expr.Grouping grouping => IsNumberCounterExpression(grouping.Expression, counter),
         Expr.Binary { Operator.Type: TokenType.PLUS or TokenType.MINUS or TokenType.STAR or
-            TokenType.SLASH or TokenType.PERCENT } binary => IsFloat64CounterExpression(binary.Left, counter)
-                && IsFloat64CounterExpression(binary.Right, counter),
+            TokenType.SLASH or TokenType.PERCENT } binary => IsNumberCounterExpression(binary.Left, counter)
+                && IsNumberCounterExpression(binary.Right, counter),
         _ => false
     };
 
@@ -1862,7 +1864,7 @@ public partial class ILEmitter
         SetStackUnknown();
     }
 
-    private void EmitCountedIndexWriteReservation(Stmt.For loop)
+    private Label? EmitCountedIndexWriteReservation(Stmt.For loop, string? nativeCounter)
     {
         if (!CountedIndexWriteLoopAnalyzer.TryAnalyze(loop, out var reservation)
             || _ctx.TypeMap?.Get(reservation.Array) is not TypeInfo.Array
@@ -1873,7 +1875,7 @@ public partial class ILEmitter
                 { Descriptor.Kind: ArrayElementsKind.Double } hoisted
             || _ctx.Runtime is null)
         {
-            return;
+            return null;
         }
 
         var boundLocal = IL.DeclareLocal(_ctx.Types.Double);
@@ -1888,7 +1890,7 @@ public partial class ILEmitter
             IL.Emit(OpCodes.Pop);
             _ctx.ILBuilder.MarkLabel(skip);
             SetStackUnknown();
-            return;
+            return null;
         }
         IL.Emit(OpCodes.Stloc, boundLocal);
         IL.Emit(OpCodes.Ldloc, boundLocal);
@@ -1905,10 +1907,46 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Call, typeof(Math).GetMethod(
             nameof(Math.Ceiling), [_ctx.Types.Double])!);
         IL.Emit(OpCodes.Conv_I4);
+        var count = IL.DeclareLocal(_ctx.Types.Int32);
+        IL.Emit(OpCodes.Dup);
+        IL.Emit(OpCodes.Stloc, count);
         IL.Emit(OpCodes.Callvirt, _ctx.Runtime.ArrayStorage.EnsureDoubleCapacity);
 
+        Label? complete = null;
+        if (nativeCounter != null && loop.Initializer is Stmt.Var { IsVar: false }
+            && CanWriteArrayStorageDirectly && IsPrimitiveNumericStorage(reservation.Bound.Name.Lexeme)
+            && !HasRawNumericValue(reservation.Bound) && IsNumberCounterExpression(reservation.Value, nativeCounter))
+        {
+            // Reservation covered [0, count) and neither the bound nor the RHS
+            // can call guest code. A failed brand or mutability test takes the
+            // ordinary loop, including its prototype/descriptor-aware setter.
+            IL.Emit(OpCodes.Ldloc, hoisted.TypedLocal);
+            IL.Emit(OpCodes.Callvirt, _ctx.Runtime.ArrayStorage.CanMutateNumericGetter);
+            IL.Emit(OpCodes.Brfalse, skip);
+            var counter = _ctx.Locals.GetLocal(nativeCounter)!;
+            var next = IL.DefineLabel();
+            complete = _ctx.ILBuilder.DefineLabel("packed_write_complete");
+            IL.MarkLabel(next);
+            EmitCancellationCheck();
+            IL.Emit(OpCodes.Ldloc, counter);
+            IL.Emit(OpCodes.Ldloc, count);
+            IL.Emit(OpCodes.Conv_I8);
+            IL.Emit(OpCodes.Bge, complete.Value);
+            IL.Emit(OpCodes.Ldloc, hoisted.TypedLocal);
+            IL.Emit(OpCodes.Ldloc, counter);
+            IL.Emit(OpCodes.Conv_I4);
+            EmitArrayAssignmentNumber(reservation.Value);
+            IL.Emit(OpCodes.Callvirt, _ctx.Runtime.ArrayStorage.SetReservedDouble);
+            IL.Emit(OpCodes.Ldloc, counter);
+            IL.Emit(OpCodes.Ldc_I4_1);
+            IL.Emit(OpCodes.Conv_I8);
+            IL.Emit(OpCodes.Add);
+            IL.Emit(OpCodes.Stloc, counter);
+            IL.Emit(OpCodes.Br, next);
+        }
         _ctx.ILBuilder.MarkLabel(skip);
         SetStackUnknown();
+        return complete;
     }
 
     protected override void EmitIf(Stmt.If i)

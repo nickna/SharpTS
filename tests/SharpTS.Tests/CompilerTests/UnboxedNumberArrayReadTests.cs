@@ -150,6 +150,26 @@ public sealed class UnboxedNumberArrayReadTests
     }
 
     [Fact]
+    public void NativeCounterRead_PreservesNegativePropertiesAndArrayLikeReceivers()
+    {
+        const string source = """
+            function read(values: number[]): number {
+                let sum = 0;
+                for (let i = -1; i < 2; i++) sum += values[i] * (i + 2);
+                return sum;
+            }
+            const values: number[] = [3, 4];
+            (values as any)["-1"] = 9;
+            const record: any = { "-1": 9, "0": 3, "1": 4 };
+            console.log(read(values), read(record));
+            """;
+        Assert.Contains(ReadInstructions(FindFunction(Compile(source), "read")), instruction =>
+            instruction.Operand is MethodBase { Name: "TryGetDoubleAtCounter" });
+        Assert.Equal("27 27\n", TestHarness.RunCompiled(source));
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+    }
+
+    [Fact]
     public void NumericConsumer_UsesGuardedGetDoubleWithoutBoxingHotResult()
     {
         Assembly assembly = Compile("""
