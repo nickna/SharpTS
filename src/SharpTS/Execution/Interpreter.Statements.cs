@@ -1828,7 +1828,10 @@ public partial class Interpreter
     // Statement handlers - called by the dispatch switch
 
     internal ExecutionResult VisitBlock(Stmt.Block block) =>
-        ExecuteBlock(block.Statements, new RuntimeEnvironment(_environment));
+        ExecuteBlock(block.Statements, GetBlockEnvironment(block));
+
+    private RuntimeEnvironment GetBlockEnvironment(Stmt.Block block) =>
+        block.IsExpressionOnly ? _environment : new RuntimeEnvironment(_environment);
 
     internal ExecutionResult VisitLabeledStatement(Stmt.LabeledStatement labeledStmt) =>
         ExecuteLabeledStatement(labeledStmt);
