@@ -113,6 +113,31 @@ public sealed class ObjectEnumerationArgumentTests
         AssertOutput(mode, source, "a 2\n");
     }
 
+    [Theory]
+    [InlineData(ExecutionMode.Interpreted)]
+    [InlineData(ExecutionMode.Compiled)]
+    public void KeysResultReadsLiveArrayPrototypeMembers(ExecutionMode mode)
+    {
+        const string source = """
+            const keys: any = Object.keys({one: 1, two: 2});
+            const prototype: any = Array.prototype;
+            const parent: any = Object.prototype;
+            const join = prototype.join;
+            console.log(keys.join(":"), keys.join === join, keys.constructor === Array);
+            Object.defineProperty(prototype, "join", {
+                get() { return this === keys ? 17 : 19; },
+                configurable: true
+            });
+            console.log(keys.join);
+            Object.defineProperty(prototype, "join", {value: null, configurable: true});
+            console.log(keys.join === null);
+            parent.join = 42;
+            delete prototype.join;
+            console.log(keys.join);
+            """;
+        AssertOutput(mode, source, "one:two true true\n17\ntrue\n42\n");
+    }
+
     private static void AssertOutput(ExecutionMode mode, string source, string expected)
     {
         if (mode == ExecutionMode.Compiled)

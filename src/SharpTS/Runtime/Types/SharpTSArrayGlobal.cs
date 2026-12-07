@@ -174,7 +174,8 @@ public sealed class SharpTSArrayPrototype : ISharpTSMutableBuiltIn, ISharpTSSymb
         var method = BuiltIns.ArrayBuiltIns.GetPrototypeMethod(name);
         return method is null
             ? null
-            : _methodCache.GetOrAdd(name, _ => new ArrayPrototypeMethodWrapper(name, method));
+            : _methodCache.GetOrAdd(name,
+                static (key, implementation) => new ArrayPrototypeMethodWrapper(key, implementation), method);
     }
 
     internal ISharpTSCallable GetIntrinsicValuesMethod()

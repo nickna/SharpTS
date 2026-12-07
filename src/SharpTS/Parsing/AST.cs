@@ -530,8 +530,19 @@ public abstract record Stmt
     public record Block(List<Stmt> Statements) : Stmt
     {
         // The interpreter and its resolver must agree on lexical distances.
-        // Expression statements cannot introduce bindings into this block.
-        internal bool IsExpressionOnly => Statements.TrueForAll(static s => s is Expression);
+        // Expressions and conditionals with expression-only arms cannot
+        // introduce bindings into this block.
+        internal bool RequiresLexicalScope => Statements.Exists(static statement => statement switch
+        {
+            Expression => false,
+            If conditional => !IsExpressionBranch(conditional.ThenBranch)
+                || !IsExpressionBranch(conditional.ElseBranch),
+            _ => true
+        });
+
+        private static bool IsExpressionBranch(Stmt? branch)
+            => branch is null or Expression
+                || branch is Block block && block.Statements.TrueForAll(static statement => statement is Expression);
     }
     // ParameterName identifies a lowered destructuring prologue without inferring meaning from a generated name.
     public record Sequence(List<Stmt> Statements, Token? ParameterName = null) : Stmt;  // Like Block but without creating a new scope

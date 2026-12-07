@@ -31,6 +31,51 @@ namespace SharpTS.Tests.SharedTests;
 /// </summary>
 public class LoopBodyBlockScopeCaptureTests
 {
+    [Fact]
+    public void ConditionalLoopBodiesPreserveEvalAndPerIterationCaptures()
+    {
+        // Only interpreted eval has access to the caller's lexical bindings.
+        const string source = """
+            const readers: any[] = [];
+            let value = 70;
+            function collect() {
+                let value = 10;
+                for (let i = 0; i < 3; i++) {
+                    if (i === 1) {
+                        eval("value += 5; let local = 1");
+                        readers.push(() => i + value);
+                    } else readers.push(() => i);
+                    value++;
+                }
+                console.log(eval("typeof local"), value);
+            }
+            collect();
+            console.log(readers[0](), readers[1](), readers[2](), value);
+            """;
+        Assert.Equal("undefined 18\n0 19 2 70\n", TestHarness.RunInterpreted(source));
+    }
+
+    [Theory, ModeData]
+    public void AsyncConditionalKeepsBranchLocalsAcrossSuspension(ExecutionMode mode)
+    {
+        const string source = """
+            async function read(flag: boolean) {
+                let value = "outer";
+                if (flag) {
+                    let value = "inner";
+                    if (flag) { value += await Promise.resolve("!"); }
+                    console.log(value);
+                } else {
+                    if (!flag) { value += await Promise.resolve("?"); }
+                    console.log(value);
+                }
+                console.log(value);
+            }
+            read(true).then(() => read(false));
+            """;
+        Assert.Equal("inner!\nouter\nouter?\nouter?\n", TestHarness.Run(source, mode));
+    }
+
     // ---- Headline #1223 shape: body const captured inside an arrow ----
 
     [Theory, ModeData]
