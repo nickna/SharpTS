@@ -2179,7 +2179,8 @@ public partial class RuntimeEmitter
             new ObjectIntegrityInputs(runtime.ArrayStorage, runtime.DescriptorStorage, runtime.ObjectStorage,
                 materializeConstructorDescriptor, runtime.ObjectKeys.Names, runtime.ObjectFields.Interface),
             new GeneratorIntegrityInputs(runtime.FunctionValues.Type, runtime.FunctionValues.GetMethodInfo,
-                runtime.GeneratorPrototypes.Kind, runtime.GeneratorPrototypes.EnsureOwnPrototype));
+                runtime.GeneratorPrototypes.Kind, runtime.GeneratorPrototypes.EnsureOwnPrototype),
+            runtime.RegExps.Implementation?.Type);
         EmitObjectSeal(typeBuilder, runtime.ObjectState,
             new ObjectIntegrityInputs(runtime.ArrayStorage, runtime.DescriptorStorage, runtime.ObjectStorage,
                 materializeConstructorDescriptor, runtime.ObjectKeys.Names, runtime.ObjectFields.Interface));

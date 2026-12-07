@@ -10,8 +10,8 @@ namespace SharpTS.Tests.SharedTests;
 /// </summary>
 public class RegExpExecSemanticsTests
 {
-    [Fact]
-    public void Test_UsesLivePrototypeAndOwnAccessorsWithTheOriginalReceiver()
+    [Theory, ModeData]
+    public void Test_UsesLivePrototypeAndOwnAccessorsWithTheOriginalReceiver(ExecutionMode mode)
     {
         var source = """
             const proto: any = RegExp.prototype;
@@ -32,11 +32,11 @@ public class RegExpExecSemanticsTests
             Object.defineProperty(rx, "test", { set: function (value: any) {} });
             console.log(typeof rx.test);
             """;
-        Assert.Equal("replacement\nundefined\ntrue\ntrue\ntrue\nundefined\n", TestHarness.Run(source, ExecutionMode.Interpreted));
+        Assert.Equal("replacement\nundefined\ntrue\ntrue\ntrue\nundefined\n", TestHarness.Run(source, mode));
     }
 
-    [Fact]
-    public void Test_AcceptsCustomExecOnObjectsAndRejectsPrimitiveResults()
+    [Theory, ModeData]
+    public void Test_AcceptsCustomExecOnObjectsAndRejectsPrimitiveResults(ExecutionMode mode)
     {
         var source = """
             const test: any = RegExp.prototype.test;
@@ -52,11 +52,11 @@ public class RegExpExecSemanticsTests
             value = 4;
             try { test.call(rx, "x"); } catch (e) { console.log(e instanceof TypeError); }
             """;
-        Assert.Equal("true\ntrue\nfalse\ntrue\ntrue\n", TestHarness.Run(source, ExecutionMode.Interpreted));
+        Assert.Equal("true\ntrue\nfalse\ntrue\ntrue\n", TestHarness.Run(source, mode));
     }
 
-    [Fact]
-    public void RegExpLiteral_ReflectsLastIndexAndKeepsEachInstancesStorageIndependent()
+    [Theory, ModeData]
+    public void RegExpLiteral_ReflectsLastIndexAndKeepsEachInstancesStorageIndependent(ExecutionMode mode)
     {
         var source = """
             function fresh(): any { return /a/; }
@@ -73,11 +73,11 @@ public class RegExpExecSemanticsTests
             console.log(Object.getOwnPropertyDescriptor(first, "lastIndex")!.writable, second.test("a"));
             """;
         Assert.Equal("true 0 0\n0 true false false\ntrue 0 undefined\nextra true\nfalse true\n",
-            TestHarness.Run(source, ExecutionMode.Interpreted));
+            TestHarness.Run(source, mode));
     }
 
-    [Fact]
-    public void Test_CoercesLastIndexOnceAndPreservesItOnSuccessAndFailure()
+    [Theory, ModeData]
+    public void Test_CoercesLastIndexOnceAndPreservesItOnSuccessAndFailure(ExecutionMode mode)
     {
         var source = """
             const re: any = /(a)\1/;
@@ -88,11 +88,11 @@ public class RegExpExecSemanticsTests
             re.lastIndex = { valueOf: function (): number { throw "coercion"; } };
             try { re.test("aa"); } catch (e) { console.log(e); }
             """;
-        Assert.Equal("true false 2 true\ncoercion\n", TestHarness.Run(source, ExecutionMode.Interpreted));
+        Assert.Equal("true false 2 true\ncoercion\n", TestHarness.Run(source, mode));
     }
 
-    [Fact]
-    public void Test_ResolvesExecAfterInputCoercionAndBeforeLastIndexCoercion()
+    [Theory, ModeData]
+    public void Test_ResolvesExecAfterInputCoercionAndBeforeLastIndexCoercion(ExecutionMode mode)
     {
         var source = """
             const re: any = /a/;
@@ -117,11 +117,11 @@ public class RegExpExecSemanticsTests
             } };
             console.log(late.test("a"), late.test("a"));
             """;
-        Assert.Equal("true input>get>miss\ntrue false\n", TestHarness.Run(source, ExecutionMode.Interpreted));
+        Assert.Equal("true input>get>miss\ntrue false\n", TestHarness.Run(source, mode));
     }
 
-    [Fact]
-    public void Test_ObservesPrototypeExecAndRetainsGlobalAndStickyIndexUpdates()
+    [Theory, ModeData]
+    public void Test_ObservesPrototypeExecAndRetainsGlobalAndStickyIndexUpdates(ExecutionMode mode)
     {
         var source = """
             const proto: any = RegExp.prototype;
@@ -138,7 +138,7 @@ public class RegExpExecSemanticsTests
             sticky.lastIndex = 1;
             console.log(sticky.test("ba"), sticky.lastIndex, sticky.test("ba"), sticky.lastIndex);
             """;
-        Assert.Equal("true false 2\ntrue 2 false 0\ntrue 2 false 0\n", TestHarness.Run(source, ExecutionMode.Interpreted));
+        Assert.Equal("true false 2\ntrue 2 false 0\ntrue 2 false 0\n", TestHarness.Run(source, mode));
     }
 
     [Fact]
