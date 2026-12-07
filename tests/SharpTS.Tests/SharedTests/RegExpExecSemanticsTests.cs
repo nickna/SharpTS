@@ -11,6 +11,137 @@ namespace SharpTS.Tests.SharedTests;
 public class RegExpExecSemanticsTests
 {
     [Fact]
+    public void Test_UsesLivePrototypeAndOwnAccessorsWithTheOriginalReceiver()
+    {
+        var source = """
+            const proto: any = RegExp.prototype;
+            const original: any = proto.test;
+            const rx: any = /a/;
+            proto.test = function (): any { return this === rx ? "replacement" : "wrong"; };
+            console.log(rx.test("miss"));
+            delete proto.test;
+            console.log(typeof rx.test);
+            Object.defineProperty(proto, "test", {
+                configurable: true,
+                get: function (): any { console.log(this === rx); return original; }
+            });
+            Object.defineProperty(rx, "exec", {
+                get: function (): any { console.log(this === rx); return function (): any { return {}; }; }
+            });
+            console.log(rx.test("miss"));
+            Object.defineProperty(rx, "test", { set: function (value: any) {} });
+            console.log(typeof rx.test);
+            """;
+        Assert.Equal("replacement\nundefined\ntrue\ntrue\ntrue\nundefined\n", TestHarness.Run(source, ExecutionMode.Interpreted));
+    }
+
+    [Fact]
+    public void Test_AcceptsCustomExecOnObjectsAndRejectsPrimitiveResults()
+    {
+        var source = """
+            const test: any = RegExp.prototype.test;
+            let value: any = /x/;
+            const rx: any = { exec: function (): any { return value; } };
+            console.log(test.call(rx, "x"));
+            value = function () {};
+            console.log(test.call(rx, "x"));
+            value = null;
+            console.log(test.call(rx, "x"));
+            value = undefined;
+            try { test.call(rx, "x"); } catch (e) { console.log(e instanceof TypeError); }
+            value = 4;
+            try { test.call(rx, "x"); } catch (e) { console.log(e instanceof TypeError); }
+            """;
+        Assert.Equal("true\ntrue\nfalse\ntrue\ntrue\n", TestHarness.Run(source, ExecutionMode.Interpreted));
+    }
+
+    [Fact]
+    public void RegExpLiteral_ReflectsLastIndexAndKeepsEachInstancesStorageIndependent()
+    {
+        var source = """
+            function fresh(): any { return /a/; }
+            const first = fresh(), second = fresh();
+            console.log(first !== second, first.lastIndex, second.lastIndex);
+            const d = Object.getOwnPropertyDescriptor(first, "lastIndex")!;
+            console.log(d.value, d.writable, d.enumerable, d.configurable);
+            const index = { valueOf: function (): number { return 2; } };
+            first.lastIndex = index;
+            second.extra = 1;
+            console.log(first.lastIndex === index, second.lastIndex, typeof first.extra);
+            console.log(Object.keys(second).join(","), Object.hasOwn(second, "lastIndex"));
+            Object.freeze(first);
+            console.log(Object.getOwnPropertyDescriptor(first, "lastIndex")!.writable, second.test("a"));
+            """;
+        Assert.Equal("true 0 0\n0 true false false\ntrue 0 undefined\nextra true\nfalse true\n",
+            TestHarness.Run(source, ExecutionMode.Interpreted));
+    }
+
+    [Fact]
+    public void Test_CoercesLastIndexOnceAndPreservesItOnSuccessAndFailure()
+    {
+        var source = """
+            const re: any = /(a)\1/;
+            let reads = 0;
+            const index = { valueOf: function (): number { reads++; return 99; } };
+            re.lastIndex = index;
+            console.log(re.test("aa"), re.test("ab"), reads, re.lastIndex === index);
+            re.lastIndex = { valueOf: function (): number { throw "coercion"; } };
+            try { re.test("aa"); } catch (e) { console.log(e); }
+            """;
+        Assert.Equal("true false 2 true\ncoercion\n", TestHarness.Run(source, ExecutionMode.Interpreted));
+    }
+
+    [Fact]
+    public void Test_ResolvesExecAfterInputCoercionAndBeforeLastIndexCoercion()
+    {
+        var source = """
+            const re: any = /a/;
+            let order = "";
+            const input = { toString: function (): string {
+                order += "input>";
+                Object.defineProperty(re, "exec", {
+                    configurable: true,
+                    get: function (): any {
+                        order += "get>";
+                        return function (s: string): any { order += s; return {}; };
+                    }
+                });
+                return "miss";
+            } };
+            console.log(re.test(input), order);
+
+            const late: any = /a/;
+            late.lastIndex = { valueOf: function (): number {
+                late.exec = function (s: string): any { return null; };
+                return 0;
+            } };
+            console.log(late.test("a"), late.test("a"));
+            """;
+        Assert.Equal("true input>get>miss\ntrue false\n", TestHarness.Run(source, ExecutionMode.Interpreted));
+    }
+
+    [Fact]
+    public void Test_ObservesPrototypeExecAndRetainsGlobalAndStickyIndexUpdates()
+    {
+        var source = """
+            const proto: any = RegExp.prototype;
+            const original: any = proto.exec;
+            let gets = 0;
+            Object.defineProperty(proto, "exec", {
+                configurable: true,
+                get: function (): any { gets++; return original; }
+            });
+            console.log(/a/.test("a"), /a/.test("b"), gets);
+            const global: any = /a/g;
+            console.log(global.test("ba"), global.lastIndex, global.test("ba"), global.lastIndex);
+            const sticky: any = /a/y;
+            sticky.lastIndex = 1;
+            console.log(sticky.test("ba"), sticky.lastIndex, sticky.test("ba"), sticky.lastIndex);
+            """;
+        Assert.Equal("true false 2\ntrue 2 false 0\ntrue 2 false 0\n", TestHarness.Run(source, ExecutionMode.Interpreted));
+    }
+
+    [Fact]
     public void IntrinsicGlobalMatchBuffer_BecomesArrayBackingWithoutCopy()
     {
         var regexp = new SharpTSRegExp("[a-z]+", "g");

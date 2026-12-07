@@ -1778,23 +1778,16 @@ public partial class Interpreter
         // overrides (`r.global = false`) propagate.
         if (obj is SharpTSRegExp regex)
         {
-            if (regex.TryGetAccessor(memberName, out var rxGetter, out _) && rxGetter != null)
-                return RuntimeValue.FromBoxed(rxGetter.CallBoxed(this, []));
+            if (regex.TryGetAccessor(memberName, out var rxGetter, out _))
+                return rxGetter is null
+                    ? RuntimeValue.Undefined
+                    : RuntimeValue.FromBoxed(FunctionBuiltIns.CallWithThis(this, rxGetter, regex, []));
             if (regex.TryGetProperty(memberName, out var ownValue))
                 return RuntimeValue.FromBoxed(ownValue);
-            if (memberName == "exec")
+            if (memberName is "test" or "exec")
             {
-                // RegExpExec performs ordinary prototype lookup. Resolve the
-                // current descriptor before the category registry's intrinsic
-                // fallback so prototype data replacements and accessors are
-                // invoked with the RegExp instance as their receiver.
-                var regexpPrototype = GetRegExpPrototype();
-                return TryReadDescriptor(
-                    regexpPrototype.GetOwnPropertyDescriptor(memberName),
-                    regex,
-                    out var prototypeExec)
-                    ? RuntimeValue.FromBoxed(prototypeExec)
-                    : RuntimeValue.Undefined;
+                // Use the live method, including a replacement inherited after deletion.
+                return RuntimeValue.FromBoxed(GetPropertyValue(GetRegExpPrototype(), memberName, regex));
             }
             if (memberName == "flags")
             {
