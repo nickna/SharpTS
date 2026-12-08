@@ -766,6 +766,9 @@ public static class ArrayBuiltIns
         if (arr.TryGetPackedReadSegments(len, 0, out var first, out var second)
             && ContainsOnlyStrings(first) && ContainsOnlyStrings(second))
         {
+            // An outer getter may have replaced its receiver's elements with
+            // strings before reentering join. A top-level packed join needs no entry.
+            if (interp.IsJoiningArray(arr)) return RuntimeValue.EmptyString;
             // All values are own strings, so joining these spans cannot invoke a
             // getter or conversion that mutates the backing deque.
             var text = new DefaultInterpolatedStringHandler(0, 0, null, stackalloc char[256]);
@@ -774,16 +777,30 @@ public static class ArrayBuiltIns
             AppendJoinedStrings(ref text, second, separator);
             return RuntimeValue.FromString(text.ToStringAndClear());
         }
-        var sb = new System.Text.StringBuilder();
-        for (int i = 0; i < len; i++)
+        return JoinArrayElements(interp, arr, len, separator);
+    }
+
+    private static RuntimeValue JoinArrayElements(Interpreter interp, SharpTSArray arr, int len, string separator)
+    {
+        var active = interp.GetJoiningArrays();
+        if (!active.Add(arr)) return RuntimeValue.EmptyString;
+        try
         {
-            if (i > 0) sb.Append(separator);
-            if (!arr.TryGetPresentDataIndex(i, out var v))
-                v = GetElement(interp, arr, i);
-            if (v is null or SharpTSUndefined) continue;
-            sb.Append(CoerceToJsString(interp, v));
+            var sb = new System.Text.StringBuilder();
+            for (int i = 0; i < len; i++)
+            {
+                if (i > 0) sb.Append(separator);
+                if (!arr.TryGetPresentDataIndex(i, out var v))
+                    v = GetElement(interp, arr, i);
+                if (v is null or SharpTSUndefined) continue;
+                sb.Append(CoerceToJsString(interp, v));
+            }
+            return RuntimeValue.FromString(sb.ToString());
         }
-        return RuntimeValue.FromString(sb.ToString());
+        finally
+        {
+            active.Remove(arr);
+        }
     }
 
     private static bool ContainsOnlyStrings(ReadOnlySpan<object?> values)

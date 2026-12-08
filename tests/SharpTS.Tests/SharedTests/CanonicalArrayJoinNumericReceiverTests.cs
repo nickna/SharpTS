@@ -47,6 +47,72 @@ public sealed class CanonicalArrayJoinNumericReceiverTests
         Assert.Equal("a:\nfirst|3|\na|getter|inherited|\n", TestHarness.Run(source, ExecutionMode.Interpreted));
     }
 
+    [Fact]
+    public void InterpreterJoinRendersCyclicElementsAsEmptyAndReusesDistinctChildren()
+    {
+        const string source = """
+            const self: any = ["start", 0, "end"];
+            self[1] = self;
+            console.log(self.join("-"));
+            const left: any = ["L"];
+            const right: any = ["R", left];
+            left.push(right);
+            console.log(left.join("|"), right.join("|"));
+            const child = [1, 2];
+            console.log([[child], child].join("|"));
+            const inherited: any = ["p", "q"];
+            delete inherited[1];
+            const proto = Object.create(Array.prototype);
+            Object.defineProperty(proto, "1", { get() { return inherited; } });
+            Object.setPrototypeOf(inherited, proto);
+            console.log(inherited.join("|"));
+            """;
+        Assert.Equal("start--end\nL|R, R|L,\n1,2|1,2\np|\n",
+            TestHarness.Run(source, ExecutionMode.Interpreted));
+    }
+
+    [Fact]
+    public void InterpreterJoinHandlesReentryAndReleasesBothReceiversAfterAThrow()
+    {
+        const string source = """
+            const changed: any = ["a", { toString() {
+                changed[1] = "b";
+                return "[" + changed.join("/") + "]";
+            } }];
+            console.log(changed.join("|"), changed.join("|"));
+            const numbers = [1, 2];
+            const separator: any = { toString() { return numbers.join("-"); } };
+            console.log(numbers.join(separator));
+            let fail = true;
+            const marker = {};
+            const child = [{ toString() { if (fail) throw marker; return "ok"; } }];
+            const parent = [child, "end"];
+            try { parent.join("|"); } catch (e) { console.log(e === marker); }
+            fail = false;
+            console.log(parent.join("|"), child.join());
+            """;
+        Assert.Equal("a|[] a|b\n11-22\ntrue\nok|end ok\n",
+            TestHarness.Run(source, ExecutionMode.Interpreted));
+    }
+
+    [Fact]
+    public void InterpreterJoinRecognizesItsReceiverWhenResumingAGenerator()
+    {
+        const string source = """
+            let calls = 0;
+            const values: any = [{ toString() {
+                if (++calls > 1) return "unexpected";
+                return String(iterator.next().value);
+            } }];
+            function* generate() { yield "ready"; yield values.join(":"); }
+            const iterator = generate();
+            iterator.next();
+            console.log("[" + values.join() + "]", calls);
+            iterator.next();
+            """;
+        Assert.Equal("[] 1\n", TestHarness.Run(source, ExecutionMode.Interpreted));
+    }
+
     public static IEnumerable<object[]> Cases()
     {
         yield return ["contents-before-join", "function pack(prefix:number,...values:number[]):number[]{return values}\nconst log:string[]=[];const values:any={[Symbol.iterator](){log.push(\"iterator\");let index=0;return{next(){log.push(\"next\");return index++===0?{value:2,done:false}:{done:true}}}}};function tail(){log.push(\"tail\");return 4}const result:any=pack(0,...values,tail());console.log(result.length,result[0],result[1],result.join(\",\"),log.join(\",\"));", "2 2 4 2,4 iterator,next,next,tail\n"];

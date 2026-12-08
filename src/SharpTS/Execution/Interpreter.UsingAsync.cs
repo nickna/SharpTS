@@ -8,18 +8,13 @@ namespace SharpTS.Execution;
 
 public partial class Interpreter
 {
-    private readonly Dictionary<RuntimeEnvironment, UsingTracker> _asyncUsingTrackers =
-        new(System.Collections.Generic.ReferenceEqualityComparer.Instance);
-
     private UsingTracker GetUsingTracker()
     {
         for (RuntimeEnvironment? scope = _environment; scope is not null; scope = scope.Enclosing)
         {
-            if (ReferenceEquals(_syncUsingScope.Owner, scope)) break;
-            if (_asyncUsingTrackers.TryGetValue(scope, out var tracker)) return tracker;
+            if (scope.OwnsUsingScope) return scope.UsingTracker ??= new UsingTracker(this);
         }
-        _syncUsingScope.Owner ??= _environment; // Top-level script or module.
-        return _syncUsingScope.Tracker ??= new UsingTracker(this);
+        return _environment.UsingTracker ??= new UsingTracker(this); // Top-level script or module.
     }
 
     private static bool IsGuestUsingFailure(Exception exception) => exception is
@@ -43,8 +38,9 @@ public partial class Interpreter
         IEvaluationContext context, List<Stmt> statements, RuntimeEnvironment environment)
     {
         var tracker = new UsingTracker(this);
-        _asyncUsingTrackers.TryGetValue(environment, out var previous);
-        _asyncUsingTrackers[environment] = tracker;
+        var previousUsingScope = (environment.OwnsUsingScope, environment.UsingTracker);
+        environment.OwnsUsingScope = true;
+        environment.UsingTracker = tracker;
         var completion = ExecutionResult.Success();
         try
         {
@@ -70,8 +66,7 @@ public partial class Interpreter
         }
         finally
         {
-            if (previous is null) _asyncUsingTrackers.Remove(environment);
-            else _asyncUsingTrackers[environment] = previous;
+            (environment.OwnsUsingScope, environment.UsingTracker) = previousUsingScope;
             completion = await tracker.DisposeAllAsync(completion);
         }
         return completion;

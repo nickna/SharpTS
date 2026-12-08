@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using SharpTS.Execution;
 using SharpTS.Parsing;
 using SharpTS.Runtime.Exceptions;
 using SharpTS.Runtime.Types;
@@ -18,6 +19,11 @@ namespace SharpTS.Runtime;
 /// <seealso cref="TypeEnvironment"/>
 public class RuntimeEnvironment : ScopeChain<RuntimeValue, RuntimeEnvironment>
 {
+    // Keep disposal ownership with the block's lexical environment while a
+    // generator worker is parked or an async handler awaits its continuation.
+    internal bool OwnsUsingScope { get; set; }
+    internal Interpreter.UsingTracker? UsingTracker { get; set; }
+
     private bool? _requiresUnmappedArguments;
 
     // Follow the function's closure, including after an await or a call

@@ -1,13 +1,82 @@
 using System.Reflection;
 using SharpTS.Execution;
 using SharpTS.Parsing;
+using SharpTS.Runtime.BuiltIns;
 using SharpTS.Runtime.Types;
+using SharpTS.Tests.Infrastructure;
 using Xunit;
 
 namespace SharpTS.Tests.RuntimeTests;
 
 public class GeneratorLifetimeTests
 {
+    [Theory]
+    [InlineData("iterator.next()", "child after yield\nchild\nparent\n")]
+    [InlineData("iterator.return(7)", "child\nparent\n")]
+    [InlineData("iterator.throw('stop')", "child\nparent\nstop\n")]
+    public void SuspendedDelegationKeepsUsingResourcesInTheirOwnBlocks(string resume, string cleanup)
+    {
+        string source = $$"""
+            function resource(name: string): any {
+                return { [Symbol.dispose]() { console.log(name); } };
+            }
+            function* child() {
+                using first = resource("child");
+                yield 1;
+                using second = resource("child after yield");
+            }
+            function* parent() {
+                using held = resource("parent");
+                yield* child();
+            }
+            const iterator: any = parent();
+            {
+                using before = resource("caller before yield");
+                console.log(iterator.next().value);
+                using after = resource("caller after yield");
+            }
+            {
+                using before = resource("caller before resume");
+                try { {{resume}}; } catch (error) { console.log(error); }
+                using after = resource("caller after resume");
+            }
+            """;
+        Assert.Equal("1\ncaller after yield\ncaller before yield\n" + cleanup
+            + "caller after resume\ncaller before resume\n", TestHarness.RunInterpreted(source));
+    }
+
+    [Fact]
+    public void AbortingSuspendedWorkerPreservesCallerUsingScope()
+    {
+        using var output = new StringWriter();
+        using var interpreter = new Interpreter(output, TextWriter.Null);
+        var generator = Create(interpreter, """
+            function* values() {
+                using held = { [Symbol.dispose]() { console.log("generator dispose"); } };
+                yield 1;
+            }
+            const iterator = values();
+            iterator;
+            """);
+        interpreter.Environment.Define("abort", new BuiltInMethod("abort", 0, (_, _, _) =>
+        {
+            generator.Dispose();
+            Assert.True(Worker(generator).Join(TimeSpan.FromSeconds(2)));
+            return null;
+        }));
+        interpreter.InterpretRepl(new Parser(new Lexer("""
+            {
+                using first = { [Symbol.dispose]() { console.log("caller first"); } };
+                console.log(iterator.next().value);
+                using second = { [Symbol.dispose]() { console.log("caller second"); } };
+                abort();
+                console.log("aborted");
+            }
+            """).ScanTokens()).ParseOrThrow());
+        Assert.Equal("1\ngenerator dispose\naborted\ncaller second\ncaller first\n",
+            output.ToString().ReplaceLineEndings("\n"));
+    }
+
     [Fact]
     public void GeneratorDisposalStopsSuspendedWorkerAndIsIdempotent()
     {

@@ -22,14 +22,10 @@ namespace SharpTS.Execution;
 
 public partial class Interpreter
 {
-    // Synchronous blocks save the previous scope on the call stack. Create a
-    // disposal tracker only when a using declaration actually executes.
-    private (RuntimeEnvironment? Owner, UsingTracker? Tracker) _syncUsingScope;
-
     /// <summary>
     /// Tracks resources declared with 'using' for automatic disposal at scope exit.
     /// </summary>
-    private sealed class UsingTracker(Interpreter interpreter)
+    internal sealed class UsingTracker(Interpreter interpreter)
     {
         private readonly Interpreter _interpreter = interpreter;
         private List<(object? Resource, ISharpTSCallable? Method, bool IsAsync, bool AwaitResult)>? _resources;
@@ -191,8 +187,9 @@ public partial class Interpreter
 
     private ExecutionResult ExecuteBlock(List<Stmt> statements, RuntimeEnvironment environment, bool prepareDeclarations)
     {
-        var previousUsingScope = _syncUsingScope;
-        _syncUsingScope = (environment, null);
+        var previousUsingScope = (environment.OwnsUsingScope, environment.UsingTracker);
+        environment.OwnsUsingScope = true;
+        environment.UsingTracker = null;
 
         ExecutionResult blockResult = ExecutionResult.Success();
 
@@ -240,8 +237,8 @@ public partial class Interpreter
         }
         finally
         {
-            var tracker = _syncUsingScope.Tracker;
-            _syncUsingScope = previousUsingScope;
+            var tracker = environment.UsingTracker;
+            (environment.OwnsUsingScope, environment.UsingTracker) = previousUsingScope;
             if (tracker is { HasResources: true })
             {
                 blockResult = tracker.DisposeAll(blockResult);
