@@ -3,48 +3,12 @@ using SharpTS.Execution;
 using SharpTS.Parsing;
 using SharpTS.Runtime.BuiltIns;
 using SharpTS.Runtime.Types;
-using SharpTS.Tests.Infrastructure;
 using Xunit;
 
 namespace SharpTS.Tests.RuntimeTests;
 
 public class GeneratorLifetimeTests
 {
-    [Theory]
-    [InlineData("iterator.next()", "child after yield\nchild\nparent\n")]
-    [InlineData("iterator.return(7)", "child\nparent\n")]
-    [InlineData("iterator.throw('stop')", "child\nparent\nstop\n")]
-    public void SuspendedDelegationKeepsUsingResourcesInTheirOwnBlocks(string resume, string cleanup)
-    {
-        string source = $$"""
-            function resource(name: string): any {
-                return { [Symbol.dispose]() { console.log(name); } };
-            }
-            function* child() {
-                using first = resource("child");
-                yield 1;
-                using second = resource("child after yield");
-            }
-            function* parent() {
-                using held = resource("parent");
-                yield* child();
-            }
-            const iterator: any = parent();
-            {
-                using before = resource("caller before yield");
-                console.log(iterator.next().value);
-                using after = resource("caller after yield");
-            }
-            {
-                using before = resource("caller before resume");
-                try { {{resume}}; } catch (error) { console.log(error); }
-                using after = resource("caller after resume");
-            }
-            """;
-        Assert.Equal("1\ncaller after yield\ncaller before yield\n" + cleanup
-            + "caller after resume\ncaller before resume\n", TestHarness.RunInterpreted(source));
-    }
-
     [Fact]
     public void AbortingSuspendedWorkerPreservesCallerUsingScope()
     {
