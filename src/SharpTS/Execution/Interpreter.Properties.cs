@@ -337,16 +337,11 @@ public partial class Interpreter
         // Keep ordinary synchronous member reads out of the shared async state
         // machine. SyncEvaluationContext only returns completed ValueTasks, but
         // resuming that state machine still dominates tight traversal loops.
-        if (get.Object is Expr.Variable nsVar && CanUseRegistryNamespace(nsVar))
+        if (get.Object is Expr.Variable nsVar && GetRegistryStaticMethod(nsVar, get.Name.Lexeme) is { } member)
         {
-            object? member = BuiltInRegistry.Instance.GetStaticMethod(
-                nsVar.Name.Lexeme, get.Name.Lexeme);
-            if (member is not null)
-            {
-                return member is BuiltInMethod bm && bm.IsConstant
-                    ? RuntimeValue.FromBoxed(bm.CallBoxed(this, []))
-                    : RuntimeValue.FromBoxed(LocalizeStaticBuiltInValue(nsVar.Name.Lexeme, member));
-            }
+            return member is BuiltInMethod bm && bm.IsConstant
+                ? RuntimeValue.FromBoxed(bm.CallBoxed(this, []))
+                : RuntimeValue.FromBoxed(LocalizeStaticBuiltInValue(nsVar.Name.Lexeme, member));
         }
 
         return EvaluateGetOnValue(get, EvaluateRV(get.Object));
@@ -360,22 +355,14 @@ public partial class Interpreter
     {
         // Only synthetic namespaces lack a runtime owner. Real objects and
         // lexical bindings must use their live properties below.
-        if (get.Object is Expr.Variable nsVar && CanUseRegistryNamespace(nsVar))
+        if (get.Object is Expr.Variable nsVar && GetRegistryStaticMethod(nsVar, get.Name.Lexeme) is { } member)
         {
-            var member = BuiltInRegistry.Instance.GetStaticMethod(nsVar.Name.Lexeme, get.Name.Lexeme);
-            if (member != null)
+            // Zero-arity methods such as Date.now remain callable when detached.
+            if (member is BuiltInMethod bm && bm.IsConstant)
             {
-                // Only invoke when the method is marked as wrapping a constant (e.g. Number.MAX_VALUE).
-                // Previously the check was `MinArity == 0 && MaxArity == 0`, which also matched real
-                // zero-arity methods like Date.now — breaking the `const nativeNow = Date.now;
-                // nativeNow()` aliasing idiom (used by lodash/minimatch/etc.). IsConstant is set
-                // by BuiltInMethod.CreateConstant / BuiltInStaticBuilder.CallableConstant.
-                if (member is BuiltInMethod bm && bm.IsConstant)
-                {
-                    return RuntimeValue.FromBoxed(bm.CallBoxed(this, []));
-                }
-                return RuntimeValue.FromBoxed(LocalizeStaticBuiltInValue(nsVar.Name.Lexeme, member));
+                return RuntimeValue.FromBoxed(bm.CallBoxed(this, []));
             }
+            return RuntimeValue.FromBoxed(LocalizeStaticBuiltInValue(nsVar.Name.Lexeme, member));
         }
 
         return EvaluateGetOnValue(get, await ctx.EvaluateExprAsync(get.Object));
@@ -391,10 +378,14 @@ public partial class Interpreter
     private bool IsRegistryOnlyNamespace(string name)
         => !IsRealmIntrinsicName(name) && !_globalConstants.ContainsKey(name);
 
-    private bool CanUseRegistryNamespace(Expr.Variable reference)
-        => IsRegistryOnlyNamespace(reference.Name.Lexeme)
-            && !_locals.ContainsKey(reference)
-            && !_environment.IsDefined(reference.Name.Lexeme);
+    private ISharpTSCallable? GetRegistryStaticMethod(Expr.Variable reference, string memberName)
+    {
+        string name = reference.Name.Lexeme;
+        if (BuiltInRegistry.Instance.TryGetNamespace(name, out var ns) && IsRegistryOnlyNamespace(name)
+            && !_locals.ContainsKey(reference) && !_environment.IsDefined(name))
+            return ns!.GetMethod(memberName);
+        return null;
+    }
 
     private bool CanUseGlobalThisRegistryNamespace(Expr.Variable reference, string name)
     {

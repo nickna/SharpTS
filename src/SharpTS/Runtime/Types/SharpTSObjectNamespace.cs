@@ -33,6 +33,16 @@ public class SharpTSObjectNamespace : ISharpTSCallable, ISharpTSSymbolPropertyBa
     public object? GetMember(string name)
     {
         if (_extras.HasProperty(name)) return _extras.GetProperty(name);
+        return GetNativeMember(name);
+    }
+
+    // An explicit data or accessor descriptor owns the entire property. Only
+    // untouched virtual static methods can skip the ordinary member call path.
+    internal BuiltInMethod? GetUnmodifiedMethod(string name)
+        => _extras.HasProperty(name) ? null : GetNativeMember(name) as BuiltInMethod;
+
+    private object? GetNativeMember(string name)
+    {
         if (_deletedBuiltIns.Contains(name)) return null;
         if (_realmBuiltIns.TryGetValue(name, out var cached)) return cached;
         var member = ObjectBuiltIns.GetStaticMethod(name);

@@ -517,6 +517,7 @@ public partial class Interpreter
     internal Runtime.Types.SharpTSMath GetMath() => _math ??= new Runtime.Types.SharpTSMath();
     private Runtime.Types.SharpTSJSON? _json;
     internal Runtime.Types.SharpTSJSON GetJSON() => _json ??= new Runtime.Types.SharpTSJSON();
+    private SharpTSReflect? _reflect;
 
     /// <summary>
     /// Resolves a per-realm mutable built-in intrinsic by its global name
@@ -545,6 +546,11 @@ public partial class Interpreter
         if (name == "JSON")
         {
             value = GetJSON();
+            return true;
+        }
+        if (name == BuiltInNames.Reflect)
+        {
+            value = _reflect ??= new SharpTSReflect();
             return true;
         }
         if (name == BuiltInNames.Intl)
@@ -609,7 +615,7 @@ public partial class Interpreter
     /// method identity holds (<c>Math.max === Math.max</c>).
     /// </summary>
     internal static bool IsRealmIntrinsicName(string name)
-        => name is BuiltInNames.Console or BuiltInNames.Intl or "Object" or "Math" or "JSON" or "String" or "Number" or "Boolean" or "Array" or "ArrayBuffer" or "SharedArrayBuffer" or "RegExp" or "Promise"
+        => name is BuiltInNames.Console or BuiltInNames.Intl or BuiltInNames.Reflect or "Object" or "Math" or "JSON" or "String" or "Number" or "Boolean" or "Array" or "ArrayBuffer" or "SharedArrayBuffer" or "RegExp" or "Promise"
             || BuiltInNames.IsErrorTypeName(name);
 
     // Per-realm String/Number/Boolean.prototype. Each is an extensible ECMA-262

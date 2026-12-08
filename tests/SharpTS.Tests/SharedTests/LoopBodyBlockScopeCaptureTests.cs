@@ -32,6 +32,35 @@ namespace SharpTS.Tests.SharedTests;
 public class LoopBodyBlockScopeCaptureTests
 {
     [Fact]
+    public void SingleLexicalBindingPreservesInitializationCaptureAndEvalConflicts()
+    {
+        const string source = """
+            function outcome(fn: any) {
+                try { return fn(); } catch (e: any) { return e.name; }
+            }
+            function redeclare() {
+                { let local = 1; eval("var local = 9"); }
+                return "no conflict";
+            }
+            function readLoop() {
+                const readers: any[] = [];
+                for (let i = 0; i < 2; i++) {
+                    console.log(outcome(() => local));
+                    const local = i;
+                    readers.push(() => local);
+                }
+                console.log(readers[0](), readers[1]());
+            }
+            function catchVar() {
+                try { throw 1; } catch (local) { eval("var local = 9"); return local; }
+            }
+            readLoop();
+            console.log(outcome(redeclare), catchVar());
+            """;
+        Assert.Equal("ReferenceError\nReferenceError\n0 1\nSyntaxError 9\n", TestHarness.RunInterpreted(source));
+    }
+
+    [Fact]
     public void ConditionalLoopBodiesPreserveEvalAndPerIterationCaptures()
     {
         // Only interpreted eval has access to the caller's lexical bindings.

@@ -420,6 +420,9 @@ public class BuiltInMethod : ISharpTSFunctionObject, IBuiltInFunctionMetadata
     /// Calls the method with RuntimeValue arguments.
     /// </summary>
     public RuntimeValue CallV2(Interpreter interpreter, ReadOnlySpan<RuntimeValue> arguments)
+        => CallWithReceiverV2(interpreter, _receiver, arguments);
+
+    internal RuntimeValue CallWithReceiverV2(Interpreter interpreter, object? receiver, ReadOnlySpan<RuntimeValue> arguments)
     {
         if (arguments.Length < _minArity || arguments.Length > _maxArity)
         {
@@ -429,7 +432,7 @@ public class BuiltInMethod : ISharpTSFunctionObject, IBuiltInFunctionMetadata
         // Fast path: if we have a V2 implementation, use it directly
         if (_implementationV2 != null)
         {
-            return _implementationV2(interpreter, RuntimeValue.FromBoxed(_receiver), arguments);
+            return _implementationV2(interpreter, RuntimeValue.FromBoxed(receiver), arguments);
         }
 
         // Slow path: convert to legacy call
@@ -439,7 +442,7 @@ public class BuiltInMethod : ISharpTSFunctionObject, IBuiltInFunctionMetadata
             boxedArgs.Add(arg.ToObject());
         }
 
-        var result = GetLegacyImplementation()(interpreter, _receiver, boxedArgs);
+        var result = GetLegacyImplementation()(interpreter, receiver, boxedArgs);
         return RuntimeValue.FromBoxed(result);
     }
 

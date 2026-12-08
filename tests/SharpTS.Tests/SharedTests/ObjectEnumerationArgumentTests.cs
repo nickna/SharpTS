@@ -138,6 +138,52 @@ public sealed class ObjectEnumerationArgumentTests
         AssertOutput(mode, source, "one:two true true\n17\ntrue\n42\n");
     }
 
+    [Theory, ModeData]
+    public void NativeKeysIsCapturedBeforeArgumentsCanReplaceIt(ExecutionMode mode)
+    {
+        const string source = """
+            const O: any = Object;
+            const target = {first: 1};
+            function replace() {
+                O.keys = function(this: any) { return this === O ? ["new"] : []; };
+                return target;
+            }
+            console.log(O.keys(replace()).join(), O.keys(target).join());
+            Object.defineProperty(O, "keys", { configurable: true,
+                get: function(this: any) {
+                    const readFromOwner = this === O;
+                    return function(this: any) { return [readFromOwner && this === O]; };
+                }
+            });
+            console.log(O.keys(target).join());
+            delete O.keys;
+            const parent: any = Function.prototype;
+            parent.keys = function(this: any) { return this === O ? ["inherited"] : []; };
+            console.log(O.keys(target).join());
+            """;
+        AssertOutput(mode, source, "first new\ntrue\ninherited\n");
+    }
+
+    [Theory, ModeData]
+    public void ReflectKeysSnapshotIncludesHiddenNamesAndSymbolsWithoutReadingAccessors(ExecutionMode mode)
+    {
+        const string source = """
+            const record: any = { first: 0, get middle() { throw 1; } };
+            const token = Symbol("s");
+            Object.defineProperty(record, token, { get() { throw 2; } });
+            Object.defineProperty(record, "hidden", { value: 3 });
+            record["10"] = 0;
+            record["2"] = 0;
+            const first = Reflect.ownKeys(record);
+            const proxy = new Proxy(record, { ownKeys(target) { return Reflect.ownKeys(target); } });
+            first[0] = "other";
+            const next = Reflect.ownKeys(proxy);
+            console.log(next.length, next.slice(0, 5).join(","), next[5] === token);
+            console.log(first[0], Object.keys(proxy).join(","));
+            """;
+        AssertOutput(mode, source, "6 2,10,first,middle,hidden true\nother 2,10,first,middle\n");
+    }
+
     private static void AssertOutput(ExecutionMode mode, string source, string expected)
     {
         if (mode == ExecutionMode.Compiled)

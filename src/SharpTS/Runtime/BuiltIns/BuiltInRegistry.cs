@@ -572,8 +572,8 @@ public sealed class BuiltInRegistry
             SingletonFactory: () => Types.SharpTSReflect.Instance,
             GetMethod: name => ReflectBuiltIns.GetStaticMethod(name)
         ));
-        registry.RegisterInstanceType(typeof(Types.SharpTSReflect), (_, name) =>
-            ReflectBuiltIns.GetStaticMethod(name));
+        registry.RegisterInstanceType(typeof(Types.SharpTSReflect), (instance, name) =>
+            ((Types.SharpTSReflect)instance).GetMethod(name));
     }
 
     private static void RegisterMapNamespace(BuiltInRegistry registry)

@@ -646,6 +646,8 @@ public static class ReflectBuiltIns
                     throw new ThrowException(new SharpTSTypeError(
                         "Reflect.ownKeys requires an object target"));
                 var target = args[0].ToObject()!;
+                if (target.GetType() == typeof(SharpTSObject))
+                    return RuntimeValue.FromObject(((SharpTSObject)target).CreateOwnKeyArray());
                 List<object?> keys = [];
                 if (FunctionObjectProperties.TryGetStorage(target, interpreter, out var properties))
                 {

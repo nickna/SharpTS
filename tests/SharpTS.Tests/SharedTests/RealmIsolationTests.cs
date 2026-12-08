@@ -16,6 +16,24 @@ namespace SharpTS.Tests.SharedTests;
 public class RealmIsolationTests
 {
     [Fact]
+    public void ReflectMethodsBelongToTheRealmOfTheirNamespace()
+    {
+        using var first = new Interpreter(TextWriter.Null, TextWriter.Null);
+        using var second = new Interpreter(TextWriter.Null, TextWriter.Null);
+        Assert.True(first.TryGetRealmIntrinsic("Reflect", out var firstReflect));
+        Assert.True(second.TryGetRealmIntrinsic("Reflect", out var secondReflect));
+        Assert.NotSame(firstReflect, secondReflect);
+
+        var firstMethod = first.GetProperty(firstReflect, "ownKeys");
+        var secondMethod = second.GetProperty(secondReflect, "ownKeys");
+        Assert.NotNull(firstMethod);
+        Assert.NotNull(secondMethod);
+        Assert.NotSame(firstMethod, secondMethod);
+        Assert.Same(firstMethod, second.GetProperty(firstReflect, "ownKeys"));
+        Assert.Same(secondMethod, first.GetProperty(secondReflect, "ownKeys"));
+    }
+
+    [Fact]
     public void HostRegisteredGlobals_AreOwnGlobalObjectProperties()
     {
         using var interpreter = new Interpreter(TextWriter.Null, TextWriter.Null);

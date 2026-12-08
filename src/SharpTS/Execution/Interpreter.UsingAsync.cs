@@ -11,15 +11,15 @@ public partial class Interpreter
     private readonly Dictionary<RuntimeEnvironment, UsingTracker> _asyncUsingTrackers =
         new(System.Collections.Generic.ReferenceEqualityComparer.Instance);
 
-    private UsingTracker? FindUsingTracker()
+    private UsingTracker GetUsingTracker()
     {
-        _usingTrackerStack.TryPeek(out var ordinary);
         for (RuntimeEnvironment? scope = _environment; scope is not null; scope = scope.Enclosing)
         {
-            if (ordinary is not null && ReferenceEquals(ordinary.OwnerScope, scope)) return ordinary;
+            if (ReferenceEquals(_syncUsingScope.Owner, scope)) break;
             if (_asyncUsingTrackers.TryGetValue(scope, out var tracker)) return tracker;
         }
-        return ordinary;
+        _syncUsingScope.Owner ??= _environment; // Top-level script or module.
+        return _syncUsingScope.Tracker ??= new UsingTracker(this);
     }
 
     private static bool IsGuestUsingFailure(Exception exception) => exception is
@@ -42,7 +42,7 @@ public partial class Interpreter
     private async ValueTask<ExecutionResult> ExecuteUsingHandlerBlockCore(
         IEvaluationContext context, List<Stmt> statements, RuntimeEnvironment environment)
     {
-        var tracker = new UsingTracker(this, environment);
+        var tracker = new UsingTracker(this);
         _asyncUsingTrackers.TryGetValue(environment, out var previous);
         _asyncUsingTrackers[environment] = tracker;
         var completion = ExecutionResult.Success();
