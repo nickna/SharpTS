@@ -5,6 +5,48 @@ namespace SharpTS.Tests.SharedTests;
 
 public sealed class CanonicalArrayJoinNumericReceiverTests
 {
+    [Theory, ModeData]
+    public void StringKeysJoinUsesTheMethodSelectedBeforeEvaluatingArguments(ExecutionMode mode)
+    {
+        const string source = """
+            const keys: any = Object.keys({ 10: 1, first: 2, 2: 3, 1: 4 });
+            const longSeparator = "xy".repeat(150);
+            const expected = "1" + longSeparator + "2" + longSeparator + "10" + longSeparator + "first";
+            console.log(keys.join(longSeparator) === expected);
+            function separator() { keys.join = () => "own"; return "|"; }
+            console.log(keys.join(separator()), keys.join("|"));
+            delete keys.join;
+            const prototype: any = Array.prototype;
+            const saved = prototype.join;
+            Object.defineProperty(prototype, "join", { configurable: true, get() {
+                return function(this: any) { return this === keys ? "getter" : "wrong"; };
+            } });
+            console.log(keys.join(), saved.call({0:"a", 1:"b", length:2}, ":"));
+            """;
+        Assert.Equal("true\n1|2|10|first own\ngetter a:b\n", TestHarness.Run(source, mode));
+    }
+
+    [Fact]
+    public void InterpreterJoinSnapshotsLengthBeforeCoercionAndReadsLaterElementsLive()
+    {
+        // #4012 also tracks the compiled join implementation.
+        const string source = """
+            const shrinking: any = ["a","b"];
+            const separator = { toString() { shrinking.length = 1; return ":"; } };
+            console.log(shrinking.join(separator));
+            const values: any = [{ toString() { values[1] = 3; return "first"; } }, 2, null];
+            console.log(values.join("|"));
+            const array: any = ["a","b","c","d"];
+            const parent = Object.create(Array.prototype);
+            Object.defineProperty(parent, "2", { get() { return this === array ? "inherited" : "wrong"; } });
+            Object.setPrototypeOf(array, parent);
+            Object.defineProperty(array, "1", { get() { delete array[2]; return "getter"; } });
+            delete array[3];
+            console.log(array.join("|"));
+            """;
+        Assert.Equal("a:\nfirst|3|\na|getter|inherited|\n", TestHarness.Run(source, ExecutionMode.Interpreted));
+    }
+
     public static IEnumerable<object[]> Cases()
     {
         yield return ["contents-before-join", "function pack(prefix:number,...values:number[]):number[]{return values}\nconst log:string[]=[];const values:any={[Symbol.iterator](){log.push(\"iterator\");let index=0;return{next(){log.push(\"next\");return index++===0?{value:2,done:false}:{done:true}}}}};function tail(){log.push(\"tail\");return 4}const result:any=pack(0,...values,tail());console.log(result.length,result[0],result[1],result.join(\",\"),log.join(\",\"));", "2 2 4 2,4 iterator,next,next,tail\n"];

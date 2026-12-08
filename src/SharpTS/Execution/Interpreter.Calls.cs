@@ -582,20 +582,31 @@ public partial class Interpreter
         if (call.Callee is Expr.Get member)
         {
             object? receiver = Evaluate(member.Object);
-            if (receiver is string text && GetStringPrototype().GetUnmodifiedMethod(member.Name.Lexeme) is { } intrinsic)
+            var intrinsic = receiver switch
+            {
+                string => GetStringPrototype().GetUnmodifiedMethod(member.Name.Lexeme),
+                SharpTSArray array when array.GetType() == typeof(SharpTSArray)
+                    && member.Name.Lexeme == "join" && !array.HasExplicitPrototype
+                    && !array.HasNamedProperty("join")
+                    && _currentModule is not { DotNetExtensionTypes.Count: > 0 }
+                    && call.Arguments is [] or [not Expr.Spread]
+                    => (array.IntrinsicPrototype ?? GetArrayPrototype()).GetUnmodifiedJoin(),
+                _ => null
+            };
+            if (intrinsic is not null)
             {
                 // Capture the live method before arguments can replace or delete it. Small
                 // calls can pass the receiver directly without creating a bound method.
                 switch (call.Arguments)
                 {
                     case []:
-                        return intrinsic.CallWithReceiverV2(this, text, []);
+                        return intrinsic.CallWithReceiverV2(this, receiver, []);
                     case [var first] when first is not Expr.Spread:
-                        return intrinsic.CallWithReceiverV2(this, text, [EvaluateRV(first)]);
+                        return intrinsic.CallWithReceiverV2(this, receiver, [EvaluateRV(first)]);
                     case [var first, var second] when first is not Expr.Spread && second is not Expr.Spread:
-                        return intrinsic.CallWithReceiverV2(this, text, [EvaluateRV(first), EvaluateRV(second)]);
+                        return intrinsic.CallWithReceiverV2(this, receiver, [EvaluateRV(first), EvaluateRV(second)]);
                 }
-                callee = intrinsic.Bind(text);
+                callee = intrinsic.Bind(receiver);
             }
             else callee = BindLiveNamedCallReceiver(member, receiver);
         }
@@ -617,6 +628,8 @@ public partial class Interpreter
             callee is not DotNetMethod &&
             !HasSpreadArgs(call.Arguments))
         {
+            if (v2Callee is BuiltInMethod native && call.Arguments is [var argument])
+                return native.CallV2(this, [EvaluateRV(argument)]);
             int argCount = call.Arguments.Count;
             var rented = ArrayPool<RuntimeValue>.Shared.Rent(Math.Max(argCount, 1));
             try
