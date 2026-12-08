@@ -14,7 +14,9 @@ public partial class Interpreter
         {
             if (scope.OwnsUsingScope) return scope.UsingTracker ??= new UsingTracker(this);
         }
-        return _environment.UsingTracker ??= new UsingTracker(this); // Top-level script or module.
+        // A top-level script or module can register resources without ExecuteBlock.
+        _environment.OwnsUsingScope = true;
+        return _environment.UsingTracker = new UsingTracker(this);
     }
 
     private static bool IsGuestUsingFailure(Exception exception) => exception is
