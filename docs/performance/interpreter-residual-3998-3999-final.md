@@ -1,6 +1,12 @@
 # Final interpreter replay for string methods and Object.keys
 
-The final candidate at `8460c261b` ran all ten unfiltered drivers again in fresh processes against merged main, August and Node. The two target drivers also ran on the block-only build. All full-cohort launch means and checksums in this report come from this final replay. The initial baseline column refers to the independent three main/August rounds published with the earlier candidate at `17cb39ace`. [First candidate, baseline and numeric-key rechecks](interpreter-residual-3998-3999.md)
+The shipping revision `662c13b23` took 0.802× main's time, 0.836× August time and 1.030× the pre-review build's time across all 44 cases. All 220 independently computed checksums matched. In the 10 Object.keys and 12 string cases, the shipping build took 0.572× and 0.835× main's elapsed time, respectively. [Post-review measurements](#review-fix-confirmation)
+
+All ten Object.keys cases were within 5% of August or faster. The remaining historical short-budget string result was `indexOf(100)`, which took 1.087× August time in three additional stock-budget pairs. With a longer warm-up it took 0.923× by paired median. The initial `includes(100)` outlier returned to within 1% in its stock-budget recheck. [Shipping search rechecks](#short-string-searches-after-review)
+
+## Performance measurements before review
+
+The performance build at `8460c261b` ran all ten unfiltered drivers again in fresh processes against merged main, August and Node. The two target drivers also ran on the block-only build. The launch means, checksums and follow-up diagnostics in the sections below describe this revision. The post-review confirmation appears after them. The initial baseline column refers to the independent three main/August rounds published with the earlier candidate at `17cb39ace`. [First candidate, baseline and numeric-key rechecks](interpreter-residual-3998-3999.md)
 
 In the initial replay, merged main used 1.228× August time for the ten Object.keys cases and 1.078× for the twelve string cases. Nine key cases and six string cases took over 5% longer. The component studies compare direct enumeration, retained arrays, fixed string positions and checksum-only controls. [Key enumeration profiles](interpreter-keys-residual-3999.md) · [String operation profiles](interpreter-string-residual-3998.md)
 
@@ -171,7 +177,7 @@ The original block-only allocation study explains the scope changes and gives th
 
 Run Windows x64 Release builds on an Intel Core i7-14700T with .NET SDK 10.0.404, .NET runtime 10.0.15 and Node v22.23.2. August was `572a2e31b` (CLI SHA-256 `58fb7aebdf6275c3423666e365248c9e7b312e9ceb9911d9bf3c04e8b8b806be`). Main was `bad1c2a91`, whose production sources match the saved `b5bac4f50` Release CLI (SHA-256 `af20fd0c1246788c2a3a5460b431b3b11f785db56a6b2df009119d739a760b15`). The candidate was `8460c261b` (CLI SHA-256 `66932c40800ef23dee4532301c8ef21032a9781b36426faf21cda26447935360`).
 
-The ten workload drivers match the August Git blobs. Every revision ran the same absolute driver paths with v3 `lib/bench.ts` (Git blob `42c613c6909042c6bf7209be21d3372c434bc00d`). Clear case and parameter filters, use default JIT settings, and set `SHARPTS_BENCH_WARMUP_MS=100` and `SHARPTS_BENCH_SAMPLE_MS=300`. Run each family in its original order with `dotnet <SharpTS.dll> --no-tsconfig <driver.ts>` or `node --experimental-strip-types --no-warnings <driver.ts>`. Keep the mean in every `BENCH` row.
+The ten workload drivers match the August Git blobs. Every revision ran the same absolute driver paths with v3 `lib/bench.ts` (Git blob `42c613c6909042c6bf7209be21d3372c434bc00d`). Clear `SHARPTS_BENCH_CASE`, `SHARPTS_BENCH_PARAM` and `SHARPTS_BENCH_LIST_CASES`. Use default JIT settings and set `SHARPTS_BENCH_WARMUP_MS=100` and `SHARPTS_BENCH_SAMPLE_MS=300`. Run each family in its original order with `dotnet <SharpTS.dll> --no-tsconfig <driver.ts>` or `node --experimental-strip-types --no-warnings <driver.ts>`. Keep the mean in every `BENCH` row.
 
 For the initial two-family replay, start the first family with main, Node, August. Rotate this order left once per family and once more per round. For the full replay, start with main, Node, candidate, August and rotate left once per family in the order in the first table. Reverse each family's order for round two. Run the extra block-only interpreter after the four engines in rounds one and three and before them in round two, for the two target families only. Every launch was a separate process.
 
@@ -233,3 +239,87 @@ The original 22-case main/Node/August measurements underpin the initial baseline
 | `sort/sort?n=100` | 2204604455 | 0.1690093, 0.2957372, 0.1528227 | 0.0831485, 0.0914773, 0.0899039 | 0.0837909, 0.1068624, 0.0855009 | 0.0098459, 0.0091065, 0.0091614 | — |
 | `sort/sort?n=1000` | 2149745202 | 0.7005933, 0.9119918, 0.7145176 | 0.4183403, 0.4414722, 0.4562401 | 0.4362387, 0.4909131, 0.4179958 | 0.26232, 0.2137109, 0.2146391 | — |
 | `sort/sort?n=10000` | 2147240973 | 15.69855, 13.8672, 15.025295 | 5.069765, 5.5897463, 5.1135 | 5.6786981, 5.3813089, 5.1408627 | 3.0736286, 2.9218845, 3.0339838 | — |
+
+## Review-fix confirmation
+
+Release candidate `662c13b23` (CLI SHA-256 `cfba24f72e1fcdd19a3a58dcf7b8557f4809ac080e87a8478ce351174954437d`) was compared with the performance build `8460c261b`, merged main and August following review fixes. Every launched family used the original unfiltered v3 driver and stock 100 ms warm-up and 300 ms sampling target. Each engine ran in three fresh processes. Run the first family in the order main, Node, candidate, August, performance build. Rotate left once per family in full-replay table order and reverse the order for round two.
+
+All 220 independently collected engine/case checksums matched. Ratios below are geometric means of case-level ratios of medians.
+
+| Cases | Count | Review / performance build | Review / August | Review / main |
+|---|---:|---:|---:|---:|
+| Object.keys | 10 | 1.127 | 0.692 | 0.572 |
+| String methods | 12 | 1.017 | 0.878 | 0.835 |
+| Eight control families | 22 | 0.995 | 0.887 | 0.915 |
+| Full cohort | 44 | 1.030 | 0.836 | 0.802 |
+
+Against main, 35 cases were faster by over 5%, seven finished within 5%, and two took over 5% longer. The two were regex at 100 iterations (1.189× main) and sort at 10,000 iterations (1.077× main). Compared directly with the pre-review build, this shipping revision took 1.030× across all 44 cases and 1.127× for Object.keys.
+
+In the original-order cohort, all ten key cases were within 5% of August or faster. The numeric 10,000-iteration case took 16.13 ms versus 17.86 ms on August. All 12 string cases beat merged main. The two short searches were slower than August by the ratio of medians, with `indexOf(100)` at 1.091× and `includes(100)` at 1.117×. The other ten string cases beat August by over 5%.
+
+The shipping allocation probes measured 13,763,032 bytes for 10,000 iterations of numeric keys with a join and 27,924,578 bytes for the proxy loop. The fixed and fresh string controls each used 3,342,336 bytes per 4,096 calls. [Key allocation measurements](interpreter-keys-residual-3999.md) · [String allocation measurements](interpreter-string-residual-3998.md)
+
+### Short string searches after review
+
+Two additional paired comparisons used August and the shipping build. The stock set ran the full unfiltered driver in its original order with a 100 ms warm-up and a 300 ms sample target. The warmed set retained all four 100-iteration cases in their original order with a 1,500 ms warm-up and 1,500 ms sample target. Each set used three fresh pairs. August ran first in rounds one and three, and the shipping build ran first in round two. Times are milliseconds per 100-iteration callback.
+
+| Warm-up / sample ms | Case | August launch means | Shipping launch means | Shipping / August medians | Median paired ratio |
+|---|---|---|---|---:|---:|
+| 100 / 300 | `string-indexof` | 0.1717115, 0.2212727, 0.2061159 | 0.2661615, 0.1540196, 0.2240005 | 1.087 | 1.087 |
+| 100 / 300 | `string-includes` | 0.0676060, 0.0646377, 0.0652234 | 0.0875181, 0.0625788, 0.0656669 | 1.007 | 1.007 |
+| 1500 / 1500 | `string-indexof` | 0.0614729, 0.0628925, 0.0646996 | 0.0587554, 0.0580598, 0.0584121 | 0.929 | 0.923 |
+| 1500 / 1500 | `string-includes` | 0.0627391, 0.0619366, 0.0628935 | 0.0577446, 0.0584569, 0.0587569 | 0.932 | 0.934 |
+
+The short `indexOf(100)` gap in #3998 repeated in the shipping recheck (1.087× median paired). With the larger timing budgets `indexOf` measured 0.923×, faster in 3 of three pairs. The stock `includes(100)` outlier returned to within 5% (1.007×), and the warmed ratio was 0.934×, faster in 3 of three. The earlier order, tiering and sample-window diagnostics used the pre-review build.
+
+<details>
+<summary>Three launch means for every case</summary>
+
+| Family and case | Checksum | August means ms | Main means ms | Performance build means ms | Review build means ms | Node means ms | Review / performance build | Review / August |
+|---|---:|---|---|---|---|---|---:|---:|
+| `object-keys/object-keys-exact?n=10000` | 40000 | 38.3074, 40.60515, 38.305375 | 43.6335625, 42.4636375, 38.4734375 | 28.2350545, 23.4815231, 32.30465 | 32.06904, 27.9675727, 34.1072556 | 0.0623688, 0.0807076, 0.0683252 | 1.136 | 0.837 |
+| `object-keys/object-keys-numeric?n=10000` | 10000 | 17.8630588, 18.2396294, 16.9286722 | 26.3017, 41.723575, 20.4630667 | 11.2738593, 10.2237233, 16.7081611 | 19.8119375, 11.7489423, 16.1303105 | 1.7363387, 1.8903906, 1.7548257 | 1.431 | 0.903 |
+| `object-keys/object-keys-mutated?n=10000` | 30000 | 7.61551, 7.2726048, 8.3405889 | 8.86795, 9.4938125, 8.6834086 | 6.2069163, 6.2208633, 6.7549578 | 6.4244277, 6.4249809, 7.1503786 | 0.0529837, 0.0690423, 0.0475236 | 1.033 | 0.844 |
+| `object-keys/object-keys-accessor?n=10000` | 20000 | 7.1453651, 7.1271326, 7.5915375 | 8.72856, 10.0459133, 8.4793444 | 6.3954191, 6.3356396, 6.5470717 | 6.6304652, 7.3244829, 7.2425881 | 0.6781633, 1.1749219, 0.7404882 | 1.132 | 1.014 |
+| `object-keys/object-keys-proxy?n=10000` | 30000 | 47.2499625, 44.82605, 51.6450875 | 54.8155, 54.3229625, 54.468375 | 28.0681545, 30.19768, 27.9597909 | 28.5698273, 30.03763, 30.22792 | 8.4621667, 13.8836455, 8.4113389 | 1.070 | 0.636 |
+| `object-keys/object-keys-exact?n=100000` | 400000 | 71.790425, 87.3458875, 74.0661375 | 92.3772, 113.3210125, 87.6120125 | 57.19985, 56.6667125, 57.4013125 | 58.6939625, 57.6542375, 60.5062625 | 0.5088232, 0.8526145, 0.502608 | 1.026 | 0.792 |
+| `object-keys/object-keys-numeric?n=100000` | 100000 | 291.2146125, 235.583475, 358.4553833 | 299.7459857, 510.83246, 418.7149 | 84.70015, 86.2901875, 90.5449125 | 91.9095625, 86.6852125, 91.554575 | 17.0976222, 34.9082333, 17.1224778 | 1.061 | 0.314 |
+| `object-keys/object-keys-mutated?n=100000` | 300000 | 93.5493625, 108.99665, 106.24565 | 104.475925, 116.543875, 105.0620875 | 61.7224125, 61.0574875, 63.9257875 | 71.5549375, 66.9054875, 63.3928375 | 0.4617081, 0.8650274, 0.4687728 | 1.084 | 0.630 |
+| `object-keys/object-keys-accessor?n=100000` | 200000 | 87.84325, 96.967325, 108.4818625 | 107.1067375, 114.5226875, 105.89285 | 61.627425, 61.2996625, 66.2357125 | 69.5536625, 71.05145, 61.0092875 | 6.8270955, 14.740581, 7.8043385 | 1.129 | 0.717 |
+| `object-keys/object-keys-proxy?n=100000` | 300000 | 420.95848, 463.57866, 475.6764 | 592.027625, 595.358575, 530.19155 | 202.587475, 207.6884625, 205.4639375 | 206.51985, 251.71425, 299.7685143 | 84.182225, 101.171425, 83.96625 | 1.225 | 0.543 |
+| `string-intrinsics/string-indexof?n=100` | 500 | 0.2240185, 0.1954514, 0.2747504 | 0.2597029, 0.3167018, 0.3051784 | 0.1744268, 0.2381861, 0.2200227 | 0.2344492, 0.2700324, 0.2443314 | 0.0017976, 0.0016925, 0.001653 | 1.110 | 1.091 |
+| `string-intrinsics/string-includes?n=100` | 50 | 0.0699956, 0.0700699, 0.0702553 | 0.0887987, 0.0954719, 0.0805089 | 0.0659878, 0.0730284, 0.0696044 | 0.0686115, 0.0782793, 0.0952495 | 0.0016798, 0.0017816, 0.0017138 | 1.125 | 1.117 |
+| `string-intrinsics/string-slice?n=100` | 1450 | 0.0756148, 0.0768908, 0.0750879 | 0.0765347, 0.0767852, 0.0758199 | 0.0674611, 0.0695718, 0.0717716 | 0.0656269, 0.0725906, 0.0656667 | 0.0002995, 0.0003364, 0.0003019 | 0.944 | 0.868 |
+| `string-intrinsics/string-substring?n=100` | 1450 | 0.0914916, 0.0821955, 0.0770451 | 0.0797934, 0.0738983, 0.0776158 | 0.0664133, 0.0684024, 0.0668843 | 0.0656774, 0.0677048, 0.0680276 | 0.0003347, 0.0003972, 0.000349 | 1.012 | 0.824 |
+| `string-intrinsics/string-indexof?n=10000` | 50000 | 7.6388225, 6.7444067, 7.0256605 | 6.9896209, 6.79728, 6.7940244 | 5.7880635, 6.7490267, 5.8524269 | 5.8685192, 6.209002, 5.9258373 | 0.1690823, 0.1671868, 0.1815235 | 1.013 | 0.843 |
+| `string-intrinsics/string-includes?n=10000` | 5000 | 7.64043, 8.4485135, 6.8816545 | 7.5624625, 8.1543135, 7.9991447 | 5.794975, 6.2548104, 5.9145843 | 5.7122736, 6.4499213, 5.7119113 | 0.166209, 0.1684596, 0.1678225 | 0.966 | 0.748 |
+| `string-intrinsics/string-slice?n=10000` | 145000 | 7.51177, 13.2029458, 7.2742857 | 7.3870146, 13.7190955, 8.0381974 | 6.3211417, 6.4224979, 6.3023917 | 6.6447587, 6.7290822, 6.114656 | 0.0431824, 0.0430161, 0.0493067 | 1.051 | 0.885 |
+| `string-intrinsics/string-substring?n=10000` | 145000 | 7.4906268, 16.4091, 7.3127857 | 7.7068795, 15.8610105, 7.5806525 | 6.3379583, 6.4223553, 6.6409174 | 6.9162386, 6.7507956, 6.2959708 | 0.0520111, 0.0519897, 0.0575179 | 1.051 | 0.901 |
+| `string-intrinsics/string-indexof?n=100000` | 500000 | 65.519225, 189.7430875, 74.382175 | 67.5582875, 74.7183375, 68.18915 | 57.3667125, 59.6159, 66.8140875 | 60.941925, 59.75795, 57.0535875 | 1.7156251, 1.7069676, 1.7285241 | 1.002 | 0.803 |
+| `string-intrinsics/string-includes?n=100000` | 50000 | 66.4396625, 68.0187, 66.612475 | 72.1430125, 73.9175625, 70.7160375 | 58.3296125, 111.8802375, 59.0624875 | 58.3705375, 58.0603375, 56.9791875 | 1.7867524, 1.6403202, 1.6535214 | 0.983 | 0.872 |
+| `string-intrinsics/string-slice?n=100000` | 1450000 | 73.141825, 83.1581875, 76.6555875 | 82.0799375, 79.0625875, 72.2396625 | 62.5727625, 69.9229375, 62.932975 | 62.1834625, 62.459675, 64.084375 | 0.4347766, 0.4249825, 0.4395165 | 0.992 | 0.815 |
+| `string-intrinsics/string-substring?n=100000` | 1450000 | 81.4508125, 75.4535875, 74.6445375 | 73.56175, 73.4611625, 73.8413625 | 65.129625, 67.2639375, 64.84595 | 66.355925, 63.513325, 62.03455 | 0.5368355, 0.5295155, 0.5315707 | 0.975 | 0.842 |
+| `array-destructure/array-destructure?n=10000` | 30000 | 18.8366688, 25.4934417, 25.6219667 | 40.344325, 41.69275, 43.9278625 | 41.025575, 41.4597, 42.447675 | 30.54785, 41.4327125, 65.5740125 | 0.0081199, 0.0079868, 0.0087153 | 0.999 | 1.625 |
+| `array-destructure/array-destructure?n=100000` | 300000 | 53.8955125, 53.091325, 54.40625 | 75.957525, 83.217125, 78.8864875 | 75.8842, 76.5300375, 84.8033 | 75.3329375, 78.4252, 81.1711375 | 0.0990473, 0.1006423, 0.1064347 | 1.025 | 1.455 |
+| `array-includes/array-includes?n=1000` | 255 | 4.1315219, 2.4592377, 2.8052075 | 3.6768293, 3.496786, 3.2286645 | 1.9878066, 3.4569149, 3.4611943 | 3.1665937, 3.0965186, 2.4234161 | 0.0695756, 0.0700757, 0.0731577 | 0.896 | 1.104 |
+| `array-includes/array-includes?n=10000` | 255 | 10.3081367, 8.401325, 8.1739892 | 7.7152795, 7.0442256, 8.1646757 | 6.3139771, 7.2744548, 6.9008409 | 7.7335692, 6.9391409, 6.73926 | 0.7527795, 0.6971806, 0.7109597 | 1.006 | 0.826 |
+| `brainfuck/brainfuck?n=50` | 250 | 58.7522625, 55.8397125, 59.643225 | 65.9545875, 73.9338, 76.3284875 | 62.9580125, 66.549725, 62.9254625 | 62.165075, 60.9589875, 72.6673875 | 0.2381358, 0.283877, 0.3100205 | 0.987 | 1.058 |
+| `brainfuck/brainfuck?n=500` | 196 | 491.20822, 524.7282, 526.873525 | 665.360375, 860.9386, 685.1718 | 621.38105, 610.883925, 612.811125 | 597.144675, 604.7587, 692.2838 | 1.4211637, 1.5831453, 1.6549555 | 0.987 | 1.153 |
+| `brainfuck/brainfuck?n=5000` | 168 | 5039.9622, 4986.6306, 5585.1321 | 6435.6527, 6729.5752, 6560.4917 | 6115.816, 6769.7123, 7132.387 | 6032.4943, 6060.2921, 6847.6073 | 23.4680308, 25.6142, 25.5060833 | 0.895 | 1.202 |
+| `date-numeric/date-numeric?n=100` | 4950 | 0.2577824, 0.2534946, 0.2232644 | 0.4198243, 0.4896195, 0.3887262 | 0.2605694, 0.4311766, 0.3333581 | 0.3642731, 0.3481568, 0.3490577 | 0.0011731, 0.0011865, 0.0011666 | 1.047 | 1.377 |
+| `date-numeric/date-numeric?n=10000` | 49995000 | 5.4200607, 5.090522, 5.08617 | 7.575805, 7.3224537, 7.4337317 | 5.786925, 7.198319, 5.7566566 | 5.8912373, 7.1245093, 6.060414 | 0.111883, 0.1101983, 0.108111 | 1.047 | 1.191 |
+| `date-numeric/date-numeric?n=100000` | 4999950000 | 49.633625, 48.768675, 51.760375 | 66.975625, 78.53945, 63.3719125 | 56.9819875, 66.4664, 55.411725 | 56.699675, 60.362875, 57.958975 | 1.1322721, 1.2533183, 1.2170328 | 1.017 | 1.168 |
+| `regex/regex?n=100` | 3401 | 0.2255091, 0.2219835, 0.1256739 | 0.1968724, 0.1803124, 0.1596043 | 0.1990661, 0.2502999, 0.1984814 | 0.2143994, 0.2990565, 0.171251 | 0.0197953, 0.0185118, 0.0192434 | 1.077 | 0.966 |
+| `regex/regex?n=1000` | 34001 | 0.3344982, 0.433604, 0.295829 | 0.3448791, 0.3481104, 0.3279762 | 0.3466886, 0.3569688, 0.3315461 | 0.3491036, 0.4105553, 0.327124 | 0.2055828, 0.2028556, 0.1987814 | 1.007 | 1.044 |
+| `regex/regex?n=10000` | 340001 | 3.4095739, 3.5330741, 3.2458946 | 3.2648828, 3.5360576, 3.6009786 | 3.4093125, 3.6310205, 3.2389946 | 3.3185824, 3.5299447, 3.3925899 | 2.6311478, 2.6147086, 2.5946239 | 0.995 | 0.995 |
+| `regex-replace/regex-replace?n=100` | 2300 | 0.8491023, 0.8594309, 0.6827889 | 0.9944563, 0.9526671, 0.8726715 | 0.8797477, 0.8892749, 0.8153212 | 0.8637822, 0.8630307, 0.8121673 | 0.010986, 0.0117441, 0.0105866 | 0.981 | 1.016 |
+| `regex-replace/regex-replace?n=10000` | 230000 | 25.8769333, 27.7249364, 25.1798538 | 29.3591818, 30.43646, 30.19621 | 29.6839091, 29.1179909, 28.1774273 | 28.8951182, 30.51544, 28.0048818 | 1.0905942, 1.0878942, 1.0614873 | 0.992 | 1.117 |
+| `regex-replace/regex-replace?n=100000` | 2300000 | 403.99802, 425.6417, 354.2233667 | 474.45288, 446.4744, 437.21756 | 461.49494, 496.49776, 454.51018 | 460.63896, 466.87672, 440.46446 | 10.4929931, 10.5949138, 10.3346467 | 0.998 | 1.140 |
+| `regex-validator/regex-validator?n=100` | 100 | 0.5877086, 0.5457496, 0.4659314 | 0.4112713, 0.4671671, 0.3755351 | 0.3481639, 0.6904282, 0.3063165 | 0.3304932, 0.4373744, 0.2907304 | 0.0015505, 0.002048, 0.0014852 | 0.949 | 0.606 |
+| `regex-validator/regex-validator?n=10000` | 10000 | 21.787, 26.0590833, 21.4343786 | 15.36165, 23.1406385, 9.3012091 | 10.0136563, 15.607745, 9.4108531 | 9.8528903, 10.7987276, 9.6968032 | 0.1506172, 0.3084415, 0.1513901 | 0.984 | 0.452 |
+| `regex-validator/regex-validator?n=100000` | 100000 | 340.1671, 407.45082, 329.2383429 | 135.7670875, 142.14875, 137.6157625 | 124.9108375, 140.868125, 127.90015 | 128.4298875, 138.409825, 127.306425 | 1.4982423, 1.9546708, 1.4562638 | 1.004 | 0.378 |
+| `sort/sort?n=100` | 2204604455 | 0.2979103, 0.3049376, 0.1686092 | 0.1245608, 0.1267609, 0.0961704 | 0.1050678, 0.1090888, 0.0992894 | 0.1103113, 0.150362, 0.0957829 | 0.0094737, 0.0095369, 0.0091731 | 1.050 | 0.370 |
+| `sort/sort?n=1000` | 2149745202 | 0.7683434, 0.8070073, 0.6245898 | 0.511306, 0.5023595, 0.465904 | 0.5379016, 0.5179133, 0.4619572 | 0.4796045, 0.6392164, 0.4667944 | 0.2231252, 0.2979981, 0.2153156 | 0.926 | 0.624 |
+| `sort/sort?n=10000` | 2147240973 | 15.1991905, 16.0215211, 14.0540682 | 5.3082842, 6.4519872, 5.2831105 | 5.3194474, 5.592437, 5.4708364 | 5.7193321, 6.3412375, 5.3043386 | 3.0338545, 4.8541968, 3.004552 | 1.045 | 0.376 |
+
+</details>

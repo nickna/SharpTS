@@ -6,14 +6,16 @@ Calling `indexOf` on 4,096 distinct, equal primitive string receivers allocated 
 
 Each cell is the total allocated by the current thread over 4,096 checked guest calls after 4,096 warmup calls. Fresh CLR strings were constructed outside the measurement and stayed live throughout it. Three fresh processes gave identical results for every cell, both with an ordinary receiver parameter named `input` and with the same parameter renamed to `Math` to shadow a registered namespace.
 
-| Guest expression | Receiver | Main | Shared scope changes | Final candidate |
-| --- | --- | ---: | ---: | ---: |
-| `input.length` | Fixed | 3,473,408 | 3,309,568 | 3,309,568 |
-| `input.length` | Fresh | 3,473,408 | 3,309,568 | 3,309,568 |
-| `input.indexOf("gamma", 2)` | Fixed | 3,473,408 | 3,309,568 | 3,309,568 |
-| `input.indexOf("gamma", 2)` | Fresh | 4,325,480 | 4,161,640 | 3,309,568 |
+| Guest expression | Receiver | Main | Shared scope changes | Before review `8460c261b` | Reviewed `662c13b23` |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `input.length` | Fixed | 3,473,408 | 3,309,568 | 3,309,568 | 3,342,336 |
+| `input.length` | Fresh | 3,473,408 | 3,309,568 | 3,309,568 | 3,342,336 |
+| `input.indexOf("gamma", 2)` | Fixed | 3,473,408 | 3,309,568 | 3,309,568 | 3,342,336 |
+| `input.indexOf("gamma", 2)` | Fresh | 4,325,480 | 4,161,640 | 3,309,568 | 3,342,336 |
 
 The shared scope changes saved 40 bytes per guest function call in all four controls. The string dispatch change removed a further 208.03 bytes per fresh receiver. On an unmodified named method, the synchronous evaluator captures the realm's intrinsic before evaluating arguments and invokes it with the primitive receiver. Calls with zero, one or two positional arguments also avoid renting an argument array.
+
+The reviewed build keeps resource ownership on the lexical environment. Three fresh launches for each parameter name measured exactly 816 bytes per call in all four controls, up from 808 before review. The extra 32,768 bytes per 4,096 calls applied equally to fresh and fixed receivers. All search and length checksums passed.
 
 Named property reads and calls now check whether the receiver identifier names a registered namespace before querying the realm and lexical scope. Registered names still use the existing binding checks. The `input` and `Math` controls both returned 22 for length and 11 for search. They had identical allocation totals, so this comparison gives no separate elapsed-time estimate for the registry lookup.
 
@@ -29,7 +31,7 @@ A separate pair of Release builds brackets the [October change to live static lo
 
 ## Reproduction
 
-Use Windows x64, .NET SDK 10.0.404 and runtime 10.0.15. Build each version in Release. Main `bad1c2a91` has the same production sources as `b5bac4f50`. The shared control applies the changes to `Interpreter.Statements.cs`, `Interpreter.UsingAsync.cs`, `AST.cs` and `RuntimeEnvironment.cs` to main. The final column uses the accepted CLI including the array `join` changes. Three fresh launches with each parameter name reproduced every allocation count from the first integrated build and the preceding CLI at `17cb39ace`. The final dispatch source Git blobs are `6e15030fb35bd06b0c5778c2bf55355f0e87d42d` for `Interpreter.Calls.cs`, `a42ff3ec80519e64511304cce99d8e09d80e9492` for `Interpreter.Properties.cs` and `daa521b0ff02bcec82afcc517277a53a8b240310` for `BuiltInMethod.cs`.
+Use Windows x64, .NET SDK 10.0.404 and runtime 10.0.15. Build each version in Release. Main `bad1c2a91` has the same production sources as `b5bac4f50`. The shared control applies the changes to `Interpreter.Statements.cs`, `Interpreter.UsingAsync.cs`, `AST.cs` and `RuntimeEnvironment.cs` to main. The pre-review array join build reproduced every allocation count from the first integrated build and the preceding CLI at `17cb39ace`. Both pre-review and reviewed columns use three fresh launches per parameter name. The dispatch source Git blobs are `6e15030fb35bd06b0c5778c2bf55355f0e87d42d` for `Interpreter.Calls.cs`, `a42ff3ec80519e64511304cce99d8e09d80e9492` for `Interpreter.Properties.cs` and `daa521b0ff02bcec82afcc517277a53a8b240310` for `BuiltInMethod.cs`.
 
 | Measured Release CLI | SharpTS.dll SHA-256 |
 | --- | --- |
@@ -37,7 +39,8 @@ Use Windows x64, .NET SDK 10.0.404 and runtime 10.0.15. Build each version in Re
 | Shared scope changes | `ee2dd135e543cca67d4f530d27b179c01a8f6b4e20a49fe73270bbdead2ca9f6` |
 | First integrated build | `567063366dca1e03d22c197dd6e7e98b200d9cccfd4caa809d79f6a4487fb26b` |
 | Before the array join changes | `d2aceb5a2e6853ae9baeb35842878f6f0792044b82e80275358fbdeb78d7527d` |
-| Final candidate | `66932c40800ef23dee4532301c8ef21032a9781b36426faf21cda26447935360` |
+| Before review `8460c261b` | `66932c40800ef23dee4532301c8ef21032a9781b36426faf21cda26447935360` |
+| Reviewed build `662c13b23` | `cfba24f72e1fcdd19a3a58dcf7b8557f4809ac080e87a8478ce351174954437d` |
 
 Create a net10.0 console project named `DispatchProbe` with implicit usings enabled. Use the source below as `Program.cs` and add this DLL reference to the project. Set the `EngineDir` environment variable to the absolute directory containing a freshly built Release `SharpTS.dll` and its dependencies. Build into a fresh output directory for each engine.
 

@@ -1,6 +1,6 @@
 # First interpreter replay for string methods and Object.keys
 
-This report measures the intermediate candidate at `17cb39ace`. The final candidate at `8460c261b` has a separate replay of the same 44 cases. [Final measurements](interpreter-residual-3998-3999-final.md)
+This report measures the intermediate candidate at `17cb39ace`. The performance build at `8460c261b` and shipping revision `662c13b23` each have a separate replay of the same 44 cases. [Final measurements](interpreter-residual-3998-3999-final.md)
 
 Three independent fresh-process replays compared merged main with August before the change. A second three-round replay compared the candidate, merged main, August and Node across all 44 unchanged cases. [String performance issue](https://github.com/nickna/SharpTS/issues/3998) · [Key enumeration performance issue](https://github.com/nickna/SharpTS/issues/3999)
 
@@ -144,7 +144,7 @@ To reproduce the isolated build, start at `bad1c2a91` and take `Execution/Interp
 
 Run Windows x64 Release builds on an Intel Core i7-14700T with .NET SDK 10.0.404, .NET runtime 10.0.15 and Node v22.23.2. August was `572a2e31b` (CLI SHA-256 `58fb7aebdf6275c3423666e365248c9e7b312e9ceb9911d9bf3c04e8b8b806be`). Main was `bad1c2a91`, whose production sources match the saved `b5bac4f50` Release CLI (SHA-256 `af20fd0c1246788c2a3a5460b431b3b11f785db56a6b2df009119d739a760b15`). The candidate was `17cb39ace` (CLI SHA-256 `d2aceb5a2e6853ae9baeb35842878f6f0792044b82e80275358fbdeb78d7527d`).
 
-The ten workload drivers match the August Git blobs. Every revision ran the same absolute driver paths with v3 `lib/bench.ts` (Git blob `42c613c6909042c6bf7209be21d3372c434bc00d`). Clear case and parameter filters, use default JIT settings, and set `SHARPTS_BENCH_WARMUP_MS=100` and `SHARPTS_BENCH_SAMPLE_MS=300`. Run each family in its original order with `dotnet <SharpTS.dll> --no-tsconfig <driver.ts>` or `node --experimental-strip-types --no-warnings <driver.ts>`. Keep the mean in every `BENCH` row.
+The ten workload drivers match the August Git blobs. Every revision ran the same absolute driver paths with v3 `lib/bench.ts` (Git blob `42c613c6909042c6bf7209be21d3372c434bc00d`). Clear `SHARPTS_BENCH_CASE`, `SHARPTS_BENCH_PARAM` and `SHARPTS_BENCH_LIST_CASES`. Use default JIT settings and set `SHARPTS_BENCH_WARMUP_MS=100` and `SHARPTS_BENCH_SAMPLE_MS=300`. Run each family in its original order with `dotnet <SharpTS.dll> --no-tsconfig <driver.ts>` or `node --experimental-strip-types --no-warnings <driver.ts>`. Keep the mean in every `BENCH` row.
 
 For the initial two-family replay, start the first family with main, Node, August. Rotate this order left once per family and once more per round. For the full replay, start with main, Node, candidate, August and rotate left once per family in the order in the first table. Reverse each family's order for round two. Run the extra block-only interpreter after the four engines in rounds one and three and before them in round two, for the two target families only. Every launch was a separate process.
 
