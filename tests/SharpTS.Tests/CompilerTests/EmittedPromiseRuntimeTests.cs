@@ -107,6 +107,30 @@ public class EmittedPromiseRuntimeTests
         => AssertComplete(EmitRuntime("console.log(1);", hosted: true));
 
     [Fact]
+    public void AutoAwaitChecksTheCapabilityOfEachPromiseCarrier()
+    {
+        var emitted = EmitRuntime("Promise.resolve(1);");
+        using var bytes = new MemoryStream();
+        ((PersistedAssemblyBuilder)emitted.RuntimeClass.Type.Assembly).Save(bytes);
+        var assembly = Assembly.Load(bytes.ToArray());
+        var runtime = assembly.GetType("$Runtime")!;
+        var shouldAwait = runtime.GetMethod("ShouldAutoAwaitPromise")!.CreateDelegate<Func<object?, bool>>();
+        var mark = runtime.GetMethod("MarkNonAutoAwaitPromise")!.CreateDelegate<Action<object>>();
+        var task = Task.FromResult<object>(42);
+        var wrapper = Activator.CreateInstance(assembly.GetType("$Promise")!, task)!;
+
+        Assert.False(shouldAwait(null));
+        Assert.False(shouldAwait(new object()));
+        Assert.True(shouldAwait(task));
+        Assert.True(shouldAwait(wrapper));
+        mark(wrapper);
+        Assert.False(shouldAwait(wrapper));
+        Assert.True(shouldAwait(task));
+        mark(task);
+        Assert.False(shouldAwait(task));
+    }
+
+    [Fact]
     public void PromiseMetadataDoesNotIntroduceGuestRuntimeDependencies()
     {
         var runtime = EmitRuntime("Promise.resolve(1);");

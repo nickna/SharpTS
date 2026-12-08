@@ -1853,7 +1853,7 @@ public partial class Interpreter
         ExecuteBlock(block.Statements, GetBlockEnvironment(block));
 
     private RuntimeEnvironment GetBlockEnvironment(Stmt.Block block) =>
-        block.IsExpressionOnly ? _environment : new RuntimeEnvironment(_environment);
+        block.RequiresLexicalScope ? new RuntimeEnvironment(_environment) : _environment;
 
     internal ExecutionResult VisitLabeledStatement(Stmt.LabeledStatement labeledStmt) =>
         ExecuteLabeledStatement(labeledStmt);

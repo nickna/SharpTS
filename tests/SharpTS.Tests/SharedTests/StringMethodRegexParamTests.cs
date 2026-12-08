@@ -99,4 +99,25 @@ public class StringMethodRegexParamTests
 
         Assert.Equal("5\n", output);
     }
+
+    [Fact]
+    public void StringSearch_InterpretsNullMatchMarkerAsFalse()
+    {
+        var output = TestHarness.RunInterpreted("""
+            const needle: any = /abc/;
+            const prototype: any = RegExp.prototype;
+            const original = Object.getOwnPropertyDescriptor(prototype, Symbol.match)!;
+            try {
+                Object.defineProperty(prototype, Symbol.match, { value: null });
+                console.log(needle[Symbol.match] === null, "/abc/".includes(needle));
+                Object.defineProperty(needle, Symbol.match, { value: undefined, configurable: true });
+                try { "/abc/".includes(needle); }
+                catch (e) { console.log(needle[Symbol.match] === undefined, e instanceof TypeError); }
+                Object.defineProperty(needle, Symbol.match, { value: null });
+                console.log(needle[Symbol.match] === null, "/abc/".includes(needle),
+                    "/abc/".startsWith(needle), "/abc/".endsWith(needle));
+            } finally { Object.defineProperty(prototype, Symbol.match, original); }
+            """);
+        Assert.Equal("true true\ntrue true\ntrue true true true\n", output);
+    }
 }

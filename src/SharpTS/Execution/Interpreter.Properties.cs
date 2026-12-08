@@ -654,7 +654,10 @@ public partial class Interpreter
 
             if (current is SharpTSArrayPrototype arrayPrototype)
             {
-                if (TryReadDescriptor(arrayPrototype.GetOwnPropertyDescriptor(name), receiver, out var prototypeValue))
+                // Virtual methods are data properties. Only an explicit property
+                // needs descriptor lookup to read an accessor with its receiver.
+                if (arrayPrototype.HasExtra(name)
+                    && TryReadDescriptor(arrayPrototype.GetOwnPropertyDescriptor(name), receiver, out var prototypeValue))
                     return prototypeValue;
                 if (arrayPrototype.GetMember(name) is { } member)
                     return member;

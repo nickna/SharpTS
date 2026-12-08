@@ -1485,7 +1485,7 @@ public partial class Interpreter
                         BindAccessorToObject(ownGetter, regexObj).Call(this, []));
             }
             if (regexObj.TryGetSymbolProperty(regexSym, out var ownSym))
-                return RuntimeValue.FromBoxed(ownSym ?? SharpTSUndefined.Instance);
+                return RuntimeValue.FromBoxed(ownSym);
             var prototype = GetRegExpPrototype();
             if (prototype.TryGetSymbolAccessor(regexSym, out var getter, out _))
             {
@@ -1494,13 +1494,12 @@ public partial class Interpreter
                     : RuntimeValue.FromBoxed(
                         BindAccessorToObject(getter, regexObj).Call(this, []));
             }
-            var member = prototype.HasSymbolProperty(regexSym)
-                ? prototype.GetBySymbol(regexSym)
-                : null;
             // Property Get returns the exact data-property value. Method-call
             // evaluation binds the receiver later; binding here creates a new
             // wrapper and breaks observable function identity.
-            return RuntimeValue.FromBoxed(member ?? SharpTSUndefined.Instance);
+            return prototype.TryGetSymbolDataProperty(regexSym, out var member)
+                ? RuntimeValue.FromBoxed(member)
+                : RuntimeValue.Undefined;
         }
 
         return RuntimeValue.FromBoxed(ResolveIndexTarget(obj, index) switch

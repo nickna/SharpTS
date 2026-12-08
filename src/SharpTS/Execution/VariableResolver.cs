@@ -134,7 +134,7 @@ public class VariableResolver : AstVisitorBase
 
     protected override void VisitBlock(Stmt.Block stmt)
     {
-        bool needsScope = !stmt.IsExpressionOnly;
+        bool needsScope = stmt.RequiresLexicalScope;
         if (needsScope)
         {
             BeginScope();

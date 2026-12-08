@@ -64,6 +64,12 @@ public class SharpTSObject(Dictionary<string, object?> fields) : ISharpTSPropert
     /// </summary>
     public bool IsExtensible { get; private set; } = true;
 
+    // Default string and symbol descriptors are configurable. A proxy may
+    // report any unique keys for an extensible ordinary target in this state.
+    internal bool HasUnrestrictedProxyOwnKeys =>
+        GetType() == typeof(SharpTSObject) && NamespaceDataReader is null && !IsPrimitiveWrapper
+        && IsExtensible && _descriptors is null && _symbolDescriptors is null;
+
     /// <summary>
     /// The prototype object (set via Object.create or Object.setPrototypeOf).
     /// </summary>
@@ -1099,11 +1105,33 @@ public class SharpTSObject(Dictionary<string, object?> fields) : ISharpTSPropert
     {
         int destinationStart = destination.Count;
         destination.EnsureCapacity(destinationStart + StringPropertyOrderCount);
+        var indices = AppendEnumerableNames(destination, static (list, key) => list.Add(key));
+        if (indices is not null)
+            for (int i = 0; i < indices.Count; i++)
+                destination.Insert(destinationStart + i, indices[i].Key);
+    }
+
+    internal SharpTSArray CreateEnumerableKeyArray()
+    {
+        // Explicit descriptors can hide most of a large object's keys.
+        int capacity = _descriptors is null ? StringPropertyOrderCount : Math.Min(4, StringPropertyOrderCount);
+        var result = new SharpTSArray(capacity);
+        var indices = AppendEnumerableNames(result, static (array, key) => array.Add(key));
+        if (indices is not null)
+            for (int i = indices.Count - 1; i >= 0; i--)
+                result.AddFirst(indices[i].Key);
+        return result;
+    }
+
+    // Append ordinary names directly to the caller's storage. Only canonical
+    // index keys need a separate collection to establish numeric order.
+    private List<(uint Index, string Key)>? AppendEnumerableNames<T>(T destination, Action<T, string> append)
+    {
         List<(uint Index, string Key)>? indices = null;
         bool ordinaryDataOnly = !IsPrimitiveWrapper
             && _descriptors is null
             && _accessorProperties is null
-            && _fields.Count == StringPropertyOrderCount;
+            && _stringPropertyOrder is null;
 
         foreach (string key in StringPropertyOrder)
         {
@@ -1122,16 +1150,12 @@ public class SharpTSObject(Dictionary<string, object?> fields) : ISharpTSPropert
             }
             else
             {
-                destination.Add(key);
+                append(destination, key);
             }
         }
 
-        if (indices is null)
-            return;
-
-        indices.Sort(static (left, right) => left.Index.CompareTo(right.Index));
-        for (int i = 0; i < indices.Count; i++)
-            destination.Insert(destinationStart + i, indices[i].Key);
+        indices?.Sort(static (left, right) => left.Index.CompareTo(right.Index));
+        return indices;
     }
 
     /// <summary>

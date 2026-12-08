@@ -85,16 +85,8 @@ public static partial class ObjectBuiltIns
             case SharpTSSymbol:
                 yield break;
             case SharpTSProxy proxy:
-                foreach (var key in proxy.TrapOwnKeys(interpreter))
+                foreach (var key in proxy.TrapOwnEnumerableKeys(interpreter))
                 {
-                    var descriptor = proxy.TrapGetOwnPropertyDescriptor(key, interpreter);
-                    if (descriptor is null or SharpTSUndefined)
-                        continue;
-
-                    var enumerable = interpreter.GetProperty(descriptor, "enumerable");
-                    if (!Compilation.RuntimeTypes.IsTruthy(enumerable))
-                        continue;
-
                     yield return new(key,
                         includeValues ? proxy.TrapGet(key, interpreter) : null);
                 }
@@ -282,15 +274,12 @@ public static partial class ObjectBuiltIns
             // An ordinary object's own-key order and enumerability are available
             // without constructing a descriptor. Namespace descriptors can read
             // a live binding (and throw in its TDZ), so they take the path below.
-            var result = new SharpTSArray();
-            foreach (string name in record.OwnEnumerableKeys())
-                result.Add(name);
-            return RuntimeValue.FromObject(result);
+            return RuntimeValue.FromObject(record.CreateEnumerableKeyArray());
         }
-        var keys = EnumerateOwnEnumerable(
-                interpreter, target, "Object.keys()", includeValues: false)
-            .Select(kv => (object?)kv.Key).ToList();
-        return RuntimeValue.FromObject(new SharpTSArray(keys));
+        var result = new SharpTSArray();
+        foreach (var pair in EnumerateOwnEnumerable(interpreter, target, "Object.keys()", includeValues: false))
+            result.Add(pair.Key);
+        return RuntimeValue.FromObject(result);
     }
 
     private static RuntimeValue ValuesV2(Interpreter interpreter, RuntimeValue receiver, ReadOnlySpan<RuntimeValue> args)

@@ -269,6 +269,11 @@ public sealed class SharpTSStringPrototype : ISharpTSMutableBuiltIn, ISharpTSSym
     public IEnumerable<string> OwnEnumerableKeys() => _overlay.OwnEnumerableKeys();
     internal IEnumerable<string> OwnStringKeys() => _overlay.OwnVisibleStringKeys();
 
+    // A primitive has no own method names. An unshadowed virtual method on
+    // this prototype therefore resolves before any inherited descriptor.
+    internal BuiltInMethod? GetUnmodifiedMethod(string name)
+        => _overlay.IsUnmodified(name) ? StringBuiltIns.GetPrototypeMethod(name) : null;
+
     public object? GetMember(string name)
     {
         if (_overlay.TryGetOverride(name, out var value)) return value;
