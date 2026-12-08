@@ -743,7 +743,10 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Throw);
         il.MarkLabel(bridgePresent);
         il.Emit(OpCodes.Ldloc, bridgeType);
-        il.Emit(OpCodes.Ldstr, "Eval");
+        il.Emit(OpCodes.Ldstr,
+            _singleSourceExecutionPolicy == SingleSourceExecutionPolicy.RejectModuleLoading
+                ? "EvalSingleSource"
+                : "Eval");
         il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.Type, "GetMethod", _types.String));
         il.Emit(OpCodes.Ldnull);
         il.Emit(OpCodes.Ldc_I4_3);

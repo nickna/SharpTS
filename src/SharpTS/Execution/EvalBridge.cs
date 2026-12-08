@@ -1,3 +1,5 @@
+using SharpTS.Compilation;
+
 namespace SharpTS.Execution;
 
 /// <summary>
@@ -29,12 +31,35 @@ public static class EvalBridge
     public static object? Eval(
         object? argument,
         object? callerGlobalThis,
-        object? callerUndefined)
+        object? callerUndefined) => EvalCore(
+            argument,
+            callerGlobalThis,
+            callerUndefined,
+            SingleSourceExecutionPolicy.None);
+
+    /// <summary>
+    /// Evaluates source for a single-source compiled caller while preserving the caller's
+    /// no-module boundary across runtime parsing.
+    /// </summary>
+    public static object? EvalSingleSource(
+        object? argument,
+        object? callerGlobalThis,
+        object? callerUndefined) => EvalCore(
+            argument,
+            callerGlobalThis,
+            callerUndefined,
+            SingleSourceExecutionPolicy.RejectModuleLoading);
+
+    private static object? EvalCore(
+        object? argument,
+        object? callerGlobalThis,
+        object? callerUndefined,
+        SingleSourceExecutionPolicy executionPolicy)
     {
         if (argument is not string source)
             return argument;
 
-        var interpreter = new Interpreter();
+        var interpreter = new Interpreter(Console.Out, Console.Error, executionPolicy);
         object? result;
         try
         {

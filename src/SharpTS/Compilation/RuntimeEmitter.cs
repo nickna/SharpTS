@@ -14,6 +14,7 @@ public partial class RuntimeEmitter
     private readonly bool _emitHosted;
     private readonly bool _emitNativeCallables;
     private readonly bool _emitNativeOwnProperties;
+    private readonly SingleSourceExecutionPolicy _singleSourceExecutionPolicy;
     private readonly MethodInfo? _nativeStaticFieldLookup;
     private readonly MethodInfo? _nativeConstructorMembers;
     private readonly NativeDeletionLookup? _nativeDeletionLookup;
@@ -53,7 +54,9 @@ public partial class RuntimeEmitter
         NativeConstructorFactoryLookup? nativeConstructorFactories = null,
         NativeConstructorActivationLookup? nativeConstructorActivation = null,
         NativeReceiverInitializerLookup? nativeReceiverInitializers = null,
-        NativeOwnerClosure? nativeOwnerClosure = null, NativePrototypeFieldsLookup? nativePrototypeFields = null, NativeTypedArrayBufferLookup? nativeTypedArrayBuffers = null)
+        NativeOwnerClosure? nativeOwnerClosure = null, NativePrototypeFieldsLookup? nativePrototypeFields = null,
+        NativeTypedArrayBufferLookup? nativeTypedArrayBuffers = null,
+        SingleSourceExecutionPolicy singleSourceExecutionPolicy = SingleSourceExecutionPolicy.None)
     {
         _types = types;
         _emitHosted = emitHosted;
@@ -69,6 +72,7 @@ public partial class RuntimeEmitter
         _nativeOwnerClosure = nativeOwnerClosure;
         _nativePrototypeFields = nativePrototypeFields;
         _nativeTypedArrayBuffers = nativeTypedArrayBuffers;
+        _singleSourceExecutionPolicy = singleSourceExecutionPolicy;
     }
 
     /// <summary>

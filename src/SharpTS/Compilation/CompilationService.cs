@@ -159,6 +159,8 @@ public static class CompilationService
                     () => new ILCompiler(assemblyName));
                 compiler.SetTimingCollector(timingCollector);
                 compiler.SetDecoratorMode(options.DecoratorMode);
+                compiler.SetSingleSourceExecutionPolicy(
+                    SingleSourceExecutionPolicy.RejectModuleLoading);
                 compiler.Compile(analysis.Statements, analysis.TypeMap!, deadCodeInfo);
                 var bytes = compiler.SaveToBytes();
 
@@ -342,9 +344,12 @@ public static class CompilationService
             catch (TargetInvocationException tie) when (tie.InnerException is not null)
             {
                 timingCollector.Fail(ExecutionPhaseTiming.Execute, executeStartedAt);
+                Exception failure = tie.InnerException;
+                while (failure is TargetInvocationException { InnerException: not null } nested)
+                    failure = nested.InnerException;
                 return new RunResult(
                     false,
-                    tie.InnerException.Message,
+                    failure.Message,
                     ElapsedMilliseconds(totalStartedAt))
                 {
                     Timings = timingCollector.Snapshot()

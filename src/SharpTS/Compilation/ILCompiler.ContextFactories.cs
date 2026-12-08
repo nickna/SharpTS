@@ -92,6 +92,7 @@ public partial class ILCompiler
             NativeClosedFamilies = _nativeClosedFamilies,
             GetStaticReceiverCall = GetOrCreateStaticReceiverCall,
             RuntimeFeatures = _features,
+            SingleSourceExecutionPolicy = _singleSourceExecutionPolicy,
             LexicalTdzNames = _lexicalBindingNames,
             StaticDirectEvalStatements = _staticDirectEvalStatements,
             StaticIndirectEvalCalls = _staticIndirectEvalCalls,
@@ -293,6 +294,7 @@ public partial class ILCompiler
             TemplateObjectFields = parentCtx.TemplateObjectFields,
             GetStaticReceiverCall = parentCtx.GetStaticReceiverCall,
             RuntimeFeatures = parentCtx.RuntimeFeatures,
+            SingleSourceExecutionPolicy = parentCtx.SingleSourceExecutionPolicy,
             StaticDirectEvalStatements = parentCtx.StaticDirectEvalStatements,
             ClosureAnalyzer = parentCtx.ClosureAnalyzer,
             DebugLexicalCellStorages = parentCtx.DebugLexicalCellStorages,
@@ -413,6 +415,7 @@ public partial class ILCompiler
             ScopedClassNames = _classes.ScopedNames,
             FunctionToModule = _modules.FunctionToModule,
             EnumToModule = _modules.EnumToModule,
+            SingleSourceExecutionPolicy = _singleSourceExecutionPolicy,
             IsStrictMode = _isStrictMode
         };
     }

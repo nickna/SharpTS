@@ -108,7 +108,10 @@ public static class SourceExecutionService
             var prepareStartedAt = Stopwatch.GetTimestamp();
             try
             {
-                interpreter = new Interpreter(output, output);
+                interpreter = new Interpreter(
+                    output,
+                    output,
+                    SingleSourceExecutionPolicy.RejectModuleLoading);
                 interpreter.SetDecoratorMode(DecoratorMode.None);
 
                 var resolver = new VariableResolver(interpreter);

@@ -464,6 +464,12 @@ public abstract partial class ExpressionEmitterBase
             }
         }
 
+        if (Ctx.SingleSourceExecutionPolicy == SingleSourceExecutionPolicy.RejectModuleLoading
+            && SingleSourceAnalyzer.ValidateModuleLoading(statements, "<eval>").Count > 0)
+        {
+            return false;
+        }
+
         if (Ctx.IsScriptTopLevel && this is ILEmitter syncEmitter
             && statements.Any(statement => statement is Stmt.Function
                 or Stmt.Var { IsVar: true, Initializer: Expr.ArrowFunction { IsAsync: true } }))

@@ -48,6 +48,12 @@ public partial class ILEmitter
         if (statements is null)
             return false;
 
+        if (_ctx.SingleSourceExecutionPolicy == SingleSourceExecutionPolicy.RejectModuleLoading
+            && SingleSourceAnalyzer.ValidateModuleLoading(statements, "<eval>").Count > 0)
+        {
+            return false;
+        }
+
         if (_ctx.ClosureAnalyzer?.GetEvalDeclarationConflict(call) is { } conflict)
         {
             GuestErrorEmitter.ThrowSyntaxError(IL, _ctx.Runtime!, $"Identifier '{conflict}' has already been declared");

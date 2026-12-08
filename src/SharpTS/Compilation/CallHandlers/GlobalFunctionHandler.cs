@@ -151,8 +151,11 @@ public class GlobalFunctionHandler : ICallHandler
         il.Emit(System.Reflection.Emit.OpCodes.Throw);
         il.MarkLabel(present);
 
-        // MethodInfo m = t.GetMethod("Eval");
-        il.Emit(System.Reflection.Emit.OpCodes.Ldstr, "Eval");
+        // Select the bridge that carries the caller's runtime-source policy.
+        il.Emit(System.Reflection.Emit.OpCodes.Ldstr,
+            ctx.SingleSourceExecutionPolicy == SingleSourceExecutionPolicy.RejectModuleLoading
+                ? "EvalSingleSource"
+                : "Eval");
         il.Emit(System.Reflection.Emit.OpCodes.Callvirt, ctx.Types.GetMethod(ctx.Types.Type, "GetMethod", ctx.Types.String));
 
         // return (object) m.Invoke(null, new object[] { arg, globalThis, undefined });

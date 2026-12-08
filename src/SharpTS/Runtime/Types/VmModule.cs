@@ -274,13 +274,16 @@ public sealed class VmSourceTextModule : VmModuleBase
 
     public override IReadOnlyList<string> DependencySpecifiers => _dependencySpecifiers;
 
-    public VmSourceTextModule(string code, object? options)
+    public VmSourceTextModule(string code, object? options, Interp? policyInterpreter = null)
     {
         Identifier = VmModuleInterpreter.GetStringOption(options, "identifier") ?? $"vm:module({NextId()})";
         ContextObject = VmModuleInterpreter.GetOption(options, "context");
         ImportModuleDynamically = VmModuleInterpreter.GetOption(options, "importModuleDynamically");
 
-        _statements = VmModuleInterpreter.ParseCode(code, Identifier);
+        _statements = VmModuleInterpreter.ParseCode(
+            code,
+            Identifier,
+            policyInterpreter: policyInterpreter);
 
         // Dependency specifiers = the module paths of the top-level (non type-only) imports,
         // in source order, de-duplicated (matching Node).
@@ -293,7 +296,10 @@ public sealed class VmSourceTextModule : VmModuleBase
 
     protected override void EvaluateBody(Interp? interp)
     {
-        var sub = interp != null ? new Interp(interp.Out, interp.Error) : new Interp();
+        interp?.ValidateRuntimeSource(_statements, Identifier);
+        var sub = interp != null
+            ? new Interp(interp.Out, interp.Error, interp.SourceExecutionPolicy)
+            : new Interp();
         var env = sub.Environment;
 
         // Seed the contextified object's properties (if a vm context was supplied).
@@ -414,7 +420,7 @@ public sealed class VmSourceTextModuleConstructor : ISharpTSCallable
             throw new Exception("vm.SourceTextModule requires a code string");
 
         var options = args.Count > 1 ? args[1] : null;
-        var module = new VmSourceTextModule(code, options);
+        var module = new VmSourceTextModule(code, options, interpreter);
         return module.BuildFacade(code);
     }
 }
