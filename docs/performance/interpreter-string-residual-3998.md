@@ -29,14 +29,15 @@ A separate pair of Release builds brackets the [October change to live static lo
 
 ## Reproduction
 
-Use Windows x64, .NET SDK 10.0.404 and runtime 10.0.15. Build each version in Release. Main `bad1c2a91` has the same production sources as `b5bac4f50`. The shared control applies the changes to `Interpreter.Statements.cs`, `Interpreter.UsingAsync.cs`, `AST.cs` and `RuntimeEnvironment.cs` to main. The final column uses the frozen Release CLI from `17cb39ace`. Three launches with each parameter name reproduced all allocation counts from the first integrated build. The dispatch source Git blobs on the frozen build are `96c429ffd424378cc79f7c5be876a8cee3aa7370` for `Interpreter.Calls.cs`, `a42ff3ec80519e64511304cce99d8e09d80e9492` for `Interpreter.Properties.cs` and `daa521b0ff02bcec82afcc517277a53a8b240310` for `BuiltInMethod.cs`.
+Use Windows x64, .NET SDK 10.0.404 and runtime 10.0.15. Build each version in Release. Main `bad1c2a91` has the same production sources as `b5bac4f50`. The shared control applies the changes to `Interpreter.Statements.cs`, `Interpreter.UsingAsync.cs`, `AST.cs` and `RuntimeEnvironment.cs` to main. The final column uses the accepted CLI including the array `join` changes. Three fresh launches with each parameter name reproduced every allocation count from the first integrated build and the preceding CLI at `17cb39ace`. The final dispatch source Git blobs are `6e15030fb35bd06b0c5778c2bf55355f0e87d42d` for `Interpreter.Calls.cs`, `a42ff3ec80519e64511304cce99d8e09d80e9492` for `Interpreter.Properties.cs` and `daa521b0ff02bcec82afcc517277a53a8b240310` for `BuiltInMethod.cs`.
 
 | Measured Release CLI | SharpTS.dll SHA-256 |
 | --- | --- |
 | Main | `af20fd0c1246788c2a3a5460b431b3b11f785db56a6b2df009119d739a760b15` |
 | Shared scope changes | `ee2dd135e543cca67d4f530d27b179c01a8f6b4e20a49fe73270bbdead2ca9f6` |
 | First integrated build | `567063366dca1e03d22c197dd6e7e98b200d9cccfd4caa809d79f6a4487fb26b` |
-| Final candidate | `d2aceb5a2e6853ae9baeb35842878f6f0792044b82e80275358fbdeb78d7527d` |
+| Before the array join changes | `d2aceb5a2e6853ae9baeb35842878f6f0792044b82e80275358fbdeb78d7527d` |
+| Final candidate | `66932c40800ef23dee4532301c8ef21032a9781b36426faf21cda26447935360` |
 
 Create a net10.0 console project named `DispatchProbe` with implicit usings enabled. Use the source below as `Program.cs` and add this DLL reference to the project. Set the `EngineDir` environment variable to the absolute directory containing a freshly built Release `SharpTS.dll` and its dependencies. Build into a fresh output directory for each engine.
 

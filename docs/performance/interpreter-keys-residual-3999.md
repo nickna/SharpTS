@@ -9,7 +9,7 @@ The first seven rows measure one invocation of a guest function with 10,000 iter
 | Workload | Checksum | August bytes | Previous PR bytes | Candidate bytes |
 |---|---:|---:|---:|---:|
 | Exact record | 40,000 | 18,802,544 | 11,123,072 | 7,683,032 |
-| Numeric record with join | 10,000 | 27,261,120 | 22,221,648 | 18,890,800 |
+| Numeric record with join | 10,000 | 27,261,120 | 22,221,648 | 13,683,016 |
 | Mutated record | 30,000 | 18,722,424 | 11,042,928 | 7,602,888 |
 | Accessor record | 20,000 | 18,644,584 | 10,964,512 | 7,524,472 |
 | Proxy record | 30,000 | 92,485,893 | 45,039,650 | 27,764,562 |
@@ -39,6 +39,34 @@ Per-realm native method property storage added 32 bytes per iteration to the gue
 
 The larger increase appeared when `cb62fe72c` gave Reflect a first-class namespace object so bare references and aliases could resolve. Calls through that object began constructing, binding and localizing the method returned by the registry on every lookup. The guest reflection loop added 8,000,032 bytes, about 800 per iteration. Direct reflection stayed at 552 bytes and the retained-length control stayed at 12,563,120. The original proxy workload rose from 84,805,680 to 93,679,762 bytes. All four original workloads without a proxy kept the same counts. [Reflect namespace change](https://github.com/nickna/SharpTS/commit/cb62fe72c)
 
+## Numeric keys in the original driver order
+
+The numeric workload joins every fresh array of keys and compares the result with `"1,2,10,first"`. The stock driver runs ordinary exact keys immediately before numeric keys. On the intermediate build, filtering out that preceding workload changed the comparison with August. The following controls retained the preceding workload and separated result creation from consumption. [Original and filtered replays](interpreter-residual-3998-3999.md)
+
+| Numeric loop at 10,000 | August median ms | Intermediate median ms | Median paired intermediate/August | Pair range |
+|---|---:|---:|---:|---:|
+| Fresh keys, join | 17.763 | 24.244 | 1.366× | 1.085–2.484× |
+| Retained keys, join | 18.706 | 22.065 | 1.214× | 0.643–2.296× |
+| Fresh keys, length | 9.387 | 11.557 | 1.229× | 1.159–1.693× |
+| Retained keys, length | 4.819 | 5.804 | 1.192× | 0.946–1.594× |
+
+To reproduce the four controls, copy the original numeric function for each cell. Fresh cells use `const keys = Object.keys(record)` inside the loop. Retained cells create `const retained = Object.keys(record)` before the loop and bind `const keys = retained` inside it. Keep the original join comparison in two cells and use `if (keys.length === 4) checksum = checksum + 1` in the other two. This gives the retained array the same numeric ordering and storage layout as a fresh result. Verify the key order once before timing. In each process, run `bench` on the original exact-keys function, followed by the selected cell with expected checksum 10,000. Use default tiering, 100 ms of warm-up and a 300 ms sample budget. Each cell ran in four consecutive-engine pairs. The leading engine alternated across rounds, and the cell order rotated by one position each round.
+
+The first implementation resolved the actual named array property before evaluating the separator and passed the receiver directly to the native join. Once separator conversion had finished, packed arrays containing only own string elements could join both deque segments directly. This reduced the numeric workload from 18,890,800 to 13,683,016 bytes per 10,000 iterations. All three allocation processes gave identical counts. The direct numeric enumeration path had already improved in the previous PR. [Earlier enumeration study](interpreter-object-keys-3999.md)
+
+The final implementation checks ordinary array own properties and the actual realm prototype's override and deletion state to identify an unchanged native join. Other receivers, overrides and spread arguments retain their general dispatch paths. Mixed arrays and indexed accessors use live element reads. Calls to native methods with a single nonspread argument can pass the evaluated argument directly. The eleven allocation counts stayed the same as in the first implementation. Tests also cover an override installed during separator evaluation, a result longer than the stack buffer, inherited elements and an indexed getter that deletes a later element. The interpreter now captures length before separator coercion. The compiled backend is still tracked separately. [Join coercion order #4012](https://github.com/nickna/SharpTS/issues/4012)
+
+Both implementations were compared with August and the same intermediate candidate in separate three-round runs of the unchanged ten-case driver. Each engine ran in its own process. Launch order rotated from August/intermediate/trial to intermediate/trial/August to trial/August/intermediate. Ratios below are medians of within-round ratios. Each trial has its own matched comparator launches.
+
+| Trial | Iterations | August median ms | Intermediate median ms | Trial median ms | Trial/August | Trial/intermediate |
+|---|---:|---:|---:|---:|---:|---:|
+| Direct invocation and packed strings | 10,000 | 17.790 | 20.497 | 16.932 | 1.089× | 0.826× |
+| Direct invocation and packed strings | 100,000 | 270.363 | 138.678 | 95.892 | 0.362× | 0.703× |
+| Final | 10,000 | 17.091 | 28.126 | 13.678 | 0.845× | 0.565× |
+| Final | 100,000 | 276.527 | 216.598 | 89.739 | 0.329× | 0.406× |
+
+The final 10,000-iteration candidate/August pair ratios were 0.845×, 1.033× and 0.582×. August was faster in the middle round. The candidate was faster in all three 100,000-iteration rounds. The independent full-cohort replay uses fresh launches. [Cohort results](interpreter-residual-3998-3999.md)
+
 ## Reproduce
 
 The probe loads the five guest functions directly from the benchmark. It parses and type-checks them once per process. Each full guest workload warms three invocations, measures three more with `GC.GetAllocatedBytesForCurrentThread` and verifies every checksum. The direct controls warm and measure 500 calls each. Tables give medians of three independent processes per build with tiering disabled. [Probe source](../../benchmarks/cross-runtime/probes/ObjectKeysAllocationProbe/Program.cs)
@@ -60,7 +88,9 @@ All runs used the same driver blob `a3e8b8e5b7af919d4a2f8159bbb399aa92542e83` on
 |---|---|
 | August `572a2e31b` | `58fb7aebdf6275c3423666e365248c9e7b312e9ceb9911d9bf3c04e8b8b806be` |
 | Previous PR `b5bac4f50` | `af20fd0c1246788c2a3a5460b431b3b11f785db56a6b2df009119d739a760b15` |
-| Final candidate `17cb39ace` | `d2aceb5a2e6853ae9baeb35842878f6f0792044b82e80275358fbdeb78d7527d` |
+| Intermediate candidate `17cb39ace` | `d2aceb5a2e6853ae9baeb35842878f6f0792044b82e80275358fbdeb78d7527d` |
+| Direct join invocation and packed strings | `28c8802d5553cfcf906489fc86fef564fce787f6df20259de1d360607a8c6faa` |
+| Final candidate `8460c261b` | `66932c40800ef23dee4532301c8ef21032a9781b36426faf21cda26447935360` |
 | `906b680eb` | `6aba76f632592cb53fcc19cf503afa04ae744af0ea8ba6455d422805dde7c997` |
 | `f390c929f` | `5b9735a405b88576c155caf3f3151f3acf35d17e486c9d179768ef338e4c98d6` |
 | `462b14295` | `29db5b04d78474a5af301e4059f408ffb03b838f76b64ae560b3ef26f081b22e` |
