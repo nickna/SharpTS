@@ -66,6 +66,8 @@ public partial class CompilationContext
     /// </summary>
     public FlattenedNumericRestParameter? FlattenedNumericRestParameter { get; set; }
 
+    internal GuardedNumericLoopBounds? NumericLoopBounds { get; set; }
+
     // Function overloads for default parameters: function name -> list of overload methods
     public Dictionary<string, List<MethodBuilder>>? FunctionOverloads { get; set; }
 
