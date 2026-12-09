@@ -38,6 +38,7 @@ public sealed class GuardedNumericLoopBoundsTests
             .OfType<MethodInfo>(), method => method.DeclaringType == entry.DeclaringType
                 && method.ReturnType == typeof(double)
                 && method.GetParameters().Select(p => p.ParameterType).SequenceEqual([typeof(double), typeof(double)]));
+        Assert.True(numericBody.IsDefined(typeof(System.Diagnostics.StackTraceHiddenAttribute), inherit: false));
         var numericIL = ReadInstructions(numericBody).ToArray();
         Assert.Contains(numericIL, i => i.OpCode == OpCodes.Mul);
         Assert.Contains(numericIL, i => i.OpCode == OpCodes.Rem);

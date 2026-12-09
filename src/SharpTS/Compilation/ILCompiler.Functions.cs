@@ -553,6 +553,9 @@ public partial class ILCompiler
                     $"<>numberBounds_{qualifiedFunctionName}", MethodAttributes.Private | MethodAttributes.Static,
                     bounds.ReturnsNumber ? _types.Double : methodBuilder.ReturnType,
                     parameters.Select(_ => _types.Double).ToArray());
+                numericMethod.SetCustomAttribute(
+                    _types.GetDefaultConstructor(typeof(System.Diagnostics.StackTraceHiddenAttribute)),
+                    CustomAttributeEncoder.EmptyBlob);
                 _functions.GenericParameters.Declare(numericMethod, []);
                 EmitNumericBoundsDispatch(methodBuilder, parameters, numericMethod);
                 EmitSyncFunctionBody(funcStmt, qualifiedFunctionName, ordinaryEntry, numericMethod, bounds);
