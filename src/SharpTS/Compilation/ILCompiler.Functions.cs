@@ -539,6 +539,59 @@ public partial class ILCompiler
 
         var ordinaryEntry = _functions.Builders[qualifiedFunctionName];
         var methodBuilder = NewTargetBody(ordinaryEntry);
+        if (!EmitDebugSymbols && methodBuilder == ordinaryEntry && _typeMap != null &&
+            !_closures.FunctionDisplayClasses.ContainsKey(qualifiedFunctionName) &&
+            (methodBuilder.ReturnType == _types.Double || methodBuilder.ReturnType == _types.Object))
+        {
+            var parameters = methodBuilder.GetParameters();
+            if (parameters.Length == funcStmt.Parameters.Count && parameters.Any(p => p.ParameterType == _types.Object) &&
+                parameters.All(p => p.ParameterType == _types.Object || p.ParameterType == _types.Double) &&
+                GuardedNumericLoopBounds.Analyze(funcStmt, _typeMap, i => parameters[i].ParameterType == _types.Object)
+                    is { } bounds)
+            {
+                var numericMethod = _programType.DefineMethod(
+                    $"<>numberBounds_{qualifiedFunctionName}", MethodAttributes.Private | MethodAttributes.Static,
+                    bounds.ReturnsNumber ? _types.Double : methodBuilder.ReturnType,
+                    parameters.Select(_ => _types.Double).ToArray());
+                numericMethod.SetCustomAttribute(
+                    _types.GetDefaultConstructor(typeof(System.Diagnostics.StackTraceHiddenAttribute)),
+                    CustomAttributeEncoder.EmptyBlob);
+                _functions.GenericParameters.Declare(numericMethod, []);
+                EmitNumericBoundsDispatch(methodBuilder, parameters, numericMethod);
+                EmitSyncFunctionBody(funcStmt, qualifiedFunctionName, ordinaryEntry, numericMethod, bounds);
+            }
+        }
+        EmitSyncFunctionBody(funcStmt, qualifiedFunctionName, ordinaryEntry, methodBuilder, null);
+        EmitFlattenedNumericRestCompanionBodies(funcStmt, qualifiedFunctionName, methodBuilder);
+    }
+
+    private void EmitNumericBoundsDispatch(MethodBuilder entry, ParameterInfo[] parameters, MethodBuilder numericMethod)
+    {
+        var il = entry.GetILGenerator();
+        var fallback = il.DefineLabel();
+        for (int i = 0; i < parameters.Length; i++)
+        {
+            if (parameters[i].ParameterType != _types.Object) continue;
+            il.Emit(OpCodes.Ldarg, i);
+            il.Emit(OpCodes.Isinst, _types.Double);
+            il.Emit(OpCodes.Brfalse, fallback);
+        }
+        for (int i = 0; i < parameters.Length; i++)
+        {
+            il.Emit(OpCodes.Ldarg, i);
+            if (parameters[i].ParameterType == _types.Object)
+                il.Emit(OpCodes.Unbox_Any, _types.Double);
+        }
+        il.Emit(OpCodes.Call, numericMethod);
+        if (entry.ReturnType == _types.Object && numericMethod.ReturnType == _types.Double)
+            il.Emit(OpCodes.Box, _types.Double);
+        il.Emit(OpCodes.Ret);
+        il.MarkLabel(fallback);
+    }
+
+    private void EmitSyncFunctionBody(Stmt.Function funcStmt, string qualifiedFunctionName,
+        MethodBuilder ordinaryEntry, MethodBuilder methodBuilder, GuardedNumericLoopBounds? bounds)
+    {
         var il = methodBuilder.GetILGenerator();
 
         // Check if this function has captured locals that need a display class.
@@ -559,6 +612,7 @@ public partial class ILCompiler
         Dictionary<string, FieldBuilder>? topLevelVars = BuildModuleMemberTopLevelStaticVarsForModule(_modules.CurrentPath);
 
         var ctx = CreateModuleMemberContext(il, methodBuilder);
+        ctx.NumericLoopBounds = bounds;
         ConfigureNewTargetBody(ctx, methodBuilder);
         if (_stableSelfCallFunctions.Contains(funcStmt))
             ctx.StableDirectSelfCallTarget = ordinaryEntry;
@@ -721,8 +775,6 @@ public partial class ILCompiler
             EmitDefaultReturnValue(il, methodBuilder.ReturnType);
             il.Emit(OpCodes.Ret);
         }
-
-        EmitFlattenedNumericRestCompanionBodies(funcStmt, qualifiedFunctionName, methodBuilder);
     }
 
     private void EmitFlattenedNumericRestCompanionBodies(

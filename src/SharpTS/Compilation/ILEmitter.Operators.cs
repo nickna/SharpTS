@@ -36,7 +36,8 @@ public partial class ILEmitter
         if (TryEmitExternalBinaryOperator(b))
             return;
 
-        if (HasRawNumericValue(b.Left) || HasRawNumericValue(b.Right))
+        if ((HasRawNumericValue(b.Left) || HasRawNumericValue(b.Right)) &&
+            !(_ctx.NumericLoopBounds is { } bounds && bounds.IsNumeric(b.Left) && bounds.IsNumeric(b.Right)))
         {
             // Checked `number` does not exclude a retained BigInt. The existing
             // boxed operator path preserves numeric-kind dispatch and errors.
