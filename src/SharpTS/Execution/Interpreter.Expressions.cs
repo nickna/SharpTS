@@ -2237,6 +2237,8 @@ public partial class Interpreter
         string specifier = pathValue?.ToString()
             ?? throw new InterpreterException("Dynamic import path cannot be null.");
 
+        EnsureModuleLoadingAllowed();
+
         // vm importModuleDynamically hook: resolve through the user-provided loader
         // instead of the file-system module resolver (vm #1156).
         if (_vmDynamicImportHook != null)

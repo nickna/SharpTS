@@ -124,11 +124,15 @@ public partial class ILCompiler
     public IReadOnlyList<string> Warnings => _warnings;
     private readonly List<string> _warnings = [];
     private ExecutionTimingCollector? _timingCollector;
+    private SingleSourceExecutionPolicy _singleSourceExecutionPolicy;
 
     internal void AddWarning(string message) => _warnings.Add(message);
 
     internal void SetTimingCollector(ExecutionTimingCollector? timingCollector) =>
         _timingCollector = timingCollector;
+
+    internal void SetSingleSourceExecutionPolicy(SingleSourceExecutionPolicy policy) =>
+        _singleSourceExecutionPolicy = policy;
 
     /// <summary>
     /// The assemblies of every external .NET type the compilation bound (@DotNetType
@@ -799,7 +803,9 @@ public partial class ILCompiler
             nativeConstructorFactories: _nativeConstructorFactories,
             nativeConstructorActivation: _nativeConstructorActivation,
             nativeReceiverInitializers: _nativeReceiverInitializerLookup,
-            nativeOwnerClosure: _nativeOwnerClosure, nativePrototypeFields: _nativePrototypeFields, nativeTypedArrayBuffers: _nativeTypedArrayBuffers) { EntryModulePath = _entryModulePath }
+            nativeOwnerClosure: _nativeOwnerClosure, nativePrototypeFields: _nativePrototypeFields,
+            nativeTypedArrayBuffers: _nativeTypedArrayBuffers,
+            singleSourceExecutionPolicy: _singleSourceExecutionPolicy) { EntryModulePath = _entryModulePath }
             .EmitAll(_moduleBuilder, _features ?? RuntimeFeatureSet.EmitEverything(), _functionEmissionPolicy,
                 _nativeSourceOwners, nativeClassInitializer: _nativeRuntimeClassInitialization?.Initialize,
                 nativeStaticMemberPresence: _nativeStaticMemberPresence?.HasMember,

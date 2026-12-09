@@ -235,14 +235,17 @@ public static partial class VmModuleInterpreter
     internal static object? ExecuteInNewContext(string code, object? contextObject, Interp? parentInterpreter = null, int timeout = -1, string? filename = null, Func<string, object?>? dynamicImportHook = null)
     {
         // Parse the code
-        var statements = ParseCode(code, filename);
+        var statements = ParseCode(code, filename, policyInterpreter: parentInterpreter);
 
         // Extract context properties
         var contextProps = VmContext.ExtractProperties(contextObject);
 
         // Create fresh interpreter inheriting parent's output writers
         var subInterpreter = parentInterpreter != null
-            ? new Interp(parentInterpreter.Out, parentInterpreter.Error)
+            ? new Interp(
+                parentInterpreter.Out,
+                parentInterpreter.Error,
+                parentInterpreter.SourceExecutionPolicy)
             : new Interp();
         subInterpreter.MarkVmOwnedEvaluation();
         VmContext.ApplyPromiseIntrinsicState(contextObject, subInterpreter);
@@ -311,7 +314,7 @@ public static partial class VmModuleInterpreter
     /// </summary>
     internal static object? ExecuteInCurrentContext(string code, Interp interpreter, int timeout = -1, string? filename = null)
     {
-        var statements = ParseCode(code, filename);
+        var statements = ParseCode(code, filename, policyInterpreter: interpreter);
 
         var resolver = new VariableResolver(interpreter);
         resolver.Resolve(statements);
@@ -344,10 +347,14 @@ public static partial class VmModuleInterpreter
     /// </summary>
     internal static object? ExecuteParsedInNewContext(List<Stmt> statements, object? contextObject, Interp? parentInterpreter = null, int timeout = -1, Func<string, object?>? dynamicImportHook = null)
     {
+        parentInterpreter?.ValidateRuntimeSource(statements, "<vm>");
         var contextProps = VmContext.ExtractProperties(contextObject);
 
         var subInterpreter = parentInterpreter != null
-            ? new Interp(parentInterpreter.Out, parentInterpreter.Error)
+            ? new Interp(
+                parentInterpreter.Out,
+                parentInterpreter.Error,
+                parentInterpreter.SourceExecutionPolicy)
             : new Interp();
         subInterpreter.MarkVmOwnedEvaluation();
         VmContext.ApplyPromiseIntrinsicState(contextObject, subInterpreter);
@@ -435,6 +442,7 @@ public static partial class VmModuleInterpreter
     /// </summary>
     internal static object? ExecuteParsedInCurrentContext(List<Stmt> statements, Interp interpreter, int timeout = -1)
     {
+        interpreter.ValidateRuntimeSource(statements, "<vm>");
         var resolver = new VariableResolver(interpreter);
         resolver.Resolve(statements);
 
@@ -532,7 +540,11 @@ public static partial class VmModuleInterpreter
             trimmedCode += ";";
         var paramsStr = string.Join(", ", paramNames);
         var wrappedCode = $"function __vmfn__({paramsStr}) {{ {trimmedCode} }}";
-        var funcDeclStatements = ParseCode(wrappedCode, origin.Filename, origin);
+        var funcDeclStatements = ParseCode(
+            wrappedCode,
+            origin.Filename,
+            origin,
+            interpreter);
 
         var importModuleDynamically = GetOption(rawOptions, "importModuleDynamically");
         var creatorHost = VmExecutionHost.Current ?? interpreter?.GetVmExecutionHost();
@@ -568,7 +580,10 @@ public static partial class VmModuleInterpreter
         Func<string, object?>? dynamicImportHook = null)
     {
         var subInterpreter = parentInterpreter != null
-            ? new Interp(parentInterpreter.Out, parentInterpreter.Error)
+            ? new Interp(
+                parentInterpreter.Out,
+                parentInterpreter.Error,
+                parentInterpreter.SourceExecutionPolicy)
             : new Interp();
         subInterpreter.MarkVmOwnedEvaluation();
         if (parsingContext is not null)
@@ -819,7 +834,11 @@ public static partial class VmModuleInterpreter
     /// Parses a code string into statements. Throws on parse errors.
     /// Follows the REPL pattern: retries with appended ";" on parse failure.
     /// </summary>
-    internal static List<Stmt> ParseCode(string code, string? filename = null, ScriptOrigin? origin = null)
+    internal static List<Stmt> ParseCode(
+        string code,
+        string? filename = null,
+        ScriptOrigin? origin = null,
+        Interp? policyInterpreter = null)
     {
         origin ??= ActiveScriptOrigin.Value ?? new ScriptOrigin(filename ?? ScriptOrigin.Default.Filename, 0, 0);
         var result = TryParse(code, origin.Value);
@@ -831,13 +850,17 @@ public static partial class VmModuleInterpreter
             var retryResult = TryParse(code + ";", origin.Value);
             var retryErrors = retryResult.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
             if (retryErrors.Count == 0)
+            {
+                policyInterpreter?.ValidateRuntimeSource(retryResult.Statements, origin.Value.Filename);
                 return retryResult.Statements;
+            }
 
             // Node reports vm syntax errors against the supplied filename.
             var prefix = filename != null ? $"{filename}: " : "";
             throw new Exception($"SyntaxError: {prefix}{errors[0].Message}");
         }
 
+        policyInterpreter?.ValidateRuntimeSource(result.Statements, origin.Value.Filename);
         return result.Statements;
     }
 
@@ -875,7 +898,11 @@ public sealed class VmScriptConstructor : ISharpTSCallable
         using var creatorScope = creatorHost?.Enter();
 
         // Pre-parse the code (with semicolon retry); syntax errors carry the filename.
-        var statements = VmModuleInterpreter.ParseCode(code, origin.Filename, origin);
+        var statements = VmModuleInterpreter.ParseCode(
+            code,
+            origin.Filename,
+            origin,
+            interpreter);
 
         // Create Script as a dictionary — works in both interpreter (via SharpTSObject wrapper)
         // and compiled mode (dictionary is native object representation).

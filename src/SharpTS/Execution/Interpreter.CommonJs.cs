@@ -41,6 +41,8 @@ public partial class Interpreter
     /// </summary>
     internal object? RequireCommonJsModule(string specifier, string callerPath)
     {
+        EnsureModuleLoadingAllowed();
+
         if (_moduleResolver == null)
         {
             throw new InterpreterException(

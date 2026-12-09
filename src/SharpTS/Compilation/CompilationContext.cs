@@ -152,6 +152,9 @@ public partial class CompilationContext
     /// </summary>
     public RuntimeFeatureSet? RuntimeFeatures { get; set; }
 
+    /// <summary>Policy applied when emitted code reparses source at runtime.</summary>
+    internal SingleSourceExecutionPolicy SingleSourceExecutionPolicy { get; set; }
+
     internal Dictionary<List<string>, FieldBuilder> TemplateObjectFields { get; set; } =
         new(ReferenceEqualityComparer.Instance);
 

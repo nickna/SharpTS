@@ -9,6 +9,15 @@ using SharpTS.TypeSystem;
 namespace SharpTS.Compilation;
 
 /// <summary>
+/// Policy carried by runtime source evaluators created from a single-source embedding API.
+/// </summary>
+internal enum SingleSourceExecutionPolicy
+{
+    None,
+    RejectModuleLoading
+}
+
+/// <summary>
 /// Options shared by the single-source interpretation and compilation pipelines.
 /// </summary>
 internal sealed record SingleSourceAnalysisOptions(
@@ -39,6 +48,9 @@ internal sealed record SingleSourceAnalysisResult(
 /// </summary>
 internal static class SingleSourceAnalyzer
 {
+    internal const string ModuleLoadingUnavailableMessage =
+        "Module loading is not available in the single-source embedding API.";
+
     public static SingleSourceAnalysisResult Analyze(
         string source,
         SingleSourceAnalysisOptions options,
@@ -128,7 +140,7 @@ internal static class SingleSourceAnalyzer
         IReadOnlyList<Diagnostic> moduleDiagnostics;
         try
         {
-            moduleDiagnostics = ModuleLoadingValidator.Validate(
+            moduleDiagnostics = ValidateModuleLoading(
                 parseResult.Statements,
                 options.FileName);
         }
@@ -224,11 +236,12 @@ internal static class SingleSourceAnalyzer
         return Diagnostic.ParseError(message, location);
     }
 
+    internal static IReadOnlyList<Diagnostic> ValidateModuleLoading(
+        IEnumerable<Stmt> statements,
+        string fileName) => ModuleLoadingValidator.Validate(statements, fileName);
+
     private sealed class ModuleLoadingValidator(string fileName) : AstVisitorBase
     {
-        private const string Message =
-            "Module loading is not available in the single-source embedding API.";
-
         private readonly List<Diagnostic> _diagnostics = [];
 
         public static IReadOnlyList<Diagnostic> Validate(
@@ -272,6 +285,8 @@ internal static class SingleSourceAnalyzer
         }
 
         private void Add(Token token) => _diagnostics.Add(
-            Diagnostic.ModuleError(Message, new SourceLocation(fileName, token.Line)));
+            Diagnostic.ModuleError(
+                ModuleLoadingUnavailableMessage,
+                new SourceLocation(fileName, token.Line)));
     }
 }

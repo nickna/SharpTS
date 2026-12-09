@@ -163,6 +163,87 @@ public class SourceExecutionServiceTests
     }
 
     [Theory]
+    [InlineData(false, "import cp = require('builtin:child_process');")]
+    [InlineData(true, "import cp = require('builtin:child_process');")]
+    [InlineData(false, "import workers = require('builtin:worker_threads');")]
+    [InlineData(true, "import workers = require('builtin:worker_threads');")]
+    [InlineData(false, "import vm = require('builtin:vm');")]
+    [InlineData(true, "import vm = require('builtin:vm');")]
+    [InlineData(false, "import execution = require('sharpts:execution');")]
+    [InlineData(true, "import execution = require('sharpts:execution');")]
+    [InlineData(false, "import('fs');")]
+    [InlineData(true, "import('fs');")]
+    [InlineData(false, "require('net');")]
+    [InlineData(true, "require('net');")]
+    public void Execution_RejectsModuleLoadingIntroducedByDynamicEval(bool compile, string payload)
+    {
+        var encodedPayload = System.Text.Json.JsonSerializer.Serialize(payload);
+        var source = $"const payload: string = {encodedPayload}; eval(payload);";
+
+        var result = compile
+            ? SourceExecutionService.CompileAndExecute(source)
+            : SourceExecutionService.Interpret(source);
+
+        Assert.False(result.Success);
+        Assert.Contains(result.Errors, error =>
+            error.Contains("Module loading is not available", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(false, "eval(payload);")]
+    [InlineData(true, "eval(payload);")]
+    [InlineData(false, "const invoke: any = eval; invoke(payload);")]
+    [InlineData(true, "const invoke: any = eval; invoke(payload);")]
+    [InlineData(false, "globalThis.eval(payload);")]
+    [InlineData(true, "globalThis.eval(payload);")]
+    public void Execution_CarriesModulePolicyAcrossEvalReferences(bool compile, string invocation)
+    {
+        const string payload = "import cp = require('builtin:child_process');";
+        var encodedPayload = System.Text.Json.JsonSerializer.Serialize(payload);
+        var source = $"const payload: string = {encodedPayload}; {invocation}";
+
+        var result = compile
+            ? SourceExecutionService.CompileAndExecute(source)
+            : SourceExecutionService.Interpret(source);
+
+        Assert.False(result.Success);
+        Assert.Contains(result.Errors, error =>
+            error.Contains("Module loading is not available", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Execution_RejectsModuleLoadingFromLiteralEval(bool compile)
+    {
+        const string source = "eval(\"import('fs');\");";
+
+        var result = compile
+            ? SourceExecutionService.CompileAndExecute(source)
+            : SourceExecutionService.Interpret(source);
+
+        Assert.False(result.Success);
+        Assert.Contains(result.Errors, error =>
+            error.Contains("Module loading is not available", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(false, "function answer(){ const local = 40; return eval('local + 2'); } console.log(answer());")]
+    [InlineData(true, "function answer(){ const local = 40; return eval('local + 2'); } console.log(answer());")]
+    [InlineData(false, "const source: string = '40 + 2'; console.log(eval(source));")]
+    [InlineData(true, "const source: string = '40 + 2'; console.log(eval(source));")]
+    public void Execution_PreservesModuleFreeEval(bool compile, string source)
+    {
+        var result = compile
+            ? SourceExecutionService.CompileAndExecute(source)
+            : SourceExecutionService.Interpret(source);
+
+        Assert.True(result.Success, string.Join("\n", result.Errors));
+        Assert.Empty(result.Errors);
+        Assert.Equal("42\n", Normalize(result.Output));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void Execution_HonorsTypeScriptLineDirectives(bool compile)

@@ -1,5 +1,7 @@
 using SharpTS.Modules;
 using SharpTS.Modules.Stdlib;
+using SharpTS.Compilation;
+using SharpTS.Diagnostics;
 using SharpTS.Parsing;
 using SharpTS.Parsing.Visitors;
 using SharpTS.Execution.Debugging;
@@ -119,11 +121,43 @@ public partial class Interpreter : IDisposable
     /// <param name="stdout">TextWriter for stdout output. Used by console.log, process.stdout.write, etc.</param>
     /// <param name="stderr">TextWriter for stderr output. Used by console.error, console.warn, etc.</param>
     public Interpreter(TextWriter stdout, TextWriter stderr)
+        : this(stdout, stderr, SingleSourceExecutionPolicy.None)
+    {
+    }
+
+    internal Interpreter(
+        TextWriter stdout,
+        TextWriter stderr,
+        SingleSourceExecutionPolicy singleSourceExecutionPolicy)
     {
         Out = stdout ?? throw new ArgumentNullException(nameof(stdout));
         Error = stderr ?? throw new ArgumentNullException(nameof(stderr));
+        _singleSourceExecutionPolicy = singleSourceExecutionPolicy;
         _syncContext = new SyncEvaluationContext(this);
         _asyncContext = new AsyncEvaluationContext(this);
+    }
+
+    private readonly SingleSourceExecutionPolicy _singleSourceExecutionPolicy;
+
+    internal SingleSourceExecutionPolicy SourceExecutionPolicy => _singleSourceExecutionPolicy;
+
+    internal void ValidateRuntimeSource(IEnumerable<Stmt> statements, string fileName)
+    {
+        if (_singleSourceExecutionPolicy != SingleSourceExecutionPolicy.RejectModuleLoading)
+            return;
+
+        var diagnostic = SingleSourceAnalyzer.ValidateModuleLoading(statements, fileName).FirstOrDefault();
+        if (diagnostic is not null)
+            throw new InterpreterException(diagnostic);
+    }
+
+    internal void EnsureModuleLoadingAllowed()
+    {
+        if (_singleSourceExecutionPolicy == SingleSourceExecutionPolicy.RejectModuleLoading)
+        {
+            throw new InterpreterException(Diagnostic.ModuleError(
+                SingleSourceAnalyzer.ModuleLoadingUnavailableMessage));
+        }
     }
 
     // Module support
@@ -1664,6 +1698,8 @@ public partial class Interpreter : IDisposable
             throw new ThrowException(new SharpTSError($"SyntaxError: {detail}"));
         }
 
+        ValidateRuntimeSource(parseResult.Statements, "<eval>");
+
         var statements = WithStatementLowering.ApplyEvalEnvironments(parseResult.Statements, objectEnvironments);
         bool strict = _environment.IsStrictMode || DirectivePrologue.HasUseStrict(statements);
         var lexical = new RuntimeEnvironment(_environment, strictMode: strict) { IsEvalScope = true };
@@ -2375,6 +2411,8 @@ public partial class Interpreter : IDisposable
     /// </summary>
     private ExecutionResult ExecuteImportRequire(Stmt.ImportRequire importReq)
     {
+        EnsureModuleLoadingAllowed();
+
         // Check if it's a built-in module (fs, path, os, etc.)
         string? builtInModuleName = BuiltInModuleRegistry.GetModuleName(importReq.ModulePath);
         if (builtInModuleName != null && BuiltInModuleValues.HasInterpreterSupport(builtInModuleName))
