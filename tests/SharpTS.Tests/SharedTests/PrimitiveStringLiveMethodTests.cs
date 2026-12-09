@@ -63,6 +63,24 @@ public sealed class PrimitiveStringLiveMethodTests
             } finally { Object.defineProperty(prototype, "indexOf", original); }
             console.log(result, events.join(","));
             """, "17 receiver,get:true,first,second,call:true\n"];
+        yield return ["unmodified-intrinsic-before-argument-deletion-and-replacement", """
+            const prototype: any = String.prototype;
+            const original = Object.getOwnPropertyDescriptor(prototype, "indexOf")!;
+            const events: string[] = [];
+            function needle() {
+                events.push("nested:" + "xxy".indexOf("y"));
+                delete prototype.indexOf;
+                return "b";
+            }
+            function position() {
+                events.push(typeof "abc".indexOf);
+                prototype.indexOf = () => 42;
+                return 0;
+            }
+            try {
+                console.log("abc".indexOf(needle(), position()), "abc".indexOf("b"), events.join(","));
+            } finally { Object.defineProperty(prototype, "indexOf", original); }
+            """, "1 42 nested:2,undefined\n"];
         yield return ["getter-returns-intrinsic-before-argument-replaces-it", """
             const prototype: any = String.prototype;
             const original = Object.getOwnPropertyDescriptor(prototype, "indexOf")!;

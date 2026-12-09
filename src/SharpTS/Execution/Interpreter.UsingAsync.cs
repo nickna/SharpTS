@@ -8,18 +8,15 @@ namespace SharpTS.Execution;
 
 public partial class Interpreter
 {
-    private readonly Dictionary<RuntimeEnvironment, UsingTracker> _asyncUsingTrackers =
-        new(System.Collections.Generic.ReferenceEqualityComparer.Instance);
-
-    private UsingTracker? FindUsingTracker()
+    private UsingTracker GetUsingTracker()
     {
-        _usingTrackerStack.TryPeek(out var ordinary);
         for (RuntimeEnvironment? scope = _environment; scope is not null; scope = scope.Enclosing)
         {
-            if (ordinary is not null && ReferenceEquals(ordinary.OwnerScope, scope)) return ordinary;
-            if (_asyncUsingTrackers.TryGetValue(scope, out var tracker)) return tracker;
+            if (scope.OwnsUsingScope) return scope.UsingTracker ??= new UsingTracker(this);
         }
-        return ordinary;
+        // A top-level script or module can register resources without ExecuteBlock.
+        _environment.OwnsUsingScope = true;
+        return _environment.UsingTracker = new UsingTracker(this);
     }
 
     private static bool IsGuestUsingFailure(Exception exception) => exception is
@@ -42,9 +39,10 @@ public partial class Interpreter
     private async ValueTask<ExecutionResult> ExecuteUsingHandlerBlockCore(
         IEvaluationContext context, List<Stmt> statements, RuntimeEnvironment environment)
     {
-        var tracker = new UsingTracker(this, environment);
-        _asyncUsingTrackers.TryGetValue(environment, out var previous);
-        _asyncUsingTrackers[environment] = tracker;
+        var tracker = new UsingTracker(this);
+        var previousUsingScope = (environment.OwnsUsingScope, environment.UsingTracker);
+        environment.OwnsUsingScope = true;
+        environment.UsingTracker = tracker;
         var completion = ExecutionResult.Success();
         try
         {
@@ -70,8 +68,7 @@ public partial class Interpreter
         }
         finally
         {
-            if (previous is null) _asyncUsingTrackers.Remove(environment);
-            else _asyncUsingTrackers[environment] = previous;
+            (environment.OwnsUsingScope, environment.UsingTracker) = previousUsingScope;
             completion = await tracker.DisposeAllAsync(completion);
         }
         return completion;

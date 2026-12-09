@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using SharpTS.Compilation;
 using SharpTS.Execution;
 using SharpTS.Runtime;
@@ -758,24 +759,65 @@ public static class ArrayBuiltIns
         // string. Separator defaults to "," when absent OR explicitly
         // undefined — `arr.join(undefined)` is equivalent to `arr.join()` per
         // step 3 of the spec.
-        string separator;
-        if (args.Length == 0 || args[0].ToObject() is SharpTSUndefined)
-            separator = ",";
-        else
-            separator = CoerceToJsString(interp, args[0].ToObject());
         int len = arr.Length;
+        string separator = args.Length == 0 || args[0].Kind == ValueKind.Undefined
+            ? "," : args[0].IsString ? args[0].AsString() : CoerceToJsString(interp, args[0].ToObject());
         if (len == 0) return RuntimeValue.EmptyString;
-        var sb = new System.Text.StringBuilder();
-        for (int i = 0; i < len; i++)
+        if (arr.TryGetPackedReadSegments(len, 0, out var first, out var second)
+            && ContainsOnlyStrings(first) && ContainsOnlyStrings(second))
         {
-            if (i > 0) sb.Append(separator);
-            // Holes AND null/undefined elements stringify to empty per spec.
-            if (!arr.HasIndex(i)) continue;
-            var v = arr[i];
-            if (v is null or SharpTSUndefined) continue;
-            sb.Append(CoerceToJsString(interp, v));
+            // An outer getter may have replaced its receiver's elements with
+            // strings before reentering join. A top-level packed join needs no entry.
+            if (interp.IsJoiningArray(arr)) return RuntimeValue.EmptyString;
+            // All values are own strings, so joining these spans cannot invoke a
+            // getter or conversion that mutates the backing deque.
+            var text = new DefaultInterpolatedStringHandler(0, 0, null, stackalloc char[256]);
+            text.AppendLiteral((string)first[0]!);
+            AppendJoinedStrings(ref text, first[1..], separator);
+            AppendJoinedStrings(ref text, second, separator);
+            return RuntimeValue.FromString(text.ToStringAndClear());
         }
-        return RuntimeValue.FromString(sb.ToString());
+        return JoinArrayElements(interp, arr, len, separator);
+    }
+
+    private static RuntimeValue JoinArrayElements(Interpreter interp, SharpTSArray arr, int len, string separator)
+    {
+        var active = interp.GetJoiningArrays();
+        if (!active.Add(arr)) return RuntimeValue.EmptyString;
+        try
+        {
+            var sb = new System.Text.StringBuilder();
+            for (int i = 0; i < len; i++)
+            {
+                if (i > 0) sb.Append(separator);
+                if (!arr.TryGetPresentDataIndex(i, out var v))
+                    v = GetElement(interp, arr, i);
+                if (v is null or SharpTSUndefined) continue;
+                sb.Append(CoerceToJsString(interp, v));
+            }
+            return RuntimeValue.FromString(sb.ToString());
+        }
+        finally
+        {
+            active.Remove(arr);
+        }
+    }
+
+    private static bool ContainsOnlyStrings(ReadOnlySpan<object?> values)
+    {
+        foreach (var value in values)
+            if (value is not string) return false;
+        return true;
+    }
+
+    private static void AppendJoinedStrings(ref DefaultInterpolatedStringHandler text,
+        ReadOnlySpan<object?> values, string separator)
+    {
+        foreach (var value in values)
+        {
+            text.AppendLiteral(separator);
+            text.AppendLiteral((string)value!);
+        }
     }
 
     /// <summary>

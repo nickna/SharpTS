@@ -1105,18 +1105,30 @@ public class SharpTSObject(Dictionary<string, object?> fields) : ISharpTSPropert
     {
         int destinationStart = destination.Count;
         destination.EnsureCapacity(destinationStart + StringPropertyOrderCount);
-        var indices = AppendEnumerableNames(destination, static (list, key) => list.Add(key));
+        var indices = AppendStringKeys(destination, static (list, key) => list.Add(key), enumerableOnly: true);
         if (indices is not null)
             for (int i = 0; i < indices.Count; i++)
                 destination.Insert(destinationStart + i, indices[i].Key);
     }
 
-    internal SharpTSArray CreateEnumerableKeyArray()
+    internal SharpTSArray CreateEnumerableKeyArray() => CreateStringKeyArray(enumerableOnly: true);
+
+    internal SharpTSArray CreateOwnKeyArray()
+    {
+        var result = CreateStringKeyArray(enumerableOnly: false);
+        foreach (var symbol in GetSymbolPropertyNames())
+            result.Add(symbol);
+        return result;
+    }
+
+    private SharpTSArray CreateStringKeyArray(bool enumerableOnly)
     {
         // Explicit descriptors can hide most of a large object's keys.
-        int capacity = _descriptors is null ? StringPropertyOrderCount : Math.Min(4, StringPropertyOrderCount);
+        int capacity = enumerableOnly && _descriptors is not null
+            ? Math.Min(4, StringPropertyOrderCount)
+            : StringPropertyOrderCount;
         var result = new SharpTSArray(capacity);
-        var indices = AppendEnumerableNames(result, static (array, key) => array.Add(key));
+        var indices = AppendStringKeys(result, static (array, key) => array.Add(key), enumerableOnly);
         if (indices is not null)
             for (int i = indices.Count - 1; i >= 0; i--)
                 result.AddFirst(indices[i].Key);
@@ -1125,7 +1137,7 @@ public class SharpTSObject(Dictionary<string, object?> fields) : ISharpTSPropert
 
     // Append ordinary names directly to the caller's storage. Only canonical
     // index keys need a separate collection to establish numeric order.
-    private List<(uint Index, string Key)>? AppendEnumerableNames<T>(T destination, Action<T, string> append)
+    private List<(uint Index, string Key)>? AppendStringKeys<T>(T destination, Action<T, string> append, bool enumerableOnly)
     {
         List<(uint Index, string Key)>? indices = null;
         bool ordinaryDataOnly = !IsPrimitiveWrapper
@@ -1138,7 +1150,7 @@ public class SharpTSObject(Dictionary<string, object?> fields) : ISharpTSPropert
             if (!ordinaryDataOnly
                 && (!HasOwnStringProperty(key)
                     || (IsPrimitiveWrapper && IsInternalSlot(key))
-                    || !GetPropertyFlags(key).Enumerable))
+                    || (enumerableOnly && !GetPropertyFlags(key).Enumerable)))
             {
                 continue;
             }

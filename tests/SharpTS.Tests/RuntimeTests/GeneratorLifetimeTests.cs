@@ -1,6 +1,7 @@
 using System.Reflection;
 using SharpTS.Execution;
 using SharpTS.Parsing;
+using SharpTS.Runtime.BuiltIns;
 using SharpTS.Runtime.Types;
 using Xunit;
 
@@ -8,6 +9,38 @@ namespace SharpTS.Tests.RuntimeTests;
 
 public class GeneratorLifetimeTests
 {
+    [Fact]
+    public void AbortingSuspendedWorkerPreservesCallerUsingScope()
+    {
+        using var output = new StringWriter();
+        using var interpreter = new Interpreter(output, TextWriter.Null);
+        var generator = Create(interpreter, """
+            function* values() {
+                using held = { [Symbol.dispose]() { console.log("generator dispose"); } };
+                yield 1;
+            }
+            const iterator = values();
+            iterator;
+            """);
+        interpreter.Environment.Define("abort", new BuiltInMethod("abort", 0, (_, _, _) =>
+        {
+            generator.Dispose();
+            Assert.True(Worker(generator).Join(TimeSpan.FromSeconds(2)));
+            return null;
+        }));
+        interpreter.InterpretRepl(new Parser(new Lexer("""
+            {
+                using first = { [Symbol.dispose]() { console.log("caller first"); } };
+                console.log(iterator.next().value);
+                using second = { [Symbol.dispose]() { console.log("caller second"); } };
+                abort();
+                console.log("aborted");
+            }
+            """).ScanTokens()).ParseOrThrow());
+        Assert.Equal("1\ngenerator dispose\naborted\ncaller second\ncaller first\n",
+            output.ToString().ReplaceLineEndings("\n"));
+    }
+
     [Fact]
     public void GeneratorDisposalStopsSuspendedWorkerAndIsIdempotent()
     {

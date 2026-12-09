@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using SharpTS.Execution;
 using SharpTS.Parsing;
 using SharpTS.Runtime.Exceptions;
 using SharpTS.Runtime.Types;
@@ -18,6 +19,11 @@ namespace SharpTS.Runtime;
 /// <seealso cref="TypeEnvironment"/>
 public class RuntimeEnvironment : ScopeChain<RuntimeValue, RuntimeEnvironment>
 {
+    // Keep disposal ownership with the block's lexical environment while a
+    // generator worker is parked or an async handler awaits its continuation.
+    internal bool OwnsUsingScope { get; set; }
+    internal Interpreter.UsingTracker? UsingTracker { get; set; }
+
     private bool? _requiresUnmappedArguments;
 
     // Follow the function's closure, including after an await or a call
@@ -47,6 +53,7 @@ public class RuntimeEnvironment : ScopeChain<RuntimeValue, RuntimeEnvironment>
     private string? _directBindingName;
     private RuntimeValue _directBindingValue;
     private bool _hasDirectBinding;
+    private readonly bool _directBindingIsCatchParameter;
     private Dictionary<string, (Func<RuntimeValue> Read, Action<RuntimeValue, bool> Write)>? _objectBindings;
     internal VmGlobalLexicalState? VmLexicalBindings { get; set; }
     private Dictionary<Token, RuntimeValue>? _vmGeneratedBindings;
@@ -110,8 +117,8 @@ public class RuntimeEnvironment : ScopeChain<RuntimeValue, RuntimeEnvironment>
         // bindings in one environment. Parameters and existing vars can be redeclared.
         for (var scope = this; scope != variableEnvironment; scope = scope.Enclosing!)
         {
-            // The inline slot is a simple catch parameter (Annex B.3.4).
-            if (scope.IsDefinedLocally(name) && !(scope._hasDirectBinding && scope._directBindingName == name))
+            // Annex B.3.4 permits var redeclaration of a simple catch parameter.
+            if (scope.IsDefinedLocally(name) && !(scope._directBindingIsCatchParameter && scope._directBindingName == name))
                 return true;
         }
         return variableEnvironment.HasVariableScopeLexical(name);
@@ -210,20 +217,25 @@ public class RuntimeEnvironment : ScopeChain<RuntimeValue, RuntimeEnvironment>
     }
 
     /// <summary>
-    /// Creates a scope with one binding stored inline. Catch clauses use this
-    /// path so catching a primitive does not box it or allocate a dictionary.
+    /// Creates a scope with one binding stored inline for a simple catch
+    /// parameter or a block with one lexical declaration.
     /// The environment remains a distinct object, preserving closure identity.
     /// </summary>
     internal RuntimeEnvironment(
         RuntimeEnvironment enclosing,
         string directBindingName,
-        RuntimeValue directBindingValue)
+        RuntimeValue directBindingValue,
+        bool isCatchParameter = true)
         : base(enclosing)
     {
         _directBindingName = directBindingName;
         _directBindingValue = directBindingValue;
         _hasDirectBinding = true;
+        _directBindingIsCatchParameter = isCatchParameter;
     }
+
+    internal static RuntimeEnvironment CreateSingleLexicalScope(RuntimeEnvironment enclosing, string name)
+        => new(enclosing, name, ReservedLexical, isCatchParameter: false);
 
     public override IEnumerable<string> Names
     {

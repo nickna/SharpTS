@@ -129,14 +129,20 @@ public partial class Interpreter
 
     private object? BindNamedCallReceiver(Expr.Get member, object? receiver)
     {
-        if (_currentModule is { DotNetExtensionTypes.Count: > 0 }
-            && TryBindDotNetExtension(receiver, member.Name.Lexeme, out var extension))
-            return BindMemberCallReceiver(extension, receiver);
-
         if (receiver is string primitive
             && GetStringPrototype().GetUnmodifiedMethod(member.Name.Lexeme) is { } intrinsic)
             return intrinsic.Bind(primitive);
+        return BindLiveNamedCallReceiver(member, receiver);
+    }
 
+    private object? BindLiveNamedCallReceiver(Expr.Get member, object? receiver)
+    {
+        if (_currentModule is { DotNetExtensionTypes.Count: > 0 }
+            && TryBindDotNetExtension(receiver, member.Name.Lexeme, out var extension))
+            return BindMemberCallReceiver(extension, receiver);
+        if (receiver is SharpTSObjectNamespace objectNamespace
+            && objectNamespace.GetUnmodifiedMethod(member.Name.Lexeme) is { } method)
+            return method;
         var callee = EvaluateGetOnObject(member, receiver).ToObject();
         // The live lookup resolved the string prototype adapter. For a
         // primitive receiver it calls the inner method without any coercion.
@@ -258,13 +264,9 @@ public partial class Interpreter
         // Handle built-in static methods: Object.keys(), Array.isArray(), JSON.parse(), etc.
         if (call.Callee is Expr.Get get &&
             get.Object is Expr.Variable nsVar &&
-            CanUseRegistryNamespace(nsVar))
+            GetRegistryStaticMethod(nsVar, get.Name.Lexeme) is { } registryMethod)
         {
-            var method = BuiltInRegistry.Instance.GetStaticMethod(nsVar.Name.Lexeme, get.Name.Lexeme);
-            if (method != null)
-            {
-                return await CallBuiltInWithPooledArgs(ctx, method, call.Arguments);
-            }
+            return await CallBuiltInWithPooledArgs(ctx, registryMethod, call.Arguments);
         }
 
         // Handle global functions via registry (Symbol, BigInt, parseInt, setTimeout, Error types, etc.)
@@ -554,13 +556,9 @@ public partial class Interpreter
         // Handle built-in static methods: Object.keys(), Array.isArray(), JSON.parse(), etc.
         if (call.Callee is Expr.Get get &&
             get.Object is Expr.Variable nsVar &&
-            CanUseRegistryNamespace(nsVar))
+            GetRegistryStaticMethod(nsVar, get.Name.Lexeme) is { } registryMethod)
         {
-            var method = BuiltInRegistry.Instance.GetStaticMethod(nsVar.Name.Lexeme, get.Name.Lexeme);
-            if (method != null)
-            {
-                return CallBuiltInSync(method, call.Arguments);
-            }
+            return CallBuiltInSync(registryMethod, call.Arguments);
         }
 
         // Handle global functions via registry (Symbol, BigInt, parseInt, setTimeout, Error types, etc.)
@@ -580,9 +578,39 @@ public partial class Interpreter
 
         // Ordinary named calls never suspend in this evaluator. Keep the same
         // live property lookup and receiver binding without the async frame.
-        object? callee = call.Callee is Expr.Get member
-            ? BindNamedCallReceiver(member, Evaluate(member.Object))
-            : EvaluateMemberCallReference(_syncContext, call.Callee).GetAwaiter().GetResult();
+        object? callee;
+        if (call.Callee is Expr.Get member)
+        {
+            object? receiver = Evaluate(member.Object);
+            var intrinsic = receiver switch
+            {
+                string => GetStringPrototype().GetUnmodifiedMethod(member.Name.Lexeme),
+                SharpTSArray array when array.GetType() == typeof(SharpTSArray)
+                    && member.Name.Lexeme == "join" && !array.HasExplicitPrototype
+                    && !array.HasNamedProperty("join")
+                    && _currentModule is not { DotNetExtensionTypes.Count: > 0 }
+                    && call.Arguments is [] or [not Expr.Spread]
+                    => (array.IntrinsicPrototype ?? GetArrayPrototype()).GetUnmodifiedJoin(),
+                _ => null
+            };
+            if (intrinsic is not null)
+            {
+                // Capture the live method before arguments can replace or delete it. Small
+                // calls can pass the receiver directly without creating a bound method.
+                switch (call.Arguments)
+                {
+                    case []:
+                        return intrinsic.CallWithReceiverV2(this, receiver, []);
+                    case [var first] when first is not Expr.Spread:
+                        return intrinsic.CallWithReceiverV2(this, receiver, [EvaluateRV(first)]);
+                    case [var first, var second] when first is not Expr.Spread && second is not Expr.Spread:
+                        return intrinsic.CallWithReceiverV2(this, receiver, [EvaluateRV(first), EvaluateRV(second)]);
+                }
+                callee = intrinsic.Bind(receiver);
+            }
+            else callee = BindLiveNamedCallReceiver(member, receiver);
+        }
+        else callee = EvaluateMemberCallReference(_syncContext, call.Callee).GetAwaiter().GetResult();
 
         // Optional call: return undefined if callee is nullish.
         // Per ECMA-262 §13.3.9, the short-circuit extends to the entire chain:
@@ -600,6 +628,8 @@ public partial class Interpreter
             callee is not DotNetMethod &&
             !HasSpreadArgs(call.Arguments))
         {
+            if (v2Callee is BuiltInMethod native && call.Arguments is [var argument])
+                return native.CallV2(this, [EvaluateRV(argument)]);
             int argCount = call.Arguments.Count;
             var rented = ArrayPool<RuntimeValue>.Shared.Rent(Math.Max(argCount, 1));
             try

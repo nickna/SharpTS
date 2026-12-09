@@ -16,6 +16,41 @@ namespace SharpTS.Tests.SharedTests;
 public class RealmIsolationTests
 {
     [Fact]
+    public void ReflectMethodsBelongToTheRealmOfTheirNamespace()
+    {
+        using var first = new Interpreter(TextWriter.Null, TextWriter.Null);
+        using var second = new Interpreter(TextWriter.Null, TextWriter.Null);
+        Assert.True(first.TryGetRealmIntrinsic("Reflect", out var firstReflect));
+        Assert.True(second.TryGetRealmIntrinsic("Reflect", out var secondReflect));
+        Assert.NotSame(firstReflect, secondReflect);
+
+        var firstMethod = first.GetProperty(firstReflect, "ownKeys");
+        var secondMethod = second.GetProperty(secondReflect, "ownKeys");
+        Assert.NotNull(firstMethod);
+        Assert.NotNull(secondMethod);
+        Assert.NotSame(firstMethod, secondMethod);
+        Assert.Same(firstMethod, second.GetProperty(firstReflect, "ownKeys"));
+        Assert.Same(secondMethod, first.GetProperty(secondReflect, "ownKeys"));
+    }
+
+    [Theory, ModeData]
+    public void ReflectMethodIdentityAndPropertiesSurviveVmRoundTrips(ExecutionMode mode)
+    {
+        const string source = """
+            import * as vm from 'node:vm';
+            const ctx = vm.createContext({});
+            const first = vm.runInContext('Reflect.ownKeys', ctx);
+            const again = vm.runInContext('Reflect.ownKeys', ctx);
+            const foreign = vm.runInNewContext('Reflect.ownKeys');
+            console.log(first === again, first === foreign, first === Reflect.ownKeys);
+            console.log(vm.runInContext('Object.defineProperty(Reflect.ownKeys,"probe",{value:7});Reflect.ownKeys.probe', ctx),
+                (Reflect.ownKeys as any).probe);
+            """;
+        var output = TestHarness.RunModules(new Dictionary<string, string> { ["main.ts"] = source }, "main.ts", mode);
+        Assert.Equal("true false false\n7 undefined\n", output);
+    }
+
+    [Fact]
     public void HostRegisteredGlobals_AreOwnGlobalObjectProperties()
     {
         using var interpreter = new Interpreter(TextWriter.Null, TextWriter.Null);

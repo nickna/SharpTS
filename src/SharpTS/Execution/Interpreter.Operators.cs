@@ -12,6 +12,16 @@ namespace SharpTS.Execution;
 
 public partial class Interpreter
 {
+    // A getter or string conversion may synchronously resume a generator on
+    // another CLR thread while it is still part of this interpreter's join.
+    private HashSet<SharpTSArray>? _joiningArrays;
+
+    internal bool IsJoiningArray(SharpTSArray array)
+        => _joiningArrays is { Count: > 0 } active && active.Contains(array);
+
+    internal HashSet<SharpTSArray> GetJoiningArrays()
+        => _joiningArrays ??= new(System.Collections.Generic.ReferenceEqualityComparer.Instance);
+
     /// <summary>
     /// Evaluates a compound assignment expression on a variable (e.g., <c>x += 1</c>).
     /// </summary>

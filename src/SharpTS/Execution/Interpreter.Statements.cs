@@ -22,24 +22,13 @@ namespace SharpTS.Execution;
 
 public partial class Interpreter
 {
-    // Stack of using declaration trackers for nested scopes
-    private readonly Stack<UsingTracker> _usingTrackerStack = new();
-
     /// <summary>
     /// Tracks resources declared with 'using' for automatic disposal at scope exit.
     /// </summary>
-    private class UsingTracker
+    internal sealed class UsingTracker(Interpreter interpreter)
     {
-        private readonly Interpreter _interpreter;
+        private readonly Interpreter _interpreter = interpreter;
         private List<(object? Resource, ISharpTSCallable? Method, bool IsAsync, bool AwaitResult)>? _resources;
-
-        public RuntimeEnvironment OwnerScope { get; }
-
-        public UsingTracker(Interpreter interpreter, RuntimeEnvironment ownerScope)
-        {
-            _interpreter = interpreter;
-            OwnerScope = ownerScope;
-        }
 
         public void Add(object? resource, bool isAsync)
         {
@@ -194,10 +183,13 @@ public partial class Interpreter
     /// </remarks>
     /// <seealso href="https://www.typescriptlang.org/docs/handbook/variable-declarations.html#block-scoping">TypeScript Block Scoping</seealso>
     public ExecutionResult ExecuteBlock(List<Stmt> statements, RuntimeEnvironment environment)
+        => ExecuteBlock(statements, environment, prepareDeclarations: true);
+
+    private ExecutionResult ExecuteBlock(List<Stmt> statements, RuntimeEnvironment environment, bool prepareDeclarations)
     {
-        // Create a tracker for using declarations in this scope
-        var tracker = new UsingTracker(this, environment);
-        _usingTrackerStack.Push(tracker);
+        var previousUsingScope = (environment.OwnsUsingScope, environment.UsingTracker);
+        environment.OwnsUsingScope = true;
+        environment.UsingTracker = null;
 
         ExecutionResult blockResult = ExecutionResult.Success();
 
@@ -205,24 +197,19 @@ public partial class Interpreter
         {
             using (PushScope(environment))
             {
-                ReserveLexicalDeclarations(statements);
-                // JS hoists function declarations to the top of their
-                // enclosing function/module scope. This lets lodash-style
-                // IIFEs use mutually-recursive helpers declared in any order.
-                HoistFunctionDeclarations(statements);
+                if (prepareDeclarations)
+                {
+                    ReserveLexicalDeclarations(statements);
+                    HoistFunctionDeclarations(statements);
+                }
 
                 foreach (Stmt statement in statements)
                 {
                     // Check vm timeout token before each statement in a block
                     ThrowIfExecutionCancelled();
 
-                    var result = Execute(statement).UpdateEmpty(blockResult);
-                    blockResult = result;
-                    if (result.IsAbrupt)
-                    {
-                        blockResult = result;
-                        break;
-                    }
+                    blockResult = Execute(statement).UpdateEmpty(blockResult);
+                    if (blockResult.IsAbrupt) break;
                 }
             }
         }
@@ -250,10 +237,9 @@ public partial class Interpreter
         }
         finally
         {
-            // Always dispose resources and pop the tracker
-            _usingTrackerStack.Pop();
-
-            if (tracker.HasResources)
+            var tracker = environment.UsingTracker;
+            (environment.OwnsUsingScope, environment.UsingTracker) = previousUsingScope;
+            if (tracker is { HasResources: true })
             {
                 blockResult = tracker.DisposeAll(blockResult);
             }
@@ -1713,19 +1699,7 @@ public partial class Interpreter
 
     private async ValueTask<ExecutionResult> ExecuteUsingDeclarationCore(IEvaluationContext context, Stmt.Using usingStmt)
     {
-        // Get or create the tracker for the current scope
-        UsingTracker tracker;
-        if (FindUsingTracker() is { } activeTracker)
-        {
-            tracker = activeTracker;
-        }
-        else
-        {
-            // If no tracker exists, create one for the current scope
-            // This handles using declarations at module/script level
-            tracker = new UsingTracker(this, _environment);
-            _usingTrackerStack.Push(tracker);
-        }
+        UsingTracker tracker = GetUsingTracker();
 
         foreach (var binding in usingStmt.Bindings)
         {
@@ -1849,8 +1823,17 @@ public partial class Interpreter
 
     // Statement handlers - called by the dispatch switch
 
-    internal ExecutionResult VisitBlock(Stmt.Block block) =>
-        ExecuteBlock(block.Statements, GetBlockEnvironment(block));
+    internal ExecutionResult VisitBlock(Stmt.Block block)
+    {
+        var parent = _environment;
+        if (block.TryGetSimpleLexicalBinding(out var binding))
+        {
+            var environment = binding is null ? parent
+                : RuntimeEnvironment.CreateSingleLexicalScope(parent, binding.Lexeme);
+            return ExecuteBlock(block.Statements, environment, prepareDeclarations: false);
+        }
+        return ExecuteBlock(block.Statements, new RuntimeEnvironment(parent));
+    }
 
     private RuntimeEnvironment GetBlockEnvironment(Stmt.Block block) =>
         block.RequiresLexicalScope ? new RuntimeEnvironment(_environment) : _environment;

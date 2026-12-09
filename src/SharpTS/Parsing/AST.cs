@@ -529,16 +529,26 @@ public abstract record Stmt
     public record ConstructorSignature(List<TypeParam>? TypeParams, List<Parameter> Parameters, string ReturnType, TypeNode? ReturnTypeNode = null);
     public record Block(List<Stmt> Statements) : Stmt
     {
-        // The interpreter and its resolver must agree on lexical distances.
-        // Expressions and conditionals with expression-only arms cannot
-        // introduce bindings into this block.
-        internal bool RequiresLexicalScope => Statements.Exists(static statement => statement switch
+        internal bool RequiresLexicalScope => !TryGetSimpleLexicalBinding(out var binding) || binding is not null;
+
+        // The resolver and interpreter must agree on lexical distances. A block
+        // of expressions can share the enclosing scope. A single lexical still
+        // needs its own fresh, initially uninitialized slot on each entry.
+        internal bool TryGetSimpleLexicalBinding(out Token? binding)
         {
-            Expression => false,
-            If conditional => !IsExpressionBranch(conditional.ThenBranch)
-                || !IsExpressionBranch(conditional.ElseBranch),
-            _ => true
-        });
+            binding = null;
+            foreach (var statement in Statements)
+            {
+                if (statement is Expression || statement is If conditional
+                    && IsExpressionBranch(conditional.ThenBranch) && IsExpressionBranch(conditional.ElseBranch))
+                    continue;
+                if (binding is not null || LexicalDeclarationBindings.SingleBinding(statement) is not
+                    { IsGeneratedTemporary: false } name)
+                    return false;
+                binding = name;
+            }
+            return true;
+        }
 
         private static bool IsExpressionBranch(Stmt? branch)
             => branch is null or Expression

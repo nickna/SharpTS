@@ -71,4 +71,47 @@ public sealed class GeneratorUsingCleanupTests
     {
         Assert.Equal(expected, TestHarness.Run(source, ExecutionMode.Compiled));
     }
+
+    [Theory, ModeData]
+    public void DelegatedNextDisposesResourcesInTheirOwnBlocks(ExecutionMode mode) =>
+        AssertDelegatedCleanup(mode, "iterator.next()", "child after yield\nchild\nparent\n");
+
+    [Theory, ModeData]
+    public void DelegatedReturnDisposesResourcesInTheirOwnBlocks(ExecutionMode mode) =>
+        AssertDelegatedCleanup(mode, "iterator.return(7)", "child\nparent\n");
+
+    [Theory, ModeData]
+    public void DelegatedThrowDisposesResourcesInTheirOwnBlocks(ExecutionMode mode) =>
+        AssertDelegatedCleanup(mode, "iterator.throw('stop')", "child\nparent\nstop\n");
+
+    private static void AssertDelegatedCleanup(ExecutionMode mode, string resume, string cleanup)
+    {
+        string source = $$"""
+            function resource(name: string): any {
+                return { [Symbol.dispose]() { console.log(name); } };
+            }
+            function* child() {
+                using first = resource("child");
+                yield 1;
+                using second = resource("child after yield");
+            }
+            function* parent() {
+                using held = resource("parent");
+                yield* child();
+            }
+            const iterator: any = parent();
+            {
+                using before = resource("caller before yield");
+                console.log(iterator.next().value);
+                using after = resource("caller after yield");
+            }
+            {
+                using before = resource("caller before resume");
+                try { {{resume}}; } catch (error) { console.log(error); }
+                using after = resource("caller after resume");
+            }
+            """;
+        Assert.Equal("1\ncaller after yield\ncaller before yield\n" + cleanup
+            + "caller after resume\ncaller before resume\n", TestHarness.Run(source, mode));
+    }
 }

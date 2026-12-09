@@ -10,6 +10,13 @@ public sealed class ReflectNamespaceValueTests
 {
     public static IEnumerable<object[]> Cases()
     {
+        yield return ["reflect-method-identity", """
+            const api: any = Reflect;
+            const keys: any = api.ownKeys;
+            console.log(keys === Reflect.ownKeys, keys === api.ownKeys, Reflect.get === Reflect.get);
+            Object.defineProperty(keys, "marker", {value: 7});
+            console.log((Reflect.ownKeys as any).marker, keys({ a: 1 }).join());
+            """, "true true true\n7 a\n"];
         yield return ["bare-reflect-namespace-value", """
             const value: any = Reflect;
             console.log(value === Reflect);

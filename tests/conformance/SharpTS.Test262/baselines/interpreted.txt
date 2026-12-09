@@ -1464,7 +1464,7 @@ test/built-ins/Array/prototype/join/S15.4.4.5_A3.1_T2.js Pass
 test/built-ins/Array/prototype/join/S15.4.4.5_A3.2_T1.js Pass
 test/built-ins/Array/prototype/join/S15.4.4.5_A3.2_T2.js Pass
 test/built-ins/Array/prototype/join/S15.4.4.5_A4_T3.js Pass
-test/built-ins/Array/prototype/join/S15.4.4.5_A5_T1.js Fail
+test/built-ins/Array/prototype/join/S15.4.4.5_A5_T1.js Pass
 test/built-ins/Array/prototype/join/S15.4.4.5_A6.6.js Pass
 test/built-ins/Array/prototype/join/call-with-boolean.js Pass
 test/built-ins/Array/prototype/join/coerced-separator-grow.js RuntimeError
@@ -3018,7 +3018,7 @@ test/built-ins/Array/prototype/toString/S15.4.4.2_A1_T1.js Pass
 test/built-ins/Array/prototype/toString/S15.4.4.2_A1_T2.js Pass
 test/built-ins/Array/prototype/toString/S15.4.4.2_A1_T3.js Pass
 test/built-ins/Array/prototype/toString/S15.4.4.2_A1_T4.js Pass
-test/built-ins/Array/prototype/toString/S15.4.4.2_A3_T1.js Fail
+test/built-ins/Array/prototype/toString/S15.4.4.2_A3_T1.js Pass
 test/built-ins/Array/prototype/toString/call-with-boolean.js Fail
 test/built-ins/Array/prototype/toString/length.js Pass
 test/built-ins/Array/prototype/toString/name.js Pass
