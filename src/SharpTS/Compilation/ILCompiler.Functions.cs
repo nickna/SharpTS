@@ -309,6 +309,8 @@ public partial class ILCompiler
                         MarkCompilerGenerated(entry);
                         entry.SetImplementationFlags(MethodImplAttributes.AggressiveInlining);
                         var entryIL = entry.GetILGenerator();
+                        // Function-value invocation polls after all arguments have been evaluated.
+                        entryIL.Emit(OpCodes.Call, _runtime!.Cancellation.Check);
                         for (int argument = 1; argument <= 4; argument++)
                             entryIL.Emit(OpCodes.Ldarg, argument);
                         entryIL.Emit(OpCodes.Call, companion);

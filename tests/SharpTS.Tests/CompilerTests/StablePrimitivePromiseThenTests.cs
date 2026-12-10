@@ -181,6 +181,35 @@ public sealed class StablePrimitivePromiseThenTests
     }
 
     [Fact]
+    public void BoxedArithmeticChain_PreservesNestedAdditionResults()
+    {
+        var files = new Dictionary<string, string>
+        {
+            ["chain.ts"] = """
+                export async function nested(part: any): Promise<number> {
+                    let chain: Promise<number> = Promise.resolve(0);
+                    chain = chain.then((sum: number): number => sum + part);
+                    chain = chain.then((sum: number): number => (sum + 1) + 1);
+                    return await chain;
+                }
+                """,
+            ["main.ts"] = """
+                import { nested } from './chain';
+                async function run(): Promise<void> {
+                    console.log(await nested("x"));
+                    console.log(await nested(3));
+                    const value = { valueOf(): any { console.log("coerce"); return "y"; } };
+                    console.log(await nested(value));
+                }
+                run();
+                """
+        };
+        Assert.Empty(TestHarness.CompileModulesAndVerifyOnly(files, "main.ts"));
+        Assert.Equal("0x11\n5\ncoerce\n0y11\n",
+            TestHarness.RunModules(files, "main.ts", ExecutionMode.Compiled));
+    }
+
+    [Fact]
     public void BoxedChain_AdoptsThenablesAndPropagatesAbruptCoercion()
     {
         var files = new Dictionary<string, string>

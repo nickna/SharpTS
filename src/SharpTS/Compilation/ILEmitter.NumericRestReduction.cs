@@ -114,6 +114,7 @@ public partial class ILEmitter
         {
             slot = -1;
             return !_ctx.Locals.HasLocal(variable.Name.Lexeme) &&
+                !_ctx.CellBindingLocals.ContainsKey(variable.Name.Lexeme) &&
                 _ctx.TryGetParameter(variable.Name.Lexeme, out slot) &&
                 _ctx.TryGetParameterType(variable.Name.Lexeme, out var actual) && actual == parameterType &&
                 _ctx.TypeMap?.GetValueBinding(variable.Name) is { } symbol &&
