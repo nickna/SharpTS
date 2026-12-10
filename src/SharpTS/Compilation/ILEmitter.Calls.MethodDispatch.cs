@@ -135,7 +135,7 @@ public partial class ILEmitter
                     Name.Lexeme: "push"
                 } methodGet,
                 Arguments: { Count: 1 } arguments
-            } pushCall)
+            })
             return false;
 
         // Only a statically known Array gets the guarded intrinsic. `any`,
@@ -173,22 +173,11 @@ public partial class ILEmitter
             && IsNumericType(_ctx.TypeMap?.Get(arguments[0])))
             return false;
 
-        bool privateList = _ctx.RuntimeFeatures.PrivateRecordArrayPushes.Contains(pushCall) &&
-            ArrayElements.Resolve(receiverType) is { Kind: ArrayElementsKind.Object };
         EmitExpression(methodGet.Object);
         EmitBoxIfNeeded(methodGet.Object);
-        if (privateList) IL.Emit(OpCodes.Castclass, _ctx.Types.ListOfObject);
         EmitExpression(arguments[0]);
         EmitBoxIfNeeded(arguments[0]);
-        if (privateList)
-        {
-            // The receiver is still the exact dense array created by this binding.
-            // Keep the ordinary push helper's integrity checks and mutation semantics.
-            IL.Emit(OpCodes.Call, _ctx.Runtime!.ArrayOperations.Push);
-            IL.Emit(OpCodes.Pop);
-        }
-        else
-            IL.Emit(OpCodes.Call, _ctx.Runtime!.ArrayOperations.PushOneDiscarded);
+        IL.Emit(OpCodes.Call, _ctx.Runtime!.ArrayOperations.PushOneDiscarded);
         SetStackUnknown();
         return true;
     }

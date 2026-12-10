@@ -17,7 +17,6 @@ internal static class LocalRecordArrayAnalyzer
             return;
         var functions = new Functions();
         foreach (var statement in statements) functions.Visit(statement);
-        var privateLists = new Dictionary<BindingSymbol, (HashSet<Token> Uses, Expr.Call[] Pushes)>();
         foreach (var function in functions.Items)
         {
             if (function.Body is null) continue;
@@ -39,6 +38,7 @@ internal static class LocalRecordArrayAnalyzer
                     numeric.IntersectWith(Fields(literal, declarations, numeric: true));
                     scalar.IntersectWith(Fields(literal, declarations, numeric: false));
                 }
+                if (numeric.Count == 0) continue;
                 var aliases = declarations.Constants.Where(c => c.Initializer is Expr.GetIndex
                     { Optional: false, Object: Expr.Variable v } && v.Name.Lexeme == name)
                     .Select(c => c.Name.Lexeme).ToHashSet(StringComparer.Ordinal);
@@ -46,26 +46,12 @@ internal static class LocalRecordArrayAnalyzer
                 var usage = new Usage(name, aliases, numeric, scalar);
                 foreach (var statement in function.Body) usage.Visit(statement);
                 if (usage.Unsafe) continue;
-                if (!features.UsesClassPrototypeMutation &&
-                    !features.UsesObjectIntegrityMutation && !declarations.HasSwitch && list.Name.Start >= 0 &&
-                    types.GetValueBinding(list.Name) is { } binding &&
-                    usage.ListUses.All(token => token.Start > list.Name.Start && types.GetValueBinding(token) == binding))
-                {
-                    usage.ListUses.Add(list.Name);
-                    privateLists[binding] = (usage.ListUses, pushes);
-                }
                 foreach (var literal in literals)
                     foreach (var property in literal.Properties)
                         if (property.Key is Expr.IdentifierKey key && numeric.Contains(key.Name.Lexeme))
                             features.LocalRecordNumericArrays.Add((Expr.ArrayLiteral)property.Value);
             }
         }
-
-        // All uses of the actual lexical binding (including targets outside a visitor's
-        // ordinary reads) must preserve this fresh list's dense, extensible backing store.
-        types.RemoveBindingsWithUntrackedUses(privateLists, list => list.Uses);
-        foreach (var list in privateLists.Values)
-            features.PrivateRecordArrayPushes.UnionWith(list.Pushes);
 
         bool NumericElement(Expr expression, Declarations declarations)
         {
@@ -122,9 +108,6 @@ internal static class LocalRecordArrayAnalyzer
         internal List<Stmt.Const> Constants { get; } = [];
         internal List<Expr.Call> Calls { get; } = [];
         internal bool Unsafe { get; private set; }
-        internal bool HasSwitch { get; private set; }
-        // A case may fall through to a use without executing the list initializer.
-        protected override void VisitSwitch(Stmt.Switch s) { HasSwitch = true; base.VisitSwitch(s); }
         protected override void VisitConst(Stmt.Const s) { Counts[s.Name.Lexeme] = Counts.GetValueOrDefault(s.Name.Lexeme) + 1; Constants.Add(s); base.VisitConst(s); }
         protected override void VisitVar(Stmt.Var s) { Counts[s.Name.Lexeme] = Counts.GetValueOrDefault(s.Name.Lexeme) + 1; base.VisitVar(s); }
         protected override void VisitCall(Expr.Call e) { Calls.Add(e); base.VisitCall(e); }
@@ -144,37 +127,22 @@ internal static class LocalRecordArrayAnalyzer
     private sealed class Usage(string list, HashSet<string> aliases, HashSet<string> numeric, HashSet<string> scalar) : AstVisitorBase
     {
         internal bool Unsafe { get; private set; }
-        internal HashSet<Token> ListUses { get; } = new(ReferenceEqualityComparer.Instance);
         private bool _mutationTarget;
         protected override void VisitConst(Stmt.Const s)
         {
-            if (aliases.Contains(s.Name.Lexeme) && s.Initializer is Expr.GetIndex { Object: Expr.Variable receiver } index)
-            {
-                ListUses.Add(receiver.Name);
-                Visit(index.Index);
-            }
+            if (aliases.Contains(s.Name.Lexeme) && s.Initializer is Expr.GetIndex index) Visit(index.Index);
             else base.VisitConst(s);
         }
         protected override void VisitCall(Expr.Call e)
         {
-            if (IsPush(e, list) && e.Callee is Expr.Get { Object: Expr.Variable receiver })
-            {
-                ListUses.Add(receiver.Name);
-                Visit(e.Arguments[0]);
-            }
+            if (IsPush(e, list)) Visit(e.Arguments[0]);
             else base.VisitCall(e);
         }
         protected override void VisitGet(Expr.Get e)
         {
-            if (!_mutationTarget && !e.Optional && e.Object is Expr.Variable v)
-            {
-                if (v.Name.Lexeme == list && e.Name.Lexeme == "length")
-                {
-                    ListUses.Add(v.Name);
-                    return;
-                }
-                if (aliases.Contains(v.Name.Lexeme) && scalar.Contains(e.Name.Lexeme)) return;
-            }
+            if (!_mutationTarget && !e.Optional && e.Object is Expr.Variable v &&
+                ((v.Name.Lexeme == list && e.Name.Lexeme == "length") ||
+                 (aliases.Contains(v.Name.Lexeme) && scalar.Contains(e.Name.Lexeme)))) return;
             base.VisitGet(e);
         }
         protected override void VisitGetIndex(Expr.GetIndex e)
