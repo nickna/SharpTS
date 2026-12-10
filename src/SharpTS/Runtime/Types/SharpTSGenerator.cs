@@ -87,6 +87,9 @@ public class SharpTSGenerator : IEnumerable<object?>, IDisposable, ITypeCategori
     private enum State { NotStarted, Suspended, Running, Completed }
     private State _state = State.NotStarted;
     private NumericGeneratorRange? _range;
+    // Only guest function calls create private formal bindings. The public
+    // constructor's caller may still change its environment between yields.
+    internal bool OwnsParameterEnvironment { get; init; }
     private object? _yieldedValue;
     private bool _yieldedIteratorResult;
     // The generator's completion value. Defaults to undefined so a body that falls off the
@@ -168,7 +171,7 @@ public class SharpTSGenerator : IEnumerable<object?>, IDisposable, ITypeCategori
 
         if (_workerThread is null)
         {
-            if (_interpreter.CanRunNumericGeneratorInline)
+            if (OwnsParameterEnvironment && _interpreter.CanRunNumericGeneratorInline)
             {
                 if (_state == State.NotStarted)
                     _range = NumericGeneratorRange.TryCreate(_body, _debugDeclaration, _environment);

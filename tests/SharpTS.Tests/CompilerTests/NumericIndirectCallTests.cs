@@ -60,10 +60,20 @@ public class NumericIndirectCallTests
         Assert.Equal(13.5, run(1.5, target, target));
         Assert.Equal(0.5, run(double.NaN, target, target));
         Assert.Equal(0.5, run(0, new object(), new object()));
-        for (int i = 0; i < 30; i++) run(100, target, target);
-        long shortRun = Measure(100, 5550.5);
-        long longRun = Measure(10000, 50055000.5);
-        Assert.Equal(shortRun, longRun);
+        for (int i = 0; i < 3; i++)
+        {
+            run(100, target, target);
+            run(10000, target, target);
+        }
+        long shortRun = long.MaxValue, longRun = long.MaxValue;
+        for (int i = 0; i < 3; i++)
+        {
+            shortRun = Math.Min(shortRun, Measure(100, 5550.5));
+            longRun = Math.Min(longRun, Measure(10000, 50055000.5));
+        }
+        // Allow fixed runtime bookkeeping. Even one boxed Number per iteration
+        // would add 237,600 B between these two inputs on x64.
+        Assert.InRange(longRun, 0L, shortRun + 512L);
 
         long Measure(int n, double expected)
         {

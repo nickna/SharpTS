@@ -106,7 +106,7 @@ public class SharpTSGeneratorFunction : ISharpTSGeneratorFunctionValue, IReceive
         return new SharpTSGenerator(
             prepared.Statements, prepared.Environment, interpreter,
             _declaration.Name.Lexeme, _declaration)
-        { Prototype = _functionProperties.GetIteratorPrototype(interpreter) };
+        { OwnsParameterEnvironment = true, Prototype = _functionProperties.GetIteratorPrototype(interpreter) };
     }
 
     /// <summary>
@@ -218,7 +218,7 @@ public class SharpTSArrowGeneratorFunction : ISharpTSGeneratorFunctionValue, IRe
         return new SharpTSGenerator(
             prepared.Statements, prepared.Environment, interpreter,
             _declaration.Name?.Lexeme ?? "<generator>", _declaration)
-        { Prototype = _functionProperties.GetIteratorPrototype(interpreter) };
+        { OwnsParameterEnvironment = true, Prototype = _functionProperties.GetIteratorPrototype(interpreter) };
     }
 
     /// <summary>

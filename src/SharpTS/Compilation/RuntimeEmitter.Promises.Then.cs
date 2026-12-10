@@ -1121,8 +1121,8 @@ public partial class RuntimeEmitter
             TypeAttributes.Public | TypeAttributes.Sealed |
                 TypeAttributes.BeforeFieldInit,
             typeof(object));
-        var handlerType = typeof(Func<,>).MakeGenericType(valueType, valueType);
-        var handlersType = typeof(List<>).MakeGenericType(handlerType);
+        var handlerType = boxed ? typeof(Func<object, object>) : typeof(Func<double, double>);
+        var handlersType = boxed ? typeof(List<Func<object, object>>) : typeof(List<Func<double, double>>);
         var tcsType = typeof(TaskCompletionSource<object?>);
         var tableType = _types.MakeGenericType(
             typeof(Dictionary<,>), _types.TaskOfObject, chainType);

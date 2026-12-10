@@ -2,6 +2,7 @@ using System.Reflection;
 using SharpTS.Execution;
 using SharpTS.Execution.Debugging;
 using SharpTS.Parsing;
+using SharpTS.Runtime;
 using SharpTS.Runtime.BuiltIns;
 using SharpTS.Runtime.Types;
 using Xunit;
@@ -10,6 +11,21 @@ namespace SharpTS.Tests.RuntimeTests;
 
 public class GeneratorLifetimeTests
 {
+    [Fact]
+    public void PublicGeneratorConstructorObservesHostBoundChangesBetweenYields()
+    {
+        using var interpreter = new Interpreter(TextWriter.Null, TextWriter.Null);
+        var source = "function* g(end: number){ for(let i=0; i<end; i++) yield i; }";
+        var declaration = Assert.IsType<Stmt.Function>(Assert.Single(
+            new Parser(new Lexer(source).ScanTokens()).ParseOrThrow()));
+        var environment = new RuntimeEnvironment();
+        environment.Define("end", 3d);
+        using var generator = new SharpTSGenerator(declaration.Body!, environment, interpreter, "g", declaration);
+        Assert.Equal(0d, generator.Next().Value);
+        environment.Define("end", 1d);
+        Assert.True(generator.Next().Done);
+    }
+
     [Fact]
     public void AttachingDebuggerAfterRangeYieldResumesAtTheOriginalLoopIncrement()
     {
