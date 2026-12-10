@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using SharpTS.Compilation;
 using SharpTS.Parsing;
+using SharpTS.Tests.Infrastructure;
 using SharpTS.TypeSystem;
 using Xunit;
 
@@ -9,6 +10,36 @@ namespace SharpTS.Tests.CompilerTests;
 
 public class ObjectSpreadAllocationTests
 {
+    [Fact]
+    public void WritesToRetainedSpreadResultsHonorLaterDescriptorsAndIntegrityChanges()
+    {
+        const string source = """
+            function write(target: any, value: number): void {
+                "use strict";
+                target.x = value;
+            }
+            function make(value: number): any {
+                const input = {x: value, y: value + 1};
+                return {...input, z: 3};
+            }
+            const a = make(1), b = make(2);
+            const retained = [a, b];
+            write(a, 4);
+            Object.preventExtensions(b);
+            write(b, 5);
+            console.log(retained[0].x, retained[1].x, Object.keys(a).join(","));
+            Object.defineProperty(a, "x", {get() { return this.y; }, set(n) { this.y = n; }});
+            write(a, 6);
+            console.log(a.x, a.y);
+            Object.defineProperty(b, "x", {value: 7, writable: false});
+            try { write(b, 8); } catch (e) { console.log("read only", b.x); }
+            const frozen = Object.freeze(make(9));
+            try { write(frozen, 10); } catch (e) { console.log("frozen", frozen.x); }
+            """;
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("4 5 x,y,z\n6 6\nread only 7\nfrozen 9\n", TestHarness.RunCompiled(source));
+    }
+
     [Fact]
     public void PlainSpreadAndSymbolReads_DoNotAttachStorageOrAllocateCopyTemporaries()
     {
