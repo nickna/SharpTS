@@ -277,7 +277,7 @@ public static class ForLoopAnalyzer
     /// <summary>
     /// Tries to extract a numeric literal value from an expression.
     /// </summary>
-    private static bool TryGetNumericLiteral(Expr? expr, out double value)
+    internal static bool TryGetNumericLiteral(Expr? expr, out double value)
     {
         value = 0;
         if (expr is Expr.Literal { Value: double d })

@@ -1,5 +1,6 @@
 using System.Reflection;
 using SharpTS.Execution;
+using SharpTS.Execution.Debugging;
 using SharpTS.Parsing;
 using SharpTS.Runtime.BuiltIns;
 using SharpTS.Runtime.Types;
@@ -9,6 +10,55 @@ namespace SharpTS.Tests.RuntimeTests;
 
 public class GeneratorLifetimeTests
 {
+    [Fact]
+    public void AttachingDebuggerAfterRangeYieldResumesAtTheOriginalLoopIncrement()
+    {
+        using var interpreter = new Interpreter(TextWriter.Null, TextWriter.Null);
+        using var range = Create(interpreter,
+            "function* g(end: number){ for(let i=0; i<end; i++) yield i; } g(3);");
+        Assert.Equal(0d, range.Next().Value);
+        Assert.Null(WorkerField.GetValue(range));
+        using var debugHost = new InterpreterDebugHost();
+        debugHost.RegisterMain(interpreter);
+        Assert.Equal(1d, range.Next(55d).Value);
+        var worker = Worker(range);
+        Assert.Equal(2d, range.Next().Value);
+        Assert.True(range.Next().Done);
+        Assert.True(worker.Join(TimeSpan.FromSeconds(2)));
+    }
+
+    [Fact]
+    public void RangeResumptionRunsPendingTimerAfterIncrementAndBeforeTheNextYield()
+    {
+        using var interpreter = new Interpreter(TextWriter.Null, TextWriter.Null);
+        using var range = Create(interpreter, "function* g(){ for(let i=0; i<5; i++) yield i; } g();");
+        Assert.Equal(0d, range.Next().Value);
+        Assert.Null(WorkerField.GetValue(range));
+        double observed = -1;
+        interpreter.ScheduleTimer(0, 0, () =>
+        {
+            observed = interpreter.Environment.GetAt(0, "i").AsNumber();
+            interpreter.Environment.Define("i", 4d);
+        }, isInterval: false);
+        Assert.Equal(4d, range.Next().Value);
+        Assert.Equal(1d, observed);
+        Assert.True(range.Next().Done);
+        Assert.True(Worker(range).Join(TimeSpan.FromSeconds(2)));
+    }
+
+    [Fact]
+    public void CancellingVmAfterRangeYieldClosesTheResumedGenerator()
+    {
+        using var interpreter = new Interpreter(TextWriter.Null, TextWriter.Null);
+        using var range = Create(interpreter,
+            "function* g(end: number){ for(let i=0; i<end; i++) { yield i; } } g(3);");
+        Assert.Equal(0d, range.Next().Value);
+        interpreter.SetVmTimeoutToken(new CancellationToken(canceled: true));
+        Assert.Throws<SharpTS.Runtime.Exceptions.ThrowException>(() => range.Next());
+        Assert.True(range.Next().Done);
+        Assert.True(Worker(range).Join(TimeSpan.FromSeconds(2)));
+    }
+
     [Fact]
     public void AbortingSuspendedWorkerPreservesCallerUsingScope()
     {
@@ -151,6 +201,8 @@ public class GeneratorLifetimeTests
     private static SharpTSGenerator Create(Interpreter interpreter, string source) =>
         Assert.IsType<SharpTSGenerator>(interpreter.InterpretRepl(new Parser(new Lexer(source).ScanTokens()).ParseOrThrow()));
 
-    private static Thread Worker(SharpTSGenerator generator) =>
-        Assert.IsType<Thread>(typeof(SharpTSGenerator).GetField("_workerThread", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(generator));
+    private static readonly FieldInfo WorkerField = typeof(SharpTSGenerator).GetField(
+        "_workerThread", BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+    private static Thread Worker(SharpTSGenerator generator) => Assert.IsType<Thread>(WorkerField.GetValue(generator));
 }

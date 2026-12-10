@@ -70,7 +70,10 @@ public partial class ILEmitter : StatementEmitterBase, IEmitterContext
         Label CatchBody,
         int AbruptCompletionDepth,
         int IteratorCompletionDepth,
-        int UsingCompletionDepth);
+        int UsingCompletionDepth)
+    {
+        public bool Used { get; set; }
+    }
 
     // Abstract property implementations for ExpressionEmitterBase
     protected override ILGenerator IL => _ctx.IL;

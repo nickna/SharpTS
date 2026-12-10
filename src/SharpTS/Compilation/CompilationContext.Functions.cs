@@ -58,6 +58,7 @@ public partial class CompilationContext
     /// proven eligible for a private typed companion.
     /// </summary>
     public Dictionary<Expr.Call, MethodBuilder>? NumericRestCallMethods { get; set; }
+    internal IReadOnlySet<MethodInfo>? NumberThrowForwarders { get; set; }
     public Dictionary<string, Dictionary<int, MethodBuilder>>? LiteralNumericRestMethods { get; set; }
 
     /// <summary>

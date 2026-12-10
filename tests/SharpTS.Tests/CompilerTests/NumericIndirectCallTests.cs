@@ -7,6 +7,74 @@ namespace SharpTS.Tests.CompilerTests;
 
 public class NumericIndirectCallTests
 {
+    private const string RawResultSource = """
+        function add4(...v: number[]): number { return v[0] + v[1] + v[2] + v[3]; }
+        function collect(n: number, first: (...v: number[]) => number, second: (...v: number[]) => number): number {
+            let sum: number = 0.5;
+            for (let i: number = 0; i < n; i++) {
+                const operation = i % 2 === 0 ? first : second;
+                sum = sum + operation(i, 1, 2, 3);
+            }
+            return sum;
+        }
+        let trace: string = "";
+        function raw(...v: number[]): number {
+            trace += "c";
+            const value: any = { valueOf() { trace += "p"; return "x"; } };
+            return value;
+        }
+        const first: any = "s";
+        console.log(add4(first, 1, 2, 3), add4(1, 2));
+        console.log(collect(3, add4, add4), collect(3, add4, raw), trace);
+        """;
+
+    [Theory, ModeData]
+    public void PublicRestAndIndirectAdditionPreserveRawJavaScriptValues(ExecutionMode mode)
+    {
+        Assert.Equal("s123 NaN\n21.5 6.5x8 cp\n", TestHarness.Run(RawResultSource, mode));
+    }
+
+    [Fact]
+    public void BoxedPublicRestResultExposesOnlyItsProvenFourNumberEntry()
+    {
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(RawResultSource));
+        var assembly = Compile(RawResultSource);
+        var add4 = FindFunction(assembly, "add4");
+        Assert.Equal(typeof(object), add4.ReturnType);
+        Assert.Contains(add4.CustomAttributes, attribute => attribute.AttributeType.Name == "$NumericRest4");
+        Assert.DoesNotContain(FindFunction(assembly, "raw").CustomAttributes,
+            attribute => attribute.AttributeType.Name == "$NumericRest4");
+        var consumer = ReadInstructions(FindFunction(assembly, "collect")).ToArray();
+        Assert.Contains(consumer, i => i.Operand is MethodBase { Name: "Invoke" } method
+            && method.DeclaringType == typeof(Func<double, double, double, double, double>));
+        Assert.Contains(consumer, i => i.Operand is MethodBase { Name: "InvokeMethodValue" });
+    }
+
+    [Fact]
+    public void BoxedReductionWithTwoCapableParametersAllocatesOnlyAtItsBoundary()
+    {
+        var assembly = Compile(RawResultSource);
+        var function = assembly.GetType("$TSFunction")!.GetMethod("GetOrCreate")!;
+        object target = function.Invoke(null, [FindFunction(assembly, "add4"), "add4", 0])!;
+        var run = FindFunction(assembly, "collect").CreateDelegate<Func<double, object, object, object>>();
+        Assert.Equal(13.5, run(1.5, target, target));
+        Assert.Equal(0.5, run(double.NaN, target, target));
+        Assert.Equal(0.5, run(0, new object(), new object()));
+        for (int i = 0; i < 30; i++) run(100, target, target);
+        long shortRun = Measure(100, 5550.5);
+        long longRun = Measure(10000, 50055000.5);
+        Assert.Equal(shortRun, longRun);
+
+        long Measure(int n, double expected)
+        {
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            object actual = run(n, target, target);
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.Equal(expected, actual);
+            return allocated;
+        }
+    }
+
     private const string AlternatingSource = """
         function add(...v: number[]): number { return v[0] + v[1] + v[2] + v[3]; }
         function extra(...v: number[]): number { return v[0] + v[1] + v[2] + v[3] + 1; }

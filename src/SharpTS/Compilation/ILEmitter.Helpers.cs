@@ -580,7 +580,7 @@ public partial class ILEmitter
 
     public override void EmitExpressionAsDouble(Expr expr)
     {
-        if (expr is Expr.Call call && TryEmitTypedNumericIndirectCall(call))
+        if (expr is Expr.Call call && TryEmitTypedNumericIndirectCall(call, numericConsumer: true))
             return;
 
         if (expr is Expr.Call

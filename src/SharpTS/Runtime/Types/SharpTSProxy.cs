@@ -1640,6 +1640,7 @@ public class SharpTSProxy : ISharpTSCallable
             }
         }
 
+        bool extensible = ordinaryIsExtensible(_target);
         List<object?> targetKeys = _target is SharpTSProxy targetProxy
             ? targetProxy.TrapOwnKeysCompiled(
                 ordinaryOwnPropertyKeys, createListFromArrayLike,
@@ -1647,9 +1648,17 @@ public class SharpTSProxy : ISharpTSCallable
                 isSymbol, ordinaryGet)
             : ordinaryOwnPropertyKeys(_target);
 
+        // The descriptor of an ordinary own key can only reject the result when
+        // that key is absent. Reading descriptor metadata on a plain compiled
+        // dictionary runs no guest code. Exotic targets still see every read.
+        bool ordinaryRecord = _target is Dictionary<string, object?> record
+            && record.GetType() == typeof(Dictionary<string, object?>)
+            && (ReferenceEquals(record.Comparer, EqualityComparer<string>.Default)
+                || ReferenceEquals(record.Comparer, StringComparer.Ordinal));
+        bool missingFixedKey = false;
         foreach (object? targetKey in targetKeys)
         {
-            if (targetKey == null) continue;
+            if (targetKey == null || ordinaryRecord && uniqueKeys.Contains(targetKey)) continue;
             object? descriptor = _target is SharpTSProxy descriptorProxy
                 ? descriptorProxy.TrapGetOwnPropertyDescriptorCompiled(
                     targetKey, ordinaryGetOwnPropertyDescriptor,
@@ -1659,11 +1668,14 @@ public class SharpTSProxy : ISharpTSCallable
             if (!SharpTSPropertyDescriptor.FromAnyObject(descriptor).Configurable
                 && !uniqueKeys.Contains(targetKey))
             {
-                ThrowOwnKeysInvariant();
+                missingFixedKey = true;
             }
         }
 
-        if (!ordinaryIsExtensible(_target)
+        // A later [[GetOwnProperty]] can throw. Complete the descriptor pass
+        // before testing omissions (ECMA-262 Proxy [[OwnPropertyKeys]]).
+        if (missingFixedKey) ThrowOwnKeysInvariant();
+        if (!extensible
             && (values.Count != targetKeys.Count
                 || targetKeys.Any(key => !uniqueKeys.Contains(key))))
         {
@@ -1678,6 +1690,33 @@ public class SharpTSProxy : ISharpTSCallable
         static void ThrowOwnKeysInvariant() => throw new ThrowException(
             new SharpTSTypeError(
                 "Proxy ownKeys trap result is incompatible with the target"));
+    }
+
+    /// <summary>
+    /// Object.keys on a compiled proxy. Keep both observable proxy operations
+    /// together so the caller crosses the reflection boundary once per enumeration.
+    /// </summary>
+    public List<object?> EnumerableStringKeysCompiled(
+        Func<object, List<object?>> ordinaryOwnPropertyKeys,
+        Func<object, List<object?>> createListFromArrayLike,
+        Func<object, object, object?> ordinaryGetOwnPropertyDescriptor,
+        Func<object, bool> ordinaryIsExtensible,
+        Func<object, bool> isSymbol,
+        Func<object, string, object?> ordinaryGet,
+        Func<object?, bool> isTruthy)
+    {
+        var keys = TrapOwnKeysCompiled(ordinaryOwnPropertyKeys, createListFromArrayLike,
+            ordinaryGetOwnPropertyDescriptor, ordinaryIsExtensible, isSymbol, ordinaryGet);
+        var result = new List<object?>();
+        foreach (var key in keys)
+        {
+            if (key is not string name) continue;
+            var descriptor = TrapGetOwnPropertyDescriptorCompiled(name, ordinaryGetOwnPropertyDescriptor,
+                ordinaryIsExtensible, ordinaryGet);
+            if (descriptor is not null && !IsUndefinedLike(descriptor) && isTruthy(ordinaryGet(descriptor, "enumerable")))
+                result.Add(name);
+        }
+        return result;
     }
 
     /// <summary>
@@ -1746,9 +1785,12 @@ public class SharpTSProxy : ISharpTSCallable
         if (_target is SharpTSObject { HasUnrestrictedProxyOwnKeys: true })
             return;
 
+        bool extensible = _target is SharpTSProxy targetProxy
+            ? targetProxy.TrapIsExtensible(interpreter)
+            : TargetIsExtensible(_target, interpreter);
         List<object?> targetKeys = ForwardOwnPropertyKeys(interpreter);
-        bool extensible = TargetIsExtensible(_target, interpreter);
 
+        bool missingFixedKey = false;
         foreach (object? targetKey in targetKeys)
         {
             object? descriptor = targetKey switch
@@ -1770,9 +1812,10 @@ public class SharpTSProxy : ISharpTSCallable
             if (descriptor is null or SharpTSUndefined) continue;
             var record = SharpTSPropertyDescriptor.FromAnyObject(descriptor);
             if (!record.Configurable && !trapKeySet.Contains(targetKey))
-                ThrowOwnKeysInvariant();
+                missingFixedKey = true;
         }
 
+        if (missingFixedKey) ThrowOwnKeysInvariant();
         if (extensible) return;
         if (trapKeys.Count != targetKeys.Count
             || targetKeys.Any(key => !trapKeySet.Contains(key)))

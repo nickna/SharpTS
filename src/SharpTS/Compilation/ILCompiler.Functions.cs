@@ -209,6 +209,19 @@ public partial class ILCompiler
 
         _functions.GenericParameters.Declare(methodBuilder, genericParams);
 
+        // The public method still throws normally. A statically resolved call
+        // to this exact body can forward its already evaluated Number to a
+        // local catch without allocating and unwinding a CLR exception.
+        if (!EmitDebugSymbols && !isGeneric && _features?.UsesNewTarget != true &&
+            _stableSelfCallFunctions.Contains(funcStmt) && !funcStmt.HasDynamicThis && funcStmt.ThisType is null &&
+            funcStmt.Decorators is not { Count: > 0 } && funcStmt.ReturnType == "void" &&
+            paramTypes.Length == 1 && paramTypes[0] == _types.Double &&
+            funcStmt.Parameters is [{ Type: "number", IsRest: false, IsOptional: false, DefaultValue: null } p] &&
+            !p.HasBindingExpressions && p.DestructuredProperties is null && p.Decorators is not { Count: > 0 } &&
+            funcStmt.Body is [Stmt.Throw { Value: Expr.Variable thrown }] &&
+            _typeMap?.GetValueBinding(p.Name) is { } formal && formal == _typeMap.GetValueBinding(thrown.Name))
+            _functions.NumberThrowForwarders.Add(methodBuilder);
+
         if (_nativeAotProjectOutput && isGeneric && !FunctionGenericParameterRegistry.ContainsUnboundType(returnType) &&
             paramTypes.All(type => !FunctionGenericParameterRegistry.ContainsUnboundType(type)))
         {
@@ -279,10 +292,10 @@ public partial class ILCompiler
                         companionReturn,
                         companionParameters);
                     MarkCompilerGenerated(companion);
-                    // The indirect-call capability also validates the public
-                    // method's ABI. A double-only private body is insufficient.
+                    // The delegate accepts exactly four Numbers. Other calls keep
+                    // the public rest method, which may return arbitrary JS values.
                     if (flattenedInfo.RegularParameterCount == 0 && restArity == 4
-                        && variant.HasLiteralIndices && returnType == _types.Double)
+                        && variant.HasLiteralIndices && companionReturn == _types.Double)
                     {
                         // A closed static entry matches the delegate's receiver +
                         // four-double ABI. An open static delegate needs a CLR

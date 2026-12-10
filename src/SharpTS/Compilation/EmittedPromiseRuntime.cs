@@ -172,6 +172,14 @@ public sealed class EmittedPromiseRuntime
         internal set => Set(ref _thenObjectPrimitive, value);
     }
 
+    private MethodBuilder? _thenLinearBoxedPrimitive;
+    /// <summary>Appends a boxed fulfillment handler with a proven primitive result to a private chain.</summary>
+    public MethodBuilder ThenLinearBoxedPrimitive
+    {
+        get => Require(_thenLinearBoxedPrimitive);
+        internal set => Set(ref _thenLinearBoxedPrimitive, value);
+    }
+
     private MethodBuilder? _thenPrimitive;
     /// <summary>$Runtime.PromiseThenPrimitive(Task&lt;object?&gt;, Func&lt;double,double&gt;) -> Task&lt;object?&gt; — stable intrinsic fulfillment-only numeric continuation whose primitive callback result cannot require thenable adoption.</summary>
     public MethodBuilder ThenPrimitive
@@ -682,6 +690,7 @@ public sealed class EmittedPromiseRuntime
         _ = Race;
         _ = Then;
         _ = ThenObjectPrimitive;
+        _ = ThenLinearBoxedPrimitive;
         _ = ThenPrimitive;
         _ = ThenPrimitiveWithRejection;
         _ = Catch;

@@ -973,6 +973,9 @@ public partial class RuntimeEmitter
 
         il.MarkLabel(proxyLabel);
 
+        if (enumerableOnly && _features.UsesProxy && inputs.ProxyOwnKeys.NativeProxyRejection is null)
+            EmitOwnedProxyEnumerableKeys(il, inputs, emitLoadObj);
+
         var keysListLocal = il.DeclareLocal(_types.ListOfObject);
         EmitProxyOwnKeysCompiledCall(il, inputs.ProxyOwnKeys, emitLoadObj);
         il.Emit(OpCodes.Stloc, keysListLocal);

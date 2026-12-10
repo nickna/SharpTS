@@ -86,6 +86,7 @@ public class SharpTSGenerator : IEnumerable<object?>, IDisposable, ITypeCategori
     // State
     private enum State { NotStarted, Suspended, Running, Completed }
     private State _state = State.NotStarted;
+    private NumericGeneratorRange? _range;
     private object? _yieldedValue;
     private bool _yieldedIteratorResult;
     // The generator's completion value. Defaults to undefined so a body that falls off the
@@ -107,10 +108,6 @@ public class SharpTSGenerator : IEnumerable<object?>, IDisposable, ITypeCategori
 
     private volatile bool _closed;
     private Exception? _workerException;
-
-    // Caller state save/restore across yield points
-    private RuntimeEnvironment? _callerEnv;
-    private Func<object?, bool, object?>? _callerYieldCallback;
 
     public SharpTSGenerator(
         List<Stmt> body,
@@ -169,19 +166,34 @@ public class SharpTSGenerator : IEnumerable<object?>, IDisposable, ITypeCategori
         if (_closed || _state == State.Completed || _shutdownToken.IsCancellationRequested)
             return new SharpTSIteratorResult(SharpTSUndefined.Instance, done: true);
 
-        // Save caller's environment
-        _callerEnv = _interpreter.Environment;
-
-        if (_state == State.NotStarted)
+        if (_workerThread is null)
         {
+            if (_interpreter.CanRunNumericGeneratorInline)
+            {
+                if (_state == State.NotStarted)
+                    _range = NumericGeneratorRange.TryCreate(_body, _debugDeclaration, _environment);
+                if (_range is not null)
+                {
+                    if (_range.MoveNext(resumed: _state == State.Suspended))
+                    {
+                        _state = State.Suspended;
+                        return new SharpTSIteratorResult(_range.Current, done: false);
+                    }
+                    _range = null;
+                    _state = State.Completed;
+                    return new SharpTSIteratorResult(SharpTSUndefined.Instance, done: true);
+                }
+            }
+
+            // A debugger, pending callbacks or a VM cancellation budget can appear
+            // between yields. The worker picks up an existing cursor after its yield.
             _state = State.Running;
             _workerThread = new Thread(RunBody) { IsBackground = true, Name = "Generator" };
             _workerThread.Start();
         }
         else
         {
-            // Resume: hand the sent value to the suspended yield, restore the
-            // generator's environment, and signal the worker.
+            // Resume the suspended yield with the sent value.
             _resumeKind = GeneratorResumeKind.Next;
             _sentValue = sentValue;
             _state = State.Running;
@@ -203,8 +215,9 @@ public class SharpTSGenerator : IEnumerable<object?>, IDisposable, ITypeCategori
         ThrowIfExecuting();
 
         // Never started: close without running the body — there is no finally to run.
-        if (_state == State.NotStarted)
+        if (_state == State.NotStarted || _range is not null && _workerThread is null)
         {
+            _range = null;
             _state = State.Completed;
             return new SharpTSIteratorResult(value, done: true);
         }
@@ -215,7 +228,6 @@ public class SharpTSGenerator : IEnumerable<object?>, IDisposable, ITypeCategori
 
         // Suspended: inject the return at the yield point so finally blocks run. The body's
         // completion (which a finally block may override) becomes the reported value.
-        _callerEnv = _interpreter.Environment;
         _resumeKind = GeneratorResumeKind.Return;
         _injectedValue = value;
         _state = State.Running;
@@ -235,14 +247,15 @@ public class SharpTSGenerator : IEnumerable<object?>, IDisposable, ITypeCategori
         ThrowIfExecuting();
 
         // Never started or already finished/disposed: nothing to resume — just throw.
-        if (_state == State.NotStarted || _closed || _state == State.Completed || _shutdownToken.IsCancellationRequested)
+        if (_state == State.NotStarted || _range is not null && _workerThread is null
+            || _closed || _state == State.Completed || _shutdownToken.IsCancellationRequested)
         {
+            _range = null;
             _state = State.Completed;
             throw ThrowException.FromResult(error);
         }
 
         // Suspended: inject the throw at the yield point so catch/finally blocks run.
-        _callerEnv = _interpreter.Environment;
         _resumeKind = GeneratorResumeKind.Throw;
         _injectedValue = error;
         _state = State.Running;
@@ -287,14 +300,15 @@ public class SharpTSGenerator : IEnumerable<object?>, IDisposable, ITypeCategori
         // Register once for the worker lifetime, rather than once per yield. Shutdown
         // wakes a parked worker; SuspendCore recognizes it as a host abort.
         using var shutdownRegistration = _shutdownToken.Register(_callerReady.Set);
-        RuntimeEnvironment previousEnv = _interpreter.Environment;
+        // Thread.Start captured the caller's ExecutionContext. Installing our own
+        // immutable interpreter frame here leaves the caller's frame intact, and
+        // the worker keeps its own frame while it waits at each yield.
         _interpreter.SetEnvironment(_environment);
         using var debugFrame = _interpreter.EnterDebugFrame(
             _debugFrameName, _environment, _debugDeclaration);
 
         // Set yield callback so yield expressions suspend the thread
         // instead of throwing YieldException
-        _callerYieldCallback = _interpreter.YieldCallback;
         _interpreter.YieldCallback = HandleYieldCallback;
 
         try
@@ -302,7 +316,11 @@ public class SharpTSGenerator : IEnumerable<object?>, IDisposable, ITypeCategori
             if (_body.Count == 0)
                 return;
 
-            var result = _interpreter.ExecuteBlock(_body, _environment);
+            var cursor = _range;
+            _range = null;
+            var result = cursor is null
+                ? _interpreter.ExecuteBlock(_body, _environment)
+                : _interpreter.ResumeNumericGeneratorLoop(cursor);
             if (result.Type == ExecutionResult.ResultType.Return)
             {
                 _returnValue = result.Value.ToObject();
@@ -327,8 +345,6 @@ public class SharpTSGenerator : IEnumerable<object?>, IDisposable, ITypeCategori
         }
         finally
         {
-            _interpreter.YieldCallback = _callerYieldCallback;
-            _interpreter.SetEnvironment(previousEnv);
             _state = State.Completed;
             _workerReady.Set();
         }
@@ -440,11 +456,6 @@ public class SharpTSGenerator : IEnumerable<object?>, IDisposable, ITypeCategori
         _yieldedIteratorResult = isIteratorResult;
         _state = State.Suspended;
 
-        // Save generator state, restore caller state
-        var generatorEnv = _interpreter.Environment;
-        _interpreter.SetEnvironment(_callerEnv!);
-        _interpreter.YieldCallback = _callerYieldCallback;
-
         _workerReady.Set();    // Signal caller that value is ready
         if (_closed || _shutdownToken.IsCancellationRequested)
             throw new WorkerTerminatedException();
@@ -452,12 +463,6 @@ public class SharpTSGenerator : IEnumerable<object?>, IDisposable, ITypeCategori
         if (_closed || _shutdownToken.IsCancellationRequested)
             throw new WorkerTerminatedException();
         _callerReady.Reset();
-
-        // Save caller state (may have changed), restore generator state
-        _callerEnv = _interpreter.Environment;
-        _callerYieldCallback = _interpreter.YieldCallback;
-        _interpreter.SetEnvironment(generatorEnv);
-        _interpreter.YieldCallback = HandleYieldCallback;
 
         // Read the resume completion requested by the resuming next(v)/return(v)/throw(e) call.
         // Consume the resume kind so a later wake that doesn't set it (e.g. Dispose) resumes
