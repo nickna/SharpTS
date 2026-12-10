@@ -473,7 +473,7 @@ public partial class ILEmitter
 
         if (!JsonSerializationShapeAnalyzer.TryAnalyzeCompactObjectLiteral(
                 literal, _ctx.TypeMap,
-                _ctx.RuntimeFeatures.CompactObjectRecordShapes.Values, out var record))
+                _ctx.RuntimeFeatures.CompactObjectRecordShapes.Values, out var record, _ctx.NumericLoopBounds))
             return false;
 
         string fingerprint = JsonSerializationShapeAnalyzer.Fingerprint(record);
