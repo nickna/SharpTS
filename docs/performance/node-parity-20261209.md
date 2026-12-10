@@ -1,5 +1,57 @@
 # SharpTS performance against Node
 
+## Reviewed build
+
+The final revision, `86e843701`, finished ahead of Node on 140 of 336 compiled inputs and 3 of 336 interpreted inputs in a fresh unfiltered sweep. The geometric-mean elapsed-time ratios were **1.44× Node** for compiled SharpTS and **209.3×** for the interpreter. Main measured 1.75× and 217× respectively. Compilation and engine startup are outside the samples. These are single-launch results on one Windows x64 host. [Reviewed sweep with all 672 comparisons](node-parity-20261209/reviewed-sweep.csv)
+
+| Mode and build | Over 5% faster than Node | Within 5% | Over 5% slower than Node |
+|---|---:|---:|---:|
+| Compiled, main | 122 | 23 | 191 |
+| Compiled, reviewed | 125 | 27 | 184 |
+| Interpreted, main | 3 | 0 | 333 |
+| Interpreted, reviewed | 3 | 0 | 333 |
+
+The repeated 16-case comparison uses three fresh launches of main, the reviewed build and Node per input. The CPU driver runs 200,000 units of work and the allocation driver builds 20,000 records. The rest driver makes 100,000 calls and the Promise chain has 1,000 links. Times are medians of three launch means. [Individual launches for all 16 cases](node-parity-20261209/reviewed-paired.csv)
+
+| Compiled workload | Main, ms | Reviewed, ms | Node, ms | Reviewed / Node |
+|---|---:|---:|---:|---:|
+| CPU, direct | 76.49 | 79.82 | 78.33 | 1.02× |
+| CPU, one worker | 81.04 | 76.02 | 77.67 | 0.979× |
+| CPU, four workers | 19.69 | 21.9 | 19.83 | 1.1× |
+| Allocation, direct | 3.303 | 3.203 | 0.6337 | 5.05× |
+| Allocation, one worker | 17.96 | 5.357 | 0.5332 | 10× |
+| Allocation, four workers | 5.234 | 1.069 | 0.1352 | 7.91× |
+| Numeric rest, callable parameter | 24.41 | 0.3132 | 0.05923 | 5.29× |
+| Numeric rest, alternating parameters | 24.96 | 0.4078 | 0.5461 | 0.747× |
+| Numeric rest, selected declarations | 33.48 | 18.78 | 0.5423 | 34.6× |
+| Numeric rest, one mutating target | 30.07 | 16.72 | 0.8782 | 19× |
+| Promise.then chain | 6.819 | 0.09575 | 0.02789 | 3.43× |
+
+The four-worker allocation median fell from 5.234 to 1.069 ms for 20,000 records. Node took 0.135 ms, leaving a 7.91× gap. For CPU work the reviewed build was 1.9% slower directly, 2.1% faster with one worker, 6.8% faster with two and 10.4% slower with four. The three four-worker CPU launch means were 22.93, 19.48 and 21.90 ms, against 21.75, 19.57 and 19.83 for Node. The pre-review four-worker CPU median was within 1% of Node. The results do not establish a consistent four-worker CPU lead.
+
+Review exposed three inputs with incorrect behavior on the initial branch. The reviewed compiler preserves nested string addition in boxed Promise callbacks, reads the current body binding when default-parameter scopes split, and polls for cancellation after evaluating the arguments to an optimized rest call. The stock Promise state machine and callback matched the initial build across all 211 normalized signature, locals and instruction lines. The three optimized rest delegate entries gained a cancellation check. [Promise coercion](https://github.com/nickna/SharpTS/issues/4039) · [Cancellation](https://github.com/nickna/SharpTS/issues/4048) · [Shadowed parameters](https://github.com/nickna/SharpTS/issues/4049)
+
+Rechecking the allocation worker after the Promise fix exposed an extra boxed remainder per record when formatting its label. The final revision reuses the numeric proof in the guarded loop for both `"row" + n` and `n + "row"`. The ordinary path still handles actual strings supplied through numeric annotations. All 6,047 method signatures and bodies across the final stock CPU and allocation worker and host assemblies matched `14117f91f`. This includes the unboxed remainder and native number formatting. The four-worker GC probe measured 4,335,114 managed bytes per job.
+
+The final Release CLI SHA-256 was `6088c13df5af2ab6afc167f8790151a059083007feaf67d1911038c41513cda1`. It passed 802 targeted xUnit tests and all 1,008 benchmark result checks. The reviewed sources preserved the outcome of each of 560 Test262 files in each mode, plus 457 compiled arithmetic tests. The arithmetic subset had 437 passes, seven skips, six failures, six parse errors and one runtime error on both main and the reviewed build. The warmed ordinary-key slowdown remains under investigation. [Object.keys after a property addition #4047](https://github.com/nickna/SharpTS/issues/4047)
+
+### Additional performance issues
+
+These six issues include repeated comparisons or dedicated controls. The times below come from the final full sweep so they can be compared with the rest of the suite.
+
+| Mode | Workload | Input | Reviewed, ms | Node, ms | Reviewed / Node |
+|---|---|---:|---:|---:|---:|
+| Interpreter | [Typed-array compound updates #4041](https://github.com/nickna/SharpTS/issues/4041) | 1,000,000 | 2408 | 4.84 | 498× |
+| Interpreter | [Regex replacement #4042](https://github.com/nickna/SharpTS/issues/4042) | 100,000 | 449 | 10.47 | 42.9× |
+| Compiled | [Worker startup and termination #4043](https://github.com/nickna/SharpTS/issues/4043) | 1 | 38.74 | 34.23 | 1.13× |
+| Compiled | [Aliased record updates #4044](https://github.com/nickna/SharpTS/issues/4044) | 100,000 | 2.883 | 0.08357 | 34.5× |
+| Compiled | [Math.min with mixed primitive inputs #4045](https://github.com/nickna/SharpTS/issues/4045) | 100,000 | 3.529 | 0.6799 | 5.19× |
+| Compiled | [Object.keys after a property addition #4047](https://github.com/nickna/SharpTS/issues/4047) | 100,000 | 2.815 | 0.4723 | 5.96× |
+
+## Measurements before review
+
+The following results identify where the initial optimization changed performance. All tables below use the pre-review candidate `14117f91f` or the explicitly identified isolated builds. The reviewed worker, call and Promise timings are above.
+
 Across 336 inputs, compiled SharpTS took **1.44× Node's elapsed time** by geometric mean, down from 1.75× on main. The interpreter went from **217× to 212×**. The candidate finished ahead of Node on 138 compiled inputs and three interpreted inputs. The sweep uses one launch per runtime and gives each input equal weight. Small differences in case counts can change between launches. [All 672 comparisons and elapsed times](node-parity-20261209/sweep.csv)
 
 | Mode and build | Over 5% faster than Node | Within 5% | Over 5% slower than Node | Geometric-mean time / Node |
@@ -91,6 +143,8 @@ The Test262 comparison ran the same 560 files on main and candidate in each mode
 Build each revision in Release in its own checkout and point the stock runner at the same pinned Node executable. The benchmark source tree in both revisions is `31c4c1c52232ed5f69bdb4243067a7b7fbae4d74`. The measured runner used the release DLL from each checkout directly in place of `dotnet run --no-build`; all other runner logic and guest inputs were identical.
 
 ```powershell
+$node22 = (Get-Command node -CommandType Application | Select-Object -First 1).Source
+if ((& $node22 --version) -ne 'v22.23.2') { throw 'Select Node v22.23.2 before running the suite.' }
 dotnet build SharpTS.sln -c Release
 ./benchmarks/cross-runtime/run-benchmarks.ps1 -NoBuild -NoSnapshot -Launches 1 -Runtimes compiled,node,interpreter -NodeExecutable $node22
 ```
@@ -98,10 +152,18 @@ dotnet build SharpTS.sln -c Release
 For a focused row, use its family as the driver name and its case and input as the two environment variables. Compile each guest in a separate directory so worker dependencies stay with their matching compiler. Repeat the following invocations in the engine order specified above, running one process at a time.
 
 ```powershell
+$mainCheckout = (Resolve-Path (Read-Host 'Path to the built main checkout')).Path
+$candidateCheckout = (Resolve-Path (Read-Host 'Path to the built candidate checkout')).Path
+$releaseCli = 'src/SharpTS/bin/Release/net10.0/SharpTS.dll'
+$mainCli = (Resolve-Path (Join-Path $mainCheckout $releaseCli)).Path
+$candidateCli = (Resolve-Path (Join-Path $candidateCheckout $releaseCli)).Path
+$outputRoot = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
+$mainOutput = (New-Item -ItemType Directory -Force (Join-Path $outputRoot 'main')).FullName
+$candidateOutput = (New-Item -ItemType Directory -Force (Join-Path $outputRoot 'candidate')).FullName
 $family = 'language-hot-paths'
 $env:SHARPTS_BENCH_CASE = 'unknown-target-numeric-rest'
 $env:SHARPTS_BENCH_PARAM = '100000'
-$source = (Resolve-Path "benchmarks/cross-runtime/scripts/$family.ts").Path
+$source = (Resolve-Path (Join-Path $candidateCheckout "benchmarks/cross-runtime/scripts/$family.ts")).Path
 dotnet $mainCli --compile $source -o "$mainOutput/guest.dll"
 dotnet $candidateCli --compile $source -o "$candidateOutput/guest.dll"
 dotnet "$mainOutput/guest.dll"

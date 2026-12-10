@@ -2,7 +2,7 @@
 
 Compiled `Object.keys` on a two-key proxy used **55% fewer managed bytes per enumeration**. Consuming 100,000 yields from the interpreted numeric generator dropped from **1,402 to 124 ms** in a single-process diagnostic. The main report measures the unmodified workload against Node with the stock v3 warmup and sampling budgets. [Stock Node comparison](node-parity-20261209.md) · [Proxy issue #4029](https://github.com/nickna/SharpTS/issues/4029) · [Generator issue #4030](https://github.com/nickna/SharpTS/issues/4030)
 
-Measurements used Windows x64 and Release builds from .NET SDK 10.0.404. Main was `22220ab72`, CLI SHA-256 `0ab0b80fdd95e619576253dca42ab3c077918548076cab5df3877060fa1e7641`. The development candidate had CLI SHA-256 `d4c8bbef038ce6734d722357734975b0306f5c06a45b697612f497bbeee7c214`. The proxy and generator changes were committed in `57af3b5b7` after this candidate was frozen. Both builds ran on the same host.
+Measurements used Windows x64 and Release builds from .NET SDK 10.0.404. Main was `22220ab72`, CLI SHA-256 `0ab0b80fdd95e619576253dca42ab3c077918548076cab5df3877060fa1e7641`. The development measurements used an uncommitted working tree, CLI SHA-256 `d4c8bbef038ce6734d722357734975b0306f5c06a45b697612f497bbeee7c214`. Commit `57af3b5b7` is the first revision containing the measured proxy and generator changes. Use that revision to reproduce the diagnostic behavior. The stock Node comparison in the main report identifies the exact measured commit and binary. Both builds ran on the same host.
 
 ## Compiled proxy allocation
 

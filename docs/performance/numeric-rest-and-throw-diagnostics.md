@@ -10,6 +10,8 @@ These Windows x64, .NET 10 allocation and IL checks use the original `language-h
 
 The earlier combined CLI (`24e9444bd825e4d19aa233f0dc86a4a29438017f3316012d2be2b50a6a9126a5`) and production candidate `57af3b5b7` (`fa9426c0b8a6858d78d9531417e6e825fe0f314f6b43d0bcf74dc06cbe16efa6`) produced the same 33 allocation, checksum and event-count rows as the final replay. All inspected guest method signatures, attributes and instructions matched across these builds.
 
+The review corrections in `551082140` also reproduced all 33 rows and all 18 Node completion/disposal traces. Both stock guest assemblies passed IL verification. Of the 16 rest methods inspected against `14117f91f`, three delegate entries grew from 11 to 16 bytes to poll for cancellation after the caller evaluates the arguments. All inspected caller instructions and six exception kernels matched. The delegate and generic fallback both observed argument effects `1234` before throwing `OperationCanceledException`. The reviewed rest and exception guest SHA-256 digests were `c9a5398a426ab15d070fa5dfa27101ba4e2e38f13586885c779dd6b3ea3c966d` and `d9277b0ea6fdac7aa72696653be70575e4e8e5a08889700e5443fbae3da9a511`. [Cancellation #4048](https://github.com/nickna/SharpTS/issues/4048) · [Shadowed parameters #4049](https://github.com/nickna/SharpTS/issues/4049)
+
 ## Numeric rest calls
 
 Bytes per invocation at 100,000 calls, with `sum` initialized to 0.5 and four guest arguments `(i, 1, 2, 3)`. The alternating and mixed checksums were `5000600000.5`. All other checksums were `5000550000.5`. [Issue #4027](https://github.com/nickna/SharpTS/issues/4027)
