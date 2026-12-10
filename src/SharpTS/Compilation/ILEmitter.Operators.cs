@@ -39,6 +39,11 @@ public partial class ILEmitter
         if ((HasRawNumericValue(b.Left) || HasRawNumericValue(b.Right)) &&
             !(_ctx.NumericLoopBounds is { } bounds && bounds.IsNumeric(b.Left) && bounds.IsNumeric(b.Right)))
         {
+            // The guarded body can prove a Number operand even when its ordinary
+            // ABI admits raw values. A string literal supplies the other operand.
+            if (_ctx.NumericLoopBounds?.IsNumberAndStringLiteralConcat(b) == true && TryEmitPrimitiveNumberStringConcat(b))
+                return;
+
             // Checked `number` does not exclude a retained BigInt. The existing
             // boxed operator path preserves numeric-kind dispatch and errors.
             base.EmitBinary(b);
