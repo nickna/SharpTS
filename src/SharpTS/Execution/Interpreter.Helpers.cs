@@ -574,18 +574,29 @@ public partial class Interpreter
     private readonly struct ScopedEnvironment : IDisposable
     {
         private readonly Interpreter _interpreter;
-        private readonly RuntimeEnvironment _previous;
+        private readonly ExecutionFrame _previous;
 
         public ScopedEnvironment(Interpreter interpreter, RuntimeEnvironment newEnvironment)
         {
             _interpreter = interpreter;
-            _previous = interpreter._environment;
+            _previous = interpreter.CurrentExecutionFrame;
             interpreter._environment = newEnvironment;
         }
 
         public void Dispose()
         {
-            _interpreter._environment = _previous;
+            var current = _interpreter.CurrentExecutionFrame;
+            if (ReferenceEquals(current, _previous) && !_interpreter._isDisposed) return;
+            if (ReferenceEquals(current.YieldCallback, _previous.YieldCallback) &&
+                ReferenceEquals(current.AsyncGenerator, _previous.AsyncGenerator))
+            {
+                // The immutable caller frame is still valid for this execution context.
+                _interpreter.CurrentExecutionFrame = _previous;
+            }
+            else
+            {
+                _interpreter._environment = _previous.Environment;
+            }
         }
     }
 

@@ -225,8 +225,9 @@ public class RuntimeEnvironment : ScopeChain<RuntimeValue, RuntimeEnvironment>
         RuntimeEnvironment enclosing,
         string directBindingName,
         RuntimeValue directBindingValue,
-        bool isCatchParameter = true)
-        : base(enclosing)
+        bool isCatchParameter = true,
+        bool? strictMode = null)
+        : base(enclosing, strictMode)
     {
         _directBindingName = directBindingName;
         _directBindingValue = directBindingValue;
@@ -237,12 +238,29 @@ public class RuntimeEnvironment : ScopeChain<RuntimeValue, RuntimeEnvironment>
     internal static RuntimeEnvironment CreateSingleLexicalScope(RuntimeEnvironment enclosing, string name)
         => new(enclosing, name, ReservedLexical, isCatchParameter: false);
 
+    // A separate activation still owns each call's bindings, including when a closure keeps
+    // them alive. Small calls can hold both the receiver and one parameter without a dictionary.
+    internal sealed class SingleParameterCall(RuntimeEnvironment enclosing, bool strictMode, string parameter)
+        : RuntimeEnvironment(enclosing, parameter, RuntimeValue.Undefined, isCatchParameter: false, strictMode: strictMode)
+    {
+        internal RuntimeValue Receiver;
+    }
+
+    private ref RuntimeValue InlineBinding(string name)
+    {
+        if (_hasDirectBinding && name == _directBindingName) return ref _directBindingValue;
+        if (name == "this" && this is SingleParameterCall call) return ref call.Receiver;
+        return ref Unsafe.NullRef<RuntimeValue>();
+    }
+
     public override IEnumerable<string> Names
     {
         get
         {
             if (VmLexicalBindings is { } lexicals)
                 foreach (string name in lexicals.Names) yield return name;
+            if (this is SingleParameterCall)
+                yield return "this";
             if (_hasDirectBinding)
                 yield return _directBindingName!;
             if (_values != null)
@@ -263,8 +281,9 @@ public class RuntimeEnvironment : ScopeChain<RuntimeValue, RuntimeEnvironment>
         if (!replaceExisting && HasLocalBinding(name)) return;
         if (!replaceExisting && (IsGlobalVariableEnvironment || _evalVariableEnvironment == this))
             RecordVariableScopeLexical(name);
-        if (_hasDirectBinding && name == _directBindingName && !HasObjectBinding(name))
-            _directBindingValue = ReservedLexical;
+        ref var inline = ref InlineBinding(name);
+        if (!Unsafe.IsNullRef(ref inline) && !HasObjectBinding(name))
+            inline = ReservedLexical;
         else
             Values[name] = ReservedLexical;
     }
@@ -279,10 +298,12 @@ public class RuntimeEnvironment : ScopeChain<RuntimeValue, RuntimeEnvironment>
             if (_values?.TryGetValue(name, out var slot) == true && IsReserved(slot))
                 _values[name] = RuntimeValue.Undefined;
         }
-        else if (_hasDirectBinding && name == _directBindingName)
-            _directBindingValue = value;
         else
-            Values[name] = value;
+        {
+            ref var inline = ref InlineBinding(name);
+            if (!Unsafe.IsNullRef(ref inline)) inline = value;
+            else Values[name] = value;
+        }
     }
 
     // Only explicitly registered classic-global vars use object-backed storage.
@@ -325,11 +346,14 @@ public class RuntimeEnvironment : ScopeChain<RuntimeValue, RuntimeEnvironment>
         HasLocalBinding(name);
 
     /// <summary>Reports a reserved local binding without reading or initializing its value.</summary>
-    internal bool IsUninitializedLocally(string name) =>
-        VmLexicalBindings?.IsUninitialized(name) == true
-        || (_hasDirectBinding && name == _directBindingName && !HasObjectBinding(name)
-            ? IsReserved(_directBindingValue)
-            : _values?.TryGetValue(name, out var value) == true && IsReserved(value));
+    internal bool IsUninitializedLocally(string name)
+    {
+        if (VmLexicalBindings?.IsUninitialized(name) == true) return true;
+        ref var inline = ref InlineBinding(name);
+        return !Unsafe.IsNullRef(ref inline) && !HasObjectBinding(name)
+            ? IsReserved(inline)
+            : _values?.TryGetValue(name, out var value) == true && IsReserved(value);
+    }
 
     public RuntimeValue Get(Token name)
     {
@@ -489,7 +513,7 @@ public class RuntimeEnvironment : ScopeChain<RuntimeValue, RuntimeEnvironment>
 
     private bool HasLocalBinding(string name) =>
         VmLexicalBindings?.Contains(name) == true
-        || (_hasDirectBinding && name == _directBindingName)
+        || !Unsafe.IsNullRef(ref InlineBinding(name))
         || _values?.ContainsKey(name) == true;
 
     private static bool IsReserved(RuntimeValue value) =>
@@ -511,10 +535,11 @@ public class RuntimeEnvironment : ScopeChain<RuntimeValue, RuntimeEnvironment>
             binding.Write(value, strictMode);
             return true;
         }
-        if (_hasDirectBinding && name == _directBindingName)
+        ref var inline = ref InlineBinding(name);
+        if (!Unsafe.IsNullRef(ref inline))
         {
-            CheckInitialized(_directBindingValue, name);
-            _directBindingValue = value;
+            CheckInitialized(inline, name);
+            inline = value;
             return true;
         }
         if (_values is not null)
@@ -539,8 +564,9 @@ public class RuntimeEnvironment : ScopeChain<RuntimeValue, RuntimeEnvironment>
             value = binding.Read();
             return true;
         }
-        if (_hasDirectBinding && name == _directBindingName)
-            value = _directBindingValue;
+        ref var inline = ref InlineBinding(name);
+        if (!Unsafe.IsNullRef(ref inline))
+            value = inline;
         else if (_values?.TryGetValue(name, out value) != true)
         {
             value = default;

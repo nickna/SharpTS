@@ -2481,29 +2481,23 @@ public partial class Interpreter : IDisposable
     /// </summary>
     private void HoistFunctionDeclarations(IEnumerable<Stmt> statements)
     {
-        foreach (var stmt in statements)
+        // The hot block/function entry path owns a List. Iterating it as an
+        // IEnumerable would box its enumerator on every call, even with no declarations.
+        if (statements is List<Stmt> list)
         {
-            Stmt.Function? funcStmt = null;
+            foreach (var stmt in list) Hoist(stmt);
+        }
+        else
+        {
+            foreach (var stmt in statements) Hoist(stmt);
+        }
 
-            // Handle top-level functions
-            if (stmt is Stmt.Function f && f.Body != null)
-            {
-                funcStmt = f;
-            }
-            // Handle exported functions
-            else if (stmt is Stmt.Export export && export.Declaration is Stmt.Function ef && ef.Body != null)
-            {
-                funcStmt = ef;
-            }
-
-            if (funcStmt != null)
-            {
-                // Skip if already defined
-                if (_environment.IsDefinedLocally(funcStmt.Name.Lexeme))
-                    continue;
-
-                _environment.Define(funcStmt.Name.Lexeme, CreateHoistedFunction(funcStmt, _environment));
-            }
+        void Hoist(Stmt statement)
+        {
+            var declaration = statement is Stmt.Export export ? export.Declaration : statement;
+            if (declaration is Stmt.Function { Body: not null } function &&
+                !_environment.IsDefinedLocally(function.Name.Lexeme))
+                _environment.Define(function.Name.Lexeme, CreateHoistedFunction(function, _environment));
         }
     }
 
