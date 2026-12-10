@@ -44,16 +44,20 @@ The development candidate passed all 371 focused generator and proxy tests. The 
 Run from the checkout root with .NET 10 and Node 22.23.2. To repeat on main, use its checkout as the working directory.
 
 ```powershell
-./benchmarks/cross-runtime/run-benchmarks.ps1 -Workloads object-keys,language-hot-paths -Runtimes compiled,interpreter,node -Launches 3 -NoSnapshot
+$revision = git rev-parse --short=12 HEAD
+$sweepOutput = Join-Path ([IO.Path]::GetTempPath()) ("SharpTS-proxy-generator-" + $revision + "-" + [guid]::NewGuid())
+./benchmarks/cross-runtime/run-benchmarks.ps1 -Workloads object-keys,language-hot-paths -Runtimes compiled,interpreter,node -Launches 3 -NoSnapshot -OutputDirectory $sweepOutput
 dotnet test tests/SharpTS.Tests/SharpTS.Tests.csproj -c Release --filter 'FullyQualifiedName~SharedTests.GeneratorTests|FullyQualifiedName~RuntimeTests.GeneratorLifetimeTests|FullyQualifiedName~SharedTests.ProxyTests|FullyQualifiedName~SharedTests.JSONProxyTests'
 ```
 
 <details>
 <summary>Reproduce the auxiliary controls from a fresh checkout</summary>
 
-Build main and the candidate in separate checkouts with `dotnet build src/SharpTS/SharpTS.csproj -c Release`. Keep their Release directories intact. From the candidate checkout, set `$baseDll` and `$candidateDll` to the full paths of those SharpTS.dll files and run the following PowerShell block with Python 3 available. It extracts the probe sources embedded below and prints every checked result. Each generator result gives its elapsed milliseconds and total allocated bytes. Proxy lines give bytes per enumeration.
+Build main and the candidate in separate checkouts with `dotnet build src/SharpTS/SharpTS.csproj -c Release`. Keep their Release directories intact. Use the root of the checkout containing this report as the working directory for the following block (for example, `27c5eec01`). The block reads the probe sources and stock benchmark inputs from that checkout. Supply the absolute path of each separately built SharpTS.dll when prompted. Python 3 is required. It extracts the probe sources embedded below and prints every checked result. Each generator result gives its elapsed milliseconds and total allocated bytes. Proxy lines give bytes per enumeration.
 
 ```powershell
+$baseDll = (Resolve-Path -LiteralPath (Read-Host 'Path to SharpTS.dll built at 22220ab72')).Path
+$candidateDll = (Resolve-Path -LiteralPath (Read-Host 'Path to SharpTS.dll built at 57af3b5b7')).Path
 $d = 'artifacts/proxy-generator-diagnostic'
 New-Item -ItemType Directory -Force $d | Out-Null
 $report = Get-Content docs/performance/proxy-and-generator-diagnostics.md -Raw

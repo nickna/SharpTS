@@ -33,7 +33,7 @@ Review exposed three inputs with incorrect behavior on the initial branch. The r
 
 Rechecking the allocation worker after the Promise fix exposed an extra boxed remainder per record when formatting its label. The final revision reuses the numeric proof in the guarded loop for both `"row" + n` and `n + "row"`. The ordinary path still handles actual strings supplied through numeric annotations. All 6,047 method signatures and bodies across the final stock CPU and allocation worker and host assemblies matched `14117f91f`. This includes the unboxed remainder and native number formatting. The four-worker GC probe measured 4,335,114 managed bytes per job.
 
-The final Release CLI SHA-256 was `6088c13df5af2ab6afc167f8790151a059083007feaf67d1911038c41513cda1`. It passed 802 targeted xUnit tests and all 1,008 benchmark result checks. The reviewed sources preserved the outcome of each of 560 Test262 files in each mode, plus 457 compiled arithmetic tests. The arithmetic subset had 437 passes, seven skips, six failures, six parse errors and one runtime error on both main and the reviewed build. The warmed ordinary-key slowdown remains under investigation. [Object.keys after a property addition #4047](https://github.com/nickna/SharpTS/issues/4047)
+The final Release CLI SHA-256 was `6088c13df5af2ab6afc167f8790151a059083007feaf67d1911038c41513cda1`. It passed 802 targeted xUnit tests and all 1,008 benchmark result checks. A separate broad Windows run passed 38,716 tests with two existing skips and zero failures. The reviewed sources preserved the outcome of each of 560 Test262 files in each mode, plus 457 compiled arithmetic tests. The arithmetic subset had 437 passes, seven skips, six failures, six parse errors and one runtime error on both main and the reviewed build. The warmed ordinary-key slowdown remains under investigation. [Object.keys after a property addition #4047](https://github.com/nickna/SharpTS/issues/4047)
 
 ### Additional performance issues
 
@@ -134,7 +134,7 @@ The focused comparison runs 43 cases using fresh processes for each engine and c
 * **Proxy enumeration and generators.** Compiled enumeration of the stock trapping proxy allocated 2,112 bytes per enumeration, down from 4,665. Nested target descriptors are still visited in observable order. The interpreter bypasses the worker handoff for the supported numeric range, returning to the ordinary worker when debugging, VM cancellation or pending callbacks require it. [Allocation controls, concurrent runs and host API checks](proxy-and-generator-diagnostics.md)
 * **Promises.** For a proven linear chain, boxed arithmetic callbacks can bind directly to a delegate and run one reaction per queued Promise job. Raw values pass between links, including string concatenation, and callbacks that can return thenables retain adoption. The imported stock driver emits `PromiseThenLinearBoxedPrimitive`; the same loop on main constructs a `$TSFunction` via reflection and calls `PromiseThen`. [Promise performance](https://github.com/nickna/SharpTS/issues/4038) · [Coercion regression](https://github.com/nickna/SharpTS/issues/4039)
 
-The final Release build passed 796 targeted xUnit tests. For each of the 336 inputs, the untimed result audit checked compiled SharpTS, interpreted SharpTS and pinned Node separately. Of the 336 inputs, 310 have fixed reference checksums, 21 have a formula using the observed seed, three require every worker to signal ready and terminate with exit code 1, and two return a runtime-specific positive stack length. All 1,008 observations passed.
+The pre-review Release build at `14117f91f` passed 796 targeted xUnit tests. For each of the 336 inputs, the untimed result audit checked compiled SharpTS, interpreted SharpTS and pinned Node separately. Of the 336 inputs, 310 have fixed reference checksums, 21 have a formula using the observed seed, three require every worker to signal ready and terminate with exit code 1, and two return a runtime-specific positive stack length. All 1,008 observations passed.
 
 The Test262 comparison ran the same 560 files on main and candidate in each mode. It covered `ownKeys`, descriptors, `Object.keys`, calls, arrows, yields, returns, `try`/`throw`, `Promise.resolve` and `Promise.prototype.then`. Every file retained its baseline outcome in its respective mode. Each mode had 470 passes, 56 skips, 16 failures, 10 parse errors and 8 runtime errors.
 
@@ -146,7 +146,9 @@ Build each revision in Release in its own checkout and point the stock runner at
 $node22 = (Get-Command node -CommandType Application | Select-Object -First 1).Source
 if ((& $node22 --version) -ne 'v22.23.2') { throw 'Select Node v22.23.2 before running the suite.' }
 dotnet build SharpTS.sln -c Release
-./benchmarks/cross-runtime/run-benchmarks.ps1 -NoBuild -NoSnapshot -Launches 1 -Runtimes compiled,node,interpreter -NodeExecutable $node22
+$revision = git rev-parse --short=12 HEAD
+$sweepOutput = Join-Path ([IO.Path]::GetTempPath()) ("SharpTS-sweep-" + $revision + "-" + [guid]::NewGuid())
+./benchmarks/cross-runtime/run-benchmarks.ps1 -NoBuild -NoSnapshot -Launches 1 -Runtimes compiled,node,interpreter -NodeExecutable $node22 -OutputDirectory $sweepOutput
 ```
 
 For a focused row, use its family as the driver name and its case and input as the two environment variables. Compile each guest in a separate directory so worker dependencies stay with their matching compiler. Repeat the following invocations in the engine order specified above, running one process at a time.
