@@ -37,10 +37,66 @@ public class LocalRecordNumericArrayTests
         double sum = fn(1000);
         long allocated = GC.GetAllocatedBytesForCurrentThread() - start;
         Assert.Equal(1501500, sum);
-        // Final records + numeric buffers + array identities + outer list growth.
-        // The old boxed-element/copying path exceeds this by a wide margin.
-        Assert.InRange(allocated, 100_000, 250_000);
+        // One observed induction value per row in a reserved double buffer.
+        Assert.InRange(allocated, 0, 10_000);
         Assert.Empty(TestHarness.CompileAndVerifyOnly(Kernel));
+    }
+
+    [Theory, ModeData]
+    public void TraversalPreservesRawBoundsAndRowFieldOrder(ExecutionMode mode)
+    {
+        const string source = """
+            interface Row { label: string; offsets: number[]; first: number; }
+            function first(start: number, end: number): any {
+                const rows: Row[] = [];
+                for (let k: number = start; k < end; k++) {
+                    rows.push({label: "k" + k, offsets: [k + 1, k], first: k});
+                }
+                for (let k: number = 0; k < rows.length; k++) {
+                    const row = rows[k];
+                    return row.label + "/" + row.first + "/" + row.offsets[0] + "/" + k;
+                }
+                return "empty";
+            }
+            console.log(first(1.5, 3), first("1" as any, 3), first(9, 3));
+            """;
+        Assert.Equal("k1.5/1.5/2.5/0 k1/1/11/0 empty\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory]
+    [InlineData("i <= items.length", "i", "0")]
+    [InlineData("i < items.length", "i + 1", "0")]
+    [InlineData("i < items.length", "i", "4")]
+    [InlineData("i < items.length", "i", "n - 1")]
+    public void ProjectedTraversalRequiresInBoundsRowAndElement(string condition, string rowIndex, string fieldIndex)
+    {
+        string source = Kernel.Replace("i < items.length", condition)
+            .Replace("= items[i]", $"= items[{rowIndex}]")
+            .Replace("item.values[0]", $"item.values[{fieldIndex}]");
+        var statements = new Parser(new Lexer(source).ScanTokens()).ParseOrThrow();
+        var map = new TypeChecker().Check(statements);
+        Assert.Empty(new RuntimeFeatureDetector().Detect(statements, map).ProjectedRecordLists);
+    }
+
+    [Theory, ModeData]
+    public void ProjectionUsesTheProducerEvenWhenItShadowsAParameter(ExecutionMode mode)
+    {
+        const string source = """
+            const k: number = 10000;
+            interface Row { values: number[]; }
+            function sum(k: number, start: number, end: number): number {
+                const rows: Row[] = [];
+                for (let k: number = start; k < end; k++) rows.push({values: [k, k % 4]});
+                let result: number = k;
+                for (let k: number = 0; k < rows.length; k++) {
+                    const row = rows[k];
+                    result = result + row.values[0] + row.values[1] + k;
+                }
+                return result + k;
+            }
+            console.log(sum(100, -1.5, 1), k);
+            """;
+        Assert.Equal("200 10000\n", TestHarness.Run(source, mode));
     }
 
     [Theory, ModeData]
@@ -59,6 +115,31 @@ public class LocalRecordNumericArrayTests
             console.log(read(input), typeof read(input));
             """;
         Assert.Equal("changed string\n", TestHarness.Run(source, mode));
+    }
+
+    [Fact]
+    public void WidePrivateRecordReadsALateElementAndReusesIt()
+    {
+        const string source = """
+            interface Row { x: number; cells: number[]; }
+            function total(n: number): number {
+                const rows: Row[] = [];
+                for (let i: number = 0; i < n; i++) {
+                    rows.push({ x: i, cells: [0,1,2,3,4,5,6,7,8,i+10] });
+                }
+                let sum: number = 0;
+                for (let j: number = 0; j < rows.length; j++) {
+                    const row = rows[j];
+                    sum = sum + row.x + row.cells[9] + row.cells[9];
+                }
+                return sum;
+            }
+            console.log(total(3));
+            """;
+        var method = StableNumericHotPathTests.Compile(source).GetType("$Program")!.GetMethod("total")!;
+        Assert.Contains(method.GetMethodBody()!.LocalVariables, v => v.LocalType == typeof(List<double>));
+        Assert.Equal("69\n", TestHarness.RunCompiled(source));
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
     }
 
     [Theory]

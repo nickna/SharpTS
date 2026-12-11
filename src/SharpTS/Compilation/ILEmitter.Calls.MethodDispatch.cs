@@ -12,6 +12,8 @@ public partial class ILEmitter
 {
     protected override bool TryEmitDiscardedExpression(Expr expression)
     {
+        if (expression is Expr.Call { Arguments: [Expr.ObjectLiteral literal] } && TryEmitProjectedRecordPush(literal))
+            return true;
         // The public wrapper has checked all fields read by this numeric-only
         // body. A discarded store needs no temporary receiver or result slot.
         if (expression is Expr.Set { Object: Expr.This } set

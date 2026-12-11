@@ -3456,12 +3456,18 @@ public partial class ILEmitter
         {
             IL.Emit(OpCodes.Ldloc, text);
             IL.Emit(OpCodes.Brfalse, fallback);
-            if (stringFirst) IL.Emit(OpCodes.Ldloc, text);
-            IL.Emit(OpCodes.Ldloc, number);
-            IL.Emit(OpCodes.Call, _ctx.Runtime!.Numbers.Format);
-            if (numberFirst) IL.Emit(OpCodes.Ldloc, text);
-            IL.Emit(OpCodes.Call, _ctx.Types.GetMethod(_ctx.Types.String, "Concat",
-                _ctx.Types.String, _ctx.Types.String));
+            void EmitConcat()
+            {
+                if (stringFirst) IL.Emit(OpCodes.Ldloc, text);
+                IL.Emit(OpCodes.Ldloc, number);
+                IL.Emit(OpCodes.Call, _ctx.Runtime!.Numbers.Format);
+                if (numberFirst) IL.Emit(OpCodes.Ldloc, text);
+                IL.Emit(OpCodes.Call, _ctx.Types.StringConcat2);
+            }
+            int capacity = GetRemainderConcatCapacity(expression, stringFirst);
+            if (capacity > 0)
+                EmitBoundedRemainderConcat(number, capacity, EmitConcat, end);
+            EmitConcat();
             IL.Emit(OpCodes.Br, end);
         }
         IL.MarkLabel(fallback);
@@ -3475,6 +3481,78 @@ public partial class ILEmitter
         return true;
     }
 
+    private int GetRemainderConcatCapacity(Expr.Binary sum, bool stringFirst) =>
+        CurrentLoop != null &&
+        ExpressionUnwrapper.Unwrap(stringFirst ? sum.Left : sum.Right)
+            is Expr.Literal { Value: string { Length: > 0 and <= 64 } } &&
+        ExpressionUnwrapper.Unwrap(stringFirst ? sum.Right : sum.Left)
+            is Expr.Binary { Operator.Type: TokenType.PERCENT } modulo &&
+        TryGetInt32Literal(modulo.Right, out int divisor) && divisor is >= -256 and <= 256 and not 0
+            ? Math.Abs(divisor) : 0;
+
+    // Repeated integer remainders select from a small, known set of immutable strings.
+    // Each site has its own table, local to this invocation. Defer its allocation until
+    // at least one full period has elapsed so short loops only pay for their actual strings.
+    private void EmitBoundedRemainderConcat(LocalBuilder number, int capacity, Action emitConcat, Label end)
+    {
+        var table = IL.DeclareLocal(_ctx.Types.String.MakeArrayType());
+        var index = IL.DeclareLocal(_ctx.Types.Int32);
+        var visits = IL.DeclareLocal(_ctx.Types.Int32);
+        var result = IL.DeclareLocal(_ctx.Types.String);
+        var ready = IL.DefineLabel();
+        var miss = IL.DefineLabel();
+        var uncached = IL.DefineLabel();
+
+        // A Number remainder may be fractional, negative, -0 or NaN. Converting
+        // back and comparing unordered also rejects NaN; -0 intentionally aliases 0.
+        IL.Emit(OpCodes.Ldloc, number);
+        IL.Emit(OpCodes.Conv_I4);
+        IL.Emit(OpCodes.Stloc, index);
+        IL.Emit(OpCodes.Ldloc, index);
+        IL.Emit(OpCodes.Ldc_I4, capacity);
+        IL.Emit(OpCodes.Bge_Un, uncached);
+        if (number.LocalType == _ctx.Types.Double)
+        {
+            IL.Emit(OpCodes.Ldloc, index);
+            IL.Emit(OpCodes.Conv_R8);
+            IL.Emit(OpCodes.Ldloc, number);
+            IL.Emit(OpCodes.Bne_Un, uncached);
+        }
+
+        IL.Emit(OpCodes.Ldloc, table);
+        IL.Emit(OpCodes.Brtrue, ready);
+        IL.Emit(OpCodes.Ldloc, visits);
+        IL.Emit(OpCodes.Ldc_I4_1);
+        IL.Emit(OpCodes.Add);
+        IL.Emit(OpCodes.Dup);
+        IL.Emit(OpCodes.Stloc, visits);
+        IL.Emit(OpCodes.Ldc_I4, capacity);
+        IL.Emit(OpCodes.Ble, uncached);
+        IL.Emit(OpCodes.Ldc_I4, capacity);
+        IL.Emit(OpCodes.Newarr, _ctx.Types.String);
+        IL.Emit(OpCodes.Stloc, table);
+
+        IL.MarkLabel(ready);
+        IL.Emit(OpCodes.Ldloc, table);
+        IL.Emit(OpCodes.Ldloc, index);
+        IL.Emit(OpCodes.Ldelem_Ref);
+        IL.Emit(OpCodes.Dup);
+        IL.Emit(OpCodes.Brfalse, miss);
+        IL.Emit(OpCodes.Br, end);
+
+        IL.MarkLabel(miss);
+        IL.Emit(OpCodes.Pop);
+        IL.Emit(OpCodes.Ldloc, table);
+        IL.Emit(OpCodes.Ldloc, index);
+        emitConcat();
+        IL.Emit(OpCodes.Dup);
+        IL.Emit(OpCodes.Stloc, result);
+        IL.Emit(OpCodes.Stelem_Ref);
+        IL.Emit(OpCodes.Ldloc, result);
+        IL.Emit(OpCodes.Br, end);
+        IL.MarkLabel(uncached);
+    }
+
     private bool TryEmitIntegerCounterStringConcat(Expr.Binary b)
     {
         if (_ctx.TypeMap is null)
@@ -3486,6 +3564,30 @@ public partial class ILEmitter
         bool rightCounter = IsIntegerCounterValueI8(b.Right);
         if (!(leftString && rightCounter) && !(leftCounter && rightString))
             return false;
+
+        int capacity = GetRemainderConcatCapacity(b, leftString);
+        if (capacity > 0)
+        {
+            var number = IL.DeclareLocal(_ctx.Types.Int64);
+            var end = IL.DefineLabel();
+            // The literal has no observable evaluation and the native counter
+            // expression is evaluated once before looking up its formatted result.
+            _ = TryEmitIntegerCounterValueI8(leftString ? b.Right : b.Left);
+            IL.Emit(OpCodes.Stloc, number);
+            void EmitConcat()
+            {
+                EmitExpression(leftString ? b.Left : b.Right);
+                EnsureString();
+                IL.Emit(OpCodes.Ldloc, number);
+                IL.Emit(leftString ? OpCodes.Ldc_I4_0 : OpCodes.Ldc_I4_1);
+                IL.Emit(OpCodes.Call, _ctx.Runtime!.StringCoercion.ConcatInt64);
+            }
+            EmitBoundedRemainderConcat(number, capacity, EmitConcat, end);
+            EmitConcat();
+            IL.MarkLabel(end);
+            SetStackType(StackType.String);
+            return true;
+        }
 
         if (leftString)
         {

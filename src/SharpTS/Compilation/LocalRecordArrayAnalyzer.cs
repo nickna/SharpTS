@@ -31,6 +31,8 @@ internal static class LocalRecordArrayAnalyzer
                 if (pushes.Length == 0) continue;
                 var literals = pushes.Select(c => (Expr.ObjectLiteral)c.Arguments[0]).ToArray();
                 if (literals.Any(l => !features.CompactObjectRecordStablePushLiterals.Contains(l))) continue;
+                if (ProjectedRecordListPlan.Analyze(function, list) is { } projection)
+                    features.ProjectedRecordLists[list] = projection;
                 var numeric = Fields(literals[0], declarations, numeric: true);
                 var scalar = Fields(literals[0], declarations, numeric: false);
                 foreach (var literal in literals.Skip(1))
