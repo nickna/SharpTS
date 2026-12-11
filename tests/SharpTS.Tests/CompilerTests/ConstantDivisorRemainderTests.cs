@@ -30,7 +30,7 @@ public sealed class ConstantDivisorRemainderTests
             var method = StableNumericHotPathTests.FindFunction(assembly, $"remainder{i}");
             var remainder = method.CreateDelegate<Func<double, double>>();
             Assert.Contains(StableNumericHotPathTests.ReadInstructions(method),
-                instruction => instruction.Operand?.Name == nameof(Math.Truncate));
+                instruction => instruction.Operand?.Name == nameof(Math.FusedMultiplyAdd));
 
             double[] special = [0d, -0d, double.Epsilon, -double.Epsilon, double.NaN,
                 double.PositiveInfinity, double.NegativeInfinity, double.MaxValue, -double.MaxValue,
@@ -44,6 +44,12 @@ public sealed class ConstantDivisorRemainderTests
                 Check(Math.BitIncrement(multiple));
                 Check(-multiple);
                 Check(Math.ScaleB(random.NextDouble(), random.Next(-1074, 54)));
+                double large = Math.ScaleB(1 + random.NextDouble(), random.Next(52, 1024));
+                Check(large);
+                Check(-large);
+                double boundary = m * Math.ScaleB(1d, random.Next(0, 1024));
+                Check(Math.BitDecrement(boundary));
+                Check(Math.BitIncrement(boundary));
             }
 
             void Check(double x)

@@ -1,4 +1,6 @@
 using System.Reflection.Emit;
+using System.Runtime.Intrinsics.Arm;
+using System.Runtime.Intrinsics.X86;
 using SharpTS.Declaration;
 using SharpTS.Diagnostics.Exceptions;
 using SharpTS.Parsing;
@@ -1825,16 +1827,16 @@ public partial class ILEmitter
     /// <summary>
     /// Avoid the floating remainder runtime helper in numeric loops. Estimate the quotient
     /// by multiplying by a constant reciprocal, then accept the result only if it is the
-    /// exact representative of the dividend in [0, divisor).
+    /// exact remainder of the magnitude in [0, divisor), then restore the dividend sign.
     /// </summary>
     private bool TryEmitConstantDivisorRemainder(Expr.Binary remainder)
     {
         if (_ctx.CurrentLoop == null) return false;
         Expr? constant = remainder.Right is Expr.Variable variable
             ? _ctx.TypeMap?.GetConstInitializer(variable.Name) : remainder.Right;
-        const double limit = 4_503_599_627_370_496d; // 2^52
+        const double maxModulus = 4_503_599_627_370_496d; // 2^52
         if (constant is not Expr.Literal { Value: double modulus } ||
-            modulus < 1 || modulus > limit || modulus != Math.Truncate(modulus))
+            modulus < 1 || modulus > maxModulus || modulus != Math.Truncate(modulus))
             return false;
 
         var dividend = IL.DeclareLocal(_ctx.Types.Double);
@@ -1854,34 +1856,46 @@ public partial class ILEmitter
             IL.Emit(OpCodes.Ldc_R8, modulus);
             IL.Emit(OpCodes.Bne_Un, slow);
         }
+        // Only enter this path when the execution host can fuse multiply-add in hardware.
+        // The guest JIT folds both instruction-set tests for its own machine.
+        var fused = IL.DefineLabel();
+        IL.Emit(OpCodes.Call, _ctx.Types.GetProperty(typeof(Fma), nameof(Fma.IsSupported)).GetGetMethod()!);
+        IL.Emit(OpCodes.Brtrue, fused);
+        IL.Emit(OpCodes.Call, _ctx.Types.GetProperty(
+            typeof(AdvSimd.Arm64), nameof(AdvSimd.Arm64.IsSupported)).GetGetMethod()!);
+        IL.Emit(OpCodes.Brfalse, slow);
+        IL.MarkLabel(fused);
+        var magnitude = IL.DeclareLocal(_ctx.Types.Double);
         IL.Emit(OpCodes.Ldloc, dividend);
-        IL.Emit(OpCodes.Ldc_R8, 0d);
-        IL.Emit(OpCodes.Ble_Un, slow); // includes negative zero and NaN
-        IL.Emit(OpCodes.Ldloc, dividend);
-        IL.Emit(OpCodes.Ldc_R8, limit);
-        IL.Emit(OpCodes.Bgt, slow);
-
-        // q = trunc(x * reciprocal). For 0 < x <= 2^52 the integer product q*m
-        // is at most 2*x <= 2^53, so the multiplication is exact. Below 1, q
-        // is zero. Otherwise q*m is a multiple of x's ULP, and |x-q*m| <= x,
-        // making the subtraction exact as well. Checking the residual bounds
-        // catches a quotient rounded across an integer in either direction.
-        IL.Emit(OpCodes.Ldloc, dividend);
-        IL.Emit(OpCodes.Ldloc, dividend);
+        IL.Emit(OpCodes.Call, _ctx.Types.GetMethod(typeof(Math), nameof(Math.Abs), _ctx.Types.Double));
+        IL.Emit(OpCodes.Stloc, magnitude);
+        IL.Emit(OpCodes.Ldloc, magnitude);
         IL.Emit(OpCodes.Ldc_R8, 1d / modulus);
         IL.Emit(OpCodes.Mul);
         IL.Emit(OpCodes.Call, _ctx.Types.GetMethod(typeof(Math), nameof(Math.Truncate), _ctx.Types.Double));
+        IL.Emit(OpCodes.Neg);
         IL.Emit(OpCodes.Ldc_R8, modulus);
-        IL.Emit(OpCodes.Mul);
-        IL.Emit(OpCodes.Sub);
+        IL.Emit(OpCodes.Ldloc, magnitude);
+        IL.Emit(OpCodes.Call, _ctx.Types.GetMethod(typeof(Math), nameof(Math.FusedMultiplyAdd),
+            _ctx.Types.Double, _ctx.Types.Double, _ctx.Types.Double));
         IL.Emit(OpCodes.Stloc, residual);
+
+        // The FMA rounds (magnitude - q * modulus) only once. At magnitudes
+        // >= 2^52 all three operands are integers; any residual in [0, modulus)
+        // is exactly representable. An out-of-range integer cannot round into that interval.
+        // Below 2^52, q * modulus <= 2 * magnitude, so the absolute residual
+        // is at most magnitude and is an exact multiple of its ULP (q=0 below 1).
+        // A residual outside the interval means the estimated quotient was wrong.
         IL.Emit(OpCodes.Ldloc, residual);
         IL.Emit(OpCodes.Ldc_R8, 0d);
-        IL.Emit(OpCodes.Blt, slow);
+        IL.Emit(OpCodes.Blt_Un, slow);
         IL.Emit(OpCodes.Ldloc, residual);
         IL.Emit(OpCodes.Ldc_R8, modulus);
         IL.Emit(OpCodes.Bge, slow);
         IL.Emit(OpCodes.Ldloc, residual);
+        IL.Emit(OpCodes.Ldloc, dividend);
+        IL.Emit(OpCodes.Call, _ctx.Types.GetMethod(typeof(Math), nameof(Math.CopySign),
+            _ctx.Types.Double, _ctx.Types.Double));
         IL.Emit(OpCodes.Br, end);
 
         IL.MarkLabel(slow);
