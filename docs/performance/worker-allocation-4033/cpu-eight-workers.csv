@@ -1,0 +1,7 @@
+family,launch,engine,case,param,mean_ms,min_ms,stdev_ms,samples,inner,sampled_ms
+worker-scaling,1,candidate,worker-cpu-fixed-work,8,14.0838421,11.4785,0.895064,107,1,1506.9711
+worker-scaling,1,node,worker-cpu-fixed-work,8,12.5456825,11.0465,1.2555208,120,1,1505.4819
+worker-scaling,2,node,worker-cpu-fixed-work,8,12.3372238,11.1046,0.5879246,122,1,1505.1413
+worker-scaling,2,candidate,worker-cpu-fixed-work,8,14.2253208,11.7844,0.8023895,106,1,1507.884
+worker-scaling,3,candidate,worker-cpu-fixed-work,8,13.7586727,11.2101,0.9369884,110,1,1513.454
+worker-scaling,3,node,worker-cpu-fixed-work,8,12.4818223,11.0594,1.2066613,121,1,1510.3005
