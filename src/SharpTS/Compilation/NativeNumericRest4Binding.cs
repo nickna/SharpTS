@@ -36,7 +36,7 @@ internal sealed class NativeNumericRest4Binding
             original.DeclaringType != entry.DeclaringType || original.DeclaringType is null ||
             original.DeclaringType.IsGenericType || original.IsGenericMethod || entry.IsGenericMethod ||
             !original.IsStatic || !entry.IsStatic || !entry.IsAssembly ||
-            original.ReturnType != _types.Double || entry.ReturnType != _types.Double ||
+            (original.ReturnType != _types.Double && original.ReturnType != _types.Object) || entry.ReturnType != _types.Double ||
             !original.GetParameters().Select(parameter => parameter.ParameterType).SequenceEqual([_types.ListOfObject]) ||
             !entry.GetParameters().Select(parameter => parameter.ParameterType).SequenceEqual(
                 [_types.Object, _types.Double, _types.Double, _types.Double, _types.Double]) ||

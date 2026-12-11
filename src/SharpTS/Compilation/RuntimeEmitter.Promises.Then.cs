@@ -1112,20 +1112,22 @@ public partial class RuntimeEmitter
     private PrimitivePromiseChainClass DefinePrimitivePromiseChainClass(
         ModuleBuilder moduleBuilder,
         TypeBuilder runtimeType,
-        EmittedRuntime runtime)
+        EmittedRuntime runtime,
+        Type valueType)
     {
+        bool boxed = valueType == typeof(object);
         var chainType = EmitTypeDefinitions.DefineType(moduleBuilder,
-            "$PrimitivePromiseChain",
+            boxed ? "$BoxedPrimitivePromiseChain" : "$PrimitivePromiseChain",
             TypeAttributes.Public | TypeAttributes.Sealed |
                 TypeAttributes.BeforeFieldInit,
             typeof(object));
-        var handlerType = typeof(Func<double, double>);
-        var handlersType = typeof(List<Func<double, double>>);
+        var handlerType = boxed ? typeof(Func<object, object>) : typeof(Func<double, double>);
+        var handlersType = boxed ? typeof(List<Func<object, object>>) : typeof(List<Func<double, double>>);
         var tcsType = typeof(TaskCompletionSource<object?>);
         var tableType = _types.MakeGenericType(
             typeof(Dictionary<,>), _types.TaskOfObject, chainType);
         var tableField = runtimeType.DefineField(
-            "_primitivePromiseChains",
+            boxed ? "_boxedPrimitivePromiseChains" : "_primitivePromiseChains",
             tableType,
             FieldAttributes.Assembly | FieldAttributes.Static);
         var tableRemove = EmitterTypeHelpers.ResolveMethod(
@@ -1146,7 +1148,7 @@ public partial class RuntimeEmitter
         var indexField = chainType.DefineField(
             "_index", typeof(int), FieldAttributes.Private);
         var valueField = chainType.DefineField(
-            "_value", typeof(double), FieldAttributes.Private);
+            "_value", valueType, FieldAttributes.Private);
         var exceptionField = chainType.DefineField(
             "_exception", typeof(Exception), FieldAttributes.Private);
 
@@ -1158,7 +1160,7 @@ public partial class RuntimeEmitter
         var constructor = chainType.DefineConstructor(
             MethodAttributes.Public,
             CallingConventions.Standard,
-            [typeof(double)]);
+            [valueType]);
         var append = chainType.DefineMethod(
             "Append",
             MethodAttributes.Public | MethodAttributes.HideBySig,
@@ -1307,7 +1309,8 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Ldfld, completionField);
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Ldfld, valueField);
-            il.Emit(OpCodes.Box, typeof(double));
+            if (!boxed)
+                il.Emit(OpCodes.Box, valueType);
             il.Emit(OpCodes.Callvirt, tcsType.GetMethod(
                 "SetResult", [typeof(object)])!);
             il.Emit(OpCodes.Ret);
@@ -1325,6 +1328,7 @@ public partial class RuntimeEmitter
         return new PrimitivePromiseChainClass
         {
             Type = chainType,
+            ValueType = valueType,
             TableType = tableType,
             TableField = tableField,
             Constructor = constructor,
@@ -1375,7 +1379,8 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Callvirt,
             _types.GetProperty(_types.TaskOfObject, "Result").GetGetMethod()!);
-        il.Emit(OpCodes.Unbox_Any, typeof(double));
+        if (chain.ValueType.IsValueType)
+            il.Emit(OpCodes.Unbox_Any, chain.ValueType);
         il.Emit(OpCodes.Newobj, chain.Constructor);
         il.Emit(OpCodes.Stloc, chainLocal);
 

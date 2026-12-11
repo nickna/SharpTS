@@ -85,6 +85,7 @@ internal class PrimitivePromiseThenStateMachine
 internal class PrimitivePromiseChainClass
 {
     public required TypeBuilder Type { get; init; }
+    public required Type ValueType { get; init; }
     public required Type TableType { get; init; }
     public required FieldBuilder TableField { get; init; }
     public required ConstructorBuilder Constructor { get; init; }
@@ -633,7 +634,7 @@ public partial class RuntimeEmitter
             boxResult: true);
 
         var primitiveChain = DefinePrimitivePromiseChainClass(
-            moduleBuilder, typeBuilder, runtime);
+            moduleBuilder, typeBuilder, runtime, typeof(double));
         var primitiveThen = typeBuilder.DefineMethod(
             "PromiseThenPrimitive",
             MethodAttributes.Public | MethodAttributes.Static,
@@ -646,6 +647,13 @@ public partial class RuntimeEmitter
             primitiveChain,
             primitiveThenFallback);
         primitiveChain.Type.CreateType();
+        var boxedChain = DefinePrimitivePromiseChainClass(moduleBuilder, typeBuilder, runtime, typeof(object));
+        var boxedThen = typeBuilder.DefineMethod(
+            "PromiseThenLinearBoxedPrimitive", MethodAttributes.Public | MethodAttributes.Static,
+            taskType, [taskType, objectPrimitiveHandlerType]);
+        runtime.RequirePromise().ThenLinearBoxedPrimitive = boxedThen;
+        EmitPrimitivePromiseChainAppend(boxedThen.GetILGenerator(), boxedChain, objectPrimitiveThen);
+        boxedChain.Type.CreateType();
         objectPrimitivePromiseThenSM.Type.CreateType();
         primitiveWithRejectionSM.Type.CreateType();
         primitivePromiseThenSM.Type.CreateType();

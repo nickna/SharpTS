@@ -1893,16 +1893,40 @@ public partial class Interpreter
         return ExecuteForSync(forStmt, labels);
     }
 
+    internal bool CanRunNumericGeneratorInline => DebugController is null && !HasPendingLoopCallbacks
+        && _vmEvaluation is null && !_vmTimeoutToken.CanBeCanceled && !_workerTerminationToken.CanBeCanceled;
+
+    internal ExecutionResult ResumeNumericGeneratorLoop(NumericGeneratorRange cursor)
+    {
+        // Reconstitute the lexical binding at its suspended yield. Original statements
+        // and their source locations drive all subsequent iterations on the worker.
+        try { return ExecuteForSync(cursor.Loop, labels: null, cursor.Current); }
+        catch (GeneratorReturnException ex) { return ExecutionResult.Return(RuntimeValue.FromBoxed(ex.Value)); }
+        catch (Exception ex) when (ex is not WorkerTerminatedException)
+        {
+            return ExecutionResult.Throw(TranslateException(ex), fromGuestThrow: ex is ThrowException);
+        }
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private ExecutionResult ExecuteForSync(
         Stmt.For forStmt,
-        IReadOnlyList<string>? labels)
+        IReadOnlyList<string>? labels,
+        double? suspendedCounter = null)
     {
         var completion = ExecutionResult.Success(RuntimeValue.Undefined);
         RuntimeEnvironment loopEnv = new(_environment);
         using (PushScope(loopEnv))
         {
-            if (forStmt.Initializer is not null)
+            if (suspendedCounter is double current)
+            {
+                var counter = (Stmt.Var)forStmt.Initializer!;
+                loopEnv.Define(counter.Name.Lexeme, RuntimeValue.FromNumber(current));
+                EvaluateRV(forStmt.Increment!);
+                if (HasPendingLoopCallbacks)
+                    ProcessPendingCallbacks(processMicrotasks: false);
+            }
+            else if (forStmt.Initializer is not null)
                 Execute(forStmt.Initializer);
 
             List<string>? perIterationNames =

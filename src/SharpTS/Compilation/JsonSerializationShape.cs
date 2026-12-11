@@ -151,10 +151,27 @@ internal static class JsonSerializationShapeAnalyzer
         Expr.ObjectLiteral literal,
         TypeMap? typeMap,
         IEnumerable<JsonSerializationShape.Record> canonicalShapes,
-        out JsonSerializationShape.Record shape)
+        out JsonSerializationShape.Record shape,
+        GuardedNumericLoopBounds? numericBounds = null)
     {
         if (!TryAnalyzeCompactObjectLiteral(literal, typeMap, out var inferred))
         {
+            // A companion can prove stronger representations than the shared TypeMap.
+            // Use an existing carrier only if every initializer fits its actual slot;
+            // contextual field annotations alone cannot justify coercing a guest value.
+            if (numericBounds != null)
+            {
+                foreach (var candidate in canonicalShapes)
+                {
+                    if (KeysMatch(literal, candidate) && candidate.Fields
+                        .Select((field, i) => numericBounds.FitsRecordField(literal.Properties[i].Value, field.Value))
+                        .All(fits => fits))
+                    {
+                        shape = candidate;
+                        return true;
+                    }
+                }
+            }
             shape = null!;
             return false;
         }

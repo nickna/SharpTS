@@ -1,11 +1,105 @@
 using System.Reflection;
 using SharpTS.Compilation;
+using SharpTS.Tests.Infrastructure;
 using Xunit;
 
 namespace SharpTS.Tests.CompilerTests;
 
 public class Issue1486ThrowWrapperTests
 {
+    [Fact]
+    public void FinallyForwardsALocalGuestThrowWithoutCreatingAClrCarrier()
+    {
+        const string source = """
+            function caught(input: any): any {
+                try {
+                    try { throw input; } finally { input = 1; }
+                } catch (value) { return value; }
+            }
+            """;
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assembly assembly = Compile(source);
+        var method = FindFunction(assembly.GetType("$Program")!, "caught");
+        Assert.DoesNotContain(StableNumericHotPathTests.ReadInstructions(method),
+            i => i.Operand is MethodBase { Name: "CreateException" });
+        object marker = new();
+        Assert.Same(marker, method.Invoke(null, [marker]));
+    }
+
+    [Fact]
+    public void OnlyExactNumberThrowersForwardIntoALocalCatch()
+    {
+        const string source = """
+            function fail(value: number): void { throw value; }
+            function caught(n: number): any {
+                try { fail(n); } catch (value) { return value; }
+                return undefined;
+            }
+            function escapes(n: number): void { fail(n); }
+            function mixed(value: number): void { throw value; }
+            function raw(value: any): any {
+                try { mixed(value); } catch (actual) { return actual; }
+                return undefined;
+            }
+            """;
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        var program = Compile(source).GetType("$Program")!;
+        var fail = FindFunction(program, "fail");
+        var caught = FindFunction(program, "caught");
+        var raw = FindFunction(program, "raw");
+        Assert.DoesNotContain(StableNumericHotPathTests.ReadInstructions(caught), i => Equals(i.Operand, fail));
+        Assert.Contains(StableNumericHotPathTests.ReadInstructions(FindFunction(program, "escapes")), i => Equals(i.Operand, fail));
+        Assert.Contains(StableNumericHotPathTests.ReadInstructions(raw), i => Equals(i.Operand, FindFunction(program, "mixed")));
+        Assert.Equal(BitConverter.DoubleToInt64Bits(-0d), BitConverter.DoubleToInt64Bits((double)caught.Invoke(null, [-0d])!));
+        object marker = new();
+        Assert.Same(marker, raw.Invoke(null, [marker]));
+    }
+
+    [Theory, ModeData]
+    public void ThrowForwardingKeepsArgumentEvaluationAndReboundCallees(ExecutionMode mode)
+    {
+        const string source = """
+            let trace = "";
+            const marker = {};
+            function fail(value: number): void { throw value; }
+            function argument(reject: boolean): number { trace += "a"; if (reject) throw marker; return 1; }
+            for (let i = 0; i < 2; i++) {
+                try { fail(argument(i === 1)); }
+                catch (e) { trace += e === marker ? "m" : "n"; }
+            }
+            function changed(target: (value: number) => void): void {
+                target = (value: number): void => { trace += "r"; };
+                try { target(argument(false)); } catch (e) { trace += "bad"; }
+            }
+            changed(fail);
+            console.log(trace);
+            """;
+        Assert.Equal("anamar\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void NestedFinallyOverridesOnlyItsOwnPendingThrow(ExecutionMode mode)
+    {
+        const string source = """
+            const marker = {};
+            let trace = "";
+            try {
+                try { throw marker; }
+                finally {
+                    for (let i = 0; i < 1; i++) {
+                        try { throw "suppressed"; }
+                        finally { trace += "f"; break; }
+                    }
+                    trace += "F";
+                }
+            } catch (value) { console.log(value === marker, trace); }
+            try {
+                try { throw "original"; } finally { throw "replacement"; }
+            } catch (value) { console.log(value); }
+            """;
+        Assert.Equal("true fF\nreplacement\n", TestHarness.Run(source, mode));
+    }
+
     [Fact]
     public void CreateException_UsesDedicatedCarrierWithoutEagerMessageOrMetadata()
     {

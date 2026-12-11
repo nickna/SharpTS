@@ -10,6 +10,108 @@ namespace SharpTS.Tests.SharedTests;
 public class ProxyTests
 {
     [Theory, ModeData]
+    public void OwnKeysChecksNestedTargetExtensibilityBeforeItsKeys(ExecutionMode mode)
+    {
+        var source = """
+            let trace = "";
+            const marker = {};
+            let stop = false;
+            const target = new Proxy({ x: 1 }, {
+                isExtensible(t: any) {
+                    trace += "E";
+                    if (stop) throw marker;
+                    return true;
+                },
+                ownKeys(t: any) { trace += "I"; return ["x"]; }
+            });
+            const outer = new Proxy(target, {
+                ownKeys(t: any) { trace += "O"; return ["x"]; }
+            });
+            console.log(Reflect.ownKeys(outer).join(","), trace);
+            trace = "";
+            stop = true;
+            try { Object.keys(outer); } catch (error) { console.log(error === marker, trace); }
+            """;
+
+        Assert.Equal("x OEI\ntrue OE\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void OwnKeysChecksMissingFixedAndNonExtensibleKeysOnOrdinaryTargets(ExecutionMode mode)
+    {
+        const string source = """
+            const target: any = { optional: 1 };
+            Object.defineProperty(target, "fixed", {
+                enumerable: true, configurable: false, get() { throw "getter"; }
+            });
+            let reported = ["fixed", "extra"];
+            const proxy = new Proxy(target, { ownKeys() { return reported; } });
+            console.log(Object.keys(proxy).join(","));
+            reported = ["optional"];
+            try { Reflect.ownKeys(proxy); } catch (e) { console.log("missing"); }
+            Object.preventExtensions(target);
+            reported = ["fixed", "extra"];
+            try { Reflect.ownKeys(proxy); } catch (e) { console.log("nonextensible"); }
+            """;
+        Assert.Equal("fixed\nmissing\nnonextensible\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void OwnKeysFinishesAllTargetDescriptorReadsBeforeReportingOmissions(ExecutionMode mode)
+    {
+        const string source = """
+            const marker = {};
+            const raw = { a: 1, b: 2 };
+            Object.defineProperty(raw, "a", { configurable: false });
+            const target = new Proxy(raw, {
+                getOwnPropertyDescriptor(t: any, k: string) {
+                    console.log("descriptor " + k);
+                    if (k === "b") throw marker;
+                    return Reflect.getOwnPropertyDescriptor(t, k);
+                }
+            });
+            const outer = new Proxy(target, { ownKeys() { return []; } });
+            try { Reflect.ownKeys(outer); }
+            catch (error) { console.log(error === marker); }
+            """;
+        Assert.Equal("descriptor a\ndescriptor b\ntrue\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void ObjectKeysReadsLiveProxyTrapsInReturnedStringOrder(ExecutionMode mode)
+    {
+        var source = """
+            const symbol = Symbol("s");
+            let trace = "";
+            const handler: any = {
+                ownKeys(t: any) { trace += "K"; return [symbol, "b", "a"]; },
+                getOwnPropertyDescriptor(t: any, key: string) {
+                    trace += key;
+                    handler.getOwnPropertyDescriptor = (t: any, k: string) => {
+                        trace += k;
+                        return { configurable: true, enumerable: false };
+                    };
+                    return { configurable: true, enumerable: true };
+                }
+            };
+            const proxy: any = new Proxy({ a: 1, b: 2 }, handler);
+            const first = Object.keys(proxy);
+            console.log(first.join(","), trace);
+            first.push("local");
+            handler.ownKeys = (t: any) => ["a"];
+            handler.getOwnPropertyDescriptor = (t: any, k: string) => {
+                return Reflect.getOwnPropertyDescriptor(t, k);
+            };
+            console.log(Object.keys(proxy).join(","), first.join(","));
+            const marker = {};
+            handler.getOwnPropertyDescriptor = (t: any, k: string) => { throw marker; };
+            try { Object.keys(proxy); } catch (error) { console.log(error === marker); }
+            """;
+
+        Assert.Equal("b Kba\na b,local\ntrue\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
     public void Proxy_TraplessNestedDefineAndSetPreserveReflectBoolean(ExecutionMode mode)
     {
         var source = """

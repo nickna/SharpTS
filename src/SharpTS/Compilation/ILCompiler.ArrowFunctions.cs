@@ -170,7 +170,8 @@ public partial class ILCompiler
         // loop below so marked arrows get their $arrowDC field.
         ResolveInnerFunctionArrowScopeSources();
 
-        // Define methods and display classes
+        // Resolve every signature before defining its method. The result of one
+        // reaction can become the input of another, including on the next loop iteration.
         foreach (var (arrow, captures) in _collectedArrows)
         {
             // Skip async arrows - they're handled via DefineTopLevelAsyncArrows() or
@@ -252,7 +253,31 @@ public partial class ILCompiler
             if (arrow.IsGenerator)
                 returnType = arrow.IsAsync ? _types.IAsyncEnumerableOfObject : _types.IEnumerableOfObject;
             _closures.ArrowReturnTypes[arrow] = returnType;
+        }
 
+        if (_typeMap is not null)
+        {
+            foreach (var handlers in _typeMap.LinearPromiseChains)
+            {
+                if (handlers.All(handler => _closures.ArrowReturnTypes.GetValueOrDefault(handler) == _types.Double))
+                    continue;
+                // A widened result can carry a string, BigInt or thenable.
+                // Reflection would otherwise coerce that result to the next
+                // handler's annotated double before its guest body sees it.
+                foreach (var handler in handlers)
+                {
+                    _closures.ArrowParameterTypes[handler][0] = _types.Object;
+                    _closures.ArrowReturnTypes[handler] = _types.Object;
+                    _typeMap.MarkRawNumericStorage(handler.Parameters[0].Name);
+                }
+            }
+        }
+
+        foreach (var (arrow, captures) in _collectedArrows)
+        {
+            if (arrow.IsAsync && !arrow.IsGenerator) continue;
+            var returnType = _closures.ArrowReturnTypes[arrow];
+            var resolvedParamTypes = _closures.ArrowParameterTypes[arrow];
             // For object methods, add __this as the first parameter
             Type[] paramTypes;
             if (arrow.HasOwnThis)

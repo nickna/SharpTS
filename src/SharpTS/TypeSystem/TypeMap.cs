@@ -132,6 +132,7 @@ public class TypeMap
         new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<Expr.Get> _stablePrimitivePromiseThenCalls = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<Expr.Await, IReadOnlyList<Expr.ArrowFunction>> _stablePrimitivePromiseAwaits = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<Expr.ArrowFunction> _linearPromiseHandlers = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<Expr.ArrowFunction, HashSet<string>> _stableNumericCaptureFields = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<object, HashSet<string>> _stableNumericFunctionCaptureFields = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<BindingSymbol> _stableNumericCaptureBindings = new(ReferenceEqualityComparer.Instance);
@@ -476,8 +477,15 @@ public class TypeMap
         _stablePrimitivePromiseThenCalls.Contains(method);
 
     /// <summary>Records a stable chain's terminal await and handlers for a later emitted-ABI check.</summary>
-    public void MarkStablePrimitivePromiseAwait(Expr.Await expression, IReadOnlyList<Expr.ArrowFunction> handlers) =>
+    public void MarkStablePrimitivePromiseAwait(Expr.Await expression, IReadOnlyList<Expr.ArrowFunction> handlers)
+    {
         _stablePrimitivePromiseAwaits[expression] = handlers;
+        _linearPromiseHandlers.UnionWith(handlers);
+    }
+
+    internal bool IsLinearPromiseHandler(Expr.ArrowFunction handler) => _linearPromiseHandlers.Contains(handler);
+
+    internal IEnumerable<IReadOnlyList<Expr.ArrowFunction>> LinearPromiseChains => _stablePrimitivePromiseAwaits.Values;
 
     /// <summary>Returns the candidate handlers whose actual CLR signatures must still be checked.</summary>
     public bool TryGetStablePrimitivePromiseAwait(Expr.Await expression, out IReadOnlyList<Expr.ArrowFunction> handlers) =>

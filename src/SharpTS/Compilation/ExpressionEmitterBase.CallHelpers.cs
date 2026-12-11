@@ -1716,7 +1716,7 @@ public abstract partial class ExpressionEmitterBase
     /// Emits a function value call with full spread argument support.
     /// Uses temp locals for await-safety (async emitters may yield during EmitExpression).
     /// </summary>
-    private void EmitFunctionValueCall(Expr.Call c)
+    protected virtual void EmitFunctionValueCall(Expr.Call c)
     {
         LocalBuilder calleeLocal;
         var callReference = UnwrapCallReference(c.Callee);
@@ -1884,7 +1884,11 @@ public abstract partial class ExpressionEmitterBase
             && Ctx.TypeEmitterRegistry.GetStaticStrategy(v.Name.Lexeme) != null)
             return true;
         var objType = Ctx.TypeMap?.Get(obj);
-        return objType != null && Ctx.TypeEmitterRegistry.GetStrategy(objType) != null;
+        // IteratorEmitter specializes protocol calls but never a property read.
+        // Unhandled members such as return/throw use ordinary lookup and need
+        // the receiver, including across a yield while evaluating arguments.
+        return objType != null && Ctx.TypeEmitterRegistry.GetStrategy(objType) is { } strategy
+            && strategy is not Emitters.IteratorEmitter;
     }
 
     /// <summary>
@@ -2648,13 +2652,28 @@ public abstract partial class ExpressionEmitterBase
                 IL.Emit(OpCodes.Ldloc, promiseLocal);
                 // Return-slot analysis can widen an annotated numeric callback
                 // after the Promise eligibility proof. Bind only its actual ABI.
-                if (Ctx.ArrowMethods?.TryGetValue(handler, out var handlerMethod) == true
-                    && handlerMethod.ReturnType == Types.Double
+                var handlerMethod = Ctx.ArrowMethods?.GetValueOrDefault(handler);
+                if (handlerMethod?.ReturnType == Types.Double
                     && handlerMethod.GetParameters() is [var handlerParameter]
                     && handlerParameter.ParameterType == Types.Double
                     && TryEmitArrowAsDelegate(handler, typeof(Func<double, double>)))
                 {
                     IL.Emit(OpCodes.Call, Ctx.Runtime!.RequirePromise().ThenPrimitive);
+                }
+                else if (handlerMethod?.ReturnType == Types.Object
+                    && handlerMethod.GetParameters() is [var boxedParameter]
+                    && boxedParameter.ParameterType == Types.Object
+                    && Ctx.TypeMap.IsLinearPromiseHandler(handler)
+                    && !Resolver.HasVariable("Promise") && !Ctx.HasVisibleValueBinding("Promise")
+                    && handler.ExpressionBody is { } body
+                    && ExpressionUnwrapper.Unwrap(body) is Expr.Binary
+                        { Operator.Type: TokenType.PLUS or TokenType.MINUS or TokenType.STAR or TokenType.SLASH or TokenType.PERCENT }
+                    && TryEmitArrowAsDelegate(handler, typeof(Func<object, object>)))
+                {
+                    // These operators produce a primitive or throw even when a
+                    // guest operand coerces to a string or BigInt. Keep both
+                    // slots boxed and run each callback in its own Promise job.
+                    IL.Emit(OpCodes.Call, Ctx.Runtime!.RequirePromise().ThenLinearBoxedPrimitive);
                 }
                 else
                 {

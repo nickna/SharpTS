@@ -29,6 +29,21 @@ internal sealed class GuardedNumericLoopBounds(TypeMap types) : AstVisitorBase
         _ => false
     };
 
+    internal bool IsNumberAndStringLiteralConcat(Expr.Binary sum) => sum.Operator.Type == TokenType.PLUS &&
+        ((Ungroup(sum.Left) is Expr.Literal { Value: string } && IsNumeric(sum.Right)) ||
+         (Ungroup(sum.Right) is Expr.Literal { Value: string } && IsNumeric(sum.Left)));
+
+    internal bool FitsRecordField(Expr expression, JsonSerializationShape shape) => (Ungroup(expression), shape) switch
+    {
+        ({ } value, JsonSerializationShape.Number) => IsNumeric(value),
+        (Expr.Literal { Value: bool }, JsonSerializationShape.Boolean) => true,
+        (Expr.Literal { Value: string }, JsonSerializationShape.String) => true,
+        (Expr.Binary sum, JsonSerializationShape.String) => IsNumberAndStringLiteralConcat(sum),
+        (Expr.ArrayLiteral array, JsonSerializationShape.Array { Element: JsonSerializationShape.Number }) =>
+            array.HoleIndices is not { Count: > 0 } && array.Elements.All(IsNumeric),
+        _ => false
+    };
+
     internal static GuardedNumericLoopBounds? Analyze(Stmt.Function function, TypeMap types, Func<int, bool> hasBoxedSlot)
     {
         if (function.Body is not { Count: > 0 } body || !body.Any(s => s is Stmt.For or Stmt.Block or Stmt.If) ||

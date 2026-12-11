@@ -5,9 +5,13 @@ namespace SharpTS.Compilation;
 
 public partial class ILEmitter
 {
-    // Called only at an existing numeric-consumer boundary. Keep the initial
-    // capability narrow: synchronous detached calls, four actual native doubles.
-    private bool TryEmitTypedNumericIndirectCall(Expr.Call call)
+    protected override void EmitFunctionValueCall(Expr.Call call)
+    {
+        if (!TryEmitTypedNumericIndirectCall(call, numericConsumer: false))
+            base.EmitFunctionValueCall(call);
+    }
+
+    private bool TryEmitTypedNumericIndirectCall(Expr.Call call, bool numericConsumer)
     {
         if (call.Optional || call.Callee is not Expr.Variable variable
             || call.Arguments.Count != 4 || AnyContainsSuspension(call.Arguments)
@@ -57,6 +61,7 @@ public partial class ILEmitter
             IL.Emit(OpCodes.Ldloc, entry);
             foreach (var argument in arguments) IL.Emit(OpCodes.Ldloc, argument);
             IL.Emit(OpCodes.Callvirt, entryType.GetMethod("Invoke")!);
+            if (!numericConsumer) IL.Emit(OpCodes.Box, _ctx.Types.Double);
             IL.Emit(OpCodes.Br, done);
         }
 
@@ -77,9 +82,9 @@ public partial class ILEmitter
         }
         IL.Emit(OpCodes.Call, _ctx.Runtime.Invocation.Method);
         SetStackUnknown();
-        EnsureDouble();
+        if (numericConsumer) EnsureDouble();
         IL.MarkLabel(done);
-        SetStackType(StackType.Double);
+        if (numericConsumer) SetStackType(StackType.Double);
         return true;
     }
 }

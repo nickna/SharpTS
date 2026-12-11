@@ -93,6 +93,7 @@ public partial class ILCompiler
         public Dictionary<string, (int RestParamIndex, int RegularParamCount)> RestParams { get; } = [];
         public Dictionary<string, Dictionary<int, MethodBuilder>> FlattenedNumericRestMethods { get; } = [];
         public Dictionary<Expr.Call, MethodBuilder> NumericRestCallMethods { get; } = new(ReferenceEqualityComparer.Instance);
+        public HashSet<MethodInfo> NumberThrowForwarders { get; } = new(ReferenceEqualityComparer.Instance);
         public Dictionary<string, Dictionary<int, MethodBuilder>> LiteralNumericRestMethods { get; } = [];
         public FunctionGenericParameterRegistry GenericParameters { get; } = new();
         public Dictionary<MethodBase, int> Lengths { get; } = [];

@@ -154,6 +154,89 @@ public sealed class StablePrimitivePromiseThenTests
         Assert.Equal("45\n", TestHarness.RunModules(files, "main.ts", mode));
     }
 
+    [Fact]
+    public void BoxedArithmeticChain_PreservesCoercionAndJobOrder()
+    {
+        var files = new Dictionary<string, string>
+        {
+            ["chain.ts"] = """
+                export async function add(part: any): Promise<number> {
+                    let chain: Promise<number> = Promise.resolve(0);
+                    for (let i = 0; i < 3; i++) {
+                        chain = chain.then((sum: number): number => sum + part);
+                    }
+                    return await chain;
+                }
+                """,
+            ["main.ts"] = """
+                import { add } from './chain';
+                const value = { valueOf(): any { console.log("coerce"); return "x"; } };
+                add(value).then((v: any) => console.log(v));
+                queueMicrotask(() => console.log("between"));
+                """
+        };
+        Assert.Empty(TestHarness.CompileModulesAndVerifyOnly(files, "main.ts"));
+        Assert.Equal("coerce\nbetween\ncoerce\ncoerce\n0xxx\n",
+            TestHarness.RunModules(files, "main.ts", ExecutionMode.Compiled));
+    }
+
+    [Fact]
+    public void BoxedArithmeticChain_PreservesNestedAdditionResults()
+    {
+        var files = new Dictionary<string, string>
+        {
+            ["chain.ts"] = """
+                export async function nested(part: any): Promise<number> {
+                    let chain: Promise<number> = Promise.resolve(0);
+                    chain = chain.then((sum: number): number => sum + part);
+                    chain = chain.then((sum: number): number => (sum + 1) + 1);
+                    return await chain;
+                }
+                """,
+            ["main.ts"] = """
+                import { nested } from './chain';
+                async function run(): Promise<void> {
+                    console.log(await nested("x"));
+                    console.log(await nested(3));
+                    const value = { valueOf(): any { console.log("coerce"); return "y"; } };
+                    console.log(await nested(value));
+                }
+                run();
+                """
+        };
+        Assert.Empty(TestHarness.CompileModulesAndVerifyOnly(files, "main.ts"));
+        Assert.Equal("0x11\n5\ncoerce\n0y11\n",
+            TestHarness.RunModules(files, "main.ts", ExecutionMode.Compiled));
+    }
+
+    [Fact]
+    public void BoxedChain_AdoptsThenablesAndPropagatesAbruptCoercion()
+    {
+        var files = new Dictionary<string, string>
+        {
+            ["chain.ts"] = """
+                export async function add(part: any, wrap: any): Promise<number> {
+                    let chain: Promise<number> = Promise.resolve(0);
+                    chain = chain.then((sum: number): number => sum + part);
+                    chain = chain.then((sum: number): number => wrap(sum));
+                    return await chain;
+                }
+                """,
+            ["main.ts"] = """
+                import { add } from './chain';
+                const fail = { valueOf(): any { throw "bad"; } };
+                async function run(): Promise<void> {
+                    const wrap = (n: any): any => ({ then: (resolve: any) => resolve(n + "!") });
+                    console.log(await add("x", wrap));
+                    try { await add(fail, wrap); } catch (e) { console.log(e); }
+                }
+                run();
+                """
+        };
+        Assert.Empty(TestHarness.CompileModulesAndVerifyOnly(files, "main.ts"));
+        Assert.Equal("0x!\nbad\n", TestHarness.RunModules(files, "main.ts", ExecutionMode.Compiled));
+    }
+
     [Theory, ModeData]
     public void OwnThenOverride_RetainsValueDispatch(ExecutionMode mode)
     {

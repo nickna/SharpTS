@@ -52,6 +52,15 @@ public abstract partial class ExpressionEmitterBase
             Expr.Satisfies satisfies => HasRawNumericValue(satisfies.Expression),
             Expr.Get member => HasRawNumericValue(member.Object),
             Expr.GetIndex member => HasRawNumericValue(member.Object),
+            // A boxed addition can produce a string, and numeric arithmetic can
+            // produce a BigInt. Preserve that result in the enclosing operation.
+            Expr.Binary binary when binary.Operator.Type is TokenType.PLUS or TokenType.MINUS
+                or TokenType.STAR or TokenType.SLASH or TokenType.PERCENT or TokenType.STAR_STAR
+                or TokenType.AMPERSAND or TokenType.PIPE or TokenType.CARET
+                or TokenType.LESS_LESS or TokenType.GREATER_GREATER =>
+                HasRawNumericValue(binary.Left) || HasRawNumericValue(binary.Right),
+            Expr.Unary unary when unary.Operator.Type is TokenType.MINUS or TokenType.TILDE =>
+                HasRawNumericValue(unary.Right),
             _ => false
         };
     }

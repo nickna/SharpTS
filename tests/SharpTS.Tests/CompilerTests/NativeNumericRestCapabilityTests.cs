@@ -64,11 +64,14 @@ public sealed class NativeNumericRestCapabilityTests
             function choose(value: number): number { current = mutate; return value; }
             function live(): number { return current(choose(1), 2, 3, 4); }
             console.log(live(), current === mutate);
+            const raw: any = "s";
+            console.log(add(raw, 1, 2, 3));
             """;
         Assembly saved = Compile(source, native);
-        Assert.Equal("10 11 10 16\n10 true\n", Run(saved));
+        Assert.Equal("10 11 10 16\n10 true\ns123\n", Run(saved));
         var program = saved.GetType("$Program")!;
         var original = program.GetMethod("add")!;
+        Assert.Equal(typeof(object), original.ReturnType);
         Assert.Contains(original.CustomAttributes, attribute => attribute.AttributeType.Name == "$NumericRest4");
         Type function = saved.GetType("$TSFunction")!;
         MethodInfo factory = native ? function.GetMethod("GetOrCreateSource", BindingFlags.NonPublic | BindingFlags.Static)!

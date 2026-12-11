@@ -50,6 +50,94 @@ public class GeneratorTests
         Assert.Equal("5\n6\n7\n8\n", output);
     }
 
+    [Theory, ModeData]
+    public void Generator_NumericRangesPreserveNumbersAndAbruptResume(ExecutionMode mode)
+    {
+        const string source = """
+            function* ascending(start: any, end: any): any {
+                for (let k = start; k < end; k++) yield k;
+            }
+            function* descending(end: number): any {
+                for (let k = 2.5; k >= end; --k) { yield k; }
+            }
+            const first = ascending(-0, 3);
+            console.log(Object.is(first.next(123).value, -0), first.next(123).value);
+            console.log(first.return("stop").value, first.next().done);
+            const negative = descending(-0.5);
+            console.log(negative.next().value, negative.next().value);
+            const marker = {};
+            try { negative.throw(marker); } catch (e) { console.log(e === marker, negative.next().done); }
+            const empty = ascending(4, NaN);
+            console.log(empty.next().done);
+            let stop = 4;
+            const bound = { valueOf() { console.log("coerce"); return stop; } };
+            const live = ascending(0, bound);
+            console.log(live.next().value);
+            stop = 1;
+            console.log(live.next().done);
+            """;
+        Assert.Equal("true 1\nstop true\n2.5 1.5\ntrue true\ntrue\ncoerce\n0\ncoerce\ntrue\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void Generator_KeepsChildReceiverAndReturnMethodAcrossYieldingArgument(ExecutionMode mode)
+    {
+        const string source = """
+            let retained: any;
+            function* childStream(): any {
+                try { yield 1; } finally { console.log("closed"); }
+            }
+            function* outerStream(): any {
+                const child = childStream();
+                retained = child;
+                yield child.next().value;
+                const result = child.return(yield "argument");
+                return result.value;
+            }
+            const outer = outerStream();
+            console.log(outer.next().value);
+            console.log(outer.next().value);
+            retained.return = () => { throw "replacement"; };
+            console.log(outer.next(9).value);
+            """;
+        Assert.Equal("1\nargument\nclosed\n9\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void Generator_NestedResumesKeepEachCallersBindingsAndYieldTarget(ExecutionMode mode)
+    {
+        const string source = """
+            function* child(label: string): any {
+                try {
+                    const sent = yield label;
+                    yield label + sent;
+                } finally {
+                    console.log("closed " + label);
+                }
+            }
+            function* parentStream(label: string): any {
+                const it = child(label);
+                yield it.next().value;
+                yield it.next("!").value;
+                it.return(0);
+                return label;
+            }
+            const left = parentStream("left");
+            const right = parentStream("right");
+            function step(it: any, label: string) {
+                console.log(label + " " + it.next().value);
+            }
+            step(left, "a");
+            step(right, "b");
+            step(right, "c");
+            step(left, "d");
+            step(right, "e");
+            step(left, "f");
+            """;
+        Assert.Equal("a left\nb right\nc right!\nd left!\nclosed right\ne right\nclosed left\nf left\n",
+            TestHarness.Run(source, mode));
+    }
+
     #endregion
 
     #region For...In Integration (#547)

@@ -7,6 +7,116 @@ namespace SharpTS.Tests.CompilerTests;
 
 public class NumericIndirectCallTests
 {
+    private const string RawResultSource = """
+        function add4(...v: number[]): number { return v[0] + v[1] + v[2] + v[3]; }
+        function collect(n: number, first: (...v: number[]) => number, second: (...v: number[]) => number): number {
+            let sum: number = 0.5;
+            for (let i: number = 0; i < n; i++) {
+                const operation = i % 2 === 0 ? first : second;
+                sum = sum + operation(i, 1, 2, 3);
+            }
+            return sum;
+        }
+        let trace: string = "";
+        function raw(...v: number[]): number {
+            trace += "c";
+            const value: any = { valueOf() { trace += "p"; return "x"; } };
+            return value;
+        }
+        const first: any = "s";
+        console.log(add4(first, 1, 2, 3), add4(1, 2));
+        console.log(collect(3, add4, add4), collect(3, add4, raw), trace);
+        """;
+
+    [Theory, ModeData]
+    public void PublicRestAndIndirectAdditionPreserveRawJavaScriptValues(ExecutionMode mode)
+    {
+        Assert.Equal("s123 NaN\n21.5 6.5x8 cp\n", TestHarness.Run(RawResultSource, mode));
+    }
+
+    [Theory, ModeData]
+    public void ReductionReadsBodyVarBindingsWhenParametersHaveDefaults(ExecutionMode mode)
+    {
+        const string source = """
+            function add(...v: number[]): number { return v[0] + v[1] + v[2] + v[3]; }
+            function extra(...v: number[]): number { return v[0] + v[1] + v[2] + v[3] + 100; }
+            function bound(n: number, op: (...v: number[]) => number, unused = 0): any {
+                var n: number = 1;
+                let sum: any = 0;
+                for (let i = 0; i < n; i++) sum = sum + op(i, 1, 2, 3);
+                return sum;
+            }
+            function callback(n: number, op: (...v: number[]) => number, unused = 0): any {
+                var op: (...v: number[]) => number = extra;
+                let sum: any = 0;
+                for (let i = 0; i < n; i++) sum = sum + op(i, 1, 2, 3);
+                return sum;
+            }
+            function alternate(n: number, first: (...v: number[]) => number, second: (...v: number[]) => number, unused = 0): any {
+                var second: (...v: number[]) => number = extra;
+                let sum: any = 0;
+                for (let i = 0; i < n; i++) {
+                    const op = i % 2 === 0 ? first : second;
+                    sum = sum + op(i, 1, 2, 3);
+                }
+                return sum;
+            }
+            console.log(bound(2, add, 0), callback(1, add, 0), alternate(2, add, add, 0));
+            """;
+        Assert.Equal("6 106 113\n", TestHarness.Run(source, mode));
+    }
+
+    [Fact]
+    public void BoxedPublicRestResultExposesOnlyItsProvenFourNumberEntry()
+    {
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(RawResultSource));
+        var assembly = Compile(RawResultSource);
+        var add4 = FindFunction(assembly, "add4");
+        Assert.Equal(typeof(object), add4.ReturnType);
+        Assert.Contains(add4.CustomAttributes, attribute => attribute.AttributeType.Name == "$NumericRest4");
+        Assert.DoesNotContain(FindFunction(assembly, "raw").CustomAttributes,
+            attribute => attribute.AttributeType.Name == "$NumericRest4");
+        var consumer = ReadInstructions(FindFunction(assembly, "collect")).ToArray();
+        Assert.Contains(consumer, i => i.Operand is MethodBase { Name: "Invoke" } method
+            && method.DeclaringType == typeof(Func<double, double, double, double, double>));
+        Assert.Contains(consumer, i => i.Operand is MethodBase { Name: "InvokeMethodValue" });
+    }
+
+    [Fact]
+    public void BoxedReductionWithTwoCapableParametersAllocatesOnlyAtItsBoundary()
+    {
+        var assembly = Compile(RawResultSource);
+        var function = assembly.GetType("$TSFunction")!.GetMethod("GetOrCreate")!;
+        object target = function.Invoke(null, [FindFunction(assembly, "add4"), "add4", 0])!;
+        var run = FindFunction(assembly, "collect").CreateDelegate<Func<double, object, object, object>>();
+        Assert.Equal(13.5, run(1.5, target, target));
+        Assert.Equal(0.5, run(double.NaN, target, target));
+        Assert.Equal(0.5, run(0, new object(), new object()));
+        for (int i = 0; i < 3; i++)
+        {
+            run(100, target, target);
+            run(10000, target, target);
+        }
+        long shortRun = long.MaxValue, longRun = long.MaxValue;
+        for (int i = 0; i < 3; i++)
+        {
+            shortRun = Math.Min(shortRun, Measure(100, 5550.5));
+            longRun = Math.Min(longRun, Measure(10000, 50055000.5));
+        }
+        // Allow fixed runtime bookkeeping. Even one boxed Number per iteration
+        // would add 237,600 B between these two inputs on x64.
+        Assert.InRange(longRun, 0L, shortRun + 512L);
+
+        long Measure(int n, double expected)
+        {
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            object actual = run(n, target, target);
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.Equal(expected, actual);
+            return allocated;
+        }
+    }
+
     private const string AlternatingSource = """
         function add(...v: number[]): number { return v[0] + v[1] + v[2] + v[3]; }
         function extra(...v: number[]): number { return v[0] + v[1] + v[2] + v[3] + 1; }
@@ -72,6 +182,40 @@ public class NumericIndirectCallTests
         {
             Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
             Assert.Equal("10 110 1\n", TestHarness.RunCompiledStandalone(source));
+        }
+    }
+
+    [Fact]
+    public void FunctionValueCancellationOccursAfterArgumentEvaluationOnBothPaths()
+    {
+        const string source = """
+            let trace: number = 0;
+            function argument(n: number): number { trace = trace * 10 + n; return n; }
+            function takeTrace(): number { const value = trace; trace = 0; return value; }
+            function add(...v: number[]): number { return v[0] + v[1] + v[2] + v[3]; }
+            function mutate(...v: number[]): number { v[0]++; return v[0]; }
+            function run(fn: (...v: number[]) => number): any {
+                return fn(argument(1), argument(2), argument(3), argument(4));
+            }
+            """;
+        var assembly = Compile(source);
+        assembly.GetType("$Program")!.GetMethod("Main")!.Invoke(null, null);
+        var wrapper = assembly.GetType("$TSFunction")!;
+        var factory = wrapper.GetMethod("GetOrCreate")!;
+        var entry = wrapper.GetField("_numericRest4", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var cancelled = assembly.GetType("$Runtime")!.GetField("_cancelRequested")!;
+        var run = FindFunction(assembly, "run").CreateDelegate<Func<object, object>>();
+        var takeTrace = FindFunction(assembly, "takeTrace");
+        foreach (var (name, expected, hasEntry) in new[] { ("add", 10d, true), ("mutate", 2d, false) })
+        {
+            object target = factory.Invoke(null, [FindFunction(assembly, name), name, 0])!;
+            Assert.Equal(hasEntry, entry.GetValue(target) is not null);
+            Assert.Equal(expected, run(target));
+            Assert.Equal(1234d, takeTrace.Invoke(null, null));
+            cancelled.SetValue(null, true);
+            try { Assert.Throws<OperationCanceledException>(() => run(target)); }
+            finally { cancelled.SetValue(null, false); }
+            Assert.Equal(1234d, takeTrace.Invoke(null, null));
         }
     }
 

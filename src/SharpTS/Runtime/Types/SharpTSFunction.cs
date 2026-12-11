@@ -214,26 +214,19 @@ public class SharpTSFunction : ISharpTSCallable, ITypeCategorized
         ClassConstructionFrame? constructionFrame = null)
         => CallCore(interpreter, arguments, RuntimeValue.FromBoxed(newTarget), constructionFrame);
 
-    private object? CallCore(Interpreter interpreter, List<object?> arguments, RuntimeValue newTarget,
-        ClassConstructionFrame? constructionFrame = null)
+    private RuntimeEnvironment CreateCallEnvironment(Interpreter interpreter, bool usesArguments,
+        RuntimeValue newTarget, ClassConstructionFrame? constructionFrame)
     {
-        if (PrivateOwner is not null && !_declaration.IsStatic && !_hasReceiverScope)
-            return BindInstanceReceiver(_hasBoundThis ? _boundThis : SharpTSUndefined.Instance)
-                .CallCore(interpreter, arguments, newTarget, constructionFrame);
-        if (_declaration.Body == null)
-        {
-            throw new Exception($"Cannot invoke abstract method '{_declaration.Name.Lexeme}'.");
-        }
-
-        // Check for function-level "use strict" directive
         bool functionStrict = IsStrict;
         // The resolver includes a class `this` scope between a static method's
         // body and its lexical closure. Preserve it for both member and bare calls.
         RuntimeEnvironment closure = _declaration.IsStatic
             ? new RuntimeEnvironment(_closure, strictMode: true) : _closure;
-        RuntimeEnvironment environment = functionStrict
-            ? new RuntimeEnvironment(closure, strictMode: true)
-            : new RuntimeEnvironment(closure);
+        RuntimeEnvironment environment = !_hasReceiverScope && !usesArguments &&
+            _declaration.Parameters is [{ IsRest: false, DefaultValue: null, HasBindingExpressions: false,
+                DestructuredProperties: null } parameter] && parameter.Name.Lexeme != "this"
+            ? new RuntimeEnvironment.SingleParameterCall(closure, functionStrict, parameter.Name.Lexeme)
+            : new RuntimeEnvironment(closure, functionStrict);
         environment.PrivateClass = PrivateOwner;
         environment.StaticSuper = _declaration.IsStatic;
         environment.NewTarget = newTarget;
@@ -256,12 +249,26 @@ public class SharpTSFunction : ISharpTSCallable, ITypeCategorized
         // Bind(instance) owns the existing receiver closure; BindThis owns the
         // activation slot. Keep those resolver scope distances unchanged.
         constructionFrame?.AttachThisBinding(_hasBoundThis ? environment : _closure);
+        return environment;
+    }
+
+    private object? CallCore(Interpreter interpreter, List<object?> arguments, RuntimeValue newTarget,
+        ClassConstructionFrame? constructionFrame = null)
+    {
+        if (PrivateOwner is not null && !_declaration.IsStatic && !_hasReceiverScope)
+            return BindInstanceReceiver(_hasBoundThis ? _boundThis : SharpTSUndefined.Instance)
+                .CallCore(interpreter, arguments, newTarget, constructionFrame);
+        if (_declaration.Body == null)
+            throw new Exception($"Cannot invoke abstract method '{_declaration.Name.Lexeme}'.");
+
+        bool usesArguments = ArgumentsUsage.UsesArguments(_declaration);
+        var environment = CreateCallEnvironment(interpreter, usesArguments, newTarget, constructionFrame);
 
         // Bind the JS-spec `arguments` array-like to the current call's args.
         // Arrow functions do NOT bind `arguments` — they inherit from the
         // enclosing non-arrow function (handled by SharpTSArrowFunction).
         // Materialized only when the body can observe it (ArgumentsUsage scan).
-        if (ArgumentsUsage.UsesArguments(_declaration))
+        if (usesArguments)
         {
             environment.Define("arguments", SharpTSArguments.Create(arguments, interpreter, _selfReference ?? this,
                 environment, _declaration.Parameters, _declaration.Body));
@@ -393,32 +400,13 @@ public class SharpTSFunction : ISharpTSCallable, ITypeCategorized
             throw new Exception($"Cannot invoke abstract method '{_declaration.Name.Lexeme}'.");
         }
 
-        bool functionStrict = IsStrict;
-        RuntimeEnvironment closure = _declaration.IsStatic
-            ? new RuntimeEnvironment(_closure, strictMode: true) : _closure;
-        RuntimeEnvironment environment = functionStrict
-            ? new RuntimeEnvironment(closure, strictMode: true)
-            : new RuntimeEnvironment(closure);
-        environment.PrivateClass = PrivateOwner;
-        environment.StaticSuper = _declaration.IsStatic;
-        environment.NewTarget = RuntimeValue.Undefined;
-        environment.ConstructionFrame = null;
-
-        // See Call() for rationale on bound-this and default-this.
-        if (_hasBoundThis)
-        {
-            environment.Define("this", _boundThis);
-        }
-        else if (!_hasReceiverScope)
-        {
-            environment.Define("this",
-                functionStrict ? SharpTSUndefined.Instance : (object?)interpreter.GlobalThis);
-        }
+        bool usesArguments = ArgumentsUsage.UsesArguments(_declaration);
+        var environment = CreateCallEnvironment(interpreter, usesArguments, RuntimeValue.Undefined, null);
 
         // See Call for the JS-spec rationale; materialize the args span into a
         // SharpTSArray so `arguments[i]` and `arguments.length` work — but only
         // when the body can observe it (ArgumentsUsage scan).
-        if (ArgumentsUsage.UsesArguments(_declaration))
+        if (usesArguments)
         {
             var argsList = new List<object?>(arguments.Length);
             for (int i = 0; i < arguments.Length; i++) argsList.Add(arguments[i].ToObject());

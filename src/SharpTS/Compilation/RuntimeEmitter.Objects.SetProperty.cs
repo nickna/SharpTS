@@ -3635,6 +3635,25 @@ public partial class RuntimeEmitter
         // Object/defineProperty 15.2.3.6-3-181 et al.).
         il.MarkLabel(doSetLabel);
 
+        // Inherited setters and extensibility have already been checked. Ordinary
+        // entries have no descriptor, so an unfrozen receiver can store directly
+        // without probing the same descriptor table for a setter and writability.
+        var strictDictDescriptorLocal = il.DeclareLocal(inputs.DescriptorStorage.DescriptorType);
+        var strictDictRawStoreLabel = il.DefineLabel();
+        var strictDictHasDescriptor = il.DefineLabel();
+        var strictDictReadOnly = il.DefineLabel();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Call, inputs.DescriptorStorage.GetPropertyDescriptor);
+        il.Emit(OpCodes.Stloc, strictDictDescriptorLocal);
+        il.Emit(OpCodes.Ldloc, strictDictDescriptorLocal);
+        il.Emit(OpCodes.Brtrue, strictDictHasDescriptor);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Call, inputs.DescriptorStorage.IsFrozen);
+        il.Emit(OpCodes.Brtrue, strictDictReadOnly);
+        il.Emit(OpCodes.Br, strictDictRawStoreLabel);
+        il.MarkLabel(strictDictHasDescriptor);
+
         // PDS accessor setter present → invoke it (ECMA-262 OrdinarySet: a setter
         // fires regardless of strictness).
         var strictSetterLocal = il.DeclareLocal(_types.Object);
@@ -3655,20 +3674,13 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Call, inputs.DescriptorStorage.IsWritable);
         var strictWritableLabel = il.DefineLabel();
         il.Emit(OpCodes.Brtrue, strictWritableLabel);
+        il.MarkLabel(strictDictReadOnly);
         il.Emit(OpCodes.Ldarg_3); // strictMode
         il.Emit(OpCodes.Brfalse, nullLabel); // sloppy → silent return
         EmitThrowTypeErrorWithName(il, inputs.Errors, "Cannot assign to read only property '", "' of object");
         il.MarkLabel(strictWritableLabel);
 
         // Keep PDS-backed data descriptors and dictionary storage synchronized.
-        var strictDictDescriptorLocal = il.DeclareLocal(inputs.DescriptorStorage.DescriptorType);
-        var strictDictRawStoreLabel = il.DefineLabel();
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Call, inputs.DescriptorStorage.GetPropertyDescriptor);
-        il.Emit(OpCodes.Stloc, strictDictDescriptorLocal);
-        il.Emit(OpCodes.Ldloc, strictDictDescriptorLocal);
-        il.Emit(OpCodes.Brfalse, strictDictRawStoreLabel);
         il.Emit(OpCodes.Ldloc, strictDictDescriptorLocal);
         il.Emit(OpCodes.Ldarg_2);
         il.Emit(OpCodes.Callvirt, inputs.DescriptorStorage.DescriptorValue.GetSetMethod()!);

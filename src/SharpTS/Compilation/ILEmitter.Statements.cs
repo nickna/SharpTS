@@ -1,4 +1,5 @@
 using System.Reflection.Emit;
+using MethodInfo = System.Reflection.MethodInfo;
 using SharpTS.Parsing;
 using SharpTS.TypeSystem;
 
@@ -1039,7 +1040,8 @@ public partial class ILEmitter
 
             // Array hoist preamble: emit isinst checks for loop-invariant arrays
             var hoisted = EmitArrayHoistPreamble(f.Body, f.Condition, f.Increment);
-            var packedLoopComplete = EmitCountedIndexWriteReservation(f, activeIntCounter)
+            var packedLoopComplete = EmitGuardedNumericRestReduction(f, activeIntCounter)
+                ?? EmitCountedIndexWriteReservation(f, activeIntCounter)
                 ?? EmitPackedPrefixSum(f, activeIntCounter);
             // Typed-array receiver hoist (#928): cast loop-invariant numeric TypedArray receivers once.
             var taHoisted = EmitTypedArrayHoistPreamble(f.Body, f.Condition, f.Increment);
@@ -4784,20 +4786,7 @@ public partial class ILEmitter
         _ctx.ExceptionBlockDepth++;
         builder.BeginExceptionBlock();
 
-        _localThrowScopes.Push(new LocalThrowScope(
-            catchValue,
-            catchBody,
-            _abruptCompletionScopes.Count,
-            _iteratorLoopCompletionScopes.Count,
-            _usingCompletionDepth));
-        try
-        {
-            EmitOrdinaryHandlerStatements(t.TryBlock);
-        }
-        finally
-        {
-            _localThrowScopes.Pop();
-        }
+        EmitLocalThrowScope(t.TryBlock, NewLocalThrowScope(catchValue, catchBody));
         builder.Emit_Leave(afterCatch);
 
         builder.BeginCatchBlock(_ctx.Types.Exception);
@@ -4849,6 +4838,7 @@ public partial class ILEmitter
         var afterFinally = builder.DefineLabel("js_finally_done");
         var kind = IL.DeclareLocal(_ctx.Types.Int32); // 0 normal, 1 return, 2 throw, 3+ branch
         var exception = IL.DeclareLocal(_ctx.Types.Exception);
+        var enclosingCatch = t.CatchBlock is null ? CurrentLocalThrowScope() : null;
 
         IL.Emit(OpCodes.Ldc_I4_0);
         IL.Emit(OpCodes.Stloc, kind);
@@ -4868,6 +4858,10 @@ public partial class ILEmitter
             EnclosingTargets = enclosingTargets
         };
         _abruptCompletionScopes.Push(completion);
+        // Keep each pending value separate: a nested finally can replace its
+        // own throw with a break or return while the enclosing throw is pending.
+        var rawThrow = enclosingCatch is null ? null :
+            NewLocalThrowScope(IL.DeclareLocal(_ctx.Types.Object), builder.DefineLabel("js_finally_guest_throw"));
 
         // Outer catch converts any exception escaping either the try body or
         // the JavaScript catch clause into a pending throw completion.
@@ -4909,6 +4903,10 @@ public partial class ILEmitter
             builder.EndExceptionBlock();
             _ctx.ExceptionBlockDepth--;
         }
+        else if (rawThrow is not null)
+        {
+            EmitLocalThrowScope(t.TryBlock, rawThrow);
+        }
         else
         {
             EmitOrdinaryHandlerStatements(t.TryBlock);
@@ -4924,12 +4922,29 @@ public partial class ILEmitter
         _ctx.ExceptionBlockDepth--;
 
         _abruptCompletionScopes.Pop();
+        if (rawThrow is { Used: true })
+        {
+            builder.MarkLabel(rawThrow.CatchBody);
+            IL.Emit(OpCodes.Ldc_I4_M1); // Pending guest throw to the enclosing catch.
+            IL.Emit(OpCodes.Stloc, kind);
+        }
         builder.MarkLabel(runFinally);
         EmitOrdinaryHandlerStatements(t.FinallyBlock!);
 
         // A normal finally preserves and resumes the pending completion.
         IL.Emit(OpCodes.Ldloc, kind);
         builder.Emit_Brfalse(afterFinally);
+
+        if (rawThrow is { Used: true })
+        {
+            var notGuestThrow = builder.DefineLabel("js_finally_not_guest_throw");
+            IL.Emit(OpCodes.Ldloc, kind);
+            IL.Emit(OpCodes.Ldc_I4_M1);
+            builder.Emit_Bne_Un(notGuestThrow);
+            IL.Emit(OpCodes.Ldloc, rawThrow.Value);
+            EmitLocalThrowTransfer(enclosingCatch!);
+            builder.MarkLabel(notGuestThrow);
+        }
 
         if (_ctx.ReturnValueLocal != null || (_ctx.HasDeferredVoidReturn && _ctx.CapturesClassConstructorReturn))
         {
@@ -4977,23 +4992,54 @@ public partial class ILEmitter
         builder.MarkLabel(afterFinally);
     }
 
+    private LocalThrowScope NewLocalThrowScope(LocalBuilder value, Label target) =>
+        new(value, target, _abruptCompletionScopes.Count, _iteratorLoopCompletionScopes.Count, _usingCompletionDepth);
+
+    private LocalThrowScope? CurrentLocalThrowScope() =>
+        _localThrowScopes.TryPeek(out var scope) && scope.AbruptCompletionDepth == _abruptCompletionScopes.Count
+            && scope.IteratorCompletionDepth == _iteratorLoopCompletionScopes.Count && scope.UsingCompletionDepth == _usingCompletionDepth
+            ? scope : null;
+
+    private void EmitLocalThrowScope(List<Stmt> body, LocalThrowScope target)
+    {
+        _localThrowScopes.Push(target);
+        try { EmitOrdinaryHandlerStatements(body); }
+        finally { _localThrowScopes.Pop(); }
+    }
+
+    private void EmitLocalThrowTransfer(LocalThrowScope target)
+    {
+        target.Used = true;
+        IL.Emit(OpCodes.Stloc, target.Value);
+        SetStackUnknown();
+        _ctx.ILBuilder.Emit_Leave(target.CatchBody);
+    }
+
+    protected override void EmitPreparedStaticCall(Expr.Call call, MethodInfo target)
+    {
+        if (_ctx.NumberThrowForwarders?.Contains(target) == true && !call.Optional
+            && call.Arguments is [not Expr.Spread] && CurrentLocalThrowScope() is { } localThrow)
+        {
+            // Ordinary call dispatch has resolved the live binding, evaluated
+            // all arguments and prepared the one double required by this ABI.
+            IL.Emit(OpCodes.Box, _ctx.Types.Double);
+            EmitLocalThrowTransfer(localThrow);
+            EmitUndefinedConstant(); // Unreachable void-call expression result.
+            return;
+        }
+        base.EmitPreparedStaticCall(call, target);
+    }
+
     protected override void EmitThrow(Stmt.Throw t)
     {
-        if (_localThrowScopes.TryPeek(out var localThrow) &&
-            localThrow.AbruptCompletionDepth == _abruptCompletionScopes.Count &&
-            localThrow.IteratorCompletionDepth == _iteratorLoopCompletionScopes.Count &&
-            localThrow.UsingCompletionDepth == _usingCompletionDepth)
+        EmitExpression(t.Value);
+        EmitBoxIfNeeded(t.Value);
+        if (CurrentLocalThrowScope() is { } localThrow)
         {
-            EmitExpression(t.Value);
-            EmitBoxIfNeeded(t.Value);
-            IL.Emit(OpCodes.Stloc, localThrow.Value);
-            SetStackUnknown();
-            _ctx.ILBuilder.Emit_Leave(localThrow.CatchBody);
+            EmitLocalThrowTransfer(localThrow);
             return;
         }
 
-        EmitExpression(t.Value);
-        EmitBoxIfNeeded(t.Value);
         IL.Emit(OpCodes.Call, _ctx.Runtime!.Errors.CreateException);
         IL.Emit(OpCodes.Throw);
     }
