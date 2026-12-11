@@ -580,6 +580,12 @@ public partial class ILEmitter
 
     public override void EmitExpressionAsDouble(Expr expr)
     {
+        if (TryEmitProjectedRecordRead(expr))
+        {
+            EnsureDouble();
+            return;
+        }
+
         if (expr is Expr.Call call && TryEmitTypedNumericIndirectCall(call, numericConsumer: true))
             return;
 

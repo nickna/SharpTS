@@ -1735,14 +1735,15 @@ public partial class ILEmitter
             !IsNumericType(_ctx.TypeMap?.Get(reservation.Bound)))
             return;
 
-        var arrayLocal = _ctx.Locals.GetLocal(reservation.Array.Name.Lexeme);
-        if (arrayLocal is null)
+        string name = reservation.Array.Name.Lexeme;
+        var projection = _projectedRecordList?.Name == name ? _projectedRecordList : null;
+        var promoted = _ctx.TryGetPromotedArrayLocal(name);
+        var queue = _ctx.TryGetPromotedQueueLocal(name);
+        var sourceLocal = projection?.Local ?? promoted?.Local ?? _ctx.Locals.GetLocal(name);
+        if (sourceLocal is null)
             return;
-
-        var promoted = _ctx.TryGetPromotedArrayLocal(reservation.Array.Name.Lexeme);
-        var queue = _ctx.TryGetPromotedQueueLocal(reservation.Array.Name.Lexeme);
-        var sourceLocal = promoted?.Local ?? arrayLocal;
-        var listType = queue?.Queue.Type ?? promoted?.Descriptor.GetListType(_ctx.Types) ?? _ctx.Types.ListOfObject;
+        var listType = projection?.Local.LocalType ?? queue?.Queue.Type ??
+            promoted?.Descriptor.GetListType(_ctx.Types) ?? _ctx.Types.ListOfObject;
         var listLocal = IL.DeclareLocal(listType);
         var countLocal = IL.DeclareLocal(_ctx.Types.Double);
         var startLocal = IL.DeclareLocal(_ctx.Types.Double);
