@@ -3495,7 +3495,7 @@ public partial class ILEmitter
     // at least one full period has elapsed so short loops only pay for their actual strings.
     private void EmitBoundedRemainderConcat(LocalBuilder number, int capacity, Action emitConcat, Label end)
     {
-        var table = IL.DeclareLocal(_ctx.Types.String.MakeArrayType());
+        var table = IL.DeclareLocal(_ctx.Types.StringArray);
         var index = IL.DeclareLocal(_ctx.Types.Int32);
         var visits = IL.DeclareLocal(_ctx.Types.Int32);
         var result = IL.DeclareLocal(_ctx.Types.String);
