@@ -159,6 +159,8 @@ public partial class ILEmitter
                 // unobservable); dynamic operands must be spilled first.
                 if (IsNumericComparison(b))
                 {
+                    if (arith.Opcode == OpCodes.Rem && TryEmitConstantDivisorRemainder(b))
+                        break;
                     EmitExpressionAsDouble(b.Left);
                     EmitExpressionAsDouble(b.Right);
                 }
@@ -1817,6 +1819,78 @@ public partial class ILEmitter
         else return false;
         if (double.IsNaN(d) || double.IsInfinity(d) || d != Math.Truncate(d)) return false;
         value = (long)d;
+        return true;
+    }
+
+    /// <summary>
+    /// Avoid the floating remainder runtime helper in numeric loops. Estimate the quotient
+    /// by multiplying by a constant reciprocal, then accept the result only if it is the
+    /// exact representative of the dividend in [0, divisor).
+    /// </summary>
+    private bool TryEmitConstantDivisorRemainder(Expr.Binary remainder)
+    {
+        if (_ctx.CurrentLoop == null) return false;
+        Expr? constant = remainder.Right is Expr.Variable variable
+            ? _ctx.TypeMap?.GetConstInitializer(variable.Name) : remainder.Right;
+        const double limit = 4_503_599_627_370_496d; // 2^52
+        if (constant is not Expr.Literal { Value: double modulus } ||
+            modulus < 1 || modulus > limit || modulus != Math.Truncate(modulus))
+            return false;
+
+        var dividend = IL.DeclareLocal(_ctx.Types.Double);
+        var residual = IL.DeclareLocal(_ctx.Types.Double);
+        var slow = IL.DefineLabel();
+        var end = IL.DefineLabel();
+        EmitExpressionAsDouble(remainder.Left);
+        IL.Emit(OpCodes.Stloc, dividend);
+        LocalBuilder? actualDivisor = null;
+        if (remainder.Right is Expr.Variable)
+        {
+            // Perform the original read (including its TDZ check) after the dividend.
+            actualDivisor = IL.DeclareLocal(_ctx.Types.Double);
+            EmitExpressionAsDouble(remainder.Right);
+            IL.Emit(OpCodes.Stloc, actualDivisor);
+            IL.Emit(OpCodes.Ldloc, actualDivisor);
+            IL.Emit(OpCodes.Ldc_R8, modulus);
+            IL.Emit(OpCodes.Bne_Un, slow);
+        }
+        IL.Emit(OpCodes.Ldloc, dividend);
+        IL.Emit(OpCodes.Ldc_R8, 0d);
+        IL.Emit(OpCodes.Ble_Un, slow); // includes negative zero and NaN
+        IL.Emit(OpCodes.Ldloc, dividend);
+        IL.Emit(OpCodes.Ldc_R8, limit);
+        IL.Emit(OpCodes.Bgt, slow);
+
+        // q = trunc(x * reciprocal). For 0 < x <= 2^52 the integer product q*m
+        // is at most 2*x <= 2^53, so the multiplication is exact. Below 1, q
+        // is zero. Otherwise q*m is a multiple of x's ULP, and |x-q*m| <= x,
+        // making the subtraction exact as well. Checking the residual bounds
+        // catches a quotient rounded across an integer in either direction.
+        IL.Emit(OpCodes.Ldloc, dividend);
+        IL.Emit(OpCodes.Ldloc, dividend);
+        IL.Emit(OpCodes.Ldc_R8, 1d / modulus);
+        IL.Emit(OpCodes.Mul);
+        IL.Emit(OpCodes.Call, _ctx.Types.GetMethod(typeof(Math), nameof(Math.Truncate), _ctx.Types.Double));
+        IL.Emit(OpCodes.Ldc_R8, modulus);
+        IL.Emit(OpCodes.Mul);
+        IL.Emit(OpCodes.Sub);
+        IL.Emit(OpCodes.Stloc, residual);
+        IL.Emit(OpCodes.Ldloc, residual);
+        IL.Emit(OpCodes.Ldc_R8, 0d);
+        IL.Emit(OpCodes.Blt, slow);
+        IL.Emit(OpCodes.Ldloc, residual);
+        IL.Emit(OpCodes.Ldc_R8, modulus);
+        IL.Emit(OpCodes.Bge, slow);
+        IL.Emit(OpCodes.Ldloc, residual);
+        IL.Emit(OpCodes.Br, end);
+
+        IL.MarkLabel(slow);
+        IL.Emit(OpCodes.Ldloc, dividend);
+        if (actualDivisor == null) IL.Emit(OpCodes.Ldc_R8, modulus);
+        else IL.Emit(OpCodes.Ldloc, actualDivisor);
+        IL.Emit(OpCodes.Rem);
+        IL.MarkLabel(end);
+        SetStackType(StackType.Double);
         return true;
     }
 

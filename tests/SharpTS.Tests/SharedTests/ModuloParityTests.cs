@@ -119,4 +119,21 @@ public class ModuloParityTests
             """;
         Assert.Equal("0,2,4,6,8,10,12,21,23,25,27,29,31,33,42,\n", TestHarness.Run(source, mode));
     }
+
+    [Theory, ModeData]
+    public void ReadingAConstantStillChecksInitializationAndEvaluatesTheDividendOnce(ExecutionMode mode)
+    {
+        const string source = """
+            let calls: number = 0;
+            function next(): number { calls++; return 11; }
+            function read(): number {
+                for (let i = 0; i < 1; i++) { return next() % modulus; }
+                return 0;
+            }
+            try { read(); } catch (e) { console.log("uninitialized", calls); }
+            const modulus: number = 3;
+            console.log(read(), calls);
+            """;
+        Assert.Equal("uninitialized 1\n2 2\n", TestHarness.Run(source, mode));
+    }
 }
