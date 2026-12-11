@@ -1,0 +1,10 @@
+family,launch,engine,case,param,mean_ms,min_ms,stdev_ms,samples,inner,sampled_ms
+worker-allocation-boundaries,1,merged,allocation-partitions-workers-4,20000,0.5157458,0.204075,0.1604704,728,4,1501.8518
+worker-allocation-boundaries,1,candidate,allocation-partitions-workers-4,20000,0.4344636,0.1255,0.3585846,1727,2,1500.6373
+worker-allocation-boundaries,1,node,allocation-partitions-workers-4,20000,0.6499163,0.5489,0.0569563,1155,2,1501.3067
+worker-allocation-boundaries,2,candidate,allocation-partitions-workers-4,20000,0.49294,0.16005,0.3885988,1523,2,1501.4952
+worker-allocation-boundaries,2,node,allocation-partitions-workers-4,20000,0.6620519,0.5617,0.0855144,1133,2,1500.2095
+worker-allocation-boundaries,2,merged,allocation-partitions-workers-4,20000,0.4827514,0.16685,0.1585654,777,4,1500.3913
+worker-allocation-boundaries,3,node,allocation-partitions-workers-4,20000,0.6461989,0.58855,0.0447327,1161,2,1500.4739
+worker-allocation-boundaries,3,merged,allocation-partitions-workers-4,20000,0.5199901,0.205425,0.163719,722,4,1501.7315
+worker-allocation-boundaries,3,candidate,allocation-partitions-workers-4,20000,0.432299,0.1185,0.3996587,1735,2,1500.0777
