@@ -156,6 +156,16 @@ public sealed class MathStaticEmitter : IStaticTypeEmitterStrategy
             return true;
         }
 
+        if (methodName is "pow" or "log1p" or "expm1")
+        {
+            if (methodName == "pow")
+                EmitPow(il, ctx.Types);
+            else
+                EmitLog1pOrExpm1(il, ctx.Types, log1p: methodName == "log1p");
+            il.Emit(OpCodes.Box, ctx.Types.Double);
+            return true;
+        }
+
         MethodInfo? mathMethod = methodName switch
         {
             "abs" => ctx.Types.GetMethod(ctx.Types.Math, "Abs", ctx.Types.Double),
@@ -168,7 +178,6 @@ public sealed class MathStaticEmitter : IStaticTypeEmitterStrategy
             "log" => ctx.Types.GetMethod(ctx.Types.Math, "Log", ctx.Types.Double),
             "exp" => ctx.Types.GetMethod(ctx.Types.Math, "Exp", ctx.Types.Double),
             "trunc" => ctx.Types.GetMethod(ctx.Types.Math, "Truncate", ctx.Types.Double),
-            "pow" => ctx.Types.GetMethod(ctx.Types.Math, "Pow", ctx.Types.Double, ctx.Types.Double),
             // Inverse trig + hyperbolic — direct .NET Math equivalents.
             "asin" => ctx.Types.GetMethod(ctx.Types.Math, "Asin", ctx.Types.Double),
             "acos" => ctx.Types.GetMethod(ctx.Types.Math, "Acos", ctx.Types.Double),
@@ -183,88 +192,11 @@ public sealed class MathStaticEmitter : IStaticTypeEmitterStrategy
             "cbrt" => ctx.Types.GetMethod(ctx.Types.Math, "Cbrt", ctx.Types.Double),
             "log10" => ctx.Types.GetMethod(ctx.Types.Math, "Log10", ctx.Types.Double),
             "log2" => ctx.Types.GetMethod(ctx.Types.Math, "Log2", ctx.Types.Double),
-            "log1p" => ctx.Types.GetMethod(typeof(System.Math), "Log", ctx.Types.Double), // see Log1p special case below
-            "expm1" => ctx.Types.GetMethod(typeof(System.Math), "Exp", ctx.Types.Double), // see Expm1 special case below
             _ => null
         };
 
         if (mathMethod != null)
         {
-            // log1p/expm1 need pre/post adjustments + zero-sign preservation:
-            //   log1p(x) = log(x + 1); spec: log1p(-0) = -0.
-            //   expm1(x) = exp(x) - 1; spec: expm1(-0) = -0.
-            // The naive log(x+1)/exp(x)-1 implementation loses the sign of zero.
-            // Stash arg, short-circuit if x == 0 returning x as-is.
-            if (methodName == "log1p" || methodName == "expm1")
-            {
-                var argLocal = il.DeclareLocal(ctx.Types.Double);
-                il.Emit(OpCodes.Stloc, argLocal);
-                var endLabel = il.DefineLabel();
-                var notZeroLabel = il.DefineLabel();
-                il.Emit(OpCodes.Ldloc, argLocal);
-                il.Emit(OpCodes.Ldc_R8, 0.0);
-                il.Emit(OpCodes.Bne_Un, notZeroLabel);
-                il.Emit(OpCodes.Ldloc, argLocal);
-                il.Emit(OpCodes.Br, endLabel);
-                il.MarkLabel(notZeroLabel);
-                il.Emit(OpCodes.Ldloc, argLocal);
-                if (methodName == "log1p")
-                {
-                    il.Emit(OpCodes.Ldc_R8, 1.0);
-                    il.Emit(OpCodes.Add);
-                }
-                il.Emit(OpCodes.Call, mathMethod);
-                if (methodName == "expm1")
-                {
-                    il.Emit(OpCodes.Ldc_R8, 1.0);
-                    il.Emit(OpCodes.Sub);
-                }
-                il.MarkLabel(endLabel);
-                il.Emit(OpCodes.Box, ctx.Types.Double);
-                return true;
-            }
-            // Math.pow(base, exp): two ECMA-262 spec quirks vs .NET Math.Pow:
-            //   1) If exp is NaN, return NaN (.NET returns 1 for Pow(1, NaN)).
-            //   2) If abs(base) == 1 and abs(exp) == +∞, return NaN (.NET
-            //      follows IEEE-754 fma which returns 1).
-            // Stack on entry: [base, exp].
-            if (methodName == "pow")
-            {
-                var expLocal = il.DeclareLocal(ctx.Types.Double);
-                var baseLocal = il.DeclareLocal(ctx.Types.Double);
-                il.Emit(OpCodes.Stloc, expLocal);
-                il.Emit(OpCodes.Stloc, baseLocal);
-                var notNaNExpLabel = il.DefineLabel();
-                var endLabel = il.DefineLabel();
-                // Quirk 1: NaN exponent → NaN.
-                il.Emit(OpCodes.Ldloc, expLocal);
-                il.Emit(OpCodes.Call, ctx.Types.GetMethod(ctx.Types.Double, "IsNaN", ctx.Types.Double));
-                il.Emit(OpCodes.Brfalse, notNaNExpLabel);
-                il.Emit(OpCodes.Ldc_R8, double.NaN);
-                il.Emit(OpCodes.Br, endLabel);
-                il.MarkLabel(notNaNExpLabel);
-                // Quirk 2: |base| == 1 && IsInfinity(exp) → NaN.
-                var notUnitInfLabel = il.DefineLabel();
-                var absBaseLocal = il.DeclareLocal(ctx.Types.Double);
-                il.Emit(OpCodes.Ldloc, baseLocal);
-                il.Emit(OpCodes.Call, ctx.Types.GetMethod(ctx.Types.Math, "Abs", ctx.Types.Double));
-                il.Emit(OpCodes.Stloc, absBaseLocal);
-                il.Emit(OpCodes.Ldloc, absBaseLocal);
-                il.Emit(OpCodes.Ldc_R8, 1.0);
-                il.Emit(OpCodes.Bne_Un, notUnitInfLabel);
-                il.Emit(OpCodes.Ldloc, expLocal);
-                il.Emit(OpCodes.Call, ctx.Types.GetMethod(ctx.Types.Double, "IsInfinity", ctx.Types.Double));
-                il.Emit(OpCodes.Brfalse, notUnitInfLabel);
-                il.Emit(OpCodes.Ldc_R8, double.NaN);
-                il.Emit(OpCodes.Br, endLabel);
-                il.MarkLabel(notUnitInfLabel);
-                il.Emit(OpCodes.Ldloc, baseLocal);
-                il.Emit(OpCodes.Ldloc, expLocal);
-                il.Emit(OpCodes.Call, mathMethod);
-                il.MarkLabel(endLabel);
-                il.Emit(OpCodes.Box, ctx.Types.Double);
-                return true;
-            }
             il.Emit(OpCodes.Call, mathMethod);
             il.Emit(OpCodes.Box, ctx.Types.Double);
             return true;
@@ -397,6 +329,60 @@ public sealed class MathStaticEmitter : IStaticTypeEmitterStrategy
         return false;
     }
 
+    // Direct calls and live Math adapters share the operation after ToNumber.
+    // ECMAScript preserves both zero signs through log1p and expm1.
+    internal static void EmitLog1pOrExpm1(ILGenerator il, TypeProvider types, bool log1p)
+    {
+        var done = il.DefineLabel();
+        il.Emit(OpCodes.Dup);
+        il.Emit(OpCodes.Ldc_R8, 0d);
+        il.Emit(OpCodes.Beq, done);
+        if (log1p)
+        {
+            il.Emit(OpCodes.Ldc_R8, 1d);
+            il.Emit(OpCodes.Add);
+            il.Emit(OpCodes.Call, types.GetMethod(types.Math, "Log", types.Double));
+        }
+        else
+        {
+            il.Emit(OpCodes.Call, types.GetMethod(types.Math, "Exp", types.Double));
+            il.Emit(OpCodes.Ldc_R8, 1d);
+            il.Emit(OpCodes.Sub);
+        }
+        il.MarkLabel(done);
+    }
+
+    // .NET can return 1 for a NaN exponent or an infinite exponent
+    // with |base| == 1. ECMAScript requires NaN in both cases.
+    internal static void EmitPow(ILGenerator il, TypeProvider types)
+    {
+        var exponent = il.DeclareLocal(types.Double);
+        var number = il.DeclareLocal(types.Double);
+        var nan = il.DefineLabel();
+        var power = il.DefineLabel();
+        var done = il.DefineLabel();
+        il.Emit(OpCodes.Stloc, exponent);
+        il.Emit(OpCodes.Stloc, number);
+        il.Emit(OpCodes.Ldloc, exponent);
+        il.Emit(OpCodes.Call, types.GetMethod(types.Double, "IsNaN", types.Double));
+        il.Emit(OpCodes.Brtrue, nan);
+        il.Emit(OpCodes.Ldloc, number);
+        il.Emit(OpCodes.Call, types.GetMethod(types.Math, "Abs", types.Double));
+        il.Emit(OpCodes.Ldc_R8, 1d);
+        il.Emit(OpCodes.Bne_Un, power);
+        il.Emit(OpCodes.Ldloc, exponent);
+        il.Emit(OpCodes.Call, types.GetMethod(types.Double, "IsInfinity", types.Double));
+        il.Emit(OpCodes.Brfalse, power);
+        il.MarkLabel(nan);
+        il.Emit(OpCodes.Ldc_R8, double.NaN);
+        il.Emit(OpCodes.Br, done);
+        il.MarkLabel(power);
+        il.Emit(OpCodes.Ldloc, number);
+        il.Emit(OpCodes.Ldloc, exponent);
+        il.Emit(OpCodes.Call, types.GetMethod(types.Math, "Pow", types.Double, types.Double));
+        il.MarkLabel(done);
+    }
+
     // A source spread can contribute zero or many arguments. Load from the
     // expanded list using the target arity, with the guest undefined value for
     // absent parameters. Reusing the direct numeric path preserves its signed
@@ -454,8 +440,8 @@ public sealed class MathStaticEmitter : IStaticTypeEmitterStrategy
         var values = new LocalBuilder[arguments.Count];
         for (int i = 0; i < arguments.Count; i++)
         {
-            values[i] = !suspends && emitter is ExpressionEmitterBase expressions
-                ? expressions.SpillNumberOrObject(arguments[i])
+            values[i] = emitter is ExpressionEmitterBase expressions
+                ? expressions.SpillNumberOrObject(arguments[i], suspends)
                 : emitter.SpillBoxedArg(arguments[i]);
         }
 

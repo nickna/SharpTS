@@ -1054,10 +1054,13 @@ public abstract partial class ExpressionEmitterBase
         }
     }
 
-    // For argument lists without suspension, preserve native doubles without
-    // coercing a foreign value just because it has a numeric annotation.
-    internal LocalBuilder SpillNumberOrObject(Expr argument)
+    // Preserve native doubles without coercing a foreign value just because
+    // it has a numeric annotation. Suspending lists need registered spills.
+    internal LocalBuilder SpillNumberOrObject(Expr argument, bool suspends = false)
     {
+        // The virtual spill also protects synchronous arguments inside an
+        // async generator's try block when another argument can suspend.
+        if (suspends) return SpillAwaitSafeArgument(argument);
         EmitExpression(argument);
         var type = StackType == StackType.Double ? Types.Double : Types.Object;
         if (type == Types.Object) EnsureBoxedArg(argument);

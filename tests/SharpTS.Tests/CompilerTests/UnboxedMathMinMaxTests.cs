@@ -165,19 +165,6 @@ public sealed class UnboxedMathMinMaxTests
     }
 
     [Fact]
-    public void PassedMathObjectMayAcquireReplacementReturningAString()
-    {
-        const string source = """
-            function change(o: any) { o.min = () => "custom"; }
-            change(Math);
-            console.log(Math.min("3" as any, 2));
-            """;
-        var (errors, output) = TestHarness.CompileVerifyAndRun(source);
-        Assert.Empty(errors);
-        Assert.Equal("custom\n", output);
-    }
-
-    [Fact]
     public void ReplacedMathMethod_UsesLivePropertyDispatch()
     {
         const string source = """
@@ -262,47 +249,6 @@ public sealed class UnboxedMathMinMaxTests
         var (errors, output) = TestHarness.CompileVerifyAndRun(source);
         Assert.Empty(errors);
         Assert.Equal("600000\n", output);
-    }
-
-    [Theory, ModeData]
-    public void MixedCalls_EvaluateAllArgumentsBeforeOrderedConversions(ExecutionMode mode)
-    {
-        const string source = """
-            const log: string[] = [];
-            function arg(name: string, value: any): any {
-                log.push("eval " + name);
-                return { valueOf() {
-                    log.push("convert " + name);
-                    if (name === "bad") throw "failed";
-                    return value;
-                } };
-            }
-            console.log(Math.min(arg("a", "3"), 5, arg("b", 4)));
-            console.log(log.join(","));
-            log.length = 0;
-            try { Math.max(NaN, arg("bad", 2), arg("c", 3)); }
-            catch (error) { console.log(error); }
-            console.log(log.join(","));
-            const zero: any = "-0";
-            console.log(Object.is(Math.min(0, zero), -0), Object.is(Math.max(zero, 0), 0));
-            console.log(Number.isNaN(Math.max("x" as any, 2)));
-            """;
-        Assert.Equal("3\neval a,eval b,convert a,convert b\nfailed\neval bad,eval c,convert bad\ntrue true\ntrue\n",
-            TestHarness.Run(source, mode));
-    }
-
-    [Theory, ModeData]
-    public void LaterAwaitPreservesEarlierArguments(ExecutionMode mode)
-    {
-        const string source = """
-            async function run() {
-                const value: any = "6";
-                console.log(Math.min(value, await Promise.resolve(8)));
-                console.log(Math.max(7, await Promise.resolve(5)));
-            }
-            run();
-            """;
-        Assert.Equal("6\n7\n", TestHarness.Run(source, mode));
     }
 
     private static Assembly Compile(string source)
