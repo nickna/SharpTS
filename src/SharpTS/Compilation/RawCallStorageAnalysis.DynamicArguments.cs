@@ -8,13 +8,14 @@ internal sealed partial class RawCallStorageAnalysis
     internal bool HasDynamicNumericArgumentProducer { get; private set; }
 
     private readonly List<Expr> _recordWrites = [];
+    private readonly List<(Expr.Get Read, List<Expr> Values)> _recordReadSources = [];
 
     // A checked numeric destructuring binding can receive a string or object
     // through an any alias. Follow const aliases to the same source binding,
     // then use the existing raw-value flow for the affected property only.
-    private void SeedDynamicRecordBindings()
+    private void CollectRecordReadSources()
     {
-        if (_recordWrites.Count == 0) return;
+        if (_recordWrites.Count == 0 && Calls.Count == 0) return;
         var sources = new Dictionary<Token, BindingSymbol>(ReferenceEqualityComparer.Instance);
         foreach (var slot in _slots)
             if (slot.Declaration is Stmt.Var { DestructuringSource: DestructuringSourceKind.Object } &&
@@ -22,29 +23,56 @@ internal sealed partial class RawCallStorageAnalysis
                 sources[slot.Name] = source;
         if (sources.Count == 0) return;
 
-        var writes = new HashSet<(BindingSymbol, string?)>();
+        var writes = new Dictionary<(BindingSymbol, string?), List<Expr>>();
+        // A dynamic key can reach any property on the same record.
+        string? KnownKey(Expr expression)
+        {
+            var key = ExpressionUnwrapper.Unwrap(expression);
+            if (key is Expr.Variable name && _map.GetConstInitializer(name.Name) is { } initializer)
+                key = ExpressionUnwrapper.Unwrap(initializer);
+            return (key as Expr.Literal)?.Value as string;
+        }
+
+        void AddWrite(BindingSymbol record, string? key, Expr value)
+        {
+            if (!writes.TryGetValue((record, key), out var values))
+                writes[(record, key)] = values = [];
+            values.Add(value);
+        }
         foreach (var write in _recordWrites)
         {
-            if (write is Expr.Set set && !IsProvenNumericArgument(set.Value) &&
-                ResolveRecord(set.Object) is { } target)
-                writes.Add((target, set.Name.Lexeme));
-            if (write is Expr.SetIndex index && !IsProvenNumericArgument(index.Value) &&
-                ResolveRecord(index.Object) is { } indexed)
-            {
-                var key = ExpressionUnwrapper.Unwrap(index.Index);
-                if (key is Expr.Variable name && _map.GetConstInitializer(name.Name) is { } initializer)
-                    key = ExpressionUnwrapper.Unwrap(initializer);
-                // An unknown key can reach any property on this record.
-                writes.Add((indexed, (key as Expr.Literal)?.Value as string));
-            }
+            if (write is Expr.Set set && ResolveRecord(set.Object) is { } target)
+                AddWrite(target, set.Name.Lexeme, set.Value);
+            if (write is Expr.SetIndex index && ResolveRecord(index.Object) is { } indexed)
+                AddWrite(indexed, KnownKey(index.Index), index.Value);
+        }
+
+        // A descriptor may install an arbitrary value or an observable getter.
+        // Even the ordinary slow path must keep its result boxed until JS '+'.
+        var definitions = new HashSet<(BindingSymbol, string?)>();
+        foreach (var call in Calls)
+        {
+            if (call.Callee is not Expr.Get { Object: Expr.Variable { Name.Lexeme: "Object" or "Reflect" },
+                    Name.Lexeme: "defineProperty" or "defineProperties" } method ||
+                call.Arguments.Count < 2 || ResolveRecord(call.Arguments[0]) is not { } target)
+                continue;
+            definitions.Add((target, method.Name.Lexeme == "defineProperty" ? KnownKey(call.Arguments[1]) : null));
         }
 
         foreach (var slot in _slots)
             if (slot.Initializer is Expr.Get { Object: Expr.Variable temp } get &&
-                sources.TryGetValue(temp.Name, out var source) &&
-                (writes.Contains((source, get.Name.Lexeme)) || writes.Contains((source, null))) &&
-                IsNumericDestination(_map.Get(get)))
-                MarkDynamicNumericArgument(get);
+                sources.TryGetValue(temp.Name, out var source) && IsNumericDestination(_map.Get(get)))
+            {
+                if (definitions.Contains((source, get.Name.Lexeme)) || definitions.Contains((source, null)))
+                {
+                    MarkDynamicNumericArgument(get);
+                    continue;
+                }
+                if (writes.TryGetValue((source, get.Name.Lexeme), out var direct))
+                    _recordReadSources.Add((get, direct));
+                if (writes.TryGetValue((source, null), out var unknown))
+                    _recordReadSources.Add((get, unknown));
+            }
 
         BindingSymbol? ResolveRecord(Expr expression)
         {
@@ -63,6 +91,12 @@ internal sealed partial class RawCallStorageAnalysis
     private bool SeedDynamicNumericArguments()
     {
         bool changed = false;
+        // A parameter or call with a number annotation can become raw only
+        // after its callers have been analyzed. Recheck the matching stores
+        // each pass without rebuilding the alias graph.
+        foreach (var (read, values) in _recordReadSources)
+            if (!_map.IsRawNumericResult(read) && values.Exists(value => !IsProvenNumericArgument(value)))
+                changed |= MarkDynamicNumericArgument(read);
         foreach (var flow in _flows)
             if (IsNumericDestination(_map.GetDeclaredValueType(flow.Target))
                 && !HasUnclassifiedNumericOperation(flow.Value)

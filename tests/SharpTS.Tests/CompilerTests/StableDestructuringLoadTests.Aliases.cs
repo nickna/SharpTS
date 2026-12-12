@@ -85,9 +85,29 @@ public sealed partial class StableDestructuringLoadTests
     [InlineData("let key = 'y'; alias[key] = '2';")]
     [InlineData("const src: any = '2'; const forwarded: number = src; alias.y = forwarded;")]
     [InlineData("const second: any = alias; second.y = \"2\";")]
+    [InlineData("(Date as any).now = () => '2'; alias.y = Date.now();")]
+    [InlineData("Object.defineProperty(alias, 'y', { get() { return '2'; } });")]
+    [InlineData("Reflect.defineProperty(alias, 'y', { value: '2' });")]
+    [InlineData("Object.defineProperties(alias, { y: { value: '2' } });")]
     public void DynamicWrite_PreservesStringInDestructuredAddition(string write)
     {
         var source = AliasLoop.Replace("alias.extra = true;", write) + "\nconsole.log(reduce(3));";
+        VerifyStringAddition(source);
+    }
+
+    [Theory]
+    [InlineData("alias.y = input;")]
+    [InlineData("alias['y'] = identity(input);")]
+    public void DynamicWrite_RechecksParameterAndCallResultsAfterArgumentFlow(string write)
+    {
+        var source = "function identity(v: number): number { return v; }\n" +
+            AliasLoop.Replace("reduce(n: number)", "reduce(n: number, input: number)")
+                .Replace("alias.extra = true;", write) + "\nconsole.log(reduce(3, '2' as any));";
+        VerifyStringAddition(source);
+    }
+
+    private static void VerifyStringAddition(string source)
+    {
         const string expected = "021222\n";
         Assert.Equal(expected, TestHarness.Run(source, ExecutionMode.Interpreted));
         var (errors, output) = TestHarness.CompileVerifyAndRun(source);

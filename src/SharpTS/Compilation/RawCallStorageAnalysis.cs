@@ -72,7 +72,7 @@ internal sealed partial class RawCallStorageAnalysis
     internal void Analyze(List<Stmt> rewritten, RuntimeFeatureSet? features)
     {
         SeedIndexedArguments();
-        SeedDynamicRecordBindings();
+        CollectRecordReadSources();
         // A replaced Date static can return any guest value despite its checked
         // number result. Keep its actual call and lifted equivalents boxed,
         // including values forwarded through locals, returns and arguments.
