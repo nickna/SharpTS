@@ -391,6 +391,15 @@ public partial class ILEmitter
             return;
         }
 
+        if (_ctx.Locals.SymbolSink is null && _ctx.TypeMap?.IsObjectKeyCount(v.Name) == true &&
+            v.Initializer is Expr.Call { Arguments: [Expr.Variable receiver] })
+        {
+            EmitObjectKeyCount(receiver);
+            var count = _ctx.Locals.DeclareLocal(v.Name.Lexeme, _ctx.Types.Double, ObjectKeyCountTag);
+            IL.Emit(OpCodes.Stloc, count);
+            return;
+        }
+
         // Non-escaping direct-call arrow (#858): `const add = (a) => a + i;` whose value is only ever
         // invoked by name. For a CAPTURING arrow, store the bare display-class instance in a typed local
         // (CLR type = the display class) instead of a $TSFunction wrapper; the function-value call fast

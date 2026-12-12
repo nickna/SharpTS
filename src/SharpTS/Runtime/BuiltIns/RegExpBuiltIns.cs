@@ -280,6 +280,9 @@ public static class RegExpBuiltIns
     private static readonly BuiltInMethod _symbolReplace =
         BuiltInMethod.CreateV2("[Symbol.replace]", 0, int.MaxValue, SymbolReplaceImpl).WithSpecLength(2).AsNonConstructor();
 
+    internal static bool IsIntrinsicReplace(BuiltInMethod method)
+        => method.HasSameImplementation(_symbolReplace);
+
     private static readonly BuiltInMethod _symbolSearch =
         BuiltInMethod.CreateV2("[Symbol.search]", 0, int.MaxValue, SymbolSearchImpl).WithSpecLength(1).AsNonConstructor();
 
@@ -465,6 +468,18 @@ public static class RegExpBuiltIns
     private static readonly BuiltInMethod _protoUnicodeSetsGetter = MakeProtoFlagGetter("unicodeSets", 'v');
     private static readonly BuiltInMethod _protoHasIndicesGetter = MakeProtoFlagGetter("hasIndices", 'd');
 
+    private static readonly (string Name, char Flag, BuiltInMethod Getter)[] FlagReadOrder =
+    [
+        ("hasIndices", 'd', _protoHasIndicesGetter),
+        ("global", 'g', _protoGlobalGetter),
+        ("ignoreCase", 'i', _protoIgnoreCaseGetter),
+        ("multiline", 'm', _protoMultilineGetter),
+        ("dotAll", 's', _protoDotAllGetter),
+        ("unicode", 'u', _protoUnicodeGetter),
+        ("unicodeSets", 'v', _protoUnicodeSetsGetter),
+        ("sticky", 'y', _protoStickyGetter),
+    ];
+
     /// <summary>
     /// §22.2.5.12 <c>get RegExp.prototype.source</c>: a real RegExp returns its
     /// source; %RegExp.prototype% returns "(?:)"; otherwise TypeError.
@@ -560,8 +575,8 @@ public static class RegExpBuiltIns
         if (regex.HasOwnProperty("exec")) return false;
 
         var prototype = interp.GetRegExpPrototype();
-        var descriptor = prototype.GetOwnPropertyDescriptor("exec");
-        return descriptor is { HasGet: false, HasSet: false, Value: BuiltInMethod method }
+        return !prototype.IsAccessorProperty("exec")
+            && prototype.GetProperty("exec") is BuiltInMethod method
             && method.HasSameImplementation(_protoExec);
     }
 
@@ -636,6 +651,10 @@ public static class RegExpBuiltIns
     private static void SetLastIndexOrThrow(
         Interpreter interp, SharpTSRegExp regex, int value)
     {
+        // Until any named property is changed or reflected, lastIndex is
+        // an own writable +0. A strict reset already has its required effect.
+        if (value == 0 && regex.HasUnmaterializedLastIndex) return;
+
         var descriptor = regex.GetOwnPropertyDescriptor("lastIndex");
         if (descriptor is { HasGet: false, HasSet: false, Writable: false })
         {
@@ -747,24 +766,32 @@ public static class RegExpBuiltIns
         return argument is SharpTSRegExp;
     }
 
-    /// <summary>
-    /// ECMA-262 §22.2.5.3 RegExp.prototype.get flags: build the canonical
-    /// flags string by ToBoolean'ing each per-flag property via Get. Routes
-    /// through the user-overridable property pipeline so that
-    /// <c>r.global = false</c> after a writable redefine drops 'g', etc.
-    /// </summary>
+    internal static object? GetInheritedFlags(Interpreter interp, SharpTSRegExp regex)
+    {
+        var proto = interp.GetRegExpPrototype();
+        return proto.GetGetter("flags") is BuiltInMethod getter && getter.HasSameImplementation(_protoFlagsGetter)
+            ? BuildFlagsString(interp, regex)
+            : interp.GetPropertyValue(proto, "flags", regex);
+    }
+
+    // ECMA-262 reads in dgimsuvy order. Each lookup must see changes a
+    // previous getter made to the receiver or prototype.
     private static string BuildFlagsString(Interpreter interp, object? receiver)
     {
-        var sb = new System.Text.StringBuilder(8);
-        if (Compilation.RuntimeTypes.IsTruthy(interp.GetProperty(receiver, "hasIndices"))) sb.Append('d');
-        if (Compilation.RuntimeTypes.IsTruthy(interp.GetProperty(receiver, "global"))) sb.Append('g');
-        if (Compilation.RuntimeTypes.IsTruthy(interp.GetProperty(receiver, "ignoreCase"))) sb.Append('i');
-        if (Compilation.RuntimeTypes.IsTruthy(interp.GetProperty(receiver, "multiline"))) sb.Append('m');
-        if (Compilation.RuntimeTypes.IsTruthy(interp.GetProperty(receiver, "dotAll"))) sb.Append('s');
-        if (Compilation.RuntimeTypes.IsTruthy(interp.GetProperty(receiver, "unicode"))) sb.Append('u');
-        if (Compilation.RuntimeTypes.IsTruthy(interp.GetProperty(receiver, "unicodeSets"))) sb.Append('v');
-        if (Compilation.RuntimeTypes.IsTruthy(interp.GetProperty(receiver, "sticky"))) sb.Append('y');
-        return sb.ToString();
+        var regex = receiver as SharpTSRegExp;
+        var proto = regex is null ? null : interp.GetRegExpPrototype();
+        Span<char> flags = stackalloc char[FlagReadOrder.Length];
+        int length = 0;
+        foreach (var (name, flag, intrinsic) in FlagReadOrder)
+        {
+            bool enabled = regex is not null && !regex.HasOwnProperty(name)
+                && proto!.GetGetter(name) is BuiltInMethod getter && getter.HasSameImplementation(intrinsic)
+                ? regex.Flags.Contains(flag)
+                : Compilation.RuntimeTypes.IsTruthy(interp.GetProperty(receiver, name));
+            if (enabled) flags[length++] = flag;
+        }
+        return regex is not null && flags[..length].SequenceEqual(regex.Flags)
+            ? regex.Flags : new string(flags[..length]);
     }
 
     /// <summary>
@@ -916,7 +943,7 @@ public static class RegExpBuiltIns
         // Read flags via Get so user getters fire.
         var flags = ToStr(interp, interp.GetProperty(recv, "flags"));
         bool global = flags.Contains('g');
-        bool fullUnicode = global && flags.Contains('u');
+        bool fullUnicode = global && (flags.Contains('u') || flags.Contains('v'));
 
         // As with @@match, all observable lookups that precede matching have
         // completed. The native replacement helpers are safe only when the
@@ -945,32 +972,9 @@ public static class RegExpBuiltIns
                 _ = ToLengthAsInt(interp,
                     interp.GetPropertyValue(nativeRegex, "lastIndex"));
 
-            if (isCallable)
-            {
-                return RuntimeValue.FromString(nativeRegex.Replace(s, match =>
-                {
-                    var callbackArgs = new List<object?>(match.Groups.Count + 2)
-                    {
-                        match.Value
-                    };
-                    for (int i = 1; i < match.Groups.Count; i++)
-                    {
-                        var group = match.Groups[i];
-                        callbackArgs.Add(group.Success
-                            ? group.Value
-                            : SharpTSUndefined.Instance);
-                    }
-                    callbackArgs.Add((double)match.Index);
-                    callbackArgs.Add(s);
-
-                    object? result = FunctionBuiltIns.CallWithThis(
-                        interp, (ISharpTSCallable)replaceValue!,
-                        SharpTSUndefined.Instance, callbackArgs);
-                    return ToStr(interp, result);
-                }));
-            }
-
-            return RuntimeValue.FromString(nativeRegex.Replace(s, replaceStr));
+            return RuntimeValue.FromString(replaceValue is ISharpTSCallable callback
+                ? ReplaceWithCallback(interp, nativeRegex, s, callback)
+                : nativeRegex.Replace(s, replaceStr));
         }
 
         // Reset lastIndex when global.
@@ -1061,6 +1065,23 @@ public static class RegExpBuiltIns
             sb.Append(s, nextSourcePosition, s.Length - nextSourcePosition);
         return RuntimeValue.FromString(sb.ToString());
     }
+
+    // Keep the match evaluator's captures out of the string replacement path.
+    private static string ReplaceWithCallback(
+        Interpreter interp, SharpTSRegExp regex, string input, ISharpTSCallable callback)
+        => regex.Replace(input, match =>
+        {
+            var args = new List<object?>(match.Groups.Count + 2) { match.Value };
+            for (int i = 1; i < match.Groups.Count; i++)
+            {
+                var group = match.Groups[i];
+                args.Add(group.Success ? group.Value : SharpTSUndefined.Instance);
+            }
+            args.Add((double)match.Index);
+            args.Add(input);
+            return ToStr(interp, FunctionBuiltIns.CallWithThis(
+                interp, callback, SharpTSUndefined.Instance, args));
+        });
 
     private static string ExpandReplacement(
         Interpreter interp,

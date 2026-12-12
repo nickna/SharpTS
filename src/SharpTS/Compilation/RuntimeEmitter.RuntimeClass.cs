@@ -517,7 +517,20 @@ public partial class RuntimeEmitter
             CallingConventions.Standard,
             Type.EmptyTypes
         );
+        // Each worker loads the artifact into a fresh collectible realm. The CLR
+        // JITs its bootstrap from scratch, even on an artifact cache hit. Spend
+        // less time compiling one-time setup, leaving guest and hot helpers alone.
+        if (IsWorkerRealm)
+            cctorBuilder.SetImplementationFlags(MethodImplAttributes.NoOptimization);
         var cctorIL = cctorBuilder.GetILGenerator();
+
+        void CallInitializer(MethodBuilder initializer)
+        {
+            if (IsWorkerRealm)
+                initializer.SetImplementationFlags(initializer.GetMethodImplementationFlags() |
+                    MethodImplAttributes.NoOptimization);
+            cctorIL.Emit(OpCodes.Call, initializer);
+        }
 
         cctorIL.Emit(OpCodes.Newobj, _types.GetDefaultConstructor(reflectedMethodCacheType));
         cctorIL.Emit(OpCodes.Stsfld, reflectedMethodCacheField);
@@ -750,39 +763,39 @@ public partial class RuntimeEmitter
         // walks (e.g. `delete Number.prototype.toString; n.toString` should
         // fall through to Object.prototype.toString) hit populated dicts.
         // Each populate is idempotent (early-returns if Count > 0).
-        cctorIL.Emit(OpCodes.Call, runtime.ObjectPrototypes.Populate);
-        cctorIL.Emit(OpCodes.Call, runtime.ArrayOperations.PrototypePopulateMethod);
-        cctorIL.Emit(OpCodes.Call, runtime.Numbers.PrototypePopulateMethod);
+        CallInitializer(runtime.ObjectPrototypes.Populate);
+        CallInitializer(runtime.ArrayOperations.PrototypePopulateMethod);
+        CallInitializer(runtime.Numbers.PrototypePopulateMethod);
         if (_features.UsesBigInt)
-            cctorIL.Emit(OpCodes.Call, runtime.BigInt.PrototypePopulateMethod);
-        cctorIL.Emit(OpCodes.Call, runtime.Symbols.PopulatePrototype);
-        cctorIL.Emit(OpCodes.Call, runtime.Booleans.PrototypePopulateMethod);
-        cctorIL.Emit(OpCodes.Call, runtime.Dates.PopulatePrototype);
-        cctorIL.Emit(OpCodes.Call, runtime.Strings.PrototypePopulateMethod);
-        cctorIL.Emit(OpCodes.Call, runtime.Errors.PrototypePopulate);
-        cctorIL.Emit(OpCodes.Call, runtime.FunctionPrototypes.Populate);
-        cctorIL.Emit(OpCodes.Call, runtime.RegExps.PopulatePrototype);
+            CallInitializer(runtime.BigInt.PrototypePopulateMethod);
+        CallInitializer(runtime.Symbols.PopulatePrototype);
+        CallInitializer(runtime.Booleans.PrototypePopulateMethod);
+        CallInitializer(runtime.Dates.PopulatePrototype);
+        CallInitializer(runtime.Strings.PrototypePopulateMethod);
+        CallInitializer(runtime.Errors.PrototypePopulate);
+        CallInitializer(runtime.FunctionPrototypes.Populate);
+        CallInitializer(runtime.RegExps.PopulatePrototype);
         // Math / JSON value-form singletons (`const m = Math; m.max(...)`). Each
         // populate is idempotent and skips null backings, so calling the JSON one
         // unconditionally is safe even when the program doesn't use JSON (#276).
-        cctorIL.Emit(OpCodes.Call, runtime.Math.SingletonPopulateMethod);
-        cctorIL.Emit(OpCodes.Call, runtime.Json.SingletonPopulateMethod);
-        if (populateConsole is not null) cctorIL.Emit(OpCodes.Call, populateConsole);
+        CallInitializer(runtime.Math.SingletonPopulateMethod);
+        CallInitializer(runtime.Json.SingletonPopulateMethod);
+        if (populateConsole is not null) CallInitializer(populateConsole);
         if (runtime.Reflect.Namespace is not null)
-            cctorIL.Emit(OpCodes.Call, runtime.Reflect.RequireNamespace().SingletonPopulateMethod);
+            CallInitializer(runtime.Reflect.RequireNamespace().SingletonPopulateMethod);
 
         if (promiseSpeciesInitializer is not null)
-            cctorIL.Emit(OpCodes.Call, promiseSpeciesInitializer);
+            CallInitializer(promiseSpeciesInitializer);
 
         MethodBuilder? globalTimerInitializer = null;
         var globalIntrinsicInitializer = typeBuilder.DefineMethod("_InitializeGlobalIntrinsics",
             MethodAttributes.Private | MethodAttributes.Static, _types.Void, Type.EmptyTypes);
-        cctorIL.Emit(OpCodes.Call, globalIntrinsicInitializer);
+        CallInitializer(globalIntrinsicInitializer);
         if (_features.UsesTimerFunctionValues || _features.UsesMicrotaskFunctionValues)
         {
             globalTimerInitializer = typeBuilder.DefineMethod("_InitializeGlobalTimers",
                 MethodAttributes.Private | MethodAttributes.Static, _types.Void, Type.EmptyTypes);
-            cctorIL.Emit(OpCodes.Call, globalTimerInitializer);
+            CallInitializer(globalTimerInitializer);
         }
         EmitTypedArrayPrototypes(typeBuilder, new TypedArrayPrototypesInputs(runtime.TypedArrays,
             runtime.ObjectPrototypes, runtime.DescriptorStorage), cctorIL);

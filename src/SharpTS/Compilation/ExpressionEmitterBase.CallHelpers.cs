@@ -1013,13 +1013,7 @@ public abstract partial class ExpressionEmitterBase
             }
             else if (allowNumericStorage && !hasSuspension && i >= regularCount)
             {
-                // Preserve the emitted representation: annotations must not coerce
-                // foreign values solely to qualify for numeric rest storage.
-                EmitExpression(arguments[i]);
-                var type = StackType == StackType.Double ? Types.Double : Types.Object;
-                if (type == Types.Object) EnsureBoxedArg(arguments[i]);
-                argLocals[i] = IL.DeclareLocal(type);
-                IL.Emit(OpCodes.Stloc, argLocals[i]);
+                argLocals[i] = SpillNumberOrObject(arguments[i]);
             }
             else
                 argLocals[i] = SpillBoxed(arguments[i] is Expr.Spread spread ? spread.Expression : arguments[i]);
@@ -1058,6 +1052,21 @@ public abstract partial class ExpressionEmitterBase
                 IL.Emit(OpCodes.Box, Types.Double);
             IL.Emit(OpCodes.Call, numericRest ? Ctx.Runtime.ArrayStorage.PushDouble : Ctx.Runtime.ArrayStorage.AppendRest);
         }
+    }
+
+    // Preserve native doubles without coercing a foreign value just because
+    // it has a numeric annotation. Suspending lists need registered spills.
+    internal LocalBuilder SpillNumberOrObject(Expr argument, bool suspends = false)
+    {
+        // The virtual spill also protects synchronous arguments inside an
+        // async generator's try block when another argument can suspend.
+        if (suspends) return SpillAwaitSafeArgument(argument);
+        EmitExpression(argument);
+        var type = StackType == StackType.Double ? Types.Double : Types.Object;
+        if (type == Types.Object) EnsureBoxedArg(argument);
+        var local = IL.DeclareLocal(type);
+        IL.Emit(OpCodes.Stloc, local);
+        return local;
     }
 
     /// <summary>

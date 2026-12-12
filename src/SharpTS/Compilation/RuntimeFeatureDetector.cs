@@ -1506,14 +1506,14 @@ public sealed partial class RuntimeFeatureDetector
                     }
                 }
                 VisitExpr(c.Callee);
-                foreach (var a in c.Arguments) VisitExpr(a);
+                foreach (var argument in c.Arguments) VisitArgument(argument);
                 break;
 
             case Expr.New n:
                 foreach (var argument in n.Arguments)
                     MarkPotentiallyMaterialized(argument);
                 VisitExpr(n.Callee);
-                foreach (var a in n.Arguments) VisitExpr(a);
+                foreach (var argument in n.Arguments) VisitArgument(argument);
                 break;
 
             case Expr.Assign asg:
@@ -2332,6 +2332,15 @@ public sealed partial class RuntimeFeatureDetector
             _stringConstructorAliases.Add(name);
         if (IsStringPrototype(initializer))
             _stringPrototypeAliases.Add(name);
+    }
+
+    private void VisitArgument(Expr argument)
+    {
+        // A callee can replace min/max through a parameter whose name is
+        // unrelated to any of the caller's tracked aliases (#4079).
+        if (IsMathObject(argument))
+            _set.UsesMathMutation = true;
+        VisitExpr(argument);
     }
 
     private bool IsMathObject(Expr expr) => expr switch

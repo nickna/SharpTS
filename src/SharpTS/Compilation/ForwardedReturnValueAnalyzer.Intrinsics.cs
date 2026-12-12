@@ -17,6 +17,9 @@ internal sealed partial class ForwardedReturnValueAnalyzer
         foreach (var call in source.Calls)
         {
             if (call.Optional || call.Arguments.Any(argument => argument is Expr.Spread)) continue;
+            if (call.Callee is Expr.Get { Optional: false, Object: Expr.Variable { Name.Lexeme: "Object" } owner,
+                    Name.Lexeme: "keys" } && !source.Bindings.Contains("Object"))
+                storage?.RecordKeyOwner(owner);
             TokenType? kind = call.Callee switch
             {
                 Expr.Variable { Name.Lexeme: "parseInt" }
@@ -29,7 +32,7 @@ internal sealed partial class ForwardedReturnValueAnalyzer
                         && NumberStaticEmitter.IsDecimalStringParseInt(map, call.Arguments) => TokenType.TYPE_NUMBER,
                 Expr.Get { Optional: false, Object: Expr.Variable { Name.Lexeme: "Math" } } method
                     when !source.Bindings.Contains("Math")
-                        && MathStaticEmitter.EmitsUnboxedFixedArityMinMax(map, features, method.Name.Lexeme, call.Arguments)
+                        && MathStaticEmitter.EmitsUnboxedFixedArityMinMax(features, method.Name.Lexeme, call.Arguments)
                     => TokenType.TYPE_NUMBER,
                 Expr.Get { Optional: false, Object: Expr.Variable { Name.Lexeme: "Date" }, Name.Lexeme: "now" }
                     when !source.Bindings.Contains("Date") && features?.UsesDateConstructorMutation == false
@@ -63,7 +66,7 @@ internal sealed partial class ForwardedReturnValueAnalyzer
 
         private void Add(Token? name)
         {
-            if (name?.Lexeme is "parseInt" or "Number" or "Math" or "Date") Bindings.Add(name.Lexeme);
+            if (name?.Lexeme is "parseInt" or "Number" or "Math" or "Date" or "Object") Bindings.Add(name.Lexeme);
         }
 
         public override void Visit(Stmt statement)

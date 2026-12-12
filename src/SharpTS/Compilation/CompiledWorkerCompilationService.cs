@@ -140,7 +140,7 @@ internal static class CompiledWorkerCompilationService
 
         var statements = modules.SelectMany(m => m.Statements).ToList();
         var deadCode = new DeadCodeAnalyzer(typeMap).Analyze(statements);
-        var compiler = new ILCompiler($"SharpTS.Worker.{fingerprint[..16]}");
+        var compiler = new ILCompiler($"SharpTS.Worker.{fingerprint[..16]}") { IsWorkerRealm = true };
         compiler.CompileModules(modules, resolver, typeMap, deadCode);
         return compiler.SaveToBytes();
     }

@@ -65,6 +65,7 @@ public class SharpTSRegExp : ITypeCategorized
     private SharpTSObject? _properties;
     private SharpTSObject Properties => _properties ??= CreateInitialProperties();
     private static readonly object InitialLastIndex = 0d;
+    internal bool HasUnmaterializedLastIndex => _properties is null;
     // ECMA-262 §22.2 defines `flags`/`global`/`unicode` as configurable
     // getters on RegExp.prototype — user code can override them
     // via `Object.defineProperty(rx, "flags", {get: ...})`. Without per-

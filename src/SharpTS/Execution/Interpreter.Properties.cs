@@ -1778,21 +1778,14 @@ public partial class Interpreter
                     : RuntimeValue.FromBoxed(FunctionBuiltIns.CallWithThis(this, rxGetter, regex, []));
             if (regex.TryGetProperty(memberName, out var ownValue))
                 return RuntimeValue.FromBoxed(ownValue);
-            if (memberName is "test" or "exec")
+            if (memberName is "test" or "exec" or "hasIndices" or "global" or "ignoreCase"
+                or "multiline" or "dotAll" or "unicode" or "unicodeSets" or "sticky")
             {
-                // Use the live method, including a replacement inherited after deletion.
+                // Use the live method or accessor, including replacements inherited after deletion.
                 return RuntimeValue.FromBoxed(GetPropertyValue(GetRegExpPrototype(), memberName, regex));
             }
             if (memberName == "flags")
-            {
-                var regexpPrototype = GetRegExpPrototype();
-                if (regexpPrototype.GetGetter(memberName) is { } prototypeGetter)
-                    return RuntimeValue.FromBoxed(
-                        BindAccessorToObject(prototypeGetter, regex).CallBoxed(this, []));
-                if (regexpPrototype.Fields.ContainsKey(memberName))
-                    return RuntimeValue.FromBoxed(regexpPrototype.GetProperty(memberName));
-                return RuntimeValue.FromBoxed(Runtime.BuiltIns.RegExpBuiltIns.GetMember(regex, memberName, this));
-            }
+                return RuntimeValue.FromBoxed(RegExpBuiltIns.GetInheritedFlags(this, regex));
             // ECMA-262 §22.2.6.1: `constructor` is inherited from
             // RegExp.prototype and must be the RegExp constructor itself, so
             // `(/x/).constructor === RegExp` and the §22.2.4.1 IsRegExp

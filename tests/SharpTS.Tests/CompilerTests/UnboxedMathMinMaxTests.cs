@@ -195,7 +195,7 @@ public sealed class UnboxedMathMinMaxTests
     }
 
     [Fact]
-    public void DynamicAndSpreadControlsUseGenericAdaptersAndVerify()
+    public void FixedArityDynamicCallsCoerceWithoutPackingAndSpreadStillUsesAdapter()
     {
         const string source = NumericLoopSource + """
             function dynamicMin(a: any, b: any): number {
@@ -210,14 +210,45 @@ public sealed class UnboxedMathMinMaxTests
             """;
 
         Assembly assembly = Compile(source);
-        Assert.Contains(ReadInstructions(FindFunction(assembly, "dynamicMin")), instruction =>
-            instruction.Operand is MethodBase { Name: "ToNumber" });
+        var dynamicMin = FindFunction(assembly, "dynamicMin");
+        Assert.Equal(typeof(double), dynamicMin.ReturnType);
+        var instructions = ReadInstructions(dynamicMin).ToArray();
+        Assert.Equal(2, instructions.Count(instruction =>
+            instruction.Operand is MethodBase { Name: "ToNumber" }));
+        Assert.DoesNotContain(instructions, instruction =>
+            instruction.OpCode == OpCodes.Newarr || instruction.OpCode == OpCodes.Box);
         Assert.Contains(ReadInstructions(FindFunction(assembly, "spreadMax")), instruction =>
             instruction.Operand is MethodBase { Name: "MathMaxAdapter" });
 
         var (errors, output) = TestHarness.CompileVerifyAndRun(source);
         Assert.Empty(errors);
         Assert.Equal("14\n2\n7\n", output);
+    }
+
+    [Fact]
+    public void MixedPrimitiveLoop_KeepsNativeAccumulatorAndCoercesOnlyDynamicValue()
+    {
+        const string source = """
+            function mixed(a: any, b: any, n: number): number {
+                let total: number = 0;
+                for (let i: number = 0; i < n; i++) {
+                    const candidate: any = (i % 2) === 0 ? a : b;
+                    total = total + Math.min(candidate, 7);
+                }
+                return total;
+            }
+            console.log(mixed(8, "5", 100000));
+            """;
+        var loop = FindFunction(Compile(source), "mixed");
+        Assert.Equal(typeof(double), loop.ReturnType);
+        var instructions = ReadInstructions(loop).ToArray();
+        Assert.Single(instructions, instruction => instruction.Operand is MethodBase { Name: "ToNumber" });
+        Assert.DoesNotContain(instructions, instruction =>
+            instruction.OpCode == OpCodes.Newarr || instruction.OpCode == OpCodes.Box
+            || instruction.Operand is MethodBase { Name: "Add" or "MathMinAdapter" });
+        var (errors, output) = TestHarness.CompileVerifyAndRun(source);
+        Assert.Empty(errors);
+        Assert.Equal("600000\n", output);
     }
 
     private static Assembly Compile(string source)

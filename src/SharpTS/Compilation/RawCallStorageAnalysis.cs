@@ -72,6 +72,7 @@ internal sealed partial class RawCallStorageAnalysis
     internal void Analyze(List<Stmt> rewritten, RuntimeFeatureSet? features)
     {
         SeedIndexedArguments();
+        CollectRecordReadSources();
         // A replaced Date static can return any guest value despite its checked
         // number result. Keep its actual call and lifted equivalents boxed,
         // including values forwarded through locals, returns and arguments.
@@ -404,7 +405,11 @@ internal sealed partial class RawCallStorageAnalysis
                 _ => null
             };
             if (collect && _emittedSourceBody && setterValue is not null)
+            {
                 Analysis._argumentSites.Add(new(null, Array.AsReadOnly(new[] { setterValue })));
+                if (expression is Expr.Set or Expr.SetIndex)
+                    Analysis._recordWrites.Add(expression);
+            }
             base.Visit(expression);
         }
         protected virtual void Slot(object declaration, Token name, Expr? initializer, Stmt.Parameter? parameter = null) =>
@@ -446,6 +451,7 @@ internal sealed partial class RawCallStorageAnalysis
         }
         protected override void VisitReturn(Stmt.Return statement)
         {
+            RecordLengthUse(statement.Value);
             if (collect && statement.Value is { } value) Analysis.Returns.Add(value);
             base.VisitReturn(statement);
         }

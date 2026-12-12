@@ -63,12 +63,13 @@ public partial class RuntimeEmitter
     );
 
     private readonly record struct RegExpGetBranchInputs(
-        EmittedBooleanRuntime Booleans,
+        bool UsesRegExpPrototypeMutation,
         EmittedDescriptorStorageRuntime DescriptorStorage,
+        EmittedReflectRuntime Reflect,
         EmittedRegExpRuntime RegExps,
-        MethodBuilder TSFunctionInvokeWithThis,
-        TypeBuilder TSFunctionType,
-        FieldInfo UndefinedInstance
+        MethodBuilder InvokeMethodValue,
+        FieldInfo UndefinedInstance,
+        Type UndefinedType
     );
 
     private readonly record struct DictGetBranchInputs(
@@ -1034,13 +1035,11 @@ public partial class RuntimeEmitter
     }
 
     /// <summary>
-    /// $RegExp arm: an own PDS descriptor wins first (user Object.defineProperty overrides),
-    /// then the built-in slots — lastIndex/source/flags/global/ignoreCase/multiline plus the
-    /// flag-string-parsed sticky/unicode/hasIndices/dotAll/unicodeSets — else GetFieldsProperty.
-    /// Recurses through <paramref name="method"/> to reassemble "flags" from the per-flag reads.
-    /// Caller gates this arm and its dispatch on runtime.RegExps.Implementation is not null.
+    /// RegExp reads resolve own descriptors first. Inherited accessors run
+    /// with the RegExp instance as their receiver. Only a closed program
+    /// with stable prototype bindings can call flag getters directly.
     /// </summary>
-    private void EmitRegExpGetBranch(ILGenerator il, RegExpGetBranchInputs inputs, MethodBuilder method, Label notMatch)
+    private void EmitRegExpGetBranch(ILGenerator il, RegExpGetBranchInputs inputs, Label notMatch)
     {
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Isinst, inputs.RegExps.RequireImplementation().Type);
@@ -1067,47 +1066,10 @@ public partial class RuntimeEmitter
             var noPdsDescLabel = il.DefineLabel();
             il.Emit(OpCodes.Ldloc, pdsDescLocal);
             il.Emit(OpCodes.Brfalse, noPdsDescLabel);
-            // Accessor descriptor? Getter != null → invoke fn(thisArg=rx).
-            var dataDescLabel = il.DefineLabel();
-            var noGetterLabel = il.DefineLabel();
-            var undefinedGetterLabel = il.DefineLabel();
-            il.Emit(OpCodes.Ldloc, pdsDescLocal);
-            il.Emit(OpCodes.Callvirt, inputs.DescriptorStorage.DescriptorGetter.GetGetMethod()!);
-            var regexpGetterLocal = il.DeclareLocal(_types.Object);
-            il.Emit(OpCodes.Stloc, regexpGetterLocal);
-            il.Emit(OpCodes.Ldloc, regexpGetterLocal);
-            il.Emit(OpCodes.Brfalse, noGetterLabel);
-            // An explicit undefined getter remains an accessor and masks native slots.
-            il.Emit(OpCodes.Ldloc, regexpGetterLocal);
-            il.Emit(OpCodes.Ldsfld, inputs.UndefinedInstance);
-            il.Emit(OpCodes.Beq, undefinedGetterLabel);
-            // Cast getter to $TSFunction and InvokeWithThis(rx). If the
-            // descriptor's getter slot isn't a $TSFunction (shouldn't
-            // happen normally), fall through to the data path.
-            var regexpFnLocal = il.DeclareLocal(inputs.TSFunctionType);
-            il.Emit(OpCodes.Ldloc, regexpGetterLocal);
-            il.Emit(OpCodes.Isinst, inputs.TSFunctionType);
-            il.Emit(OpCodes.Stloc, regexpFnLocal);
-            il.Emit(OpCodes.Ldloc, regexpFnLocal);
-            il.Emit(OpCodes.Brfalse, dataDescLabel);
-            il.Emit(OpCodes.Ldloc, regexpFnLocal);
-            il.Emit(OpCodes.Ldarg_0);
-            il.Emit(OpCodes.Call, EmitGenerics.MakeGenericMethod(_types.GetMethod(typeof(System.Array), "Empty"), _types.Object));
-            il.Emit(OpCodes.Callvirt, inputs.TSFunctionInvokeWithThis);
-            il.Emit(OpCodes.Ret);
-            il.MarkLabel(noGetterLabel);
-            // A setter-only descriptor has no data value; its own read is undefined.
-            il.Emit(OpCodes.Ldloc, pdsDescLocal);
-            il.Emit(OpCodes.Callvirt, inputs.DescriptorStorage.DescriptorSetter.GetGetMethod()!);
-            il.Emit(OpCodes.Brfalse, dataDescLabel);
-            il.MarkLabel(undefinedGetterLabel);
-            il.Emit(OpCodes.Ldsfld, inputs.UndefinedInstance);
-            il.Emit(OpCodes.Ret);
-            il.MarkLabel(dataDescLabel);
-            // Data descriptor — return descriptor.Value, including null or undefined.
-            il.Emit(OpCodes.Ldloc, pdsDescLocal);
-            il.Emit(OpCodes.Callvirt, inputs.DescriptorStorage.DescriptorValue.GetGetMethod()!);
-            il.Emit(OpCodes.Ret);
+            var readDescriptor = il.DefineLabel();
+            il.MarkLabel(readDescriptor);
+            EmitDescriptorReadAndReturn(il, inputs.DescriptorStorage, pdsDescLocal,
+                () => il.Emit(OpCodes.Ldarg_0), inputs.InvokeMethodValue, inputs.UndefinedInstance, inputs.UndefinedType);
             il.MarkLabel(noPdsDescLabel);
 
             // Helper closure to emit a name-equality test + branch to a
@@ -1155,175 +1117,51 @@ public partial class RuntimeEmitter
             {
                 EmitRuntimeConstructorValue(il, inputs.RegExps.RequireImplementation().Type);
             });
-            // "source" / "flags" — string fields.
             NameMatchBranch("source", () =>
             {
                 il.Emit(OpCodes.Ldloc, rxLocal);
                 il.Emit(OpCodes.Callvirt, inputs.RegExps.RequireImplementation().SourceGetter);
             });
-            // Spec-aligned ECMA-262 §22.2.6.4 — assemble the flags string from
-            // individual property reads so user-installed `Object.defineProperty
-            // (r, 'global', {get})` overrides participate in the chain. Each
-            // Get(rx, propName) goes through this very GetProperty recursively,
-            // so PDS-first lookup on the per-flag property fires first; the
-            // typed slot fallback returns the same boxed bool we'd have read
-            // directly, keeping the assembled string identical to _flags for
-            // ordinary $RegExp without overrides. Unlocks Symbol.match/replace/
-            // split/search's get-global-err / coerce-global / get-unicode-error
-            // test262 family.
-            NameMatchBranch("flags", () =>
-            {
-                var sbLocal = il.DeclareLocal(typeof(System.Text.StringBuilder));
-                il.Emit(OpCodes.Newobj, typeof(System.Text.StringBuilder).GetConstructor(Type.EmptyTypes)!);
-                il.Emit(OpCodes.Stloc, sbLocal);
 
-                var sbAppendChar = typeof(System.Text.StringBuilder).GetMethod("Append", [typeof(char)])!;
-                void AppendIfTruthy(string propName, char ch)
+            if (!inputs.UsesRegExpPrototypeMutation)
+            {
+                // Each intrinsic flag getter reads the internal slot. The
+                // flags getter still performs all eight observable own Gets.
+                var regExp = inputs.RegExps.RequireImplementation();
+                void IntrinsicGetter(string name, MethodBuilder getter)
                 {
-                    var skipLabel = il.DefineLabel();
-                    il.Emit(OpCodes.Ldarg_0);
-                    il.Emit(OpCodes.Ldstr, propName);
-                    il.Emit(OpCodes.Call, method);
-                    il.Emit(OpCodes.Call, inputs.Booleans.IsTruthy);
-                    il.Emit(OpCodes.Brfalse, skipLabel);
-                    il.Emit(OpCodes.Ldloc, sbLocal);
-                    il.Emit(OpCodes.Ldc_I4, (int)ch);
-                    il.Emit(OpCodes.Callvirt, sbAppendChar);
-                    il.Emit(OpCodes.Pop);
-                    il.MarkLabel(skipLabel);
+                    NameMatchBranch(name, () =>
+                    {
+                        il.Emit(OpCodes.Ldloc, rxLocal);
+                        il.Emit(OpCodes.Call, getter);
+                    });
                 }
-
-                // Order per ECMA-262 §22.2.6.4.
-                AppendIfTruthy("hasIndices", 'd');
-                AppendIfTruthy("global", 'g');
-                AppendIfTruthy("ignoreCase", 'i');
-                AppendIfTruthy("multiline", 'm');
-                AppendIfTruthy("dotAll", 's');
-                AppendIfTruthy("unicode", 'u');
-                AppendIfTruthy("unicodeSets", 'v');
-                AppendIfTruthy("sticky", 'y');
-
-                il.Emit(OpCodes.Ldloc, sbLocal);
-                il.Emit(OpCodes.Callvirt, typeof(System.Text.StringBuilder).GetMethod("ToString", Type.EmptyTypes)!);
-            });
-            // "global" / "ignoreCase" / "multiline" — boolean fields.
-            NameMatchBranch("global", () =>
-            {
-                il.Emit(OpCodes.Ldloc, rxLocal);
-                il.Emit(OpCodes.Callvirt, inputs.RegExps.RequireImplementation().GlobalGetter);
-                il.Emit(OpCodes.Box, _types.Boolean);
-            });
-            NameMatchBranch("ignoreCase", () =>
-            {
-                il.Emit(OpCodes.Ldloc, rxLocal);
-                il.Emit(OpCodes.Callvirt, inputs.RegExps.RequireImplementation().IgnoreCaseGetter);
-                il.Emit(OpCodes.Box, _types.Boolean);
-            });
-            NameMatchBranch("multiline", () =>
-            {
-                il.Emit(OpCodes.Ldloc, rxLocal);
-                il.Emit(OpCodes.Callvirt, inputs.RegExps.RequireImplementation().MultilineGetter);
-                il.Emit(OpCodes.Box, _types.Boolean);
-            });
-
-            // "sticky" / "unicode" / "hasIndices" / "dotAll" / "unicodeSets"
-            // — parsed from the flags string. There's no dedicated field for
-            // these, so we Contains-check the appropriate char (per ECMA-262
-            // §22.2.5.3 flags-string assembly).
-            void FlagCharBranch(string propName, char ch)
-            {
-                NameMatchBranch(propName, () =>
-                {
-                    il.Emit(OpCodes.Ldloc, rxLocal);
-                    il.Emit(OpCodes.Callvirt, inputs.RegExps.RequireImplementation().FlagsGetter);
-                    // s.Contains(ch) – use Contains(char) overload to dodge
-                    // string-literal allocation for the single-char arg.
-                    il.Emit(OpCodes.Ldc_I4, (int)ch);
-                    il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.String, "Contains", _types.Char));
-                    il.Emit(OpCodes.Box, _types.Boolean);
-                });
+                IntrinsicGetter("flags", regExp.PrototypeGetFlags);
+                IntrinsicGetter("global", regExp.PrototypeGetGlobal);
+                IntrinsicGetter("ignoreCase", regExp.PrototypeGetIgnoreCase);
+                IntrinsicGetter("multiline", regExp.PrototypeGetMultiline);
+                IntrinsicGetter("sticky", regExp.PrototypeGetSticky);
+                IntrinsicGetter("unicode", regExp.PrototypeGetUnicode);
+                IntrinsicGetter("hasIndices", regExp.PrototypeGetHasIndices);
+                IntrinsicGetter("dotAll", regExp.PrototypeGetDotAll);
+                IntrinsicGetter("unicodeSets", regExp.PrototypeGetUnicodeSets);
             }
-            FlagCharBranch("sticky", 'y');
-            FlagCharBranch("unicode", 'u');
-            FlagCharBranch("hasIndices", 'd');
-            FlagCharBranch("dotAll", 's');
-            FlagCharBranch("unicodeSets", 'v');
 
-            // String-keyed methods are inherited from RegExp.prototype, not
-            // reflected CLR instance methods. Returning the prototype's
-            // cached $TSFunction preserves JavaScript argument padding and
-            // routes test through RegExpExec's strict lastIndex semantics.
-            void PrototypeMethodBranch(string propName)
-            {
-                NameMatchBranch(propName, () =>
-                {
-                    il.Emit(OpCodes.Call, inputs.RegExps.PopulatePrototype);
-                    var prototypeDescriptorLocal =
-                        il.DeclareLocal(inputs.DescriptorStorage.DescriptorType);
-                    il.Emit(OpCodes.Ldsfld, inputs.RegExps.Prototype);
-                    il.Emit(OpCodes.Ldstr, propName);
-                    il.Emit(OpCodes.Call, inputs.DescriptorStorage.GetPropertyDescriptor);
-                    il.Emit(OpCodes.Stloc, prototypeDescriptorLocal);
-                    var descriptorPresentLabel = il.DefineLabel();
-                    var prototypeDataLabel = il.DefineLabel();
-                    var prototypeDoneLabel = il.DefineLabel();
-                    il.Emit(OpCodes.Ldloc, prototypeDescriptorLocal);
-                    il.Emit(OpCodes.Brtrue, descriptorPresentLabel);
-                    il.Emit(OpCodes.Ldsfld, inputs.UndefinedInstance);
-                    il.Emit(OpCodes.Br, prototypeDoneLabel);
-
-                    il.MarkLabel(descriptorPresentLabel);
-                    var prototypeGetterLocal = il.DeclareLocal(_types.Object);
-                    il.Emit(OpCodes.Ldloc, prototypeDescriptorLocal);
-                    il.Emit(OpCodes.Callvirt,
-                        inputs.DescriptorStorage.DescriptorGetter.GetGetMethod()!);
-                    il.Emit(OpCodes.Stloc, prototypeGetterLocal);
-                    il.Emit(OpCodes.Ldloc, prototypeGetterLocal);
-                    il.Emit(OpCodes.Brfalse, prototypeDataLabel);
-                    var prototypeGetterFunctionLocal =
-                        il.DeclareLocal(inputs.TSFunctionType);
-                    il.Emit(OpCodes.Ldloc, prototypeGetterLocal);
-                    il.Emit(OpCodes.Isinst, inputs.TSFunctionType);
-                    il.Emit(OpCodes.Stloc, prototypeGetterFunctionLocal);
-                    il.Emit(OpCodes.Ldloc, prototypeGetterFunctionLocal);
-                    il.Emit(OpCodes.Brfalse, prototypeDataLabel);
-                    il.Emit(OpCodes.Ldloc, prototypeGetterFunctionLocal);
-                    il.Emit(OpCodes.Ldloc, rxLocal);
-                    il.Emit(OpCodes.Call,
-                        EmitGenerics.MakeGenericMethod(
-                            _types.GetMethod(typeof(System.Array), "Empty"),
-                            _types.Object));
-                    il.Emit(OpCodes.Callvirt, inputs.TSFunctionInvokeWithThis);
-                    il.Emit(OpCodes.Br, prototypeDoneLabel);
-
-                    il.MarkLabel(prototypeDataLabel);
-                    var prototypeValueLabel = il.DefineLabel();
-                    il.Emit(OpCodes.Ldloc, prototypeDescriptorLocal);
-                    il.Emit(OpCodes.Callvirt,
-                        inputs.DescriptorStorage.DescriptorSetter.GetGetMethod()!);
-                    il.Emit(OpCodes.Brfalse, prototypeValueLabel);
-                    il.Emit(OpCodes.Ldsfld, inputs.UndefinedInstance);
-                    il.Emit(OpCodes.Br, prototypeDoneLabel);
-                    il.MarkLabel(prototypeValueLabel);
-                    il.Emit(OpCodes.Ldloc, prototypeDescriptorLocal);
-                    il.Emit(OpCodes.Callvirt,
-                        inputs.DescriptorStorage.DescriptorValue.GetGetMethod()!);
-                    il.MarkLabel(prototypeDoneLabel);
-                });
-            }
-            PrototypeMethodBranch("exec");
-            PrototypeMethodBranch("test");
-            PrototypeMethodBranch("toString");
-
-            // Other property names continue through the intrinsic
-            // RegExp.prototype object. Own expandos were already handled by
-            // the PDS-first arm above; the prototype walk is required for
-            // user-installed indexed data/accessors and other ordinary
-            // properties on RegExp.prototype.
+            // Reuse the descriptor read above for inherited methods and
+            // accessors. The original receiver remains in argument zero.
             il.Emit(OpCodes.Call, inputs.RegExps.PopulatePrototype);
             il.Emit(OpCodes.Ldsfld, inputs.RegExps.Prototype);
             il.Emit(OpCodes.Ldarg_1);
-            il.Emit(OpCodes.Call, method);
+            il.Emit(OpCodes.Call, inputs.DescriptorStorage.GetPropertyDescriptor);
+            il.Emit(OpCodes.Stloc, pdsDescLocal);
+            il.Emit(OpCodes.Ldloc, pdsDescLocal);
+            il.Emit(OpCodes.Brtrue, readDescriptor);
+
+            // Deletion exposes a property further up the prototype chain.
+            il.Emit(OpCodes.Ldsfld, inputs.RegExps.Prototype);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Call, inputs.Reflect.Get);
             il.Emit(OpCodes.Ret);
     }
 

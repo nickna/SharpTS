@@ -36,6 +36,8 @@ internal sealed partial class ForwardedReturnValueAnalyzer(TypeMap map, RuntimeF
             foreach (var call in storage.Calls)
                 if (storage.DirectTarget(call) is Stmt.Function target) analysis._targets[call] = target;
 
+        if (features?.UsesWithEnvironment == false)
+            storage?.IdentifyKeyCounts();
         var inventory = new Inventory(map, analysis._classes);
         foreach (var statement in storage?.Statements ?? statements) inventory.Visit(statement);
         foreach (var expression in (IEnumerable<Expr>?)storage?.Returns ?? inventory.Returns)
@@ -130,6 +132,8 @@ internal sealed partial class ForwardedReturnValueAnalyzer(TypeMap map, RuntimeF
             Expr.ArrayLiteral array => array.Elements.Any(value => PassesRawCall(value is Expr.Spread spread ? spread.Expression : value, evidence)),
             Expr.ObjectLiteral literal => literal.Properties.Any(property => PassesRawCall(property.Value, evidence)),
             Expr.New creation => creation.Arguments.Any(argument => PassesRawCall(argument, evidence)),
+            Expr.Get { Optional: false, Name.Lexeme: "length", Object: Expr.Variable keys }
+                when map.IsObjectKeyCount(keys.Name) => false,
             Expr.Get member => (evidence != RawCallStorageAnalysis.Evidence.Call
                     && PrimitiveFieldValueAnalysis.IsErasedGenericField(member, map))
                 | PassesRawCall(member.Object, evidence),

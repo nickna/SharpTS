@@ -21,7 +21,7 @@ public partial class ILEmitter
         {
             TypeCategory.Map => TryEmitMapPropertyGet(g, propName),
             TypeCategory.Set => TryEmitSetPropertyGet(g, propName),
-            TypeCategory.RegExp => TryEmitRegExpPropertyGet(g, propName),
+            TypeCategory.RegExp => Emitters.RegExpEmitter.TryEmitRegExpPropertyGet(this, g.Object, propName),
             TypeCategory.Error => TryEmitErrorPropertyGet(g, propName),
             TypeCategory.Timeout => TryEmitTimeoutPropertyGet(g, propName),
             TypeCategory.Buffer => TryEmitBufferPropertyGet(g, propName),
@@ -54,73 +54,6 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Box, _ctx.Types.Double);
         SetStackUnknown();
         return true;
-    }
-
-    private bool TryEmitRegExpPropertyGet(Expr.Get g, string propName)
-    {
-        switch (propName)
-        {
-            case "source":
-                EmitExpression(g.Object);
-                EmitBoxIfNeeded(g.Object);
-                IL.Emit(OpCodes.Call, _ctx.Runtime!.RegExps.RequireImplementation().GetSource);
-                SetStackType(StackType.String);
-                return true;
-            case "flags":
-                EmitExpression(g.Object);
-                EmitBoxIfNeeded(g.Object);
-                IL.Emit(OpCodes.Call, _ctx.Runtime!.RegExps.RequireImplementation().GetFlags);
-                SetStackType(StackType.String);
-                return true;
-            case "global":
-                EmitExpression(g.Object);
-                EmitBoxIfNeeded(g.Object);
-                IL.Emit(OpCodes.Call, _ctx.Runtime!.RegExps.RequireImplementation().GetGlobal);
-                IL.Emit(OpCodes.Box, _ctx.Types.Boolean);
-                SetStackUnknown();
-                return true;
-            case "ignoreCase":
-                EmitExpression(g.Object);
-                EmitBoxIfNeeded(g.Object);
-                IL.Emit(OpCodes.Call, _ctx.Runtime!.RegExps.RequireImplementation().GetIgnoreCase);
-                IL.Emit(OpCodes.Box, _ctx.Types.Boolean);
-                SetStackUnknown();
-                return true;
-            case "multiline":
-                EmitExpression(g.Object);
-                EmitBoxIfNeeded(g.Object);
-                IL.Emit(OpCodes.Call, _ctx.Runtime!.RegExps.RequireImplementation().GetMultiline);
-                IL.Emit(OpCodes.Box, _ctx.Types.Boolean);
-                SetStackUnknown();
-                return true;
-            case "sticky":
-            case "unicode":
-            case "dotAll":
-            case "hasIndices":
-            case "unicodeSets":
-                EmitExpression(g.Object);
-                EmitBoxIfNeeded(g.Object);
-                IL.Emit(OpCodes.Call, propName switch
-                {
-                    "sticky" => _ctx.Runtime!.RegExps.RequireImplementation().GetSticky,
-                    "unicode" => _ctx.Runtime!.RegExps.RequireImplementation().GetUnicode,
-                    "dotAll" => _ctx.Runtime!.RegExps.RequireImplementation().GetDotAll,
-                    "hasIndices" => _ctx.Runtime!.RegExps.RequireImplementation().GetHasIndices,
-                    _ => _ctx.Runtime!.RegExps.RequireImplementation().GetUnicodeSets,
-                });
-                IL.Emit(OpCodes.Box, _ctx.Types.Boolean);
-                SetStackUnknown();
-                return true;
-            case "lastIndex":
-                EmitExpression(g.Object);
-                EmitBoxIfNeeded(g.Object);
-                IL.Emit(OpCodes.Ldstr, propName);
-                IL.Emit(OpCodes.Call, _ctx.Runtime!.ObjectRead.Property);
-                SetStackUnknown();
-                return true;
-            default:
-                return false;
-        }
     }
 
     private bool TryEmitErrorPropertyGet(Expr.Get g, string propName)

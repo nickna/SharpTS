@@ -50,6 +50,8 @@ public abstract partial class ExpressionEmitterBase
             Expr.TypeAssertion assertion => HasRawNumericValue(assertion.Expression),
             Expr.NonNullAssertion assertion => HasRawNumericValue(assertion.Expression),
             Expr.Satisfies satisfies => HasRawNumericValue(satisfies.Expression),
+            Expr.Get { Optional: false, Name.Lexeme: "length", Object: Expr.Variable keys }
+                when Ctx.TypeMap?.IsObjectKeyCount(keys.Name) == true => false,
             Expr.Get member => HasRawNumericValue(member.Object),
             Expr.GetIndex member => HasRawNumericValue(member.Object),
             // A boxed addition can produce a string, and numeric arithmetic can

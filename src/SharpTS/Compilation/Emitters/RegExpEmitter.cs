@@ -47,54 +47,23 @@ public sealed class RegExpEmitter : ITypeEmitterStrategy
 
     /// <summary>
     /// Attempts to emit IL for a property get on a RegExp receiver.
-    /// Handles: source, flags, global, ignoreCase, multiline, lastIndex.
     /// </summary>
     public bool TryEmitPropertyGet(IEmitterContext emitter, Expr receiver, string propertyName)
-    {
-        var ctx = emitter.Context;
-        var il = ctx.IL;
+        => TryEmitRegExpPropertyGet(emitter, receiver, propertyName);
 
-        // Resolve the handler BEFORE emitting the receiver: returning false
-        // after emitting would leave an orphaned value on the IL stack and
-        // produce an invalid program when the caller falls back to another
-        // emission path.
-        var getter = propertyName switch
-        {
-            "source" => ctx.Runtime!.RegExps.RequireImplementation().GetSource,
-            "flags" => ctx.Runtime!.RegExps.RequireImplementation().GetFlags,
-            "global" => ctx.Runtime!.RegExps.RequireImplementation().GetGlobal,
-            "ignoreCase" => ctx.Runtime!.RegExps.RequireImplementation().GetIgnoreCase,
-            "multiline" => ctx.Runtime!.RegExps.RequireImplementation().GetMultiline,
-            "sticky" => ctx.Runtime!.RegExps.RequireImplementation().GetSticky,
-            "unicode" => ctx.Runtime!.RegExps.RequireImplementation().GetUnicode,
-            "dotAll" => ctx.Runtime!.RegExps.RequireImplementation().GetDotAll,
-            "hasIndices" => ctx.Runtime!.RegExps.RequireImplementation().GetHasIndices,
-            "unicodeSets" => ctx.Runtime!.RegExps.RequireImplementation().GetUnicodeSets,
-            // lastIndex may hold any assigned JS value until RegExpBuiltinExec
-            // performs ToLength, so it must use the object-valued property path.
-            "lastIndex" => ctx.Runtime!.ObjectRead.Property,
-            _ => null
-        };
-        if (getter is null)
+    internal static bool TryEmitRegExpPropertyGet(IEmitterContext emitter, Expr receiver, string propertyName)
+    {
+        if (propertyName is not ("source" or "flags" or "global" or "ignoreCase" or "multiline"
+            or "sticky" or "unicode" or "dotAll" or "hasIndices" or "unicodeSets" or "lastIndex"))
             return false;
 
+        // Even a statically typed RegExp can shadow its prototype accessors.
+        // A replacement getter can return any JS value, including undefined.
         emitter.EmitExpression(receiver);
         emitter.EmitBoxIfNeeded(receiver);
-        if (propertyName == "lastIndex")
-            il.Emit(OpCodes.Ldstr, propertyName);
-        il.Emit(OpCodes.Call, getter);
-
-        switch (propertyName)
-        {
-            case "source":
-            case "flags":
-                break; // already a string reference
-            case "lastIndex":
-                break; // GetProperty already returns a boxed JS value.
-            default:
-                il.Emit(OpCodes.Box, ctx.Types.Boolean);
-                break;
-        }
+        emitter.IL.Emit(OpCodes.Ldstr, propertyName);
+        emitter.IL.Emit(OpCodes.Call, emitter.Context.Runtime!.ObjectRead.Property);
+        emitter.SetStackUnknown();
         return true;
     }
 

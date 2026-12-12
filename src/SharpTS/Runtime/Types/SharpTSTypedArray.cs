@@ -251,6 +251,37 @@ public abstract class SharpTSTypedArray : ITypeCategorized
     /// </summary>
     public abstract object? this[int index] { get; set; }
 
+    // Use the physical view length, including detachment. Numeric -0 is element
+    // zero. String keys (including "-0") are resolved by the property path.
+    internal int NumericIndex(double key) =>
+        key >= 0 && key < Length && Math.Truncate(key) == key ? (int)key : -1;
+
+    internal RuntimeValue ReadNumericIndex(double key)
+    {
+        int index = NumericIndex(key);
+        if (index < 0) return RuntimeValue.Undefined;
+        // Host subclasses can override the indexer.
+        if (GetType() == typeof(SharpTSFloat64Array))
+            return RuntimeValue.FromNumber(((SharpTSFloat64Array)this).ReadNumber(index));
+        if (GetType() == typeof(SharpTSInt32Array))
+            return RuntimeValue.FromNumber(((SharpTSInt32Array)this).ReadNumber(index));
+        return RuntimeValue.FromBoxed(this[index]);
+    }
+
+    // Only for Number elements after ToNumber. The RHS and its coercion can
+    // detach the buffer, so never reuse the index validated by the read.
+    internal void WriteNumericIndex(double key, double value)
+    {
+        int index = NumericIndex(key);
+        if (index < 0) return;
+        if (GetType() == typeof(SharpTSFloat64Array))
+            ((SharpTSFloat64Array)this).WriteNumber(index, value);
+        else if (GetType() == typeof(SharpTSInt32Array))
+            ((SharpTSInt32Array)this).WriteNumber(index, value);
+        else
+            this[index] = value;
+    }
+
     internal static ulong ToBigInt64Bits(object? value)
     {
         System.Numerics.BigInteger integer = value switch
@@ -964,18 +995,15 @@ public class SharpTSInt32Array : SharpTSTypedArray
     public SharpTSInt32Array(byte[] buffer, int byteOffset = 0, int? length = null)
         : base(buffer, byteOffset, GetViewLength(buffer.Length, byteOffset, length, 4)) { }
 
+    internal double ReadNumber(int index) => BitConverter.ToInt32(_buffer, GetByteIndex(index));
+    internal void WriteNumber(int index, double value) => Store(GetByteIndex(index), value);
+    private void Store(int byteIndex, double value) =>
+        Unsafe.WriteUnaligned(ref _buffer[byteIndex], (int)value);
+
     public override object? this[int index]
     {
-        get
-        {
-            int byteIdx = GetByteIndex(index);
-            return (double)BitConverter.ToInt32(_buffer, byteIdx);
-        }
-        set
-        {
-            int byteIdx = GetByteIndex(index);
-            Unsafe.WriteUnaligned(ref _buffer[byteIdx], (int)Convert.ToDouble(value));
-        }
+        get => ReadNumber(index);
+        set => Store(GetByteIndex(index), Convert.ToDouble(value));
     }
 
     public override object? GetVolatile(int index)
@@ -1144,18 +1172,15 @@ public class SharpTSFloat64Array : SharpTSTypedArray
     public SharpTSFloat64Array(byte[] buffer, int byteOffset = 0, int? length = null)
         : base(buffer, byteOffset, GetViewLength(buffer.Length, byteOffset, length, 8)) { }
 
+    internal double ReadNumber(int index) => BitConverter.ToDouble(_buffer, GetByteIndex(index));
+    internal void WriteNumber(int index, double value) => Store(GetByteIndex(index), value);
+    private void Store(int byteIndex, double value) =>
+        Unsafe.WriteUnaligned(ref _buffer[byteIndex], value);
+
     public override object? this[int index]
     {
-        get
-        {
-            int byteIdx = GetByteIndex(index);
-            return BitConverter.ToDouble(_buffer, byteIdx);
-        }
-        set
-        {
-            int byteIdx = GetByteIndex(index);
-            Unsafe.WriteUnaligned(ref _buffer[byteIdx], Convert.ToDouble(value));
-        }
+        get => ReadNumber(index);
+        set => Store(GetByteIndex(index), Convert.ToDouble(value));
     }
 
     public override object? GetVolatile(int index)

@@ -9,6 +9,8 @@ namespace SharpTS.Compilation;
 /// </summary>
 public partial class RuntimeEmitter
 {
+    internal bool IsWorkerRealm { get; init; }
+
     private readonly TypeProvider _types;
     private NativeUnionArgumentConversion? _nativeUnionParameters;
     private readonly bool _emitHosted;

@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Reflection.Emit;
+using SharpTS.Compilation.Emitters;
 
 namespace SharpTS.Compilation;
 
@@ -91,9 +92,7 @@ public partial class RuntimeEmitter
         var il = method.GetILGenerator();
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Call, toNumber);
-        il.Emit(OpCodes.Ldc_R8, 1.0);
-        il.Emit(OpCodes.Add);
-        il.Emit(OpCodes.Call, _types.GetMethod(_types.Math, "Log", _types.Double));
+        MathStaticEmitter.EmitLog1pOrExpm1(il, _types, log1p: true);
         il.Emit(OpCodes.Box, _types.Double);
         il.Emit(OpCodes.Ret);
         return method;
@@ -107,9 +106,7 @@ public partial class RuntimeEmitter
         var il = method.GetILGenerator();
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Call, toNumber);
-        il.Emit(OpCodes.Call, _types.GetMethod(_types.Math, "Exp", _types.Double));
-        il.Emit(OpCodes.Ldc_R8, 1.0);
-        il.Emit(OpCodes.Sub);
+        MathStaticEmitter.EmitLog1pOrExpm1(il, _types, log1p: false);
         il.Emit(OpCodes.Box, _types.Double);
         il.Emit(OpCodes.Ret);
         return method;
@@ -473,7 +470,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Call, toNumber);
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Call, toNumber);
-        il.Emit(OpCodes.Call, _types.GetMethod(_types.Math, "Pow", _types.Double, _types.Double));
+        MathStaticEmitter.EmitPow(il, _types);
         il.Emit(OpCodes.Box, _types.Double);
         il.Emit(OpCodes.Ret);
         return method;
@@ -483,8 +480,7 @@ public partial class RuntimeEmitter
     /// Emits variadic Math.max / Math.min adapter. Signature
     /// <c>object(object[])</c> so that <c>$TSFunction.AdjustArgs</c> packs all
     /// JS args into the <c>object[]</c> slot (its existing rest-parameter
-    /// handling). Spec behavior: empty args returns ±∞; any NaN in the input
-    /// short-circuits to NaN.
+    /// handling). Convert every argument in order even after observing a NaN.
     /// </summary>
     private MethodBuilder EmitMathMinMaxAdapter(TypeBuilder typeBuilder, MethodInfo toNumber, string name, bool isMax)
     {
@@ -498,35 +494,16 @@ public partial class RuntimeEmitter
         var il = method.GetILGenerator();
         var resultLocal = il.DeclareLocal(_types.Double);
         var iLocal = il.DeclareLocal(_types.Int32);
-        var nextLocal = il.DeclareLocal(_types.Double);
-
-        // if (args == null || args.Length == 0) return isMax ? -Infinity : +Infinity;
-        var notEmpty = il.DefineLabel();
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Brfalse, notEmpty);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldlen);
-        il.Emit(OpCodes.Conv_I4);
-        il.Emit(OpCodes.Brtrue, notEmpty);
-        il.Emit(OpCodes.Ldc_R8, isMax ? double.NegativeInfinity : double.PositiveInfinity);
-        il.Emit(OpCodes.Box, _types.Double);
-        il.Emit(OpCodes.Ret);
-
-        il.MarkLabel(notEmpty);
-
-        // result = ToNumber(args[0])
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Ldelem_Ref);
-        il.Emit(OpCodes.Call, toNumber);
-        il.Emit(OpCodes.Stloc, resultLocal);
-
-        // for (i = 1; i < args.Length; i++)
-        il.Emit(OpCodes.Ldc_I4_1);
-        il.Emit(OpCodes.Stloc, iLocal);
 
         var loopStart = il.DefineLabel();
         var loopEnd = il.DefineLabel();
+        il.Emit(OpCodes.Ldc_R8, isMax ? double.NegativeInfinity : double.PositiveInfinity);
+        il.Emit(OpCodes.Stloc, resultLocal);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Brfalse, loopEnd);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Stloc, iLocal);
+
         il.MarkLabel(loopStart);
         il.Emit(OpCodes.Ldloc, iLocal);
         il.Emit(OpCodes.Ldarg_0);
@@ -534,34 +511,13 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Conv_I4);
         il.Emit(OpCodes.Bge, loopEnd);
 
-        // next = ToNumber(args[i])
+        // Min/Max propagate NaN and implement signed-zero ties. A later
+        // ToNumber can still run user code or throw.
+        il.Emit(OpCodes.Ldloc, resultLocal);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldloc, iLocal);
         il.Emit(OpCodes.Ldelem_Ref);
         il.Emit(OpCodes.Call, toNumber);
-        il.Emit(OpCodes.Stloc, nextLocal);
-
-        // if (double.IsNaN(next) || double.IsNaN(result)) return NaN;
-        var nanReturn = il.DefineLabel();
-        var notNaN = il.DefineLabel();
-        il.Emit(OpCodes.Ldloc, nextLocal);
-        il.Emit(OpCodes.Call, _types.GetMethod(_types.Double, "IsNaN", _types.Double));
-        il.Emit(OpCodes.Brtrue, nanReturn);
-        il.Emit(OpCodes.Ldloc, resultLocal);
-        il.Emit(OpCodes.Call, _types.GetMethod(_types.Double, "IsNaN", _types.Double));
-        il.Emit(OpCodes.Brfalse, notNaN);
-
-        il.MarkLabel(nanReturn);
-        il.Emit(OpCodes.Ldc_R8, double.NaN);
-        il.Emit(OpCodes.Box, _types.Double);
-        il.Emit(OpCodes.Ret);
-
-        il.MarkLabel(notNaN);
-
-        // Framework Min/Max implement the IEEE signed-zero tie rules as well
-        // as ordinary numeric ordering; a strict comparison loses zero signs.
-        il.Emit(OpCodes.Ldloc, resultLocal);
-        il.Emit(OpCodes.Ldloc, nextLocal);
         il.Emit(OpCodes.Call, _types.GetMethod(_types.Math, isMax ? "Max" : "Min", _types.Double, _types.Double));
         il.Emit(OpCodes.Stloc, resultLocal);
 
