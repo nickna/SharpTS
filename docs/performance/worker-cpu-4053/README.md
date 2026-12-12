@@ -102,18 +102,31 @@ function Measure-Rounds([string[]] $drivers, [string[]] $engines = @('merged','c
         }
     }
 }
-$env:SHARPTS_BENCH_CASE = 'worker-cpu-fixed-work'
-$env:SHARPTS_BENCH_PARAM = '8'
-$env:SHARPTS_BENCH_WARMUP_MS = '1500'
-$env:SHARPTS_BENCH_SAMPLE_MS = '1500'
-Measure-Rounds @('worker-scaling')
-$env:SHARPTS_BENCH_CASE = 'allocation-partitions-workers-4'
-$env:SHARPTS_BENCH_PARAM = '20000'
-Measure-Rounds @('worker-allocation-boundaries')
-Remove-Item Env:SHARPTS_BENCH_CASE,Env:SHARPTS_BENCH_PARAM,Env:SHARPTS_BENCH_WARMUP_MS,Env:SHARPTS_BENCH_SAMPLE_MS
-Measure-Rounds $families
-Measure-Rounds @('remainder')
-$env:DOTNET_EnableHWIntrinsic = '0'
-try { Measure-Rounds @('remainder') @('merged','candidate') }
-finally { Remove-Item Env:DOTNET_EnableHWIntrinsic }
+$previousIntrinsics = $env:DOTNET_EnableHWIntrinsic
+$previousCase = $env:SHARPTS_BENCH_CASE
+$previousParam = $env:SHARPTS_BENCH_PARAM
+$previousWarmup = $env:SHARPTS_BENCH_WARMUP_MS
+$previousSample = $env:SHARPTS_BENCH_SAMPLE_MS
+try {
+    $env:DOTNET_EnableHWIntrinsic = $null
+    $env:SHARPTS_BENCH_CASE = 'worker-cpu-fixed-work'
+    $env:SHARPTS_BENCH_PARAM = '8'
+    $env:SHARPTS_BENCH_WARMUP_MS = '1500'
+    $env:SHARPTS_BENCH_SAMPLE_MS = '1500'
+    Measure-Rounds @('worker-scaling')
+    $env:SHARPTS_BENCH_CASE = 'allocation-partitions-workers-4'
+    $env:SHARPTS_BENCH_PARAM = '20000'
+    Measure-Rounds @('worker-allocation-boundaries')
+    Remove-Item Env:SHARPTS_BENCH_CASE,Env:SHARPTS_BENCH_PARAM,Env:SHARPTS_BENCH_WARMUP_MS,Env:SHARPTS_BENCH_SAMPLE_MS
+    Measure-Rounds $families
+    Measure-Rounds @('remainder')
+    $env:DOTNET_EnableHWIntrinsic = '0'
+    Measure-Rounds @('remainder') @('merged','candidate')
+} finally {
+    $env:DOTNET_EnableHWIntrinsic = $previousIntrinsics
+    $env:SHARPTS_BENCH_CASE = $previousCase
+    $env:SHARPTS_BENCH_PARAM = $previousParam
+    $env:SHARPTS_BENCH_WARMUP_MS = $previousWarmup
+    $env:SHARPTS_BENCH_SAMPLE_MS = $previousSample
+}
 ```

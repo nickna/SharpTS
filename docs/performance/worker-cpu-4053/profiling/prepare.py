@@ -47,9 +47,9 @@ async function main(): Promise<void> {
     const expected: number = 114663196;
     const meta: any = import.meta;
     const pool: any = createWorkerPool(workers, meta.dirname + "/workers/cpu-worker.ts");
-    await pool.ready;
     const rows: string[] = [];
     try {
+        await pool.ready;
         for (let j: number = -warm; j < trials; j++) {
             if (j === 0) { console.log("PROFILE_BEGIN"); await pause(); }
             const begin: number = stamp();
