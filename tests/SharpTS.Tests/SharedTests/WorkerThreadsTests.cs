@@ -2406,8 +2406,51 @@ public class WorkerThreadsTests
     }
 
     [Fact]
-    public void CompiledWorkers_HaveIndependentModuleState()
+    public void CompiledWorkers_ConcurrentTerminationReturnsOneNumericCodePerReadyWorker()
     {
+        long executionsBefore = CompiledWorkerCompilationService.ExecutionCount;
+        var files = new Dictionary<string, string>
+        {
+            ["ready.ts"] = """
+                import { parentPort, workerData } from "worker_threads";
+                parentPort!.on("message", () => {});
+                parentPort!.postMessage("ready:" + workerData);
+                """,
+            ["main.ts"] = """
+                import { Worker } from "worker_threads";
+                const workers: any[] = [];
+                let ready = 0;
+                for (let i = 0; i < 4; i++) {
+                    const worker: any = new Worker(__dirname + "/ready.ts", { workerData: i });
+                    workers.push(worker);
+                    worker.on("message", (value: any) => {
+                        console.log(value);
+                        ready++;
+                        if (ready === 4) {
+                            const exits: Promise<number>[] = [];
+                            for (let j = 0; j < workers.length; j++) exits.push(workers[j].terminate());
+                            Promise.all(exits).then((codes: any) => {
+                                console.log("ready", ready, "exits", codes.length);
+                                for (const code of codes) console.log(typeof code, code);
+                            });
+                        }
+                    });
+                }
+                """,
+        };
+
+        var output = TestHarness.RunModules(files, "main.ts", ExecutionMode.Compiled);
+        var lines = output.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(["ready:0", "ready:1", "ready:2", "ready:3"], lines.Take(4).Order());
+        Assert.Equal(["ready 4 exits 4", "number 1", "number 1", "number 1", "number 1"], lines.Skip(4));
+        Assert.True(CompiledWorkerCompilationService.ExecutionCount >= executionsBefore + 4,
+            "All four workers must run in compiled realms.");
+    }
+
+    [Fact]
+    public void CompiledWorkers_HaveIndependentModuleStateAndEventLoops()
+    {
+        long executionsBefore = CompiledWorkerCompilationService.ExecutionCount;
         var files = new Dictionary<string, string>
         {
             ["counter.ts"] = """
@@ -2417,22 +2460,43 @@ public class WorkerThreadsTests
             ["worker_isolated.ts"] = """
                 import { parentPort, workerData } from "worker_threads";
                 import { next } from "./counter";
+                parentPort!.on("message", () => {
+                    setTimeout(() => {
+                        parentPort!.postMessage(workerData + ":" + next());
+                        parentPort!.close();
+                    }, 0);
+                });
                 parentPort!.postMessage(workerData + ":" + next());
                 """,
             ["main.ts"] = """
                 import { Worker } from "worker_threads";
-                for (const name of ["first", "second"]) {
-                    const worker = new Worker(__dirname + "/worker_isolated.ts", { workerData: name });
-                    worker.on("message", (value: any) => console.log(value));
+                const path = __dirname + "/worker_isolated.ts";
+                const first = new Worker(path, { workerData: "first" });
+                const second = new Worker(path, { workerData: "second" });
+                let received = 0;
+                function receive(value: any): void {
+                    console.log(value);
+                    received++;
+                    if (received === 2) first.postMessage("next");
                 }
+                first.on("message", receive);
+                second.on("message", receive);
+                first.on("exit", (code: any) => {
+                    console.log("first exit", code);
+                    second.postMessage("next");
+                });
                 """,
         };
 
         var output = TestHarness.RunModules(files, "main.ts", ExecutionMode.Compiled);
 
-        Assert.Contains("first:1", output);
-        Assert.Contains("second:1", output);
-        Assert.DoesNotContain(":2", output);
+        // Both workers must start before either advances its counter. The second
+        // worker still has to schedule and run a timer after the first loop exits.
+        var lines = output.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(["first:1", "second:1"], lines.Take(2).Order());
+        Assert.Equal(["first:2", "first exit 0", "second:2"], lines.Skip(2));
+        Assert.True(CompiledWorkerCompilationService.ExecutionCount >= executionsBefore + 2,
+            "Both workers must run in compiled realms.");
     }
 
     [Fact]
@@ -2463,6 +2527,8 @@ public class WorkerThreadsTests
             Assert.True(SpinWait.SpinUntil(() => !worker.IsRunning, TimeSpan.FromSeconds(1)),
                 "Compiled worker remained running after terminate().");
             Assert.Equal(1d, exitCode);
+            AssertRealmUnloaded(Assert.IsType<WeakReference>(worker.CompiledRealmReference),
+                "The compiled realm remained rooted after termination during bootstrap.");
         }
         finally
         {
@@ -2509,15 +2575,28 @@ public class WorkerThreadsTests
 
         try
         {
-            File.WriteAllText(workerPath, "postMessage('first');");
+            string dependencyPath = Path.Combine(directory, "message.ts");
+            File.WriteAllText(dependencyPath, "export const message = 'one';");
+            File.WriteAllText(workerPath, "import { message } from './message'; postMessage(message + 'a');");
             byte[] firstArtifact = CompiledWorkerCompilationService.Compile(workerPath);
             Assert.Same(firstArtifact, CompiledWorkerCompilationService.Compile(workerPath));
 
-            File.WriteAllText(workerPath, "postMessage('second');");
+            // Change content while preserving size and timestamps. Both the entry
+            // point and its dependencies participate in the worker fingerprint.
+            var entryTime = File.GetLastWriteTimeUtc(workerPath);
+            File.WriteAllText(workerPath, "import { message } from './message'; postMessage(message + 'b');");
+            File.SetLastWriteTimeUtc(workerPath, entryTime);
             byte[] secondArtifact = CompiledWorkerCompilationService.Compile(workerPath);
 
             Assert.NotSame(firstArtifact, secondArtifact);
             Assert.Same(secondArtifact, CompiledWorkerCompilationService.Compile(workerPath));
+
+            var dependencyTime = File.GetLastWriteTimeUtc(dependencyPath);
+            File.WriteAllText(dependencyPath, "export const message = 'two';");
+            File.SetLastWriteTimeUtc(dependencyPath, dependencyTime);
+            byte[] thirdArtifact = CompiledWorkerCompilationService.Compile(workerPath);
+            Assert.NotSame(secondArtifact, thirdArtifact);
+            Assert.Same(thirdArtifact, CompiledWorkerCompilationService.Compile(workerPath));
         }
         finally
         {
@@ -2559,15 +2638,7 @@ public class WorkerThreadsTests
                     ?? throw new Xunit.Sdk.XunitException("Compiled worker did not create an isolated realm.");
             }
 
-            for (int i = 0; i < 10 && realm.IsAlive; i++)
-            {
-                GC.Collect();
-                GC.WaitForPendingFinalizers();
-                GC.Collect();
-                Thread.Sleep(20);
-            }
-
-            Assert.False(realm.IsAlive, "The compiled worker AssemblyLoadContext remained rooted after exit.");
+            AssertRealmUnloaded(realm, "The compiled worker AssemblyLoadContext remained rooted after exit.");
         }
         finally
         {
@@ -2609,21 +2680,26 @@ public class WorkerThreadsTests
                         "Compiled transferred-port worker did not create an isolated realm.");
             }
 
-            for (int i = 0; i < 10 && realm.IsAlive; i++)
-            {
-                GC.Collect();
-                GC.WaitForPendingFinalizers();
-                GC.Collect();
-                Thread.Sleep(20);
-            }
-
-            Assert.False(realm.IsAlive,
+            AssertRealmUnloaded(realm,
                 "The transferred MessagePort bridge retained the compiled worker realm after exit.");
         }
         finally
         {
             try { Directory.Delete(directory, recursive: true); } catch { }
         }
+    }
+
+    private static void AssertRealmUnloaded(WeakReference realm, string message)
+    {
+        for (int i = 0; i < 10 && realm.IsAlive; i++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            Thread.Sleep(20);
+        }
+
+        Assert.False(realm.IsAlive, message);
     }
 
     private static object CreateEmittedMessagePortStub()
