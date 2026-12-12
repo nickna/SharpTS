@@ -540,7 +540,7 @@ public abstract record Stmt
             foreach (var statement in Statements)
             {
                 if (statement is Expression || statement is If conditional
-                    && IsExpressionBranch(conditional.ThenBranch) && IsExpressionBranch(conditional.ElseBranch))
+                    && IsSelfContainedBranch(conditional.ThenBranch) && IsSelfContainedBranch(conditional.ElseBranch))
                     continue;
                 if (binding is not null || LexicalDeclarationBindings.SingleBinding(statement) is not
                     { IsGeneratedTemporary: false } name)
@@ -550,9 +550,13 @@ public abstract record Stmt
             return true;
         }
 
-        private static bool IsExpressionBranch(Stmt? branch)
+        // A braced branch owns its let/const declarations on entry. They
+        // require no extra environment around the whole conditional (#4086).
+        private static bool IsSelfContainedBranch(Stmt? branch)
             => branch is null or Expression
-                || branch is Block block && block.Statements.TrueForAll(static statement => statement is Expression);
+                || branch is Block block && block.Statements.TrueForAll(static statement =>
+                    statement is Expression ||
+                    LexicalDeclarationBindings.SingleBinding(statement) is { IsGeneratedTemporary: false });
     }
     // ParameterName identifies a lowered destructuring prologue without inferring meaning from a generated name.
     public record Sequence(List<Stmt> Statements, Token? ParameterName = null) : Stmt;  // Like Block but without creating a new scope
