@@ -28,11 +28,10 @@ public class RuntimeEnvironment : ScopeChain<RuntimeValue, RuntimeEnvironment>
 
     // Follow the function's closure, including after an await or a call
     // from another module, instead of the currently executing module body.
-    private string? _modulePath;
     internal string? ModulePath
     {
-        get => _modulePath ?? Enclosing?.ModulePath;
-        set => _modulePath = value;
+        get => _globals?.ModulePath ?? Enclosing?.ModulePath;
+        set => Globals.ModulePath = value;
     }
 
     // Module-owned functions inherit this even when invoked from another
@@ -54,20 +53,37 @@ public class RuntimeEnvironment : ScopeChain<RuntimeValue, RuntimeEnvironment>
     private RuntimeValue _directBindingValue;
     private bool _hasDirectBinding;
     private readonly bool _directBindingIsCatchParameter;
-    private Dictionary<string, (Func<RuntimeValue> Read, Action<RuntimeValue, bool> Write)>? _objectBindings;
-    internal VmGlobalLexicalState? VmLexicalBindings { get; set; }
-    private Dictionary<Token, RuntimeValue>? _vmGeneratedBindings;
+
+    // Ordinary calls and blocks never install module or global state. Only
+    // their owning scope needs storage, even when a closure retains the chain.
+    private sealed class GlobalBindings
+    {
+        internal string? ModulePath;
+        internal Dictionary<string, (Func<RuntimeValue> Read, Action<RuntimeValue, bool> Write)>? ObjectBindings;
+        internal VmGlobalLexicalState? Lexicals;
+        internal Dictionary<Token, RuntimeValue>? GeneratedBindings;
+        internal PromiseIntrinsicState? PromiseRealm;
+        internal SharpTSGlobalThis? GlobalObject;
+    }
+
+    private GlobalBindings? _globals;
+    private GlobalBindings Globals => _globals ??= new();
+    internal VmGlobalLexicalState? VmLexicalBindings
+    {
+        get => _globals?.Lexicals;
+        set => Globals.Lexicals = value;
+    }
 
     internal bool TryDefineVmTemporary(Token name, RuntimeValue value)
     {
         if (!name.IsGeneratedTemporary || VmLexicalBindings is null) return false;
-        (_vmGeneratedBindings ??= new(System.Collections.Generic.ReferenceEqualityComparer.Instance))[name] = value;
+        (Globals.GeneratedBindings ??= new(System.Collections.Generic.ReferenceEqualityComparer.Instance))[name] = value;
         return true;
     }
 
     internal bool TryReadVmTemporary(Token name, out RuntimeValue value)
     {
-        if (_vmGeneratedBindings?.TryGetValue(name, out value) == true) return true;
+        if (_globals?.GeneratedBindings?.TryGetValue(name, out value) == true) return true;
         if (Enclosing is not null) return Enclosing.TryReadVmTemporary(name, out value);
         value = default;
         return false;
@@ -75,9 +91,9 @@ public class RuntimeEnvironment : ScopeChain<RuntimeValue, RuntimeEnvironment>
 
     internal bool TryAssignVmTemporary(Token name, RuntimeValue value)
     {
-        if (_vmGeneratedBindings?.ContainsKey(name) == true)
+        if (_globals?.GeneratedBindings is { } bindings && bindings.ContainsKey(name))
         {
-            _vmGeneratedBindings[name] = value;
+            bindings[name] = value;
             return true;
         }
         return Enclosing?.TryAssignVmTemporary(name, value) == true;
@@ -150,18 +166,16 @@ public class RuntimeEnvironment : ScopeChain<RuntimeValue, RuntimeEnvironment>
     }
 
     // VM closures retain realm-owned intrinsic data, never their evaluating host.
-    private Execution.PromiseIntrinsicState? _vmPromiseRealm;
     internal Execution.PromiseIntrinsicState? VmPromiseRealm
     {
-        get => _vmPromiseRealm ?? Enclosing?.VmPromiseRealm;
-        set => _vmPromiseRealm = value;
+        get => _globals?.PromiseRealm ?? Enclosing?.VmPromiseRealm;
+        set => Globals.PromiseRealm = value;
     }
 
-    private SharpTSGlobalThis? _vmGlobalObject;
     internal SharpTSGlobalThis? VmGlobalObject
     {
-        get => _vmGlobalObject ?? Enclosing?.VmGlobalObject;
-        set => _vmGlobalObject = value;
+        get => _globals?.GlobalObject ?? Enclosing?.VmGlobalObject;
+        set => Globals.GlobalObject = value;
     }
 
     // Ordinary invocations and class initializers explicitly own a null slot;
@@ -291,7 +305,7 @@ public class RuntimeEnvironment : ScopeChain<RuntimeValue, RuntimeEnvironment>
     private void DefineValue(string name, RuntimeValue value)
     {
         if (VmLexicalBindings?.TryInitialize(name, value) == true) return;
-        if (_objectBindings?.TryGetValue(name, out var binding) == true)
+        if (_globals?.ObjectBindings?.TryGetValue(name, out var binding) == true)
         {
             binding.Write(value, IsStrictMode);
             // A setter can reenter guest code and delete or redefine this binding.
@@ -313,17 +327,17 @@ public class RuntimeEnvironment : ScopeChain<RuntimeValue, RuntimeEnvironment>
     {
         if (HasObjectBinding(name)) return;
         Values[name] = IsUninitializedLocally(name) ? ReservedLexical : RuntimeValue.Undefined;
-        (_objectBindings ??= new(StringComparer.Ordinal))[name] = (read, write);
+        (Globals.ObjectBindings ??= new(StringComparer.Ordinal))[name] = (read, write);
     }
 
-    internal bool HasObjectBinding(string name) => _objectBindings?.ContainsKey(name) == true;
+    internal bool HasObjectBinding(string name) => _globals?.ObjectBindings?.ContainsKey(name) == true;
 
     internal bool DeleteLocalBinding(string name, SharpTSGlobalThis global)
     {
         if (HasObjectBinding(name))
         {
             if (!global.DeleteProperty(name)) return false;
-            _objectBindings!.Remove(name);
+            _globals!.ObjectBindings!.Remove(name);
         }
         else if (_evalVarNames?.Remove(name) != true)
             return false;
@@ -529,7 +543,7 @@ public class RuntimeEnvironment : ScopeChain<RuntimeValue, RuntimeEnvironment>
     private bool TryAssignLocal(string name, RuntimeValue value, bool strictMode)
     {
         if (VmLexicalBindings?.TryAssign(name, value) == true) return true;
-        if (_objectBindings?.TryGetValue(name, out var binding) == true)
+        if (_globals?.ObjectBindings?.TryGetValue(name, out var binding) == true)
         {
             CheckInitialized(Values[name], name);
             binding.Write(value, strictMode);
@@ -558,7 +572,7 @@ public class RuntimeEnvironment : ScopeChain<RuntimeValue, RuntimeEnvironment>
     private bool TryGetLocal(string name, out RuntimeValue value)
     {
         if (VmLexicalBindings?.TryRead(name, out value) == true) return true;
-        if (_objectBindings?.TryGetValue(name, out var binding) == true)
+        if (_globals?.ObjectBindings?.TryGetValue(name, out var binding) == true)
         {
             CheckInitialized(Values[name], name);
             value = binding.Read();

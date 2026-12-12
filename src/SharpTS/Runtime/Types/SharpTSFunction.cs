@@ -222,11 +222,17 @@ public class SharpTSFunction : ISharpTSCallable, ITypeCategorized
         // body and its lexical closure. Preserve it for both member and bare calls.
         RuntimeEnvironment closure = _declaration.IsStatic
             ? new RuntimeEnvironment(_closure, strictMode: true) : _closure;
-        RuntimeEnvironment environment = !_hasReceiverScope && !usesArguments &&
-            _declaration.Parameters is [{ IsRest: false, DefaultValue: null, HasBindingExpressions: false,
-                DestructuredProperties: null } parameter] && parameter.Name.Lexeme != "this"
-            ? new RuntimeEnvironment.SingleParameterCall(closure, functionStrict, parameter.Name.Lexeme)
-            : new RuntimeEnvironment(closure, functionStrict);
+        RuntimeEnvironment environment = _declaration.Parameters switch
+        {
+            [] when !_hasReceiverScope && !usesArguments =>
+                new RuntimeEnvironment(closure, "this", RuntimeValue.Undefined, isCatchParameter: false,
+                    strictMode: functionStrict),
+            [{ IsRest: false, DefaultValue: null, HasBindingExpressions: false,
+                DestructuredProperties: null } parameter]
+                when !_hasReceiverScope && !usesArguments && parameter.Name.Lexeme != "this" =>
+                new RuntimeEnvironment.SingleParameterCall(closure, functionStrict, parameter.Name.Lexeme),
+            _ => new RuntimeEnvironment(closure, functionStrict)
+        };
         environment.PrivateClass = PrivateOwner;
         environment.StaticSuper = _declaration.IsStatic;
         environment.NewTarget = newTarget;
@@ -413,8 +419,8 @@ public class SharpTSFunction : ISharpTSCallable, ITypeCategorized
             environment.Define("arguments", SharpTSArguments.Create(argsList, interpreter, _selfReference ?? this,
                 environment, _declaration.Parameters, _declaration.Body));
         }
-        ParameterBinder.BindRV(_declaration.Parameters, arguments, environment, interpreter, _declaration.Body);
-        var prepared = ParameterBinder.PrepareBody(_declaration.Parameters, _declaration.Body, environment, interpreter);
+        var prepared = ParameterBinder.BindAndPrepareBodyRV(
+            _declaration.Parameters, arguments, environment, interpreter, _declaration.Body);
 
         using var debugFrame = interpreter.EnterDebugFrame(
             _declaration.Name.Lexeme, prepared.Environment, _declaration);
@@ -846,8 +852,8 @@ public class SharpTSArrowFunction : ISharpTSCallable, ITypeCategorized
             environment.Define("this",
                 functionStrict ? SharpTSUndefined.Instance : (object?)interpreter.GlobalThis);
         }
-        ParameterBinder.BindRV(_declaration.Parameters, arguments, environment, interpreter, _declaration.BlockBody);
-        var prepared = ParameterBinder.PrepareBody(_declaration.Parameters, _declaration.BlockBody, environment, interpreter);
+        var prepared = ParameterBinder.BindAndPrepareBodyRV(
+            _declaration.Parameters, arguments, environment, interpreter, _declaration.BlockBody);
 
         using var debugFrame = interpreter.EnterDebugFrame(
             _declaration.Name?.Lexeme ?? "<arrow>", prepared.Environment, _declaration);

@@ -6,6 +6,36 @@ namespace SharpTS.Tests.SharedTests;
 public sealed class SingleParameterActivationTests
 {
     [Theory, ModeData]
+    public void ZeroArgumentCallsRetainTheirOwnReceiverAfterReturning(ExecutionMode mode)
+    {
+        const string source = """
+            function capture(this: any): any {
+                return () => this.tag;
+            }
+            const first = capture.call({ tag: "a" });
+            const second = capture.call({ tag: "b" });
+            console.log(first(), second(), first());
+            """;
+        Assert.Equal("a b a\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void VarRedeclarationSharesTheParameterOnlyWithinItsOwnCall(ExecutionMode mode)
+    {
+        const string source = """
+            function capture(value: any): any {
+                var value;
+                var initial = value;
+                return () => initial + ":" + (++value);
+            }
+            const first = capture(2);
+            const second = capture(7);
+            console.log(first(), second(), first());
+            """;
+        Assert.Equal("2:3 7:8 2:4\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
     public void EscapingCallsKeepIndependentParameterAndReceiverBindings(ExecutionMode mode)
     {
         const string source = """
