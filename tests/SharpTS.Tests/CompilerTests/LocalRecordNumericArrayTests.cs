@@ -34,12 +34,64 @@ public class LocalRecordNumericArrayTests
         var fn = assembly.GetType("$Program")!.GetMethod("checksum")!.CreateDelegate<Func<double, double>>();
         for (int i = 0; i < 20; i++) Assert.Equal(1501500, fn(1000));
         long start = GC.GetAllocatedBytesForCurrentThread();
-        double sum = fn(1000);
+        double sum = fn(20_000);
         long allocated = GC.GetAllocatedBytesForCurrentThread() - start;
-        Assert.Equal(1501500, sum);
-        // One observed induction value per row in a reserved double buffer.
-        Assert.InRange(allocated, 0, 10_000);
+        Assert.Equal(600_030_000, sum);
+        // A double per row would allocate a 160 KB large object on every call.
+        Assert.InRange(allocated, 0, 1_024);
         Assert.Empty(TestHarness.CompileAndVerifyOnly(Kernel));
+    }
+
+    [Fact]
+    public void ProjectionReplaysSuccessiveNumberIncrementsFromTheActualFirstRow()
+    {
+        const string source = """
+            interface Row { values: number[]; }
+            function last(start: number, end: number): number {
+                const rows: Row[] = [];
+                for (let i: number = start; i < end; i++) rows.push({values: [i]});
+                let result: number = -1;
+                for (let j = 0; j < rows.length; j++) {
+                    const row = rows[j];
+                    result = row.values[0];
+                }
+                return result;
+            }
+            """;
+        var method = StableNumericHotPathTests.FindFunction(StableNumericHotPathTests.Compile(source), "last");
+        var last = method.CreateDelegate<Func<double, double, double>>();
+        Assert.DoesNotContain(method.GetMethodBody()!.LocalVariables, v => v.LocalType == typeof(List<double>));
+        Assert.Equal(BitConverter.DoubleToInt64Bits(-0d), BitConverter.DoubleToInt64Bits(last(-0d, 1)));
+        // A single addition would round to the next double above 4.
+        double seed = Math.ScaleB(5, -53);
+        Assert.NotEqual(4d, seed + 4);
+        Assert.Equal(4d, last(seed, 5));
+        Assert.Equal(2.25, last(-1.75, 2.5));
+        Assert.Equal(-1d, last(double.NaN, 1));
+        Assert.Equal(-1d, last(2, 2));
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+    }
+
+    [Theory, ModeData]
+    public void ProjectedLengthCountsActualPushesWithAChangingBound(ExecutionMode mode)
+    {
+        const string source = """
+            interface Row { value: number; }
+            function collect(end: any): number {
+                const rows: Row[] = [];
+                for (let i: number = 1; i < end; i++) rows.push({value: i});
+                let sum: number = 0;
+                for (let j = 0; j < rows.length; j++) {
+                    const row = rows[j];
+                    sum = sum + row.value;
+                }
+                return sum;
+            }
+            let calls = 0;
+            const bound = { valueOf(): number { calls++; return calls <= 3 ? 99 : 0; } };
+            console.log(collect(bound), calls);
+            """;
+        Assert.Equal("6 4\n", TestHarness.Run(source, mode));
     }
 
     [Theory, ModeData]
@@ -137,7 +189,7 @@ public class LocalRecordNumericArrayTests
             console.log(total(3));
             """;
         var method = StableNumericHotPathTests.Compile(source).GetType("$Program")!.GetMethod("total")!;
-        Assert.Contains(method.GetMethodBody()!.LocalVariables, v => v.LocalType == typeof(List<double>));
+        Assert.DoesNotContain(method.GetMethodBody()!.LocalVariables, v => v.LocalType == typeof(List<double>));
         Assert.Equal("69\n", TestHarness.RunCompiled(source));
         Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
     }

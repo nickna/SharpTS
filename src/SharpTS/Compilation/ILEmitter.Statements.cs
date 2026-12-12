@@ -1766,13 +1766,14 @@ public partial class ILEmitter
             return;
 
         string name = reservation.Array.Name.Lexeme;
-        var projection = _projectedRecordList?.Name == name ? _projectedRecordList : null;
+        if (_projectedRecordList is { } projection && ReferenceEquals(loop.Initializer, projection.Plan.Counter))
+            return; // The projection has no backing list to reserve.
         var promoted = _ctx.TryGetPromotedArrayLocal(name);
         var queue = _ctx.TryGetPromotedQueueLocal(name);
-        var sourceLocal = projection?.Local ?? promoted?.Local ?? _ctx.Locals.GetLocal(name);
+        var sourceLocal = promoted?.Local ?? _ctx.Locals.GetLocal(name);
         if (sourceLocal is null)
             return;
-        var listType = projection?.Local.LocalType ?? queue?.Queue.Type ??
+        var listType = queue?.Queue.Type ??
             promoted?.Descriptor.GetListType(_ctx.Types) ?? _ctx.Types.ListOfObject;
         var listLocal = IL.DeclareLocal(listType);
         var countLocal = IL.DeclareLocal(_ctx.Types.Double);
