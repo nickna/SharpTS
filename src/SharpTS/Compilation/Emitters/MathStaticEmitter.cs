@@ -61,33 +61,9 @@ public sealed class MathStaticEmitter : IStaticTypeEmitterStrategy
             }
 
             emitter.EmitArgsArrayWithSpread(arguments);
-            if (arguments.Any(argument => argument is Expr.Spread))
-            {
-                il.Emit(OpCodes.Call, methodName == "min"
-                    ? ctx.Runtime!.Math.MinAdapter
-                    : ctx.Runtime!.Math.MaxAdapter);
-                return true;
-            }
-
-            // Complete argument evaluation before coercion/folding: an argument
-            // can enter a generator try guard, so no earlier numeric operand may
-            // remain on the stack while emitting that source expression.
-            var values = il.DeclareLocal(ctx.Types.ObjectArray);
-            il.Emit(OpCodes.Stloc, values);
-            var fold = methodName == "min"
-                ? ctx.Types.GetMethod(ctx.Types.Math, "Min", ctx.Types.Double, ctx.Types.Double)
-                : ctx.Types.GetMethod(ctx.Types.Math, "Max", ctx.Types.Double, ctx.Types.Double);
-            if (arguments.Count == 0)
-                il.Emit(OpCodes.Ldc_R8, methodName == "min" ? double.PositiveInfinity : double.NegativeInfinity);
-            for (int index = 0; index < arguments.Count; index++)
-            {
-                il.Emit(OpCodes.Ldloc, values);
-                il.Emit(OpCodes.Ldc_I4, index);
-                il.Emit(OpCodes.Ldelem_Ref);
-                il.Emit(OpCodes.Call, ctx.Runtime!.NumericCoercion.ToNumber);
-                if (index > 0) il.Emit(OpCodes.Call, fold);
-            }
-            il.Emit(OpCodes.Box, ctx.Types.Double);
+            il.Emit(OpCodes.Call, methodName == "min"
+                ? ctx.Runtime!.Math.MinAdapter
+                : ctx.Runtime!.Math.MaxAdapter);
             return true;
         }
 
@@ -447,24 +423,15 @@ public sealed class MathStaticEmitter : IStaticTypeEmitterStrategy
 
     internal static bool EmitsUnboxedFixedArityMinMax(
         IEmitterContext emitter, string methodName, IReadOnlyList<Expr> arguments)
-        => EmitsUnboxedFixedArityMinMax(emitter.Context.TypeMap,
-            emitter.Context.RuntimeFeatures, methodName, arguments);
+        => EmitsUnboxedFixedArityMinMax(emitter.Context.RuntimeFeatures, methodName, arguments);
 
+    // Even a dynamic argument must pass ToNumber before the intrinsic returns.
+    // Only the identity of the callee and the absence of spread matter here.
     internal static bool EmitsUnboxedFixedArityMinMax(
-        TypeSystem.TypeMap? typeMap, RuntimeFeatureSet? features,
-        string methodName, IReadOnlyList<Expr> arguments)
-    {
-        if (methodName is not ("min" or "max")
-            || features?.UsesMathMutation != false
-            || arguments.Any(argument => argument is Expr.Spread))
-            return false;
-
-        return arguments.All(argument =>
-            typeMap?.Get(argument) is
-                TypeSystem.TypeInfo.Primitive { Type: TokenType.TYPE_NUMBER }
-                or TypeSystem.TypeInfo.NumberLiteral
-                or TypeSystem.TypeInfo.Enum { Kind: TypeSystem.EnumKind.Numeric });
-    }
+        RuntimeFeatureSet? features, string methodName, IReadOnlyList<Expr> arguments)
+        => methodName is "min" or "max"
+            && features?.UsesMathMutation == false
+            && !arguments.Any(argument => argument is Expr.Spread);
 
     private static void EmitUnboxedFixedArityMinMax(
         IEmitterContext emitter, string methodName, IReadOnlyList<Expr> arguments)
@@ -481,26 +448,26 @@ public sealed class MathStaticEmitter : IStaticTypeEmitterStrategy
             return;
         }
 
-        // Evaluate every argument exactly once and in source order with a
-        // clear evaluation stack. The locals remain native doubles, so this
-        // also handles suspending/effectful numeric expressions without an
-        // object spill or a ToNumber boundary.
+        // Evaluate every argument before the first observable conversion.
+        // Registered object spills survive re-entry when a later argument suspends.
+        bool suspends = emitter.ArgsContainSuspension(arguments);
         var values = new LocalBuilder[arguments.Count];
         for (int i = 0; i < arguments.Count; i++)
         {
-            values[i] = il.DeclareLocal(ctx.Types.Double);
-            emitter.EmitExpressionAsDouble(arguments[i]);
-            il.Emit(OpCodes.Stloc, values[i]);
+            values[i] = !suspends && emitter is ExpressionEmitterBase expressions
+                ? expressions.SpillNumberOrObject(arguments[i])
+                : emitter.SpillBoxedArg(arguments[i]);
         }
 
         MethodInfo fold = methodName == "min"
             ? ctx.Types.GetMethod(ctx.Types.Math, "Min", ctx.Types.Double, ctx.Types.Double)
             : ctx.Types.GetMethod(ctx.Types.Math, "Max", ctx.Types.Double, ctx.Types.Double);
-        il.Emit(OpCodes.Ldloc, values[0]);
-        for (int i = 1; i < values.Length; i++)
+        for (int i = 0; i < values.Length; i++)
         {
             il.Emit(OpCodes.Ldloc, values[i]);
-            il.Emit(OpCodes.Call, fold);
+            if (values[i].LocalType != ctx.Types.Double)
+                il.Emit(OpCodes.Call, ctx.Runtime!.NumericCoercion.ToNumber);
+            if (i > 0) il.Emit(OpCodes.Call, fold);
         }
         emitter.SetStackType(StackType.Double);
     }

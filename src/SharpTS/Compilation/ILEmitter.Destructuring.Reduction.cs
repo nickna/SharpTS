@@ -14,7 +14,10 @@ public partial class ILEmitter
         string Accumulator,
         Expr Addition,
         IReadOnlyList<string> Bindings,
-        NumericRecordReadPlan Reads);
+        NumericRecordReadPlan Reads,
+        RecordCounterStore? Store);
+
+    private sealed record RecordCounterStore(LocalBuilder Alias, int Index);
 
     /// <summary>
     /// Versions a side-effect-free stable-record reduction such as
@@ -73,16 +76,10 @@ public partial class ILEmitter
         var counter = _ctx.Locals.GetLocal(counterName)!;
         var boundDouble = IL.DeclareLocal(_ctx.Types.Double);
         var boundInteger = IL.DeclareLocal(_ctx.Types.Int64);
-        var accumulatorInteger = IL.DeclareLocal(_ctx.Types.Int64);
-        var incrementInteger = IL.DeclareLocal(_ctx.Types.Int64);
         var values = reduction.Bindings.Select(_ => IL.DeclareLocal(_ctx.Types.Double)).ToArray();
 
         var slowStart = IL.DefineLabel();
-        var fastStart = IL.DefineLabel();
         var fastContinue = IL.DefineLabel();
-        var fastEnd = IL.DefineLabel();
-        var doubleStart = IL.DefineLabel();
-        var incrementReady = IL.DefineLabel();
         var end = IL.DefineLabel();
 
         _ctx.EnterLoop(end, fastContinue);
@@ -96,6 +93,19 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Stloc, boundInteger);
         IL.Emit(OpCodes.Ldloc, boundInteger);
         IL.Emit(OpCodes.Brfalse, end);
+        if (reduction.Store is { } store)
+        {
+            EmitRecordCounterReduction(store);
+            EmitSlowLoopAndExit();
+            return true;
+        }
+
+        var accumulatorInteger = IL.DeclareLocal(_ctx.Types.Int64);
+        var incrementInteger = IL.DeclareLocal(_ctx.Types.Int64);
+        var fastStart = IL.DefineLabel();
+        var fastEnd = IL.DefineLabel();
+        var doubleStart = IL.DefineLabel();
+        var incrementReady = IL.DefineLabel();
         EmitNumericRecordSnapshot(sourceLocal, reduction.Reads, values, slowStart);
 
         EmitExactIntegerGuard(accumulatorDouble, 0d, MaxSafeInteger, doubleStart);
@@ -180,19 +190,82 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Stloc, counter);
         IL.Emit(OpCodes.Br, doubleStart);
 
-        IL.MarkLabel(slowStart);
-        EmitCancellationCheck();
-        EmitConditionCheck(loop.Condition);
-        IL.Emit(OpCodes.Brfalse, end);
-        EmitStatement(loop.Body);
-        EmitForIncrement(loop.Increment, slowStart, counter);
-        IL.Emit(OpCodes.Br, slowStart);
-
-        IL.MarkLabel(end);
-        _ctx.ExitLoop();
-        _ctx.Locals.ExitScope();
-        SetStackUnknown();
+        EmitSlowLoopAndExit();
         return true;
+
+        // A plain own field assigned the induction variable is live, unlike the
+        // other fields in the snapshot. Keep that store in a local until the loop
+        // exits. The guarded loop cannot invoke guest code or change the key set.
+        void EmitRecordCounterReduction(RecordCounterStore store)
+        {
+            var dictionary = _ctx.Types.DictionaryStringObject;
+            IL.Emit(OpCodes.Ldloc, sourceLocal);
+            IL.Emit(OpCodes.Ldloc, store.Alias);
+            IL.Emit(OpCodes.Bne_Un, slowStart);
+            IL.Emit(OpCodes.Ldloc, sourceLocal);
+            IL.Emit(OpCodes.Brfalse, slowStart);
+            IL.Emit(OpCodes.Ldloc, sourceLocal);
+            IL.Emit(OpCodes.Callvirt, _ctx.Types.GetMethod(_ctx.Types.Object, "GetType"));
+            IL.Emit(OpCodes.Ldtoken, dictionary);
+            IL.Emit(OpCodes.Call, _ctx.Types.TypeGetTypeFromHandle);
+            IL.Emit(OpCodes.Bne_Un, slowStart);
+            IL.Emit(OpCodes.Ldloc, sourceLocal);
+            IL.Emit(OpCodes.Call, runtime.DescriptorStorage.IsFrozen);
+            IL.Emit(OpCodes.Brtrue, slowStart);
+            EmitNumericRecordSnapshot(sourceLocal, reduction.Reads with { Fields = null }, values, slowStart);
+
+            var start = IL.DefineLabel();
+            var finish = IL.DefineLabel();
+            var cancelled = IL.DeclareLocal(_ctx.Types.Boolean);
+            EmitCancellationCheck();
+            IL.MarkLabel(start);
+            IL.Emit(OpCodes.Ldloc, counter);
+            IL.Emit(OpCodes.Conv_R8);
+            IL.Emit(OpCodes.Stloc, values[store.Index]);
+            EmitSnapshotAddition(reduction.Addition);
+            IL.Emit(OpCodes.Stloc, accumulatorDouble);
+            IL.Emit(OpCodes.Ldloc, counter);
+            IL.Emit(OpCodes.Ldc_I8, 1L);
+            IL.Emit(OpCodes.Add);
+            IL.Emit(OpCodes.Stloc, counter);
+            IL.Emit(OpCodes.Volatile);
+            IL.Emit(OpCodes.Ldsfld, runtime.Cancellation.Requested);
+            IL.Emit(OpCodes.Stloc, cancelled);
+            IL.Emit(OpCodes.Ldloc, cancelled);
+            IL.Emit(OpCodes.Brtrue, finish);
+            IL.Emit(OpCodes.Ldloc, counter);
+            IL.Emit(OpCodes.Ldloc, boundInteger);
+            IL.Emit(OpCodes.Blt, start);
+
+            // Publish the last completed iteration before cancellation can unwind.
+            IL.MarkLabel(finish);
+            IL.Emit(OpCodes.Ldloc, sourceLocal);
+            IL.Emit(OpCodes.Castclass, dictionary);
+            IL.Emit(OpCodes.Ldstr, reduction.Reads.Properties[store.Index]);
+            IL.Emit(OpCodes.Ldloc, values[store.Index]);
+            IL.Emit(OpCodes.Box, _ctx.Types.Double);
+            IL.Emit(OpCodes.Callvirt, _ctx.Types.GetMethod(dictionary, "set_Item"));
+            IL.Emit(OpCodes.Ldloc, cancelled);
+            IL.Emit(OpCodes.Brfalse, end);
+            IL.Emit(OpCodes.Call, runtime.Cancellation.BuildException);
+            IL.Emit(OpCodes.Throw);
+        }
+
+        void EmitSlowLoopAndExit()
+        {
+            IL.MarkLabel(slowStart);
+            EmitCancellationCheck();
+            EmitConditionCheck(loop.Condition);
+            IL.Emit(OpCodes.Brfalse, end);
+            EmitStatement(loop.Body);
+            EmitForIncrement(loop.Increment, slowStart, counter);
+            IL.Emit(OpCodes.Br, slowStart);
+
+            IL.MarkLabel(end);
+            _ctx.ExitLoop();
+            _ctx.Locals.ExitScope();
+            SetStackUnknown();
+        }
 
         void EmitSnapshotAddition(Expr expression)
         {
@@ -216,21 +289,11 @@ public partial class ILEmitter
             out StableObjectDestructureReduction result)
         {
             result = null!;
-            if (body is not Stmt.Block
-                {
-                    Statements:
-                    [
-                        Stmt.Sequence { Statements: var destructure },
-                        Stmt.Expression
-                        {
-                            Expr: Expr.Assign
-                            {
-                                Name: var accumulator,
-                                Value: var addition
-                            }
-                        }
-                    ]
-                }
+            if (body is not Stmt.Block { Statements: var statements }
+                || statements.Count is not (2 or 3)
+                || statements[^2] is not Stmt.Sequence { Statements: var destructure }
+                || statements[^1] is not Stmt.Expression
+                    { Expr: Expr.Assign { Name: var accumulator, Value: var addition } }
                 || destructure.Count < 2
                 || destructure[0] is not Stmt.Var
                 {
@@ -291,13 +354,54 @@ public partial class ILEmitter
                 !TryCreateNumericRecordReadPlan(sourceDeclaration.Initializer!, keys, out var reads))
                 return false;
 
+            RecordCounterStore? store = null;
+            if (statements.Count == 3)
+            {
+                if (features.UsesWithEnvironment || _ctx.Locals.SymbolSink != null || _ctx.TypeMap is not { } types ||
+                    _ctx.ClosureAnalyzer is not { } closures || counterDeclaration.IsVar ||
+                    !IsPlainParameter(loopBound, _ctx.Types.Double, out _) ||
+                    statements[0] is not Stmt.Expression { Expr: Expr.Set
+                        { Object: Expr.Variable alias, Name: var key, Value: Expr.Variable value } } ||
+                    types.GetValueBinding(counterDeclaration.Name) is not { } indexBinding ||
+                    types.GetValueBinding(value.Name) != indexBinding ||
+                    types.GetValueBinding(incrementCounter.Name) != indexBinding ||
+                    types.GetValueBinding(conditionCounter.Name) != indexBinding)
+                    return false;
+
+                if (types.GetValueBinding(accumulator) is not { } sumBinding ||
+                    types.GetValueBinding(terms[0].Name) != sumBinding || types.IsConstBinding(accumulator) ||
+                    !closures.IsUncapturedFunctionBinding(terms[0], sumBinding, types) ||
+                    destructure.Skip(1).Any(s => s is not Stmt.Var { IsSourceConst: true }) ||
+                    properties.ContainsKey(alias.Name.Lexeme) ||
+                    keys.Distinct(StringComparer.Ordinal).Count() != keys.Count ||
+                    !keys.Contains(key.Lexeme))
+                    return false;
+
+                // Only two plain local references to the same fresh literal
+                // qualify. No dispatch or coercion can occur in the fast loop.
+                if (types.GetConstInitializer(source.Name) is not Expr.ObjectLiteral ||
+                    types.GetValueBinding(source.Name) is not { } sourceBinding ||
+                    !closures.IsUncapturedFunctionBinding(source, sourceBinding, types) ||
+                    types.GetConstInitializer(alias.Name) is not Expr.Variable original ||
+                    types.GetValueBinding(original.Name) != sourceBinding ||
+                    types.GetValueBinding(alias.Name) is not { } aliasBinding ||
+                    !closures.IsUncapturedFunctionBinding(alias, aliasBinding, types) ||
+                    _ctx.Locals.GetLocal(alias.Name.Lexeme) is not { } aliasLocal ||
+                    aliasLocal.LocalType != _ctx.Types.Object ||
+                    _ctx.Locals.GetLocal(source.Name.Lexeme)?.LocalType != _ctx.Types.Object)
+                    return false;
+
+                store = new RecordCounterStore(aliasLocal, keys.IndexOf(key.Lexeme));
+            }
+
             result = new StableObjectDestructureReduction(
                 source,
                 loopBound,
                 accumulator.Lexeme,
                 addition,
                 bindings,
-                reads);
+                reads,
+                store);
             return true;
         }
     }

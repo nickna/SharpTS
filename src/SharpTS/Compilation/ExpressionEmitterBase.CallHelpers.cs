@@ -1013,13 +1013,7 @@ public abstract partial class ExpressionEmitterBase
             }
             else if (allowNumericStorage && !hasSuspension && i >= regularCount)
             {
-                // Preserve the emitted representation: annotations must not coerce
-                // foreign values solely to qualify for numeric rest storage.
-                EmitExpression(arguments[i]);
-                var type = StackType == StackType.Double ? Types.Double : Types.Object;
-                if (type == Types.Object) EnsureBoxedArg(arguments[i]);
-                argLocals[i] = IL.DeclareLocal(type);
-                IL.Emit(OpCodes.Stloc, argLocals[i]);
+                argLocals[i] = SpillNumberOrObject(arguments[i]);
             }
             else
                 argLocals[i] = SpillBoxed(arguments[i] is Expr.Spread spread ? spread.Expression : arguments[i]);
@@ -1058,6 +1052,18 @@ public abstract partial class ExpressionEmitterBase
                 IL.Emit(OpCodes.Box, Types.Double);
             IL.Emit(OpCodes.Call, numericRest ? Ctx.Runtime.ArrayStorage.PushDouble : Ctx.Runtime.ArrayStorage.AppendRest);
         }
+    }
+
+    // For argument lists without suspension, preserve native doubles without
+    // coercing a foreign value just because it has a numeric annotation.
+    internal LocalBuilder SpillNumberOrObject(Expr argument)
+    {
+        EmitExpression(argument);
+        var type = StackType == StackType.Double ? Types.Double : Types.Object;
+        if (type == Types.Object) EnsureBoxedArg(argument);
+        var local = IL.DeclareLocal(type);
+        IL.Emit(OpCodes.Stloc, local);
+        return local;
     }
 
     /// <summary>

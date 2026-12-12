@@ -32,6 +32,15 @@ public partial class ILEmitter
         if (TryEmitStableRecordDestructureGet(g))
             return;
 
+        if (g is { Optional: false, Name.Lexeme: "length", Object: Expr.Variable keys } &&
+            _ctx.Locals.TryGetTag(keys.Name.Lexeme, out var tag) && ReferenceEquals(tag, ObjectKeyCountTag) &&
+            _ctx.TypeMap?.IsObjectKeyCount(keys.Name) == true)
+        {
+            IL.Emit(OpCodes.Ldloc, _ctx.Locals.GetLocal(keys.Name.Lexeme)!);
+            SetStackType(StackType.Double);
+            return;
+        }
+
         // Promoted string-accumulator `.length` (#857): direct StringBuilder.Length. .NET StringBuilder
         // .Length is UTF-16 code units, identical to JS string .length — no materialization.
         if (!g.Optional && g.Name.Lexeme == "length" && g.Object is Expr.Variable accLenVar

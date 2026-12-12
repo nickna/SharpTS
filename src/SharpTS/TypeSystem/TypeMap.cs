@@ -93,6 +93,9 @@ public class TypeMap
     internal void MarkSourceConstCaptureBinding(BindingSymbol binding) => _sourceConstCaptureBindings.Add(binding);
     internal bool IsConstCaptureBinding(BindingSymbol binding) => IsConstBinding(binding) || _sourceConstCaptureBindings.Contains(binding);
     internal bool IsConstBinding(Token name) => GetValueBinding(name) is { } binding && IsConstBinding(binding);
+    private readonly HashSet<BindingSymbol> _objectKeyCounts = new(ReferenceEqualityComparer.Instance);
+    internal void MarkObjectKeyCount(BindingSymbol binding) => _objectKeyCounts.Add(binding);
+    internal bool IsObjectKeyCount(Token name) => GetValueBinding(name) is { } binding && _objectKeyCounts.Contains(binding);
 
     // Stronger than conservative checker taint: an actual raw call flows into this exact
     // source slot. Optimizer exceptions must not erase this representation evidence.

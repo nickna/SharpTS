@@ -165,6 +165,19 @@ public sealed class UnboxedMathMinMaxTests
     }
 
     [Fact]
+    public void PassedMathObjectMayAcquireReplacementReturningAString()
+    {
+        const string source = """
+            function change(o: any) { o.min = () => "custom"; }
+            change(Math);
+            console.log(Math.min("3" as any, 2));
+            """;
+        var (errors, output) = TestHarness.CompileVerifyAndRun(source);
+        Assert.Empty(errors);
+        Assert.Equal("custom\n", output);
+    }
+
+    [Fact]
     public void ReplacedMathMethod_UsesLivePropertyDispatch()
     {
         const string source = """
@@ -195,7 +208,7 @@ public sealed class UnboxedMathMinMaxTests
     }
 
     [Fact]
-    public void DynamicAndSpreadControlsUseGenericAdaptersAndVerify()
+    public void FixedArityDynamicCallsCoerceWithoutPackingAndSpreadStillUsesAdapter()
     {
         const string source = NumericLoopSource + """
             function dynamicMin(a: any, b: any): number {
@@ -210,14 +223,86 @@ public sealed class UnboxedMathMinMaxTests
             """;
 
         Assembly assembly = Compile(source);
-        Assert.Contains(ReadInstructions(FindFunction(assembly, "dynamicMin")), instruction =>
-            instruction.Operand is MethodBase { Name: "ToNumber" });
+        var dynamicMin = FindFunction(assembly, "dynamicMin");
+        Assert.Equal(typeof(double), dynamicMin.ReturnType);
+        var instructions = ReadInstructions(dynamicMin).ToArray();
+        Assert.Equal(2, instructions.Count(instruction =>
+            instruction.Operand is MethodBase { Name: "ToNumber" }));
+        Assert.DoesNotContain(instructions, instruction =>
+            instruction.OpCode == OpCodes.Newarr || instruction.OpCode == OpCodes.Box);
         Assert.Contains(ReadInstructions(FindFunction(assembly, "spreadMax")), instruction =>
             instruction.Operand is MethodBase { Name: "MathMaxAdapter" });
 
         var (errors, output) = TestHarness.CompileVerifyAndRun(source);
         Assert.Empty(errors);
         Assert.Equal("14\n2\n7\n", output);
+    }
+
+    [Fact]
+    public void MixedPrimitiveLoop_KeepsNativeAccumulatorAndCoercesOnlyDynamicValue()
+    {
+        const string source = """
+            function mixed(a: any, b: any, n: number): number {
+                let total: number = 0;
+                for (let i: number = 0; i < n; i++) {
+                    const candidate: any = (i % 2) === 0 ? a : b;
+                    total = total + Math.min(candidate, 7);
+                }
+                return total;
+            }
+            console.log(mixed(8, "5", 100000));
+            """;
+        var loop = FindFunction(Compile(source), "mixed");
+        Assert.Equal(typeof(double), loop.ReturnType);
+        var instructions = ReadInstructions(loop).ToArray();
+        Assert.Single(instructions, instruction => instruction.Operand is MethodBase { Name: "ToNumber" });
+        Assert.DoesNotContain(instructions, instruction =>
+            instruction.OpCode == OpCodes.Newarr || instruction.OpCode == OpCodes.Box
+            || instruction.Operand is MethodBase { Name: "Add" or "MathMinAdapter" });
+        var (errors, output) = TestHarness.CompileVerifyAndRun(source);
+        Assert.Empty(errors);
+        Assert.Equal("600000\n", output);
+    }
+
+    [Theory, ModeData]
+    public void MixedCalls_EvaluateAllArgumentsBeforeOrderedConversions(ExecutionMode mode)
+    {
+        const string source = """
+            const log: string[] = [];
+            function arg(name: string, value: any): any {
+                log.push("eval " + name);
+                return { valueOf() {
+                    log.push("convert " + name);
+                    if (name === "bad") throw "failed";
+                    return value;
+                } };
+            }
+            console.log(Math.min(arg("a", "3"), 5, arg("b", 4)));
+            console.log(log.join(","));
+            log.length = 0;
+            try { Math.max(NaN, arg("bad", 2), arg("c", 3)); }
+            catch (error) { console.log(error); }
+            console.log(log.join(","));
+            const zero: any = "-0";
+            console.log(Object.is(Math.min(0, zero), -0), Object.is(Math.max(zero, 0), 0));
+            console.log(Number.isNaN(Math.max("x" as any, 2)));
+            """;
+        Assert.Equal("3\neval a,eval b,convert a,convert b\nfailed\neval bad,eval c,convert bad\ntrue true\ntrue\n",
+            TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void LaterAwaitPreservesEarlierArguments(ExecutionMode mode)
+    {
+        const string source = """
+            async function run() {
+                const value: any = "6";
+                console.log(Math.min(value, await Promise.resolve(8)));
+                console.log(Math.max(7, await Promise.resolve(5)));
+            }
+            run();
+            """;
+        Assert.Equal("6\n7\n", TestHarness.Run(source, mode));
     }
 
     private static Assembly Compile(string source)
