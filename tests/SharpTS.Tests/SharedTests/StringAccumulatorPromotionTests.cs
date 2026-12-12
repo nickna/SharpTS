@@ -18,6 +18,20 @@ namespace SharpTS.Tests.SharedTests;
 public class StringAccumulatorPromotionTests
 {
     [Theory, ModeData]
+    public void FlatteningSharedPrefixDoesNotDuplicateItsSuffix(ExecutionMode mode)
+    {
+        const string source = """
+            const base = "x".repeat(80);
+            const prefix = base + "😀";
+            const left = prefix + "L";
+            const right = prefix + "R";
+            console.log(prefix.slice(-2), left.slice(-3), right.slice(-3));
+            console.log((left + right).length, left === base + "😀L", right === base + "😀R");
+            """;
+        Assert.Equal("😀 😀L 😀R\n166 true true\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
     public void AppendedStringsRetainEarlierValuesAcrossReadsAndBranches(ExecutionMode mode)
     {
         const string source = """

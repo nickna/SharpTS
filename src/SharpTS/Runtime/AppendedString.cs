@@ -6,41 +6,47 @@ namespace SharpTS.Runtime;
 /// </summary>
 internal sealed class AppendedString
 {
-    private sealed class Segment(object prefix, string suffix)
-    {
-        internal readonly object Prefix = prefix;
-        internal readonly string Suffix = suffix;
-    }
-
-    // Either a chain of segments ending in a string, or the entire flat string.
-    // Sharing a chain never mutates the value observed by an earlier assignment.
-    private volatile object _content;
+    // The suffix is nonempty, so the prefix is always shorter than Length.
+    // Flattening publishes a full-length string in place of the prefix. Each
+    // reader takes one snapshot per node, including shared, already read prefixes.
+    private volatile object _prefixOrText;
+    private readonly string _suffix;
     internal int Length { get; }
 
     internal AppendedString(object prefix, int length, string suffix)
     {
-        _content = new Segment(prefix is AppendedString appended ? appended._content : prefix, suffix);
+        _prefixOrText = prefix;
+        _suffix = suffix;
         Length = length;
     }
 
     internal string Materialize()
     {
-        object content = _content;
-        if (content is string text)
+        if (_prefixOrText is string text && text.Length == Length)
             return text;
 
-        string result = string.Create(Length, content, static (remaining, prefix) =>
+        string result = string.Create(Length, this, static (remaining, node) =>
         {
-            while (prefix is Segment segment)
+            while (true)
             {
-                int start = remaining.Length - segment.Suffix.Length;
-                segment.Suffix.AsSpan().CopyTo(remaining[start..]);
+                object prefix = node._prefixOrText;
+                if (prefix is string flat && flat.Length == remaining.Length)
+                {
+                    flat.AsSpan().CopyTo(remaining);
+                    return;
+                }
+                int start = remaining.Length - node._suffix.Length;
+                node._suffix.AsSpan().CopyTo(remaining[start..]);
                 remaining = remaining[..start];
-                prefix = segment.Prefix;
+                if (prefix is string initial)
+                {
+                    initial.AsSpan().CopyTo(remaining);
+                    return;
+                }
+                node = (AppendedString)prefix;
             }
-            ((string)prefix).AsSpan().CopyTo(remaining);
         });
-        _content = result;
+        _prefixOrText = result;
         return result;
     }
 }
