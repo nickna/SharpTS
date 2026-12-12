@@ -43,55 +43,12 @@ public class LocalRecordNumericArrayTests
     }
 
     [Fact]
-    public void ProjectionReplaysSuccessiveNumberIncrementsFromTheActualFirstRow()
+    public void ProjectionReplaysNumberIncrementsWithoutAList()
     {
-        const string source = """
-            interface Row { values: number[]; }
-            function last(start: number, end: number): number {
-                const rows: Row[] = [];
-                for (let i: number = start; i < end; i++) rows.push({values: [i]});
-                let result: number = -1;
-                for (let j = 0; j < rows.length; j++) {
-                    const row = rows[j];
-                    result = row.values[0];
-                }
-                return result;
-            }
-            """;
+        const string source = SharedTests.ProjectedRecordTraversalTests.LastRow;
         var method = StableNumericHotPathTests.FindFunction(StableNumericHotPathTests.Compile(source), "last");
-        var last = method.CreateDelegate<Func<double, double, double>>();
         Assert.DoesNotContain(method.GetMethodBody()!.LocalVariables, v => v.LocalType == typeof(List<double>));
-        Assert.Equal(BitConverter.DoubleToInt64Bits(-0d), BitConverter.DoubleToInt64Bits(last(-0d, 1)));
-        // A single addition would round to the next double above 4.
-        double seed = Math.ScaleB(5, -53);
-        Assert.NotEqual(4d, seed + 4);
-        Assert.Equal(4d, last(seed, 5));
-        Assert.Equal(2.25, last(-1.75, 2.5));
-        Assert.Equal(-1d, last(double.NaN, 1));
-        Assert.Equal(-1d, last(2, 2));
         Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
-    }
-
-    [Theory, ModeData]
-    public void ProjectedLengthCountsActualPushesWithAChangingBound(ExecutionMode mode)
-    {
-        const string source = """
-            interface Row { value: number; }
-            function collect(end: any): number {
-                const rows: Row[] = [];
-                for (let i: number = 1; i < end; i++) rows.push({value: i});
-                let sum: number = 0;
-                for (let j = 0; j < rows.length; j++) {
-                    const row = rows[j];
-                    sum = sum + row.value;
-                }
-                return sum;
-            }
-            let calls = 0;
-            const bound = { valueOf(): number { calls++; return calls <= 3 ? 99 : 0; } };
-            console.log(collect(bound), calls);
-            """;
-        Assert.Equal("6 4\n", TestHarness.Run(source, mode));
     }
 
     [Theory, ModeData]
