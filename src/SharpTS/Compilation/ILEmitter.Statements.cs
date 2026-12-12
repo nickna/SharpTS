@@ -922,14 +922,19 @@ public partial class ILEmitter
         type is TypeSystem.TypeInfo.Primitive { Type: TokenType.TYPE_NUMBER }
             or TypeSystem.TypeInfo.NumberLiteral;
 
-    // An ascending integer counter with literal endpoints can compare directly
-    // in Int64. The same proof supplies the trip count for loop reductions.
-    private (LocalBuilder Counter, int Limit, long Count)? GetFixedIntegerLoop(Stmt.For loop, string? name)
+    private readonly record struct AscendingIntegerLoop(LocalBuilder Counter, int From, Expr Bound, int? FixedLimit)
+    {
+        public long? TripCount => (long?)FixedLimit - From;
+    }
+
+    // A literal upper bound also permits a direct Int64 comparison. A dynamic
+    // bound needs a separate proof before a reduction can read it just once.
+    private AscendingIntegerLoop? GetAscendingIntegerLoop(Stmt.For loop, string? name)
     {
         if (name is null || !IsIntegerCounterLocal(name) || _ctx.TypeMap is not { } types ||
             loop.Initializer is not Stmt.Var { IsVar: false, Initializer: { } initial } induction ||
             loop.Condition is not Expr.Binary { Operator.Type: TokenType.LESS, Left: Expr.Variable index } condition ||
-            !TryGetInt32Literal(initial, out int from) || !TryGetInt32Literal(condition.Right, out int to) || to <= from)
+            !TryGetInt32Literal(initial, out int from))
             return null;
 
         var increment = loop.Increment switch
@@ -941,7 +946,8 @@ public partial class ILEmitter
         if (increment is null || induction.Name.Lexeme != name || types.GetValueBinding(induction.Name) is not { } symbol ||
             types.GetValueBinding(index.Name) != symbol || types.GetValueBinding(increment.Name) != symbol)
             return null;
-        return (_ctx.Locals.GetLocal(name)!, to, (long)to - from);
+        int? limit = TryGetInt32Literal(condition.Right, out int to) && to > from ? to : null;
+        return new(_ctx.Locals.GetLocal(name)!, from, condition.Right, limit);
     }
 
     /// <summary>
@@ -1034,9 +1040,10 @@ public partial class ILEmitter
 
             // Array hoist preamble: emit isinst checks for loop-invariant arrays
             var hoisted = EmitArrayHoistPreamble(f.Body, f.Condition, f.Increment);
-            var fixedLoop = GetFixedIntegerLoop(f, activeIntCounter);
+            var ascending = GetAscendingIntegerLoop(f, activeIntCounter);
             var packedLoopComplete = EmitGuardedNumericRestReduction(f, activeIntCounter)
-                ?? EmitGuardedRemainderReduction(f, fixedLoop?.Count)
+                ?? EmitGuardedModularSum(f, ascending)
+                ?? EmitGuardedRemainderReduction(f, ascending?.TripCount)
                 ?? EmitCountedIndexWriteReservation(f, activeIntCounter)
                 ?? EmitPackedPrefixSum(f, activeIntCounter);
             // Typed-array receiver hoist (#928): cast loop-invariant numeric TypedArray receivers once.
@@ -1057,10 +1064,10 @@ public partial class ILEmitter
             builder.MarkLabel(startLabel);
             EmitCancellationCheck();
 
-            if (fixedLoop is { } counted)
+            if (ascending is { FixedLimit: { } limit } counted)
             {
                 IL.Emit(OpCodes.Ldloc, counted.Counter);
-                IL.Emit(OpCodes.Ldc_I8, (long)counted.Limit);
+                IL.Emit(OpCodes.Ldc_I8, (long)limit);
                 builder.Emit_Bge(endLabel);
             }
             else if (f.Condition != null)
@@ -1084,7 +1091,7 @@ public partial class ILEmitter
             {
                 // Fixed Int32 ranges and zero-based projected traversals (at most
                 // uint.MaxValue rows) cannot reach either precision boundary.
-                bool bounded = fixedLoop != null || (_projectedRecordList is { } list
+                bool bounded = ascending?.FixedLimit != null || (_projectedRecordList is { } list
                     && f.Condition is Expr.Binary comparison && ReferenceEquals(comparison.Right, list.Plan.Length));
                 EmitForIncrement(f.Increment, startLabel, !bounded && activeIntCounter != null
                     ? _ctx.Locals.GetLocal(activeIntCounter) : null);

@@ -5,6 +5,17 @@ namespace SharpTS.Compilation;
 
 public partial class ILEmitter
 {
+    private bool IsPlainParameter(Expr.Variable variable, Type parameterType, out int slot)
+    {
+        slot = -1;
+        return !_ctx.Locals.HasLocal(variable.Name.Lexeme) &&
+            !_ctx.CellBindingLocals.ContainsKey(variable.Name.Lexeme) &&
+            _ctx.TryGetParameter(variable.Name.Lexeme, out slot) &&
+            _ctx.TryGetParameterType(variable.Name.Lexeme, out var actual) && actual == parameterType &&
+            _ctx.TypeMap?.GetValueBinding(variable.Name) is { } symbol &&
+            _ctx.ClosureAnalyzer?.IsUncapturedFunctionBinding(variable, symbol, _ctx.TypeMap) == true;
+    }
+
     // Version a counted scalar reduction only when every selected callback has
     // a four-Number entry and the seed is a Number. A miss must take the ordinary
     // loop from its beginning: JavaScript + can start concatenating on any call.
@@ -109,17 +120,6 @@ public partial class ILEmitter
         IL.MarkLabel(fallback);
         SetStackUnknown();
         return complete;
-
-        bool IsPlainParameter(Expr.Variable variable, Type parameterType, out int slot)
-        {
-            slot = -1;
-            return !_ctx.Locals.HasLocal(variable.Name.Lexeme) &&
-                !_ctx.CellBindingLocals.ContainsKey(variable.Name.Lexeme) &&
-                _ctx.TryGetParameter(variable.Name.Lexeme, out slot) &&
-                _ctx.TryGetParameterType(variable.Name.Lexeme, out var actual) && actual == parameterType &&
-                _ctx.TypeMap?.GetValueBinding(variable.Name) is { } symbol &&
-                _ctx.ClosureAnalyzer?.IsUncapturedFunctionBinding(variable, symbol, _ctx.TypeMap) == true;
-        }
 
         bool IsCounterNumber(Expr expr) => expr switch
         {
