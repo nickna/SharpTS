@@ -6,15 +6,8 @@ namespace SharpTS.Tests.SharedTests;
 /// <summary>
 /// Pins interpreter/compiled parity for the native-int modulo fast path (#928).
 ///
-/// In compiled mode, <c>counter % integerLiteral</c> is emitted as a native int64 <c>rem</c>
-/// followed by <c>conv.r8</c> (<see cref="SharpTS.Compilation.ILEmitter"/>
-/// <c>TryEmitIntegerCounterModulo</c>) instead of an FP <c>fmod</c> on two doubles — the
-/// <c>fmod</c> is the dominant per-iteration cost in numeric write kernels. C# <c>long %</c> and
-/// JS <c>%</c> are both truncated (the result takes the dividend's sign), so the optimization is
-/// bit-identical to the double computation for every <c>|dividend| ≤ 2^53</c> — the same range the
-/// int-counter representation already accepts (<c>SHARPTS_INT_LOOP_COUNTER</c>). The interpreter
-/// never takes the fast path, so each theory below asserts both modes agree, and every expected
-/// value is ground-truthed against Node (= the JS spec).
+/// A native integer remainder requires an exact, nonnegative dividend. The
+/// Number path must round expressions before % and preserve a negative zero.
 /// </summary>
 public class ModuloParityTests
 {
@@ -56,13 +49,29 @@ public class ModuloParityTests
     [Theory, ModeData]
     public void CounterPlusMinusLiteral_Dividend(ExecutionMode mode)
     {
-        // `(i + k) % m` and `(i - k) % m` — the counter±literal dividend shapes the fast path recognizes.
         var source = """
             let r: string = "";
             for (let i: number = 0; i < 8; i++) { r += ((i + 1) % 4) + ":" + ((i - 2) % 5) + " "; }
             console.log(r);
             """;
         Assert.Equal("1:-2 2:-1 3:0 0:1 1:2 2:3 3:4 0:0 \n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void CounterRemaindersPreserveSignedZeroAndRoundBeforeDivision(ExecutionMode mode)
+    {
+        const string source = """
+            function run(): void {
+                for (let i = 0; i < 1; i++) console.log(Object.is((i - 3) % 3, -0));
+                for (let i = -3; i < -2; i++) console.log(Object.is(i % 3, -0));
+                for (let i = 1; i < 2; i++) {
+                    console.log((i + 9007199254740992) % 3);
+                    console.log("r" + ((9007199254740992 + i) % 3));
+                }
+            }
+            run();
+            """;
+        Assert.Equal("true\ntrue\n2\nr2\n", TestHarness.Run(source, mode));
     }
 
     [Theory, ModeData]

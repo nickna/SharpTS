@@ -646,16 +646,12 @@ public partial class ILEmitter
         // the increment stays native int, and recognized index sites (a[i], a[i±k]) consume the
         // int directly. The analyzer guarantees the counter is non-captured, non-reassigned, and
         // integer-initialized, so this early return safely bypasses the capture/array paths below.
-        if (_integerLoopCounterName == v.Name.Lexeme
-            && (TryGetIntegerCounterInit(v.Initializer, out _)
-                || (v.Initializer != null && IsIntegerCounterValueI8(v.Initializer))))
+        if (ReferenceEquals(_integerCounterLoop?.Initializer, v)
+            && ForLoopAnalyzer.TryGetExactIntegerLiteral(v.Initializer, out long counterInit))
         {
             var intLocal = _ctx.Locals.DeclareLocal(v.Name.Lexeme, _ctx.Types.Int64);
             _ctx.IntegerCounterLocals.Add(v.Name.Lexeme);
-            if (TryGetIntegerCounterInit(v.Initializer, out long counterInit))
-                IL.Emit(OpCodes.Ldc_I8, counterInit);
-            else
-                _ = TryEmitIntegerCounterValueI8(v.Initializer!);
+            IL.Emit(OpCodes.Ldc_I8, counterInit);
             IL.Emit(OpCodes.Stloc, intLocal);
             return;
         }
@@ -848,11 +844,10 @@ public partial class ILEmitter
     private string? _optimizedLoopCounterName;
 
     /// <summary>
-    /// Integer loop-counter prototype (#928): name of the for-loop counter to back with a native
-    /// Int64 slot for the current loop, or null. Consulted by EmitVarStatement at the counter's
-    /// declaration. Gated by <see cref="ForLoopAnalyzer.IntegerCounterEnabled"/>.
+    /// The current loop admitted by AnalyzeIntegerCounter. Its initializer identifies
+    /// the native slot and its direction determines whether the counter can be negative.
     /// </summary>
-    private string? _integerLoopCounterName;
+    private Stmt.For? _integerCounterLoop;
 
     /// <summary>
     /// Check whether a local variable can use an unboxed double (float64) IL type
@@ -927,28 +922,6 @@ public partial class ILEmitter
         type is TypeSystem.TypeInfo.Primitive { Type: TokenType.TYPE_NUMBER }
             or TypeSystem.TypeInfo.NumberLiteral;
 
-    /// <summary>
-    /// Integer loop-counter prototype (#928): extracts an integer-literal initializer (incl. unary
-    /// minus, e.g. <c>let i = -1</c>) as a <c>long</c>. Mirrors <c>ForLoopAnalyzer</c>'s eligibility
-    /// check; returns false for non-integer or non-literal initializers (defensive — the analyzer
-    /// already required an integer literal before the counter name reaches here).
-    /// </summary>
-    private static bool TryGetIntegerCounterInit(Expr? initializer, out long value)
-    {
-        value = 0;
-        double d;
-        if (initializer is Expr.Literal { Value: double lit })
-            d = lit;
-        else if (initializer is Expr.Unary { Operator.Type: TokenType.MINUS, Right: Expr.Literal { Value: double neg } })
-            d = -neg;
-        else
-            return false;
-        if (double.IsNaN(d) || double.IsInfinity(d) || d != Math.Truncate(d))
-            return false;
-        value = (long)d;
-        return true;
-    }
-
     // An ascending integer counter with literal endpoints can compare directly
     // in Int64. The same proof supplies the trip count for loop reductions.
     private (LocalBuilder Counter, int Limit, long Count)? GetFixedIntegerLoop(Stmt.For loop, string? name)
@@ -990,13 +963,12 @@ public partial class ILEmitter
 
         // Integer loop-counter prototype (#928): when gated on, back a provably-integer monotonic
         // counter with a native Int64 slot. Save/restore the field so nested loops don't clobber it.
-        var savedIntCounterName = _integerLoopCounterName;
+        var savedIntegerLoop = _integerCounterLoop;
         string? activeIntCounter = !needsHeaderScope && ForLoopAnalyzer.IntegerCounterEnabled
             ? ForLoopAnalyzer.AnalyzeIntegerCounter(
                 f, _ctx.ClosureAnalyzer, _ctx.IntegerCounterLocals)
             : null;
-        if (activeIntCounter != null)
-            _integerLoopCounterName = activeIntCounter;
+        _integerCounterLoop = activeIntCounter != null ? f : null;
 
         try
         {
@@ -1073,6 +1045,7 @@ public partial class ILEmitter
             // indexed growth refreshes the span; method-call mutation is rejected by analysis.
             var boolSpanHoisted = EmitPromotedBooleanSpanHoistPreamble(
                 f.Body, f.Condition, f.Increment);
+            packedLoopComplete ??= EmitGuardedBooleanStride(f);
 
             var builder = _ctx.ILBuilder;
             var startLabel = builder.DefineLabel("for_start");
@@ -1109,8 +1082,12 @@ public partial class ILEmitter
 
             if (f.Increment != null)
             {
-                EmitExpression(f.Increment);
-                IL.Emit(OpCodes.Pop);
+                // Fixed Int32 ranges and zero-based projected traversals (at most
+                // uint.MaxValue rows) cannot reach either precision boundary.
+                bool bounded = fixedLoop != null || (_projectedRecordList is { } list
+                    && f.Condition is Expr.Binary comparison && ReferenceEquals(comparison.Right, list.Plan.Length));
+                EmitForIncrement(f.Increment, startLabel, !bounded && activeIntCounter != null
+                    ? _ctx.Locals.GetLocal(activeIntCounter) : null);
             }
 
             builder.Emit_Br(startLabel);
@@ -1148,9 +1125,29 @@ public partial class ILEmitter
             // local in an enclosing scope is not mistaken for an integer counter.
             if (activeIntCounter != null)
                 _ctx.IntegerCounterLocals.Remove(activeIntCounter);
-            _integerLoopCounterName = savedIntCounterName;
+            _integerCounterLoop = savedIntegerLoop;
             _stringScanSnapshots = savedStringSnapshots;
         }
+    }
+
+    private static bool IsAscendingUnitStep(Expr? increment) =>
+        increment is Expr.PostfixIncrement { Operator.Type: TokenType.PLUS_PLUS }
+            or Expr.PrefixIncrement { Operator.Type: TokenType.PLUS_PLUS };
+
+    private void EmitForIncrement(Expr increment, Label start, LocalBuilder? unboundedCounter)
+    {
+        // At +2^53, ++ rounds back to the current Number (likewise -- at -2^53).
+        // The update result is discarded. Recheck cancellation and the original
+        // condition even when the step is a no-op, including on specialized fallbacks.
+        if (unboundedCounter?.LocalType == _ctx.Types.Int64)
+        {
+            const long limit = ForLoopAnalyzer.UnitStepLimit;
+            IL.Emit(OpCodes.Ldloc, unboundedCounter);
+            IL.Emit(OpCodes.Ldc_I8, IsAscendingUnitStep(increment) ? limit : -limit);
+            IL.Emit(OpCodes.Beq, start);
+        }
+        EmitExpression(increment);
+        IL.Emit(OpCodes.Pop);
     }
 
     /// <summary>
@@ -1170,7 +1167,7 @@ public partial class ILEmitter
         if (_ctx.ExceptionBlockDepth != 0
             || loop.Initializer is not Stmt.Var counterDeclaration
             || counterDeclaration.Name.Lexeme != counterName
-            || !TryGetIntegerCounterInit(counterDeclaration.Initializer, out long initialCounter)
+            || !ForLoopAnalyzer.TryGetExactIntegerLiteral(counterDeclaration.Initializer, out long initialCounter)
             || initialCounter != 1
             || loop.Increment is not Expr.PostfixIncrement
             {
@@ -1353,8 +1350,7 @@ public partial class ILEmitter
         EmitConditionCheck(loop.Condition);
         IL.Emit(OpCodes.Brfalse, end);
         EmitStatement(loop.Body);
-        EmitExpression(loop.Increment);
-        IL.Emit(OpCodes.Pop);
+        EmitForIncrement(loop.Increment, slowStart, counter);
         IL.Emit(OpCodes.Br, slowStart);
 
         IL.MarkLabel(end);
@@ -1393,7 +1389,7 @@ public partial class ILEmitter
         if (_ctx.ExceptionBlockDepth != 0 || value is null
             || loop.Initializer is not Stmt.Var counterDeclaration
             || counterDeclaration.Name.Lexeme != counterName
-            || !TryGetIntegerCounterInit(counterDeclaration.Initializer, out long initialCounter)
+            || !ForLoopAnalyzer.TryGetExactIntegerLiteral(counterDeclaration.Initializer, out long initialCounter)
             || initialCounter != 0
             || loop.Increment is not Expr.PostfixIncrement
             {
@@ -1509,8 +1505,7 @@ public partial class ILEmitter
         EmitConditionCheck(loop.Condition);
         IL.Emit(OpCodes.Brfalse, end);
         EmitStatement(loop.Body);
-        EmitExpression(loop.Increment);
-        IL.Emit(OpCodes.Pop);
+        EmitForIncrement(loop.Increment, slowStart, counter);
         IL.Emit(OpCodes.Br, slowStart);
 
         IL.MarkLabel(end);
@@ -1610,6 +1605,89 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Call, _ctx.Runtime.Cancellation.BuildException);
         IL.Emit(OpCodes.Throw);
         IL.MarkLabel(notCancelled);
+    }
+
+    // A strided fill can use integer indices when the entire range fits the
+    // existing span. Keep the original Number initializer (including i * i)
+    // and fall back before any writes if the range or stride is unsuitable.
+    private Label? EmitGuardedBooleanStride(Stmt.For loop)
+    {
+        var body = loop.Body is Stmt.Block { Statements: [var single] } ? single : loop.Body;
+        if (_ctx.Locals.SymbolSink != null || _ctx.ExceptionBlockDepth != 0
+            || loop.Initializer is not Stmt.Var { IsVar: false, Initializer: not null } declaration
+            || loop.Condition is not Expr.Binary { Operator.Type: TokenType.LESS,
+                Left: Expr.Variable test, Right: Expr.Variable bound }
+            || loop.Increment is not Expr.Assign { Value: Expr.Binary { Operator.Type: TokenType.PLUS,
+                Left: Expr.Variable current, Right: Expr.Variable step } } update
+            || body is not Stmt.Expression { Expr: Expr.SetIndex { Object: Expr.Variable array,
+                Index: Expr.Variable index, Value: Expr.Literal { Value: bool value } } }
+            || _ctx.TryGetPromotedArrayLocal(array.Name.Lexeme) is not { Descriptor.Kind: ArrayElementsKind.Bool }
+            || _ctx.TryGetHoistedPromotedBooleanSpan(array.Name.Lexeme) is not { } span)
+            return null;
+
+        string name = declaration.Name.Lexeme;
+        if (test.Name.Lexeme != name || update.Name.Lexeme != name || current.Name.Lexeme != name
+            || index.Name.Lexeme != name || _ctx.Locals.HasLocal(bound.Name.Lexeme)
+            || !_ctx.TryGetParameter(bound.Name.Lexeme, out int boundArg)
+            || !_ctx.TryGetParameterType(bound.Name.Lexeme, out var boundType) || boundType != _ctx.Types.Double
+            || _ctx.Locals.GetLocal(name) is not { } initial || initial.LocalType != _ctx.Types.Double
+            || !IsPrimitiveNumericStorage(name) || !IsPrimitiveNumericStorage(bound.Name.Lexeme)
+            || !IsIntegerCounterLocal(step.Name.Lexeme))
+            return null;
+
+        var stride = _ctx.Locals.GetLocal(step.Name.Lexeme)!;
+        var fallback = IL.DefineLabel();
+        var start = IL.DefineLabel();
+        var complete = _ctx.ILBuilder.DefineLabel("boolean_stride_complete");
+        var position = IL.DeclareLocal(_ctx.Types.Int64);
+        var limit = IL.DeclareLocal(_ctx.Types.Int32);
+        EmitExactIntegerGuard(initial, 0, int.MaxValue, fallback);
+        IL.Emit(OpCodes.Ldloc, stride);
+        IL.Emit(OpCodes.Ldc_I8, 0L);
+        IL.Emit(OpCodes.Ble, fallback);
+        IL.Emit(OpCodes.Ldloc, stride);
+        IL.Emit(OpCodes.Ldc_I8, (long)int.MaxValue);
+        IL.Emit(OpCodes.Bgt, fallback);
+
+        // The bound is a primitive slot and the sole statement writes a
+        // boolean literal. Neither the bound nor the stride can change.
+        IL.Emit(OpCodes.Ldarg, boundArg);
+        IL.Emit(OpCodes.Dup);
+        IL.Emit(OpCodes.Conv_I4);
+        IL.Emit(OpCodes.Stloc, limit);
+        IL.Emit(OpCodes.Ldloc, limit);
+        IL.Emit(OpCodes.Conv_R8);
+        IL.Emit(OpCodes.Bne_Un, fallback);
+        IL.Emit(OpCodes.Ldloc, limit);
+        IL.Emit(OpCodes.Ldloca, span.SpanLocal);
+        IL.Emit(OpCodes.Call, BoolSpanLength);
+        IL.Emit(OpCodes.Bgt_Un, fallback);
+
+        // Even the final overshoot is bounded by twice Int32.MaxValue, so
+        // every addition is exact in both Int64 and Number.
+        IL.Emit(OpCodes.Ldloc, initial);
+        IL.Emit(OpCodes.Conv_I8);
+        IL.Emit(OpCodes.Stloc, position);
+        IL.MarkLabel(start);
+        EmitCancellationCheck();
+        IL.Emit(OpCodes.Ldloc, position);
+        IL.Emit(OpCodes.Ldloc, limit);
+        IL.Emit(OpCodes.Conv_I8);
+        IL.Emit(OpCodes.Bge, complete);
+        IL.Emit(OpCodes.Ldloca, span.SpanLocal);
+        IL.Emit(OpCodes.Ldloc, position);
+        IL.Emit(OpCodes.Conv_I4);
+        IL.Emit(OpCodes.Call, BoolSpanGetItem);
+        IL.Emit(value ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0);
+        IL.Emit(OpCodes.Stind_I1);
+        IL.Emit(OpCodes.Ldloc, position);
+        IL.Emit(OpCodes.Ldloc, stride);
+        IL.Emit(OpCodes.Add);
+        IL.Emit(OpCodes.Stloc, position);
+        IL.Emit(OpCodes.Br, start);
+        IL.MarkLabel(fallback);
+        SetStackUnknown();
+        return complete;
     }
 
     private Label? EmitPromotedBooleanFillFastPath(Stmt.For loop)
