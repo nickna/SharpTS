@@ -34,6 +34,8 @@ namespace SharpTS.Compilation;
 /// <seealso cref="Interpreter"/>
 public partial class ILCompiler
 {
+    internal bool IsWorkerRealm { get; init; }
+
     private NativeSourceTypeNames? _nativeSourceTypeNames;
 
     /// <summary>
@@ -805,7 +807,8 @@ public partial class ILCompiler
             nativeReceiverInitializers: _nativeReceiverInitializerLookup,
             nativeOwnerClosure: _nativeOwnerClosure, nativePrototypeFields: _nativePrototypeFields,
             nativeTypedArrayBuffers: _nativeTypedArrayBuffers,
-            singleSourceExecutionPolicy: _singleSourceExecutionPolicy) { EntryModulePath = _entryModulePath }
+            singleSourceExecutionPolicy: _singleSourceExecutionPolicy)
+            { EntryModulePath = _entryModulePath, IsWorkerRealm = IsWorkerRealm }
             .EmitAll(_moduleBuilder, _features ?? RuntimeFeatureSet.EmitEverything(), _functionEmissionPolicy,
                 _nativeSourceOwners, nativeClassInitializer: _nativeRuntimeClassInitialization?.Initialize,
                 nativeStaticMemberPresence: _nativeStaticMemberPresence?.HasMember,

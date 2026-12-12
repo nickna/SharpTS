@@ -2471,6 +2471,36 @@ public class WorkerThreadsTests
     }
 
     [Fact]
+    public void CompiledWorker_OnlyRealmSetupSkipsOptimizingJit()
+    {
+        const string source = "console.log(Math.max(1, 2));";
+        string path = Path.Combine(Path.GetTempPath(), $"sharpts_worker_{Guid.NewGuid():N}.ts");
+        try
+        {
+            File.WriteAllText(path, source);
+            var worker = Assembly.Load(CompiledWorkerCompilationService.Compile(path));
+            var ordinary = CompilerTests.StableNumericHotPathTests.Compile(source);
+            foreach (var assembly in new[] { worker, ordinary })
+            {
+                var runtime = assembly.GetType("$Runtime", throwOnError: true)!;
+                var setup = runtime.GetMethod("_InitializeGlobalIntrinsics",
+                    BindingFlags.NonPublic | BindingFlags.Static)!;
+                var main = assembly.GetType("$Program", throwOnError: true)!.GetMethod("Main")!;
+                Assert.Equal(assembly == worker, SkipsOptimization(runtime.TypeInitializer!));
+                Assert.Equal(assembly == worker, SkipsOptimization(setup));
+                Assert.False(SkipsOptimization(main));
+            }
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+
+        static bool SkipsOptimization(MethodBase method) =>
+            (method.GetMethodImplementationFlags() & MethodImplAttributes.NoOptimization) != 0;
+    }
+
+    [Fact]
     public void CompiledWorker_PreparedCacheInvalidatesWhenSourceChanges()
     {
         string directory = Path.Combine(Path.GetTempPath(), $"sharpts_compiled_worker_{Guid.NewGuid():N}");
