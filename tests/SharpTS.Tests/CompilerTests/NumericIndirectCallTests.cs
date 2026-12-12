@@ -117,6 +117,66 @@ public class NumericIndirectCallTests
         }
     }
 
+    private const string SelectedDeclarations = """
+        function add(...v: number[]): number { return v[0] + v[1] + v[2] + v[3]; }
+        function extra(...v: number[]): number { return v[0] + v[1] + v[2] + v[3] + 1; }
+        function select(n: number, seed: any): any {
+            let sum: any = seed;
+            for (let i = 0; i < n; i++) {
+                const fn = i % 2 === 0 ? add : extra;
+                sum = sum + fn(i, 1, 2, 3);
+            }
+            return sum;
+        }
+        """;
+
+    [Fact]
+    public void SelectedStableDeclarationsUseBothCompanionsWithoutPerIterationAllocation()
+    {
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(SelectedDeclarations));
+        var method = FindFunction(Compile(SelectedDeclarations), "select");
+        var calls = ReadInstructions(method).Select(i => i.Operand).OfType<MethodBase>().ToArray();
+        Assert.Contains(calls, m => m.Name.Contains("add$rest$arity4", StringComparison.Ordinal));
+        Assert.Contains(calls, m => m.Name.Contains("extra$rest$arity4", StringComparison.Ordinal));
+        var run = method.CreateDelegate<Func<double, object, object>>();
+        object seed = 0.5;
+        Assert.Equal(22.5, run(3, seed));
+        Assert.Equal("s688", run(3, "s"));
+        for (int i = 0; i < 10; i++) run(1000, seed);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        object actual = run(10000, seed);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(50060000.5, actual);
+        Assert.InRange(allocated, 0L, 512L);
+    }
+
+    [Theory, ModeData]
+    public void SelectedDeclarationHonorsShadowingAndRawResults(ExecutionMode mode)
+    {
+        const string source = SelectedDeclarations + """
+
+            function shadow(n: number, extra: (...v: number[]) => number): any {
+                let sum: any = 0.5;
+                for (let i = 0; i < n; i++) {
+                    const fn = i % 2 === 0 ? add : extra;
+                    sum = sum + fn(i, 1, 2, 3);
+                }
+                return sum;
+            }
+            function raw(...v: number[]): number { const value: any = "x"; return value; }
+            function mixed(n: number): any {
+                let sum: any = 0.5;
+                for (let i = 0; i < n; i++) {
+                    const fn = i % 2 === 0 ? add : raw;
+                    sum = sum + fn(i, 1, 2, 3);
+                }
+                return sum;
+            }
+            console.log(select(3, 0.5), select(3, "s"), shadow(3, raw), mixed(3));
+            """;
+        Assert.Equal("22.5 s688 6.5x8 6.5x8\n", TestHarness.Run(source, mode));
+    }
+
     private const string AlternatingSource = """
         function add(...v: number[]): number { return v[0] + v[1] + v[2] + v[3]; }
         function extra(...v: number[]): number { return v[0] + v[1] + v[2] + v[3] + 1; }
