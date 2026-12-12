@@ -13,6 +13,44 @@ public class GeneratorTests
     #region For...Of Integration
 
     [Theory, ModeData]
+    public void ForOfCapturesGeneratorNextButReadsReturnOnBreak(ExecutionMode mode)
+    {
+        const string source = """
+            function* range(n: number) { for (let i = 0; i < n; i++) yield i; }
+            const a: any = range(3);
+            a.next = () => ({ done: false, value: 42 });
+            for (const x of a) { console.log(x); break; }
+            const b: any = range(3);
+            for (const x of b) {
+                console.log(x);
+                b.next = () => ({ done: true });
+                if (x === 1) {
+                    b.return = () => { console.log("closed"); return {}; };
+                    break;
+                }
+            }
+            delete b.next;
+            console.log(b.next().value);
+            """;
+        Assert.Equal("42\n0\n1\nclosed\n2\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void GeneratorIterationKeepsCapturedBindingsAndPublicResultsDistinct(ExecutionMode mode)
+    {
+        const string source = """
+            function* range(n: number) { for (let i = 0; i < n; i++) yield i; }
+            const iter = range(4);
+            const first = iter.next();
+            const second = iter.next();
+            const reads: (() => number)[] = [];
+            for (const item of iter) reads.push(() => item);
+            console.log(first === second, first.value, second.value, reads[0](), reads[1]());
+            """;
+        Assert.Equal("false 0 1 2 3\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
     public void Generator_ForOfLoop_IteratesAllValues(ExecutionMode mode)
     {
         var source = """

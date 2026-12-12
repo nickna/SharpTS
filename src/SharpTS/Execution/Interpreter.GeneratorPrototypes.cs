@@ -10,6 +10,7 @@ public partial class Interpreter
 {
     private (SharpTSObject FunctionPrototype, SharpTSObject GeneratorPrototype)? _generatorIntrinsics;
     private (SharpTSObject FunctionPrototype, SharpTSObject GeneratorPrototype)? _asyncGeneratorIntrinsics;
+    private BuiltInMethod? _intrinsicGeneratorNext;
 
     private SharpTSObject? _arrayIteratorPrototype;
 
@@ -69,7 +70,10 @@ public partial class Interpreter
                 ? AsyncGeneratorBuiltIns.GetMember(null!, name)
                 : GeneratorBuiltIns.GetMember(null!, name);
             if (method is BuiltInMethod synchronous)
+            {
                 synchronous.WithSpecLength(1).AsNonConstructor().MarkRealmOwned();
+                if (!isAsync && name == "next") _intrinsicGeneratorNext = synchronous;
+            }
             if (method is BuiltInAsyncMethod asynchronous)
                 asynchronous.WithSpecLength(1);
             generatorPrototype.DefineProperty(name, SharpTSPropertyDescriptor.ForMethod((ISharpTSCallable)method!));

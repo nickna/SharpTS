@@ -1112,9 +1112,44 @@ public partial class Interpreter
             }
         }
 
-        // A generator-valued [Symbol.iterator]() (`*[Symbol.iterator]() { yield ... }`) returns a
-        // generator object, which exposes iteration directly via IEnumerable rather than a queryable
-        // next() data property — delegate to it (the explicit next()-protocol objects are handled below).
+        // Capture next once on the actual iterator. Only the original intrinsic
+        // can skip creating the public result. IteratorClose always reads return
+        // at the point of abandonment, even if the body installed it (#4084).
+        if (iterator is SharpTSGenerator generator)
+        {
+            if (GetPropertyValue(generator, "next") is not ISharpTSCallable next)
+                throw new ThrowException(new SharpTSTypeError("Iterator.next must be a function."));
+            bool intrinsic = ReferenceEquals(next, _intrinsicGeneratorNext);
+            bool generatorDone = true;
+            try
+            {
+                while (true)
+                {
+                    generatorDone = true;
+                    ThrowIfExecutionCancelled();
+                    object? value;
+                    if (intrinsic)
+                    {
+                        if (!generator.TryMoveNext(out value)) yield break;
+                    }
+                    else
+                    {
+                        var result = FunctionBuiltIns.CallWithThis(this, next, generator, []);
+                        if (!RuntimeValue.FromBoxed(result).IsObject)
+                            throw new ThrowException(new SharpTSTypeError("Iterator.next must return an object."));
+                        if (IsTruthy(GetPropertyValue(result, "done"))) yield break;
+                        value = GetPropertyValue(result, "value");
+                    }
+                    generatorDone = false;
+                    yield return value;
+                }
+            }
+            finally
+            {
+                if (!generatorDone) TryCallIteratorReturn(generator);
+            }
+        }
+
         if (iterator is IEnumerable<object?> directEnumerable and not SharpTSObject and not SharpTSInstance)
         {
             foreach (var item in directEnumerable)
@@ -1386,11 +1421,11 @@ public partial class Interpreter
     /// </summary>
     private RuntimeEnvironment CreateIterationEnvironment(Token variable, bool isDeclaration, object? value)
     {
-        RuntimeEnvironment loopEnv = new(_environment);
         if (isDeclaration)
-            loopEnv.Define(variable.Lexeme, value);
-        else
-            AssignVariableValue(variable, RuntimeValue.FromBoxed(value));
+            return new RuntimeEnvironment(_environment, variable.Lexeme, RuntimeValue.FromBoxed(value),
+                isCatchParameter: false);
+        RuntimeEnvironment loopEnv = new(_environment);
+        AssignVariableValue(variable, RuntimeValue.FromBoxed(value));
         return loopEnv;
     }
 
