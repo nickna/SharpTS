@@ -8,6 +8,24 @@ namespace SharpTS.Tests.Compilation;
 public sealed class HandlerLexicalCellIdentityTests
 {
     [Fact]
+    public void NamedFunctionCapturesTheForwardHandlerDeclaration()
+    {
+        var statements = Parse(HandlerLexicalScopeTests.ForwardConstRead);
+        var analyzer = new ClosureAnalyzer();
+        analyzer.Analyze(statements);
+        var owner = Assert.Single(statements.OfType<Stmt.Function>());
+        var block = Assert.Single(owner.Body!.OfType<Stmt.TryCatch>()).TryBlock;
+        var read = Assert.Single(block.OfType<Stmt.Function>());
+        var hidden = Assert.Single(block.OfType<Stmt.Const>(), c => c.Name.Lexeme == "hidden");
+        var first = Assert.Single(block.OfType<Stmt.Const>(), c => c.Name.Lexeme == "first");
+
+        Assert.True(analyzer.IsLoopBodyCellDeclaration(hidden.Name));
+        Assert.True(analyzer.TryGetLoopBodyCellCapture(read, "hidden", out var captured));
+        Assert.Same(hidden.Name, captured);
+        Assert.False(analyzer.IsLoopBodyCellDeclaration(first.Name));
+    }
+
+    [Fact]
     public void HandlerCapturesRetainDistinctDeclarationTokens()
     {
         var statements = Parse(HandlerLexicalScopeTests.RetainedShadowCatch);
