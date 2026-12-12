@@ -120,6 +120,27 @@ public class IntegerCounterPrecisionTests
     }
 
     [Theory, ModeData]
+    public void StridedBooleanWritesPreserveFractionalBoundsAndArrayGrowth(ExecutionMode mode)
+    {
+        const string source = """
+            function mark(n: number): number {
+                const bits: boolean[] = [];
+                for (let i = 0; i < 10; i++) bits.push(false);
+                for (let i = 2; i < 3; i++) {
+                    for (let j: number = i * i; j < n; j = j + i) bits[j] = true;
+                }
+                let count = 0;
+                for (let k = 0; k < bits.length; k++) {
+                    if (bits[k]) count++;
+                }
+                return bits.length * 10 + count;
+            }
+            console.log(mark(9), mark(6.5), mark(NaN), mark(12));
+            """;
+        Assert.Equal("103 102 100 114\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
     public void NestedCountersRoundTheSquareAndEachStride(ExecutionMode mode)
     {
         const string source = """

@@ -50,6 +50,8 @@ public sealed class PromotedBooleanArrayHotPathTests
         Assert.Contains(instructions, instruction =>
             instruction.Operand is MethodBase { Name: "Fill" });
         Assert.Contains(instructions, instruction => IsSpanBoolMethod(instruction, "get_Item"));
+        Assert.True(instructions.Count(i => i.OpCode == OpCodes.Stind_I1) >= 2,
+            "Expected both an in-bounds stride and a general boolean store.");
         Assert.Contains(instructions, instruction => IsListBoolMethod(instruction, "set_Item"));
         Assert.DoesNotContain(instructions, instruction =>
             instruction.OpCode == OpCodes.Box && instruction.Operand == typeof(bool));
