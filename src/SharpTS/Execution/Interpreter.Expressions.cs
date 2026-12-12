@@ -1126,7 +1126,7 @@ public partial class Interpreter
 
         RuntimeValue indexValue = EvaluateRV(getIndex.Index);
         if (obj is SharpTSTypedArray typedArray && indexValue.IsNumber)
-            return typedArray.ReadNumericIndex(indexValue.AsNumberUnsafe());
+            return LocalizeBuiltInValue(typedArray.ReadNumericIndex(indexValue.AsNumberUnsafe()));
         if (obj is SharpTSArray directArray
             && indexValue.Kind == ValueKind.Number)
         {

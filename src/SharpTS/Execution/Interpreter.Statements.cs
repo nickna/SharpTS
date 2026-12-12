@@ -2710,7 +2710,9 @@ public partial class Interpreter
         // evaluates to, so an explicit `return null;` still yields null.
         if (returnStmt.Value == null)
             return ExecutionResult.Return(RuntimeValue.Undefined);
-        return ExecutionResult.Return(Evaluate(returnStmt.Value));
+        var value = EvaluateRV(returnStmt.Value);
+        // Host objects can contain a boxed primitive that still needs normalization.
+        return value.IsObject ? ExecutionResult.Return(value.ToObject()) : ExecutionResult.Return(value);
     }
 
     internal ExecutionResult VisitImport(Stmt.Import import) =>
