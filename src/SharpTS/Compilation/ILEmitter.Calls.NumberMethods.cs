@@ -10,7 +10,7 @@ public partial class ILEmitter
 {
     protected override bool TryEmitIntegerCounterDecimalString(Expr expression)
     {
-        if (!IsIntegerCounterValueI8(expression))
+        if (!IsIntegerCounterDecimalValue(expression))
             return false;
 
         IL.Emit(OpCodes.Ldstr, "");
@@ -23,7 +23,7 @@ public partial class ILEmitter
 
     protected override bool TryEmitIntegerCounterDecimalValue(Expr expression)
     {
-        if (!IsIntegerCounterValueI8(expression))
+        if (!IsIntegerCounterDecimalValue(expression))
             return false;
 
         _ = TryEmitIntegerCounterValueI8(expression);
@@ -32,8 +32,15 @@ public partial class ILEmitter
         return true;
     }
 
-    protected override bool IsIntegerCounterDecimalValue(Expr expression) =>
-        IsIntegerCounterValueI8(expression);
+    // An index offset may fit in Int64 but still need Number rounding before
+    // formatting. Only bypass the Number formatter for an exact value.
+    protected override bool IsIntegerCounterDecimalValue(Expr expression) => expression switch
+    {
+        Expr.Grouping grouping => IsIntegerCounterDecimalValue(grouping.Expression),
+        Expr.Variable v => IsIntegerCounterLocal(v.Name.Lexeme),
+        Expr.Binary { Operator.Type: TokenType.PERCENT } b => TryGetCounterModulus(b, out _),
+        _ => false
+    };
 
     /// <summary>
     /// Emits a BigInt instance-method call (receiver statically bigint). toString takes

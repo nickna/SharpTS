@@ -6,32 +6,20 @@ namespace SharpTS.Compilation;
 public partial class ILEmitter
 {
     private sealed record ProjectedList(ProjectedRecordListPlan Plan, LocalBuilder Count,
-        LocalBuilder Snapshot, Dictionary<ProjectedRecordListPlan.Slot, LocalBuilder> Fields)
-    {
-        public LocalBuilder? IntegerCursor { get; set; }
-    }
+        LocalBuilder Snapshot, Dictionary<ProjectedRecordListPlan.Slot, LocalBuilder> Fields);
     private ProjectedList? _projectedRecordList;
 
     private bool TryEmitProjectedRecordDeclaration(Stmt.Const declaration)
     {
         if (_projectedRecordList is { } source && ReferenceEquals(declaration, source.Plan.Alias))
         {
-            // The alias is read once per row, in append order. Replay the producer's
-            // ++ in its original representation: start + index can round differently
-            // for fractional starts and would lose the sign of an initial -0.
-            if (source.IntegerCursor is { } integer)
-            {
-                IL.Emit(OpCodes.Ldloc, integer);
-                IL.Emit(OpCodes.Conv_R8);
-                IL.Emit(OpCodes.Stloc, source.Snapshot);
-            }
+            // Replay each Number increment, including rounding at 2^53. Adding
+            // the index once would also change fractional starts and initial -0.
             EmitProjectedRecordFields(source);
-            var cursor = source.IntegerCursor ?? source.Snapshot;
-            IL.Emit(OpCodes.Ldloc, cursor);
-            if (source.IntegerCursor != null) IL.Emit(OpCodes.Ldc_I8, 1L);
-            else IL.Emit(OpCodes.Ldc_R8, 1d);
+            IL.Emit(OpCodes.Ldloc, source.Snapshot);
+            IL.Emit(OpCodes.Ldc_R8, 1d);
             IL.Emit(OpCodes.Add);
-            IL.Emit(OpCodes.Stloc, cursor);
+            IL.Emit(OpCodes.Stloc, source.Snapshot);
             return true;
         }
 
@@ -65,18 +53,8 @@ public partial class ILEmitter
         var append = IL.DefineLabel();
         IL.Emit(OpCodes.Ldloc, list.Count);
         IL.Emit(OpCodes.Brtrue, append);
-        string name = list.Plan.Counter.Name.Lexeme;
-        if (IsIntegerCounterLocal(name))
-        {
-            list.IntegerCursor = IL.DeclareLocal(_ctx.Types.Int64);
-            IL.Emit(OpCodes.Ldloc, _ctx.Locals.GetLocal(name)!);
-            IL.Emit(OpCodes.Stloc, list.IntegerCursor);
-        }
-        else
-        {
-            EmitExpressionAsDouble(list.Plan.CounterValue);
-            IL.Emit(OpCodes.Stloc, list.Snapshot);
-        }
+        EmitExpressionAsDouble(list.Plan.CounterValue);
+        IL.Emit(OpCodes.Stloc, list.Snapshot);
         IL.MarkLabel(append);
         var fits = IL.DefineLabel();
         IL.Emit(OpCodes.Ldloc, list.Count);

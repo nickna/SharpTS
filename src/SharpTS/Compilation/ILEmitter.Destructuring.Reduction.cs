@@ -39,7 +39,7 @@ public partial class ILEmitter
             || _ctx.Runtime is not { } runtime
             || loop.Initializer is not Stmt.Var counterDeclaration
             || counterDeclaration.Name.Lexeme != counterName
-            || !TryGetIntegerCounterInit(counterDeclaration.Initializer, out long initialCounter)
+            || !ForLoopAnalyzer.TryGetExactIntegerLiteral(counterDeclaration.Initializer, out long initialCounter)
             || initialCounter != 0
             || loop.Increment is not Expr.PostfixIncrement
             {
@@ -185,8 +185,7 @@ public partial class ILEmitter
         EmitConditionCheck(loop.Condition);
         IL.Emit(OpCodes.Brfalse, end);
         EmitStatement(loop.Body);
-        EmitExpression(loop.Increment);
-        IL.Emit(OpCodes.Pop);
+        EmitForIncrement(loop.Increment, slowStart, counter);
         IL.Emit(OpCodes.Br, slowStart);
 
         IL.MarkLabel(end);

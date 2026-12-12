@@ -30,30 +30,23 @@ public static class ForLoopAnalyzer
         Environment.GetEnvironmentVariable("SHARPTS_INT_LOOP_COUNTER") != "0";
 
     /// <summary>
-    /// #928: native int64 modulo for <c>counter % integerLiteral</c>. The integer loop
-    /// counter is already an <c>Int64</c> slot; emitting <c>i % 7</c> as an int64 <c>rem</c> (then
-    /// <c>conv.r8</c>) instead of an FP <c>fmod</c> on two doubles is bit-identical to JS truncated
-    /// remainder for every <c>|i| ≤ 2^53</c> — the same gate the counter representation already
-    /// accepts — and the <c>fmod</c> is the dominant per-iteration cost in write kernels (#928
-    /// measurement). On by default when the counter is on; kill with <c>SHARPTS_INT_MOD=0</c>.
+    /// Use native <c>rem</c> for <c>counter % integerLiteral</c> when the dividend
+    /// is exact and nonnegative. Set <c>SHARPTS_INT_MOD=0</c> to disable it.
     /// </summary>
     public static readonly bool IntegerModuloEnabled =
         Environment.GetEnvironmentVariable("SHARPTS_INT_MOD") != "0";
 
     /// <summary>
     /// Identifies a for-loop counter eligible for the native <c>Int64</c> representation, or null.
-    /// Stricter than <see cref="Analyze"/>: requires an integer initializer, an integer-preserving
+    /// Stricter than <see cref="Analyze"/>: requires an exact integer initializer, a unit
     /// step, a numeric condition, no closure capture, and no reassignment or re-declaration of the
-    /// counter anywhere in the body. An initializer may also be the square of an already-proven
-    /// outer integer counter, and the step may add that outer counter; these admit the canonical
-    /// nested sieve loop while keeping every stored value integral. Unlike
+    /// counter anywhere in the body. Unlike
     /// <see cref="Analyze"/> it does NOT bail on an explicit <c>: number</c> annotation — the common
     /// real-world / benchmark form <c>for (let i: number = 0; i &lt; n; i++)</c> must qualify.
     ///
-    /// Soundness: TS <c>number</c> is a double, but every admitted initializer and step is composed
-    /// solely of already-proven integer counters. Values stay exactly representable as both
-    /// <c>long</c> and <c>double</c> for terminating loops within the safe-integer range, so reads
-    /// materialized as <c>conv.r8</c> are bit-identical to today's double counter.
+    /// Unit steps are exact between -2^53 and 2^53. The emitter handles the outward
+    /// step at either endpoint. Derived initializers and arbitrary strides (including
+    /// <c>i * i</c> and <c>j = j + i</c>) need Number rounding at each operation.
     /// </summary>
     public static string? AnalyzeIntegerCounter(
         Stmt.For forLoop,
@@ -65,22 +58,9 @@ public static class ForLoopAnalyzer
 
         string varName = varDecl.Name.Lexeme;
 
-        // Usually an INTEGER literal (0, 1, -1, …). A nested sieve starts at
-        // `i * i`, where `i` is an already-proven native integer counter.
-        bool literalInitializer = TryGetNumericLiteral(varDecl.Initializer, out double initialValue)
-            && !double.IsNaN(initialValue)
-            && !double.IsInfinity(initialValue)
-            && initialValue == Math.Truncate(initialValue);
-        bool derivedInitializer = IsActiveIntegerSquare(
-            varDecl.Initializer, activeIntegerCounters);
-        if (!literalInitializer && !derivedInitializer)
-            return null;
-
-        // Besides ++/--, admit `j = j + i` when i is an active outer integer
-        // counter. The emitted assignment then stays in native Int64 arithmetic.
-        if (forLoop.Increment == null
-            || !IsIntegerCounterIncrement(
-                forLoop.Increment, varName, activeIntegerCounters))
+        if (activeIntegerCounters?.Contains(varName) == true
+            || !TryGetExactIntegerLiteral(varDecl.Initializer, out _)
+            || forLoop.Increment == null || !IsSimpleIncDecOf(forLoop.Increment, varName))
             return null;
 
         // Must not be captured by a closure (a captured counter needs the boxed/cell representation,
@@ -119,39 +99,20 @@ public static class ForLoopAnalyzer
         _ => false
     };
 
-    private static bool IsActiveIntegerSquare(
-        Expr? initializer,
-        IReadOnlySet<string>? activeIntegerCounters) =>
-        initializer is Expr.Binary
-        {
-            Operator.Type: TokenType.STAR,
-            Left: Expr.Variable left,
-            Right: Expr.Variable right
-        }
-        && left.Name.Lexeme == right.Name.Lexeme
-        && activeIntegerCounters?.Contains(left.Name.Lexeme) == true;
+    internal const long UnitStepLimit = 1L << 53;
 
-    private static bool IsIntegerCounterIncrement(
-        Expr increment,
-        string varName,
-        IReadOnlySet<string>? activeIntegerCounters)
+    internal static bool TryGetExactIntegerLiteral(Expr? expression, out long value)
     {
-        if (IsSimpleIncDecOf(increment, varName))
-            return true;
+        value = 0;
+        // Int64 cannot preserve -0. Beyond either endpoint, even a representable
+        // starting value may move by two on its first ++ or --.
+        if (!TryGetNumericLiteral(expression, out double initial)
+            || !double.IsInteger(initial) || Math.Abs(initial) > UnitStepLimit
+            || (initial == 0 && double.IsNegative(initial)))
+            return false;
 
-        return increment is Expr.Assign
-        {
-            Name.Lexeme: var target,
-            Value: Expr.Binary
-            {
-                Operator.Type: TokenType.PLUS,
-                Left: Expr.Variable left,
-                Right: Expr.Variable right
-            }
-        }
-        && target == varName
-        && left.Name.Lexeme == varName
-        && activeIntegerCounters?.Contains(right.Name.Lexeme) == true;
+        value = (long)initial;
+        return true;
     }
 
     private static bool CounterMutatedInBody(Stmt body, string varName)

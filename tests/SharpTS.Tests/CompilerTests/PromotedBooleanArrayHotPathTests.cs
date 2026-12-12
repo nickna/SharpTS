@@ -56,7 +56,7 @@ public sealed class PromotedBooleanArrayHotPathTests
         Assert.True(
             countPrimes.GetMethodBody()!.LocalVariables.Count(local =>
                 local.LocalType == typeof(long)) >= 3,
-            "Expected the fill, outer sieve, and nested sieve counters to use Int64 locals.");
+            "Expected the fill, outer sieve, and final count to use Int64 locals.");
         Assert.Contains(
             countPrimes.GetMethodBody()!.LocalVariables,
             local => local.LocalType == typeof(Span<bool>));
