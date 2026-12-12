@@ -5,6 +5,35 @@ namespace SharpTS.Tests.SharedTests;
 
 public sealed class TypedArrayNumericCompoundIndexTests
 {
+    [Theory, ModeData]
+    public void CompoundWriteChecksForDetachmentAfterEvaluatingRightOperand(ExecutionMode mode)
+    {
+        const string source = """
+            const a = new Float64Array([3.5]);
+            function rhs(): number {
+                a[0] = 50;
+                structuredClone(a.buffer, {transfer: [a.buffer]});
+                return 2;
+            }
+            console.log(a[-0] += rhs(), a.length, a[0]);
+            """;
+        Assert.Equal("5.5 0 undefined\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void NumericSubviewRetainsReadAndReturnsValueBeforeNarrowing(ExecutionMode mode)
+    {
+        const string source = """
+            const values = new Int32Array([7, 8, 9]);
+            const view = new Int32Array(values.buffer, 4, 1);
+            let calls = 0;
+            const operand: any = {valueOf() { calls++; values[1] = 40; return 0.75; }};
+            console.log(view[0] += operand, calls, values[0], values[1], values[2]);
+            console.log(view[1] += 2, values[2]);
+            """;
+        Assert.Equal("8.75 1 7 8 9\nNaN 9\n", TestHarness.Run(source, mode));
+    }
+
     public static IEnumerable<object[]> Cases()
     {
         yield return ["fraction-original", "const a=new Int32Array([9]);console.log(a[0.5]+=2,a[0],a.length);", "NaN 9 1\n"];
