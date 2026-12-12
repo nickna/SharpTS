@@ -20,6 +20,76 @@ public sealed class HandlerLexicalScopeTests
         console.log("retained", make()());
         """;
 
+    public const string ForwardConstRead = """
+        function run() {
+            try {
+                function read() { return hidden; }
+                const first = read();
+                const hidden = 8;
+                return "returned/" + first;
+            } catch (error) {
+                return "caught/" + (error instanceof ReferenceError);
+            }
+        }
+        console.log(run());
+        """;
+
+    public const string RetainedHandlerFunctions = """
+        function make(hidden: number) {
+            const reads: any[] = [];
+            for (let i = 0; i < 3; ++i) {
+                try {
+                    function read() { return hidden; }
+                    reads.push(read);
+                    if (i === 0) continue;
+                    const hidden = i * 10;
+                } finally { }
+            }
+            try { console.log(reads[0]()); }
+            catch (error) { console.log(error instanceof ReferenceError); }
+            console.log(reads[1](), reads[2](), hidden);
+        }
+        make(99);
+        """;
+
+    public const string ForwardedHandlerFunctions = """
+        function run() {
+            let fromCatch: any, fromFinally: any;
+            try { throw 5; }
+            catch (reason: any) {
+                function read() { return () => reason + value; }
+                fromCatch = read();
+                let value = 1;
+                console.log(fromCatch());
+                value = 2;
+            } finally {
+                function relay() {
+                    function inner() { return value; }
+                    return inner;
+                }
+                fromFinally = relay();
+                const value = 42;
+            }
+            console.log(fromCatch(), fromFinally());
+        }
+        run();
+        """;
+
+    public const string SharedAsyncHandlerRead = """
+        function run() {
+            try {
+                function read() { return hidden; }
+                const later = async () => hidden;
+                const early = later();
+                const hidden = 8;
+                console.log(read());
+                early.then(value => console.log(value), error => console.log(error instanceof ReferenceError));
+                later().then(value => console.log(value));
+            } finally { }
+        }
+        run();
+        """;
+
     public const string RetainedShadowCatch = """
         const token: any = {};
         function make(seed: number): any {
@@ -239,6 +309,10 @@ public sealed class HandlerLexicalScopeTests
     {
         foreach (var row in RetainedLexicalCases())
             yield return row;
+        yield return ["forward-const-read", ForwardConstRead, "caught/true\n"];
+        yield return ["retained-handler-functions", RetainedHandlerFunctions, "true\n10 20 99\n"];
+        yield return ["forwarded-handler-functions", ForwardedHandlerFunctions, "6\n7 42\n"];
+        yield return ["shared-async-handler-read", SharedAsyncHandlerRead, "8\ntrue\n8\n"];
         yield return ["uncaptured-handler-shadows", UncapturedHandlerShadows, "try 11\ncatch 22\nfinally 33\nouter 1 1\n"];
         yield return ["repeated-handler-entries", RepeatedHandlerEntries, "cleanup 1\ncleanup 10\n1 10\n3 10 3\n13 3\n"];
         yield return ["handler-var-visibility", HandlerVarVisibility, "1 3 6 3\nfunction\n"];

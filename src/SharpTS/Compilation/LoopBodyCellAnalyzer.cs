@@ -483,9 +483,22 @@ internal sealed class LoopBodyCellAnalyzer : AstVisitorBase
         }
         if (!binding.Candidate) return;
 
+        // A handler's lexical cell must reach every closure that shares it,
+        // even through an intermediate function. Otherwise the handler writes
+        // a local while a nested function reads an uninitialized display field.
+        // Ordinary block shadows and static blocks share the candidate flag
+        // but retain their narrower forwarding rules below.
+        bool handlerLexical = binding is { OrdinaryHandlerCandidate: true, Lexical: true }
+            && !_ordinaryBlockShadows.Contains(binding.Name);
         for (int index = _owners.Count - 1; index >= 0 && !ReferenceEquals(_owners[index], binding.Owner); index--)
         {
             var owner = _owners[index];
+            if (handlerLexical && (owner.CanForward || owner.Node is Stmt.Function && owner.CanOwnCells))
+            {
+                RecordCapture(owner.Node, name, binding);
+                continue;
+            }
+
             // Only a direct synchronous member may relay through its evaluated
             // class definition. Class evaluation, static blocks and nested
             // callable barriers keep their existing eligibility rules.
