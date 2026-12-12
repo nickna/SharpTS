@@ -152,16 +152,42 @@ public partial class Interpreter
     /// </remarks>
     /// <seealso href="https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Operators/Addition_assignment">MDN Compound Assignment</seealso>
     private RuntimeValue EvaluateCompoundSetIndex(Expr.CompoundSetIndex compound)
-        => EvaluateCompoundSetIndexCore(_syncContext, compound).GetAwaiter().GetResult();
+    {
+        object? obj = EvaluateRV(compound.Object).ToObject();
+        RuntimeValue index = EvaluateRV(compound.Index);
+        if (obj is SharpTSTypedArray array && index.IsNumber)
+        {
+            double key = index.AsNumberUnsafe();
+            RuntimeValue current = array.ReadNumericIndex(key);
+            RuntimeValue right = EvaluateRV(compound.Value);
+            RuntimeValue result = ApplyCompoundOperatorRV(compound.Operator.Type, current, right);
+            return SetTypedArrayNumericIndex(array, key, result);
+        }
+        return FinishCompoundSetIndex(_syncContext, compound, obj, index.ToObject()).GetAwaiter().GetResult();
+    }
+
+    private RuntimeValue SetTypedArrayNumericIndex(SharpTSTypedArray target, double key, RuntimeValue value)
+    {
+        if (value.IsNumber && target is not (SharpTSBigInt64Array or SharpTSBigUint64Array))
+            target.WriteNumericIndex(key, value.AsNumberUnsafe());
+        else
+            WriteTypedArrayReferenceValue(target, key, value.ToObject(), _environment.IsStrictMode);
+        return value;
+    }
 
     /// <summary>
-    /// Core indexed compound-assignment logic shared by the sync and async evaluators.
+    /// Evaluate each part of the reference once, before reading the current value.
     /// </summary>
     private async ValueTask<RuntimeValue> EvaluateCompoundSetIndexCore(IEvaluationContext ctx, Expr.CompoundSetIndex compound)
     {
         object? obj = (await ctx.EvaluateExprAsync(compound.Object)).ToObject();
         object? index = (await ctx.EvaluateExprAsync(compound.Index)).ToObject();
+        return await FinishCompoundSetIndex(ctx, compound, obj, index);
+    }
 
+    private async ValueTask<RuntimeValue> FinishCompoundSetIndex(
+        IEvaluationContext ctx, Expr.CompoundSetIndex compound, object? obj, object? index)
+    {
         // Nullish base reads first → *read*-worded guest TypeError (#733).
         if (obj is null or SharpTSUndefined)
         {
@@ -260,8 +286,7 @@ public partial class Interpreter
             if (Stringify(numeric) != name)
                 throw new InterpreterException("Compound index assignment not supported on this type.");
         }
-        return numeric >= 0 && numeric < target.Length && Math.Truncate(numeric) == numeric
-            ? (int)numeric : -1;
+        return target.NumericIndex(numeric);
     }
 
     private static bool IsTypedArrayOrdinaryReferenceKey(object key)

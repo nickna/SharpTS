@@ -1125,6 +1125,8 @@ public partial class Interpreter
         }
 
         RuntimeValue indexValue = EvaluateRV(getIndex.Index);
+        if (obj is SharpTSTypedArray typedArray && indexValue.IsNumber)
+            return typedArray.ReadNumericIndex(indexValue.AsNumberUnsafe());
         if (obj is SharpTSArray directArray
             && indexValue.Kind == ValueKind.Number)
         {
@@ -1628,6 +1630,9 @@ public partial class Interpreter
         RuntimeValue objectValue = EvaluateRV(setIndex.Object);
         RuntimeValue indexValue = EvaluateRV(setIndex.Index);
         RuntimeValue value = EvaluateRV(setIndex.Value);
+
+        if (indexValue.IsNumber && objectValue.TryAsObject<SharpTSTypedArray>(out var typedArray))
+            return SetTypedArrayNumericIndex(typedArray, indexValue.AsNumberUnsafe(), value);
 
         if (objectValue.TryAsObject<SharpTSArray>(out var array)
             && array is not SharpTSArguments

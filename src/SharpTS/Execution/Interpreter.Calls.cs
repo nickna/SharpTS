@@ -1505,7 +1505,7 @@ public partial class Interpreter
             return RuntimeValue.ConcatStrings(left, right);
         TokenType binaryToken = DotNetOperatorResolver.GetBinaryTokenForCompound(op)
             ?? throw new InterpreterException($"Unknown compound operator: {op}");
-        if (TryEvaluateDotNetBinary(
+        if ((left.IsObject || right.IsObject) && TryEvaluateDotNetBinary(
                 binaryToken, left.ToObject(), right.ToObject(), out var clrResult))
         {
             return clrResult;
