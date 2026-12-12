@@ -1,0 +1,10 @@
+family,launch,engine,case,param,mean_ms,min_ms,stdev_ms,samples,inner,sampled_ms
+remainder,1,merged,remainder-positive,100000,0.1123714,0.1076687,0.0057233,835,16,1501.2815
+remainder,1,candidate,remainder-positive,100000,0.054536,0.0498656,0.0046703,860,32,1500.8318
+remainder,1,node,remainder-positive,100000,0.0900884,0.0884813,0.0025698,1041,16,1500.5122
+remainder,2,candidate,remainder-positive,100000,0.0510379,0.0497406,0.0018821,919,32,1500.9233
+remainder,2,node,remainder-positive,100000,0.0909569,0.088475,0.0029734,1031,16,1500.4258
+remainder,2,merged,remainder-positive,100000,0.1133064,0.1076438,0.0097873,828,16,1501.0838
+remainder,3,node,remainder-positive,100000,0.0904211,0.0885,0.0034705,1037,16,1500.2665
+remainder,3,merged,remainder-positive,100000,0.1089076,0.1075813,0.0022975,861,16,1500.3112
+remainder,3,candidate,remainder-positive,100000,0.05105,0.0498219,0.001739,919,32,1501.2775
