@@ -342,6 +342,12 @@ public static class StringBuiltIns
         {
             object? replaceMethod = interpreter.GetSymbolPropertyValue(
                 searchValue, SharpTSSymbol.Replace);
+            // Keep the observable symbol lookup. The selected intrinsic can
+            // consume the original receiver and arguments without a bound
+            // function, boxed list, or conversion back to a RuntimeValue array.
+            if (replaceMethod is BuiltInMethod intrinsic && RegExpBuiltIns.IsIntrinsicReplace(intrinsic))
+                return intrinsic.CallWithReceiverV2(interpreter, searchValue,
+                    [RuntimeValue.FromString(str), RuntimeValue.FromBoxed(replaceValue)]);
             if (replaceMethod is ISharpTSCallable customReplace)
             {
                 object? customResult = FunctionBuiltIns.CallWithThis(
