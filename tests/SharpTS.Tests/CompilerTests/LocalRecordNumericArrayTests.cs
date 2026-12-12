@@ -34,12 +34,32 @@ public class LocalRecordNumericArrayTests
         var fn = assembly.GetType("$Program")!.GetMethod("checksum")!.CreateDelegate<Func<double, double>>();
         for (int i = 0; i < 20; i++) Assert.Equal(1501500, fn(1000));
         long start = GC.GetAllocatedBytesForCurrentThread();
-        double sum = fn(1000);
+        double sum = fn(20_000);
         long allocated = GC.GetAllocatedBytesForCurrentThread() - start;
-        Assert.Equal(1501500, sum);
-        // One observed induction value per row in a reserved double buffer.
-        Assert.InRange(allocated, 0, 10_000);
+        Assert.Equal(600_030_000, sum);
+        // A double per row would allocate a 160 KB large object on every call.
+        Assert.InRange(allocated, 0, 1_024);
         Assert.Empty(TestHarness.CompileAndVerifyOnly(Kernel));
+    }
+
+    [Fact]
+    public void ProjectionReplaysNumberIncrementsWithoutAList()
+    {
+        const string source = SharedTests.ProjectedRecordTraversalTests.LastRow;
+        var statements = new Parser(new Lexer(source).ScanTokens()).ParseOrThrow();
+        var map = new TypeChecker().Check(statements);
+        Assert.Single(new RuntimeFeatureDetector().Detect(statements, map).ProjectedRecordLists);
+
+        var method = StableNumericHotPathTests.FindFunction(StableNumericHotPathTests.Compile(source), "last");
+        Assert.DoesNotContain(method.GetMethodBody()!.LocalVariables, v => v.LocalType == typeof(List<double>));
+        var last = method.CreateDelegate<Func<double, double, double>>();
+        Assert.Equal(1, last(0, 2));
+        long start = GC.GetAllocatedBytesForCurrentThread();
+        double result = last(0, 20_000);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - start;
+        Assert.Equal(19_999, result);
+        Assert.InRange(allocated, 0, 1_024);
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
     }
 
     [Theory, ModeData]
@@ -137,7 +157,7 @@ public class LocalRecordNumericArrayTests
             console.log(total(3));
             """;
         var method = StableNumericHotPathTests.Compile(source).GetType("$Program")!.GetMethod("total")!;
-        Assert.Contains(method.GetMethodBody()!.LocalVariables, v => v.LocalType == typeof(List<double>));
+        Assert.DoesNotContain(method.GetMethodBody()!.LocalVariables, v => v.LocalType == typeof(List<double>));
         Assert.Equal("69\n", TestHarness.RunCompiled(source));
         Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
     }
