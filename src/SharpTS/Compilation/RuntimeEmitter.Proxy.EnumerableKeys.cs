@@ -6,7 +6,8 @@ namespace SharpTS.Compilation;
 
 public partial class RuntimeEmitter
 {
-    private void EmitOwnedProxyEnumerableKeys(ILGenerator il, ProxyOwnKeysCheckInputs inputs, Action loadProxy)
+    private void EmitOwnedProxyEnumerableKeys(ILGenerator il, ProxyOwnKeysCheckInputs inputs,
+        ProxyRecordInputs record, Action loadProxy)
     {
         // A managed guest can run without SharpTS.dll. Only resolve the optional host ABI
         // when we encounter a proxy. The guest never receives this array of static callbacks.
@@ -16,6 +17,23 @@ public partial class RuntimeEmitter
         const FieldAttributes flags = FieldAttributes.Assembly | FieldAttributes.Static | FieldAttributes.InitOnly;
         var operation = holder.DefineField("Operation", _types.MethodInfo, flags);
         var callbacks = holder.DefineField("Callbacks", _types.ObjectArray, flags);
+
+        // The Core bridge proves an exact dictionary. Only the emitted realm
+        // knows which dictionaries have synthetic or stored descriptor metadata.
+        var hasSpecialDescriptors = holder.DefineMethod("HasSpecialDescriptors",
+            MethodAttributes.Private | MethodAttributes.Static, _types.Boolean, [_types.Object]);
+        var check = hasSpecialDescriptors.GetILGenerator();
+        var ordinary = check.DefineLabel();
+        check.Emit(OpCodes.Ldarg_0);
+        check.Emit(OpCodes.Ldsfld, record.MathSingleton);
+        check.Emit(OpCodes.Bne_Un, ordinary);
+        check.Emit(OpCodes.Ldc_I4_1);
+        check.Emit(OpCodes.Ret);
+        check.MarkLabel(ordinary);
+        check.Emit(OpCodes.Ldarg_0);
+        check.Emit(OpCodes.Call, record.HasPropertyDescriptors);
+        check.Emit(OpCodes.Ret);
+
         var init = holder.DefineTypeInitializer().GetILGenerator();
         var done = init.DefineLabel();
         var proxyType = init.DeclareLocal(_types.Type);
@@ -25,9 +43,11 @@ public partial class RuntimeEmitter
         init.Emit(OpCodes.Ldloc, proxyType);
         init.Emit(OpCodes.Brfalse, done);
         init.Emit(OpCodes.Ldloc, proxyType);
-        init.Emit(OpCodes.Ldstr, nameof(SharpTSProxy.EnumerableStringKeysCompiled));
+        init.Emit(OpCodes.Ldstr, nameof(SharpTSProxy.EnumerableStringKeysWithRecordCheckCompiled));
         init.Emit(OpCodes.Callvirt, _types.GetMethod(_types.Type, "GetMethod", _types.String));
         init.Emit(OpCodes.Stsfld, operation);
+        init.Emit(OpCodes.Ldsfld, operation);
+        init.Emit(OpCodes.Brfalse, done);
 
         (MethodInfo Method, Type Delegate)[] arguments = [
             (keys.OwnKeys, typeof(Func<object, List<object?>>)),
@@ -37,6 +57,7 @@ public partial class RuntimeEmitter
             (keys.IsSymbol, typeof(Func<object, bool>)),
             (keys.GetProperty, typeof(Func<object, string, object?>)),
             (inputs.Booleans.IsTruthy, typeof(Func<object?, bool>)),
+            (hasSpecialDescriptors, typeof(Func<object, bool>)),
         ];
         init.Emit(OpCodes.Ldc_I4, arguments.Length);
         init.Emit(OpCodes.Newarr, _types.Object);

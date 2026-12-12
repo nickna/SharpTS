@@ -78,6 +78,33 @@ public class ProxyTests
     }
 
     [Theory, ModeData]
+    public void ObjectKeysChecksEachRecordKeyAfterReadingTheDescriptorTrap(ExecutionMode mode)
+    {
+        const string source = """
+            const target: any = { a: 1, b: 2, c: 3 };
+            const handler: any = {
+                ownKeys() { return ["a", "b", "c", "extra"]; }
+            };
+            let reads = 0;
+            Object.defineProperty(handler, "getOwnPropertyDescriptor", {
+                get() {
+                    reads++;
+                    if (reads === 1) delete target.b;
+                    if (reads === 3) {
+                        Object.defineProperty(target, "c", { enumerable: false });
+                        target.extra = 4;
+                    }
+                    return undefined;
+                }
+            });
+            const proxy = new Proxy(target, handler);
+            console.log(Object.keys(proxy).join(","), reads);
+            """;
+
+        Assert.Equal("a,extra 4\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
     public void ObjectKeysReadsLiveProxyTrapsInReturnedStringOrder(ExecutionMode mode)
     {
         var source = """

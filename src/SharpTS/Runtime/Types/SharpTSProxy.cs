@@ -1055,9 +1055,17 @@ public class SharpTSProxy : ISharpTSCallable
         Func<object, object, object?> ordinaryGetOwnPropertyDescriptor,
         Func<object, bool> ordinaryIsExtensible,
         Func<object, string, object?> ordinaryGet)
+        => GetOwnPropertyDescriptorCompiledCore(
+            GetTrapCallableCompiled("getOwnPropertyDescriptor", ordinaryGet), prop,
+            ordinaryGetOwnPropertyDescriptor, ordinaryIsExtensible, ordinaryGet);
+
+    private object? GetOwnPropertyDescriptorCompiledCore(
+        object? trap,
+        object prop,
+        Func<object, object, object?> ordinaryGetOwnPropertyDescriptor,
+        Func<object, bool> ordinaryIsExtensible,
+        Func<object, string, object?> ordinaryGet)
     {
-        var trap = GetTrapCallableCompiled(
-            "getOwnPropertyDescriptor", ordinaryGet);
         if (trap == null)
         {
             if (_target is SharpTSProxy proxy)
@@ -1651,10 +1659,7 @@ public class SharpTSProxy : ISharpTSCallable
         // The descriptor of an ordinary own key can only reject the result when
         // that key is absent. Reading descriptor metadata on a plain compiled
         // dictionary runs no guest code. Exotic targets still see every read.
-        bool ordinaryRecord = _target is Dictionary<string, object?> record
-            && record.GetType() == typeof(Dictionary<string, object?>)
-            && (ReferenceEquals(record.Comparer, EqualityComparer<string>.Default)
-                || ReferenceEquals(record.Comparer, StringComparer.Ordinal));
+        bool ordinaryRecord = OrdinaryRecordTarget() is not null;
         bool missingFixedKey = false;
         foreach (object? targetKey in targetKeys)
         {
@@ -1692,10 +1697,13 @@ public class SharpTSProxy : ISharpTSCallable
                 "Proxy ownKeys trap result is incompatible with the target"));
     }
 
-    /// <summary>
-    /// Object.keys on a compiled proxy. Keep both observable proxy operations
-    /// together so the caller crosses the reflection boundary once per enumeration.
-    /// </summary>
+    private Dictionary<string, object?>? OrdinaryRecordTarget()
+        => _target is Dictionary<string, object?> record
+            && record.GetType() == typeof(Dictionary<string, object?>)
+            && (ReferenceEquals(record.Comparer, EqualityComparer<string>.Default)
+                || ReferenceEquals(record.Comparer, StringComparer.Ordinal)) ? record : null;
+
+    /// <summary>Preserves the reflection ABI of previously emitted guests.</summary>
     public List<object?> EnumerableStringKeysCompiled(
         Func<object, List<object?>> ordinaryOwnPropertyKeys,
         Func<object, List<object?>> createListFromArrayLike,
@@ -1704,14 +1712,40 @@ public class SharpTSProxy : ISharpTSCallable
         Func<object, bool> isSymbol,
         Func<object, string, object?> ordinaryGet,
         Func<object?, bool> isTruthy)
+        => EnumerableStringKeysWithRecordCheckCompiled(ordinaryOwnPropertyKeys, createListFromArrayLike,
+            ordinaryGetOwnPropertyDescriptor, ordinaryIsExtensible, isSymbol, ordinaryGet, isTruthy, null);
+
+    /// <summary>
+    /// Object.keys on a compiled proxy. Keep both observable proxy operations
+    /// together so the caller crosses the reflection boundary once per enumeration.
+    /// The emitted realm supplies the live descriptor check for ordinary records.
+    /// </summary>
+    public List<object?> EnumerableStringKeysWithRecordCheckCompiled(
+        Func<object, List<object?>> ordinaryOwnPropertyKeys,
+        Func<object, List<object?>> createListFromArrayLike,
+        Func<object, object, object?> ordinaryGetOwnPropertyDescriptor,
+        Func<object, bool> ordinaryIsExtensible,
+        Func<object, bool> isSymbol,
+        Func<object, string, object?> ordinaryGet,
+        Func<object?, bool> isTruthy,
+        Func<object, bool>? hasSpecialDescriptors)
     {
         var keys = TrapOwnKeysCompiled(ordinaryOwnPropertyKeys, createListFromArrayLike,
             ordinaryGetOwnPropertyDescriptor, ordinaryIsExtensible, isSymbol, ordinaryGet);
         var result = new List<object?>();
+        var record = OrdinaryRecordTarget();
         foreach (var key in keys)
         {
             if (key is not string name) continue;
-            var descriptor = TrapGetOwnPropertyDescriptorCompiled(name, ordinaryGetOwnPropertyDescriptor,
+            // GetMethod can mutate the target, install metadata, revoke the proxy
+            // or replace itself. Only test the current key after this lookup.
+            var trap = GetTrapCallableCompiled("getOwnPropertyDescriptor", ordinaryGet);
+            if (trap is null && record is not null && hasSpecialDescriptors is not null && !hasSpecialDescriptors(record))
+            {
+                if (record.ContainsKey(name)) result.Add(name);
+                continue;
+            }
+            var descriptor = GetOwnPropertyDescriptorCompiledCore(trap, name, ordinaryGetOwnPropertyDescriptor,
                 ordinaryIsExtensible, ordinaryGet);
             if (descriptor is not null && !IsUndefinedLike(descriptor) && isTruthy(ordinaryGet(descriptor, "enumerable")))
                 result.Add(name);

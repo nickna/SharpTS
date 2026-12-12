@@ -8,6 +8,31 @@ namespace SharpTS.Tests.RuntimeTests;
 
 public sealed class ObjectKeyEnumerationTests
 {
+    [Fact]
+    public void CompiledProxySkipsOnlyProvenDefaultRecordDescriptors()
+    {
+        var target = new Dictionary<string, object?> { ["a"] = 1, ["b"] = 2 };
+        var proxy = new SharpTSProxy(target, new Dictionary<string, object?>());
+        int descriptors = 0;
+        object? Describe(object receiver, object name)
+        {
+            descriptors++;
+            return new Dictionary<string, object?> { ["enumerable"] = true };
+        }
+        static object? Read(object receiver, string key) => ((Dictionary<string, object?>)receiver).GetValueOrDefault(key);
+        static List<object?> Keys(object receiver) => ["a", "b"];
+
+        var observed = proxy.EnumerableStringKeysWithRecordCheckCompiled(
+            Keys, Keys, Describe, _ => true, _ => false, Read, value => value is true, _ => false);
+        Assert.Equal(new object?[] { "a", "b" }, observed);
+        Assert.Equal(0, descriptors);
+
+        var previousGuest = proxy.EnumerableStringKeysCompiled(
+            Keys, Keys, Describe, _ => true, _ => false, Read, value => value is true);
+        Assert.Equal(observed, previousGuest);
+        Assert.Equal(2, descriptors);
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(511)]
