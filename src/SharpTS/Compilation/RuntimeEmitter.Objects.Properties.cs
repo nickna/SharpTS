@@ -2175,9 +2175,9 @@ public partial class RuntimeEmitter
                     inputs.DescriptorStorage,
                     inputs.Reflect,
                     inputs.RegExps,
-                    inputs.TSFunctionInvokeWithThis,
-                    inputs.TSFunctionType,
-                    inputs.UndefinedInstance
+                    inputs.InvokeMethodValue,
+                    inputs.UndefinedInstance,
+                    inputs.UndefinedType
                 ),
                 notRegExpLabel
             );

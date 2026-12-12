@@ -53,6 +53,23 @@ public class RegExpFlagPropertyTests
     }
 
     [Theory, ModeData]
+    public void OwnAndInheritedGettersRespectBoundReceivers(ExecutionMode mode)
+    {
+        const string source = """
+            const rx: any = /a/g;
+            let calls = 0;
+            const receiver = { value: "bound" };
+            function read(this: any) { calls++; return this.value; }
+            Object.defineProperty(RegExp.prototype, "foo", { get: read.bind(receiver), configurable: true });
+            Object.defineProperty(rx, "own", { get: read.bind(receiver) });
+            console.log(rx.foo, rx.own, calls);
+            Object.defineProperty(RegExp.prototype, "global", { get: read.bind({ value: true }), configurable: true });
+            console.log(rx.global, rx.flags, calls);
+            """;
+        Assert.Equal("bound bound 2\ntrue g 4\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
     public void FlagsReadLivePrototypeAccessorsAndObserveChangesToLaterFlags(ExecutionMode mode)
     {
         const string source = """
