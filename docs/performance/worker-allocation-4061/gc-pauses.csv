@@ -1,0 +1,21 @@
+build,start_utc,case,trace,records,scope,n_jobs,checksum,mean_ms,min_ms,median_ms,mad_ms,p99_ms,gc_pause_ms,gc_share_pct,gen0,gen1,gen2_AllocLarge,all_gc_types,jobs_with_gc,top1pc_with_gc,top1pc_jobs,batch_inner
+merged,2026-12-12T05:40:44.1850000Z,work20a,gc,20000,timed jobs,4000,800178000,0.220871,0.1204,0.1572,0.0075,1.6381,241.6713,27.354,0,0,200,2|NonConcurrentGC|AllocLarge=200,200,40,41,
+merged,2026-12-12T05:40:47.7490000Z,stock20a,gc,20000,"whole process GC, stock timing",,,0.1873481,0.1157375,,,,897.3356,19.33,0,0,764,2|NonConcurrentGC|AllocLarge=764,,,,8
+merged,2026-12-12T05:41:24.1770000Z,small10500,gc,10500,timed jobs,4000,220593450,0.098319,0.0731,0.095,0.0012,0.2114,5.4829,1.394,24,0,0,0|NonConcurrentGC|AllocSmall=24,20,20,41,
+merged,2026-12-12T05:41:26.9410000Z,large10750,gc,10750,timed jobs,4000,231220670,0.141129,0.0745,0.1056,0.0052,1.5442,137.3765,24.335,0,0,108,2|NonConcurrentGC|AllocLarge=108,108,41,41,
+merged,2026-12-12T05:41:29.9870000Z,work0,gc,0,timed jobs,4000,0,0.033206,0.0205,0.0315,0.0005,0.0717,0,0.0,0,1,0,1|NonConcurrentGC|AllocSmall=1,0,0,41,
+merged,2026-12-12T05:41:32.3290000Z,direct20,gc,20000,timed jobs,4000,800178000,0.132785,0.0993,0.109,0.0037,0.5838,83.5091,15.723,0,0,200,2|NonConcurrentGC|AllocLarge=200,200,41,41,
+merged,2026-12-12T05:41:33.7910000Z,work20b,gc,20000,timed jobs,4000,800178000,0.225792,0.1181,0.159,0.009,1.6532,245.8438,27.22,0,0,200,2|NonConcurrentGC|AllocLarge=200,200,41,41,
+merged,,work20nat,off,20000,timed jobs,4000,800178000,0.236549,0.1237,0.164,0.0108,1.6741,,,,,,,,,,
+merged,2026-12-12T05:41:40.5300000Z,work20detail,gc+alloc+cpu,20000,timed jobs,4000,800178000,0.224072,0.1242,0.1612,0.0072,1.6552,241.6354,26.96,0,0,200,2|NonConcurrentGC|AllocLarge=200,200,41,41,
+merged,2026-12-12T05:41:44.1790000Z,stock20b,gc,20000,"whole process GC, stock timing",,,0.1949337,0.11125,,,,919.1513,19.771,0,0,741,2|NonConcurrentGC|AllocLarge=741,,,,8
+candidate,2026-12-12T05:47:18.6460000Z,work20a,gc,20000,timed jobs,4000,800178000,0.126225,0.1005,0.1225,0.0012,0.2026,2.1163,0.419,4,0,0,0|NonConcurrentGC|AllocSmall=4,3,3,41,
+candidate,2026-12-12T05:47:21.5310000Z,stock20a,gc,20000,"whole process GC, stock timing",,,0.1021317,0.0902813,,,,25.9291,0.561,22,1,0,0|NonConcurrentGC|AllocSmall=22;1|NonConcurrentGC|AllocSmall=1,,,,16
+candidate,2026-12-12T05:47:26.5920000Z,small10500,gc,10500,timed jobs,4000,220593450,0.090384,0.0662,0.0882,0.002,0.1275,2.5502,0.705,4,0,0,0|NonConcurrentGC|AllocSmall=4,4,4,41,
+candidate,2026-12-12T05:47:29.2460000Z,large10750,gc,10750,timed jobs,4000,231220670,0.092207,0.0679,0.0895,0.0028,0.136,2.4901,0.675,4,0,0,0|NonConcurrentGC|AllocSmall=4,4,4,41,
+candidate,2026-12-12T05:47:31.8800000Z,work0,gc,0,timed jobs,4000,0,0.033254,0.0196,0.0316,0.0004,0.0499,3.1581,2.374,0,1,0,1|NonConcurrentGC|AllocSmall=1,1,1,41,
+candidate,2026-12-12T05:47:34.1910000Z,direct20,gc,20000,timed jobs,4000,800178000,0.083322,0.0795,0.0813,0.0009,0.1081,0.8102,0.243,1,1,0,1|NonConcurrentGC|AllocSmall=1;0|NonConcurrentGC|AllocSmall=1,2,2,42,
+candidate,2026-12-12T05:47:35.3130000Z,work20b,gc,20000,timed jobs,4000,800178000,0.125927,0.1032,0.1229,0.0014,0.1926,2.7432,0.545,4,0,0,0|NonConcurrentGC|AllocSmall=4,4,4,41,
+candidate,,work20nat,off,20000,timed jobs,4000,800178000,0.127042,0.1007,0.1235,0.0014,0.2035,,,,,,,,,,
+candidate,2026-12-12T05:47:40.6870000Z,work20detail,gc+alloc+cpu,20000,timed jobs,4000,800178000,0.128009,0.1036,0.1237,0.0024,0.2076,2.5104,0.49,4,0,0,0|NonConcurrentGC|AllocSmall=4,4,4,41,
+candidate,2026-12-12T05:47:43.6700000Z,stock20b,gc,20000,"whole process GC, stock timing",,,0.1020347,0.0903625,,,,22.4416,0.486,21,1,0,0|NonConcurrentGC|AllocSmall=21;1|NonConcurrentGC|AllocSmall=1,,,,16
