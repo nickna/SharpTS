@@ -10,7 +10,7 @@ public class ProjectedRecordTraversalTests
         function last(start: number, end: number): number {
             const rows: Row[] = [];
             for (let i: number = start; i < end; i++) rows.push({values: [i]});
-            let result: number = -1;
+            let result: number = 42;
             for (let j = 0; j < rows.length; j++) {
                 const row = rows[j];
                 result = row.values[0];
@@ -30,7 +30,7 @@ public class ProjectedRecordTraversalTests
             console.log(last(-1.75, 2.5));
             console.log(last(NaN, 1), last(2, 2));
             """;
-        Assert.Equal("true\ntrue true\n2.25\n-1 -1\n", TestHarness.Run(source, mode));
+        Assert.Equal("true\ntrue true\n2.25\n42 42\n", TestHarness.Run(source, mode));
     }
 
     [Theory, ModeData]

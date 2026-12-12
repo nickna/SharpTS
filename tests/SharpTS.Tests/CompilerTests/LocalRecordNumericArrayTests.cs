@@ -46,8 +46,19 @@ public class LocalRecordNumericArrayTests
     public void ProjectionReplaysNumberIncrementsWithoutAList()
     {
         const string source = SharedTests.ProjectedRecordTraversalTests.LastRow;
+        var statements = new Parser(new Lexer(source).ScanTokens()).ParseOrThrow();
+        var map = new TypeChecker().Check(statements);
+        Assert.Single(new RuntimeFeatureDetector().Detect(statements, map).ProjectedRecordLists);
+
         var method = StableNumericHotPathTests.FindFunction(StableNumericHotPathTests.Compile(source), "last");
         Assert.DoesNotContain(method.GetMethodBody()!.LocalVariables, v => v.LocalType == typeof(List<double>));
+        var last = method.CreateDelegate<Func<double, double, double>>();
+        Assert.Equal(1, last(0, 2));
+        long start = GC.GetAllocatedBytesForCurrentThread();
+        double result = last(0, 20_000);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - start;
+        Assert.Equal(19_999, result);
+        Assert.InRange(allocated, 0, 1_024);
         Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
     }
 
