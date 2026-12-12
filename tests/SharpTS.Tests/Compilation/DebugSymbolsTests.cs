@@ -59,6 +59,24 @@ public partial class DebugSymbolsTests
         Assert.DoesNotContain(StableNumericHotPathTests.ReadInstructions(method), i => i.OpCode == OpCodes.Rem_Un);
     }
 
+    [Fact]
+    public void ModularSumKeepsTheAccumulatorLiveAtTheLoopBodyBreakpoint()
+    {
+        const string source = """
+            function run(n: number): number {
+              let sum = 0;
+              for (let i = 0; i < n; i++) {
+                sum = (sum + i) % 97;
+              }
+              return sum;
+            }
+            """;
+        var artifacts = CompileTypeScript(source, emitDebugSymbols: true);
+        Assert.Contains(4, AllSequencePointLines(artifacts));
+        var method = StableNumericHotPathTests.FindFunction(Assembly.Load(artifacts.Assembly), "run");
+        Assert.DoesNotContain(StableNumericHotPathTests.ReadInstructions(method), i => i.OpCode == OpCodes.Rem_Un);
+    }
+
     // ---------------------------------------------------------------- pipeline through the rewriter
 
     /// <summary>
