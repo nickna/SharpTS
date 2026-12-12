@@ -157,7 +157,6 @@ public partial class RuntimeEmitter
     );
 
     private readonly record struct TSRegExpSymReplaceHelperInputs(
-        EmittedBooleanRuntime Booleans,
         MethodBuilder CreateException,
         EmittedDescriptorStorageRuntime DescriptorStorage,
         MethodBuilder ExpandReplacementSpecMethod,
@@ -187,7 +186,6 @@ public partial class RuntimeEmitter
     );
 
     private readonly record struct SymReplaceSpecPathInputs(
-        EmittedBooleanRuntime Booleans,
         MethodBuilder CreateException,
         EmittedDescriptorStorageRuntime DescriptorStorage,
         MethodBuilder ExpandReplacementSpecMethod,
@@ -614,7 +612,6 @@ public partial class RuntimeEmitter
             typeBuilder,
             regExps,
             new TSRegExpSymReplaceHelperInputs(
-                inputs.Booleans,
                 inputs.CreateException,
                 inputs.DescriptorStorage,
                 regExpExpandReplacementSpecMethod,
@@ -4748,7 +4745,6 @@ public partial class RuntimeEmitter
             il,
             regExp,
             new SymReplaceSpecPathInputs(
-                inputs.Booleans,
                 inputs.CreateException,
                 inputs.DescriptorStorage,
                 inputs.ExpandReplacementSpecMethod,
@@ -4766,7 +4762,8 @@ public partial class RuntimeEmitter
             ),
             sLocal,
             rLocal,
-            fnReplaceLocal
+            fnReplaceLocal,
+            replaceFlagsLocal
         );
     }
 
@@ -4832,7 +4829,8 @@ public partial class RuntimeEmitter
         SymReplaceSpecPathInputs inputs,
         LocalBuilder sLocal,
         LocalBuilder replacementStringLocal,
-        LocalBuilder replacementFunctionLocal
+        LocalBuilder replacementFunctionLocal,
+        LocalBuilder flags
     )
     {
         var rx = il.DeclareLocal(_types.Object);
@@ -4864,22 +4862,25 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Stloc, rx);
 
-        // global = ToBoolean(Get(rx, "global")); the earlier flags read is
-        // retained because RegExp.prototype.flags has separately observable
-        // getter/coercion side effects.
-        il.Emit(OpCodes.Ldloc, rx);
-        il.Emit(OpCodes.Ldstr, "global");
-        il.Emit(OpCodes.Call, inputs.GetProperty);
-        il.Emit(OpCodes.Call, inputs.Booleans.IsTruthy);
+        // @@replace already read and coerced flags after replacement coercion.
+        // A second Get of global/unicode would replay observable accessors and
+        // ignore an own or inherited override of the entire flags string.
+        var containsFlag = _types.GetMethod(_types.String, "Contains", _types.Char);
+        il.Emit(OpCodes.Ldloc, flags);
+        il.Emit(OpCodes.Ldc_I4, (int)'g');
+        il.Emit(OpCodes.Callvirt, containsFlag);
         il.Emit(OpCodes.Stloc, global);
 
         var afterUnicode = il.DefineLabel();
         il.Emit(OpCodes.Ldloc, global);
         il.Emit(OpCodes.Brfalse, afterUnicode);
-        il.Emit(OpCodes.Ldloc, rx);
-        il.Emit(OpCodes.Ldstr, "unicode");
-        il.Emit(OpCodes.Call, inputs.GetProperty);
-        il.Emit(OpCodes.Call, inputs.Booleans.IsTruthy);
+        il.Emit(OpCodes.Ldloc, flags);
+        il.Emit(OpCodes.Ldc_I4, (int)'u');
+        il.Emit(OpCodes.Callvirt, containsFlag);
+        il.Emit(OpCodes.Ldloc, flags);
+        il.Emit(OpCodes.Ldc_I4, (int)'v');
+        il.Emit(OpCodes.Callvirt, containsFlag);
+        il.Emit(OpCodes.Or);
         il.Emit(OpCodes.Stloc, unicode);
         EmitStrictWritableCheck(
             il,
@@ -5699,7 +5700,6 @@ public partial class RuntimeEmitter
         // per-flag accessors below).
         regExp.PrototypeGetFlags     = EmitProtoFlagsAccessor(
             typeBuilder,
-            regExp,
             new ProtoFlagsAccessorInputs(
                 inputs.Booleans,
                 inputs.CreateException,
@@ -5824,17 +5824,12 @@ public partial class RuntimeEmitter
 
     /// <summary>
     /// Emits <c>ProtoGetFlags(object __this)</c> — ECMA-262 §22.2.5.3
-    /// <c>get RegExp.prototype.flags</c>, a GENERIC accessor: it requires only
-    /// that <c>this</c> be an Object and builds the flag string by reading each
-    /// flag via <c>Get</c> + ToBoolean. A real <c>$RegExp</c> takes the fast
-    /// path (its cached <c>_flags</c>); any other object goes through the
-    /// generic build (so <c>get.call(plainObj)</c> works — the
-    /// <c>flags/coercion-*</c> tests). Primitive <c>this</c> → TypeError.
-    /// Mirrors the interp generic <c>flags</c> getter (BuildFlagsString).
+    /// <c>get RegExp.prototype.flags</c>. Every object, including a native
+    /// RegExp, reads each property in order so earlier getters may alter
+    /// later ones. Primitive receivers throw TypeError.
     /// </summary>
     private MethodBuilder EmitProtoFlagsAccessor(
         TypeBuilder typeBuilder,
-        EmittedRegExpImplementation regExp,
         ProtoFlagsAccessorInputs inputs
     )
     {
@@ -5848,8 +5843,6 @@ public partial class RuntimeEmitter
 
         var il = helper.GetILGenerator();
         var throwLabel = il.DefineLabel();
-        var genericLabel = il.DefineLabel();
-        var rxLocal = il.DeclareLocal(regExp.Type);
         var sbLocal = il.DeclareLocal(typeof(System.Text.StringBuilder));
 
         // 1. Type(R) is not Object → TypeError. Reject every primitive kind.
@@ -5868,20 +5861,7 @@ public partial class RuntimeEmitter
         RejectIsinst(inputs.Symbols.Type);
         RejectIsinst(_types.BigInteger); // BigInt is a primitive, not an Object.
 
-        // 2. Fast path: a real $RegExp returns its cached flags.
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Isinst, regExp.Type);
-        il.Emit(OpCodes.Stloc, rxLocal);
-        il.Emit(OpCodes.Ldloc, rxLocal);
-        il.Emit(OpCodes.Brfalse, genericLabel);
-        il.Emit(OpCodes.Ldloc, rxLocal);
-        il.Emit(OpCodes.Callvirt, regExp.FlagsGetter);
-        il.Emit(OpCodes.Ret);
-
-        // 3. Generic build: for each flag, append its char when truthy. The
-        //    RegExp.prototype object itself lands here too and yields "" (every
-        //    Get returns undefined).
-        il.MarkLabel(genericLabel);
+        // 2. Build the string from the live boolean properties.
         var sbCtor = typeof(System.Text.StringBuilder).GetConstructor(Type.EmptyTypes)!;
         var sbAppendChar = typeof(System.Text.StringBuilder).GetMethod("Append", [_types.Char])!;
         var sbToString = typeof(System.Text.StringBuilder).GetMethod("ToString", Type.EmptyTypes)!;

@@ -943,7 +943,7 @@ public static class RegExpBuiltIns
         // Read flags via Get so user getters fire.
         var flags = ToStr(interp, interp.GetProperty(recv, "flags"));
         bool global = flags.Contains('g');
-        bool fullUnicode = global && flags.Contains('u');
+        bool fullUnicode = global && (flags.Contains('u') || flags.Contains('v'));
 
         // As with @@match, all observable lookups that precede matching have
         // completed. The native replacement helpers are safe only when the

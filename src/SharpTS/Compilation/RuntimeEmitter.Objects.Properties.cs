@@ -2163,28 +2163,22 @@ public partial class RuntimeEmitter
             il.MarkLabel(notCjsModuleLabel);
         }
 
-        // $RegExp — surface the built-in slots (`lastIndex`, `source`, `flags`,
-        // `global`, `ignoreCase`, `multiline`, `sticky`, `unicode`, `hasIndices`,
-        // `dotAll`, `unicodeSets`) via the typed getters / parsed-from-flags
-        // expressions. Without this branch the read falls through to
-        // GetFieldsProperty whose reflection lookup is case-sensitive ("lastIndex"
-        // vs "LastIndex") and silently returns undefined. Test262's
-        // builtin-coerce-lastindex.js + many coerce/builtin-* tests require the
-        // internal slot value to round-trip through `r.lastIndex` reads/writes.
+        // RegExp instances expose lastIndex as own data and inherit live
+        // flag accessors and methods from RegExp.prototype.
         if (inputs.RegExps.Implementation is not null)
         {
             var notRegExpLabel = il.DefineLabel();
             EmitRegExpGetBranch(
                 il,
                 new RegExpGetBranchInputs(
-                    inputs.Booleans,
+                    _features.UsesRegExpPrototypeMutation,
                     inputs.DescriptorStorage,
+                    inputs.Reflect,
                     inputs.RegExps,
                     inputs.TSFunctionInvokeWithThis,
                     inputs.TSFunctionType,
                     inputs.UndefinedInstance
                 ),
-                method,
                 notRegExpLabel
             );
             il.MarkLabel(notRegExpLabel);

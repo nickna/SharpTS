@@ -1278,7 +1278,6 @@ public partial class RuntimeEmitter
         var symbolGetterLocal = il.DeclareLocal(_types.Object);
         var sourceLocal = il.DeclareLocal(_types.String);
         var flagsLocal = il.DeclareLocal(_types.String);
-        var flagsValueLocal = il.DeclareLocal(_types.Object);
         var patternTypeLocal = il.DeclareLocal(_types.String);
         var patternIsObjectLocal = il.DeclareLocal(_types.Boolean);
         var patternIsRegExpLocal = il.DeclareLocal(_types.Boolean);
@@ -1379,72 +1378,6 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Ldstr, "flags");
         il.Emit(OpCodes.Call, inputs.GetProperty);
-        il.Emit(OpCodes.Stloc, flagsValueLocal);
-
-        // The compiled RegExp property fast path intentionally handles its
-        // intrinsic accessors directly. String#matchAll additionally needs to
-        // observe a user replacement of RegExp.prototype.flags, without
-        // perturbing the other RegExp algorithms that depend on that proven
-        // fast path. An own flags descriptor already won in GetProperty above.
-        var flagsOverrideDone = il.DefineLabel();
-        il.Emit(OpCodes.Ldloc, regexpLocal);
-        il.Emit(OpCodes.Brfalse, flagsOverrideDone);
-        il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Ldstr, "flags");
-        il.Emit(OpCodes.Call, inputs.DescriptorStorage.GetPropertyDescriptor);
-        il.Emit(OpCodes.Brtrue, flagsOverrideDone);
-
-        il.Emit(OpCodes.Call, regExps.PopulatePrototype);
-        il.Emit(OpCodes.Ldsfld, regExps.Prototype);
-        il.Emit(OpCodes.Ldstr, "flags");
-        il.Emit(OpCodes.Call, inputs.DescriptorStorage.GetPropertyDescriptor);
-        il.Emit(OpCodes.Stloc, symbolDescriptorLocal);
-        il.Emit(OpCodes.Ldloc, symbolDescriptorLocal);
-        il.Emit(OpCodes.Brfalse, flagsOverrideDone);
-        il.Emit(OpCodes.Ldloc, symbolDescriptorLocal);
-        il.Emit(OpCodes.Callvirt, inputs.DescriptorStorage.DescriptorGetter.GetGetMethod()!);
-        il.Emit(OpCodes.Stloc, symbolGetterLocal);
-        var flagsDataDescriptor = il.DefineLabel();
-        il.Emit(OpCodes.Ldloc, symbolGetterLocal);
-        il.Emit(OpCodes.Brfalse, flagsDataDescriptor);
-
-        // Leave the intrinsic getter on the existing fast path; only invoke a
-        // genuinely replaced accessor with the original RegExp as `this`.
-        var invokeFlagsGetter = il.DefineLabel();
-        il.Emit(OpCodes.Ldloc, symbolGetterLocal);
-        il.Emit(OpCodes.Isinst, inputs.TSFunctionType);
-        il.Emit(OpCodes.Stloc, matcherFunctionLocal);
-        il.Emit(OpCodes.Ldloc, matcherFunctionLocal);
-        il.Emit(OpCodes.Brfalse, invokeFlagsGetter);
-        il.Emit(OpCodes.Ldloc, matcherFunctionLocal);
-        il.Emit(OpCodes.Callvirt, inputs.TSFunctionGetMethodInfo);
-        _types.EmitLoadMethodInfo(il, regExp.PrototypeGetFlags);
-        il.Emit(OpCodes.Call, _types.GetMethod(_types.Object, "Equals", _types.Object, _types.Object));
-        il.Emit(OpCodes.Brtrue, flagsOverrideDone);
-        il.MarkLabel(invokeFlagsGetter);
-        il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Ldloc, symbolGetterLocal);
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Newarr, _types.Object);
-        il.Emit(OpCodes.Call, inputs.InvokeMethodValue);
-        il.Emit(OpCodes.Stloc, flagsValueLocal);
-        il.Emit(OpCodes.Br, flagsOverrideDone);
-
-        il.MarkLabel(flagsDataDescriptor);
-        var flagsDataValue = il.DefineLabel();
-        il.Emit(OpCodes.Ldloc, symbolDescriptorLocal);
-        il.Emit(OpCodes.Callvirt, inputs.DescriptorStorage.DescriptorSetter.GetGetMethod()!);
-        il.Emit(OpCodes.Brfalse, flagsDataValue);
-        il.Emit(OpCodes.Ldsfld, inputs.UndefinedInstance);
-        il.Emit(OpCodes.Stloc, flagsValueLocal);
-        il.Emit(OpCodes.Br, flagsOverrideDone);
-        il.MarkLabel(flagsDataValue);
-        il.Emit(OpCodes.Ldloc, symbolDescriptorLocal);
-        il.Emit(OpCodes.Callvirt, inputs.DescriptorStorage.DescriptorValue.GetGetMethod()!);
-        il.Emit(OpCodes.Stloc, flagsValueLocal);
-        il.MarkLabel(flagsOverrideDone);
-
-        il.Emit(OpCodes.Ldloc, flagsValueLocal);
         il.Emit(OpCodes.Dup);
         var flagsPresent = il.DefineLabel();
         var flagsThrow = il.DefineLabel();
