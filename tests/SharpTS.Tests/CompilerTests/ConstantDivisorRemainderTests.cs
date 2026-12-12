@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Reflection.Emit;
 using SharpTS.Tests.Infrastructure;
 using Xunit;
 
@@ -6,6 +7,67 @@ namespace SharpTS.Tests.CompilerTests;
 
 public sealed class ConstantDivisorRemainderTests
 {
+    [Theory]
+    [InlineData("x = x + 13; sum = sum + x % 31;")]
+    [InlineData("x += 13; sum += x % 31;")]
+    [InlineData("x = (x + 13); sum = (sum + (x % 31));")]
+    public void BoundedProgressionGuardsSeedAndRoundsEveryAddition(string body)
+    {
+        string source = $$"""
+            function run(seed: number, initial: number): number {
+                let x: number = seed;
+                let sum: number = initial;
+                for (let i: number = 0; i < 23; i++) { {{body}} }
+                return sum;
+            }
+            """;
+        var method = StableNumericHotPathTests.FindFunction(StableNumericHotPathTests.Compile(source), "run");
+        var run = method.CreateDelegate<Func<double, double, double>>();
+        var instructions = StableNumericHotPathTests.ReadInstructions(method).ToArray();
+        Assert.Contains(instructions, i => i.OpCode == OpCodes.Rem_Un);
+        Assert.Contains(instructions, i => i.OpCode == OpCodes.Bge);
+
+        const double last = int.MaxValue - 13 * 23;
+        double[] seeds = [-0d, 1, 13.5, -299, last, Math.BitDecrement(last), last + 1,
+            9_007_199_254_740_992d, double.NaN, double.PositiveInfinity, double.NegativeInfinity];
+        foreach (double x in seeds)
+        foreach (double initial in new[] { -0d, -0.25, 9_007_199_254_740_992d })
+        {
+            double value = x;
+            double expected = initial;
+            for (int i = 0; i < 23; i++)
+            {
+                value += 13;
+                expected += value % 31;
+            }
+            double actual = run(x, initial);
+            if (double.IsNaN(expected)) Assert.True(double.IsNaN(actual));
+            else Assert.Equal(BitConverter.DoubleToInt64Bits(expected), BitConverter.DoubleToInt64Bits(actual));
+        }
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+    }
+
+    [Theory]
+    [InlineData("x += 1; x += x % 7;")]
+    [InlineData("x += 1; sum += sum % 7;")]
+    [InlineData("x += 0.5; sum += x % 7;")]
+    [InlineData("x += 1; sum += x % 0;")]
+    [InlineData("x += 1; sum += x % 3.5;")]
+    [InlineData("x += 1073741824; sum += x % 7;")]
+    public void UnprovenProgressionsKeepTheGeneralLoop(string body)
+    {
+        string source = $$"""
+            function run(seed: number): number {
+                let x: number = seed;
+                let sum: number = 0;
+                for (let i = 0; i < 4; i++) { {{body}} }
+                return x + sum;
+            }
+            """;
+        var method = StableNumericHotPathTests.FindFunction(StableNumericHotPathTests.Compile(source), "run");
+        Assert.DoesNotContain(StableNumericHotPathTests.ReadInstructions(method), i => i.OpCode == OpCodes.Rem_Un);
+    }
+
     [Fact]
     public void ConstantDivisorsPreserveBinary64RemaindersAtQuotientBoundaries()
     {

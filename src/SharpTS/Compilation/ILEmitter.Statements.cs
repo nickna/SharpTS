@@ -949,6 +949,28 @@ public partial class ILEmitter
         return true;
     }
 
+    // An ascending integer counter with literal endpoints can compare directly
+    // in Int64. The same proof supplies the trip count for loop reductions.
+    private (LocalBuilder Counter, int Limit, long Count)? GetFixedIntegerLoop(Stmt.For loop, string? name)
+    {
+        if (name is null || !IsIntegerCounterLocal(name) || _ctx.TypeMap is not { } types ||
+            loop.Initializer is not Stmt.Var { IsVar: false, Initializer: { } initial } induction ||
+            loop.Condition is not Expr.Binary { Operator.Type: TokenType.LESS, Left: Expr.Variable index } condition ||
+            !TryGetInt32Literal(initial, out int from) || !TryGetInt32Literal(condition.Right, out int to) || to <= from)
+            return null;
+
+        var increment = loop.Increment switch
+        {
+            Expr.PostfixIncrement { Operator.Type: TokenType.PLUS_PLUS, Operand: Expr.Variable v } => v,
+            Expr.PrefixIncrement { Operator.Type: TokenType.PLUS_PLUS, Operand: Expr.Variable v } => v,
+            _ => null
+        };
+        if (increment is null || induction.Name.Lexeme != name || types.GetValueBinding(induction.Name) is not { } symbol ||
+            types.GetValueBinding(index.Name) != symbol || types.GetValueBinding(increment.Name) != symbol)
+            return null;
+        return (_ctx.Locals.GetLocal(name)!, to, (long)to - from);
+    }
+
     /// <summary>
     /// Emits a for loop with unboxed counter and array hoist optimizations.
     /// </summary>
@@ -1040,7 +1062,9 @@ public partial class ILEmitter
 
             // Array hoist preamble: emit isinst checks for loop-invariant arrays
             var hoisted = EmitArrayHoistPreamble(f.Body, f.Condition, f.Increment);
+            var fixedLoop = GetFixedIntegerLoop(f, activeIntCounter);
             var packedLoopComplete = EmitGuardedNumericRestReduction(f, activeIntCounter)
+                ?? EmitGuardedRemainderReduction(f, fixedLoop?.Count)
                 ?? EmitCountedIndexWriteReservation(f, activeIntCounter)
                 ?? EmitPackedPrefixSum(f, activeIntCounter);
             // Typed-array receiver hoist (#928): cast loop-invariant numeric TypedArray receivers once.
@@ -1060,7 +1084,13 @@ public partial class ILEmitter
             builder.MarkLabel(startLabel);
             EmitCancellationCheck();
 
-            if (f.Condition != null)
+            if (fixedLoop is { } counted)
+            {
+                IL.Emit(OpCodes.Ldloc, counted.Counter);
+                IL.Emit(OpCodes.Ldc_I8, (long)counted.Limit);
+                builder.Emit_Bge(endLabel);
+            }
+            else if (f.Condition != null)
             {
                 EmitConditionCheck(f.Condition);
                 builder.Emit_Brfalse(endLabel);

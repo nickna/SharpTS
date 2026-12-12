@@ -19,6 +19,30 @@ namespace SharpTS.Tests.SharedTests;
 public class ModuloParityTests
 {
     [Theory, ModeData]
+    public void RemainderProgressionPreservesFinalValueAndSum(ExecutionMode mode)
+    {
+        var source = """
+            function run(seed: number): void {
+                let x: number = seed;
+                let sum: number = 0.5;
+                for (let i = 3; i < 7; ++i) {
+                    x += 7;
+                    sum += x % 11;
+                }
+                console.log(x, sum);
+            }
+            run(-0);
+            run(2147483619);
+            run(2147483620);
+            run(-21);
+            run(0.25);
+            run(9007199254740992);
+            """;
+        Assert.Equal("28 26.5\n2147483647 17.5\n2147483648 21.5\n7 -2.5\n28.25 27.5\n9007199254741024 24.5\n",
+            TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
     public void AscendingCounter_BasicDivisor(ExecutionMode mode)
     {
         var source = """
