@@ -103,12 +103,14 @@ function Measure-Rounds([string[]] $drivers, [string[]] $engines = @('merged','c
     }
 }
 $previousIntrinsics = $env:DOTNET_EnableHWIntrinsic
+$previousListCases = $env:SHARPTS_BENCH_LIST_CASES
 $previousCase = $env:SHARPTS_BENCH_CASE
 $previousParam = $env:SHARPTS_BENCH_PARAM
 $previousWarmup = $env:SHARPTS_BENCH_WARMUP_MS
 $previousSample = $env:SHARPTS_BENCH_SAMPLE_MS
 try {
     $env:DOTNET_EnableHWIntrinsic = $null
+    $env:SHARPTS_BENCH_LIST_CASES = $null
     $env:SHARPTS_BENCH_CASE = 'worker-cpu-fixed-work'
     $env:SHARPTS_BENCH_PARAM = '8'
     $env:SHARPTS_BENCH_WARMUP_MS = '1500'
@@ -124,6 +126,7 @@ try {
     Measure-Rounds @('remainder') @('merged','candidate')
 } finally {
     $env:DOTNET_EnableHWIntrinsic = $previousIntrinsics
+    $env:SHARPTS_BENCH_LIST_CASES = $previousListCases
     $env:SHARPTS_BENCH_CASE = $previousCase
     $env:SHARPTS_BENCH_PARAM = $previousParam
     $env:SHARPTS_BENCH_WARMUP_MS = $previousWarmup
