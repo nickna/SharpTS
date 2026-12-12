@@ -1,0 +1,10 @@
+round,position,engine,family,case,param,mean_ms,min_ms,stdev_ms,samples,inner,sampled_ms
+1,1,merged,arithmetic-loop,bounded-arithmetic,10000,0.0026824,0.0023467,0.000449,1093,512,1501.1178
+1,2,candidate,arithmetic-loop,bounded-arithmetic,10000,0.0027429,0.0023484,0.0005137,1069,512,1501.2446
+1,3,node,arithmetic-loop,bounded-arithmetic,10000,0.0052098,0.0045508,0.0011619,2250,128,1500.4226
+2,1,candidate,arithmetic-loop,bounded-arithmetic,10000,0.0026245,0.0023465,0.0004112,1117,512,1500.9463
+2,2,node,arithmetic-loop,bounded-arithmetic,10000,0.0054435,0.0045512,0.0014043,1077,256,1500.8479
+2,3,merged,arithmetic-loop,bounded-arithmetic,10000,0.0026865,0.0023471,0.0004762,1091,512,1500.669
+3,1,node,arithmetic-loop,bounded-arithmetic,10000,0.0052255,0.0045508,0.0010334,1122,256,1500.9231
+3,2,merged,arithmetic-loop,bounded-arithmetic,10000,0.0026692,0.0023461,0.0005497,2196,256,1500.5403
+3,3,candidate,arithmetic-loop,bounded-arithmetic,10000,0.0026024,0.0023475,0.0003823,1126,512,1500.2922
