@@ -9,7 +9,9 @@ public partial class ILEmitter
     // prove the entire progression fits once, before touching either local.
     private Label? EmitGuardedRemainderReduction(Stmt.For loop, long? tripCount)
     {
-        if (tripCount is not { } count || !ForLoopAnalyzer.IntegerModuloEnabled || _ctx.ExceptionBlockDepth != 0 ||
+        // Debug builds need the body sequence points and live source locals on every iteration.
+        if (tripCount is not { } count || !ForLoopAnalyzer.IntegerModuloEnabled ||
+            _ctx.Locals.SymbolSink != null || _ctx.ExceptionBlockDepth != 0 ||
             _ctx.TypeMap is not { } types || _ctx.ClosureAnalyzer is not { } closures ||
             loop.Body is not Stmt.Block { Statements: [var advance, var reduce] } ||
             LocalAddition(advance) is not { } update || !TryGetInt32Literal(update.Term, out int step) || step <= 0 ||

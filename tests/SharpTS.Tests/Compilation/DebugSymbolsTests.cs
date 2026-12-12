@@ -11,6 +11,7 @@ using SharpTS.Compilation;
 using SharpTS.Compilation.Symbols;
 using SharpTS.Modules;
 using SharpTS.Parsing;
+using SharpTS.Tests.CompilerTests;
 using SharpTS.TypeSystem;
 using Xunit;
 
@@ -35,6 +36,28 @@ public partial class DebugSymbolsTests
         }
         console.log(add(40, 2));
         """;
+
+    [Fact]
+    public void RemainderReductionDoesNotBypassLoopBodySequencePoints()
+    {
+        const string source = """
+            function run(seed: number): number {
+              let x: number = seed;
+              let sum: number = 0;
+              for (let i = 0; i < 10; i++) {
+                x += 3;
+                sum += x % 7;
+              }
+              return sum;
+            }
+            """;
+        var artifacts = CompileTypeScript(source, emitDebugSymbols: true);
+        var lines = AllSequencePointLines(artifacts);
+        Assert.Contains(5, lines);
+        Assert.Contains(6, lines);
+        var method = StableNumericHotPathTests.FindFunction(Assembly.Load(artifacts.Assembly), "run");
+        Assert.DoesNotContain(StableNumericHotPathTests.ReadInstructions(method), i => i.OpCode == OpCodes.Rem_Un);
+    }
 
     // ---------------------------------------------------------------- pipeline through the rewriter
 
