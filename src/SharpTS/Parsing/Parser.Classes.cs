@@ -175,8 +175,10 @@ public partial class Parser
             ExplicitAccess.HasValue || IsReadonly || IsAbstract || IsOverride || IsAsync || IsDeclare;
     }
 
-    private ClassMemberModifiers ParseClassMemberModifiers(ClassParts parts)
+    private ClassMemberModifiers ParseClassMemberModifiers(ClassParts parts, out string? error)
     {
+        // Defer the first error until we know whether a static block needs to be consumed.
+        error = null;
         var modifiers = new ClassMemberModifiers
         {
             Decorators = parts.IsExpression ? null : ParseDecorators()
@@ -194,7 +196,7 @@ public partial class Parser
                 case TokenType.PROTECTED: modifiers.ExplicitAccess = AccessModifier.Protected; break;
                 case TokenType.STATIC:
                     if (modifiers.IsOverride)
-                        throw new Exception("Parse Error: 'static' modifier must precede 'override' modifier.");
+                        error = "Parse Error: 'static' modifier must precede 'override' modifier.";
                     modifiers.IsStatic = true;
                     break;
                 case TokenType.READONLY: modifiers.IsReadonly = true; break;
@@ -206,27 +208,28 @@ public partial class Parser
         }
 
         if (modifiers.IsAbstract && !parts.IsAbstract)
-            throw new Exception("Parse Error: Abstract methods can only appear within an abstract class.");
+            error ??= "Parse Error: Abstract methods can only appear within an abstract class.";
         if (modifiers.IsAbstract && modifiers.IsStatic)
-            throw new Exception("Parse Error: A method cannot be both abstract and static.");
+            error ??= "Parse Error: A method cannot be both abstract and static.";
         if (modifiers.IsOverride && parts.Superclass == null)
-            throw new Exception("Parse Error: Cannot use 'override' modifier in a class that does not extend another class.");
+            error ??= "Parse Error: Cannot use 'override' modifier in a class that does not extend another class.";
         if (modifiers.IsDeclare && modifiers.IsAbstract)
-            throw new Exception("Parse Error: 'declare' modifier cannot be used with 'abstract'.");
+            error ??= "Parse Error: 'declare' modifier cannot be used with 'abstract'.";
         if (modifiers.IsDeclare && modifiers.IsOverride)
-            throw new Exception("Parse Error: 'declare' modifier cannot be used with 'override'.");
+            error ??= "Parse Error: 'declare' modifier cannot be used with 'override'.";
 
         return modifiers;
     }
 
     private void ParseClassMember(ClassParts parts)
     {
-        var modifiers = ParseClassMemberModifiers(parts);
+        var modifiers = ParseClassMemberModifiers(parts, out string? error);
         if (modifiers.IsStatic && Check(TokenType.LEFT_BRACE))
         {
-            ParseStaticBlock(parts, modifiers);
+            ParseStaticBlock(parts, modifiers, error);
             return;
         }
+        if (error != null) throw new Exception(error);
 
         modifiers.IsGenerator = Match(TokenType.STAR);
         // Before a field or method continuation, accessor, get and set are names.
@@ -273,17 +276,18 @@ public partial class Parser
         }
     }
 
-    private void ParseStaticBlock(ClassParts parts, ClassMemberModifiers modifiers)
+    private void ParseStaticBlock(ClassParts parts, ClassMemberModifiers modifiers, string? error)
     {
         if (modifiers.HasNonStaticModifiers)
-            RecordError($"Parse Error at line {Previous().Line}: Static blocks cannot have access modifiers or other keywords.");
+            error ??= $"Parse Error at line {Previous().Line}: Static blocks cannot have access modifiers or other keywords.";
         else if (modifiers.Decorators != null)
-            RecordError($"Parse Error at line {Previous().Line}: Static blocks cannot have decorators.");
+            error = $"Parse Error at line {Previous().Line}: Static blocks cannot have decorators.";
+        if (error != null) RecordError(error);
 
         // Consume even an invalid block so its closing brace cannot end the class during recovery.
         var open = Consume(TokenType.LEFT_BRACE, "Expect '{' after 'static'.");
         var body = Block();
-        if (modifiers.HasNonStaticModifiers || modifiers.Decorators != null) return;
+        if (error != null) return;
         var block = new Stmt.StaticBlock(body);
         RecordEditorRange(block, new SourceSpan(open.Start, ConsumedSourceEnd), EditorSyntaxKind.Block, EditorSyntaxRole.Body);
         (parts.StaticInitializers ??= []).Add(block);

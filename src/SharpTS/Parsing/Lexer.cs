@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Numerics;
 
 namespace SharpTS.Parsing;
@@ -307,7 +308,7 @@ public class Lexer(string source)
                             throw new Exception($"Invalid number: expected digit after exponent at line {_line}");
                         while (char.IsDigit(Peek())) Advance();
                     }
-                    AddToken(TokenType.NUMBER, double.Parse(_source[_start.._current]));
+                    AddToken(TokenType.NUMBER, double.Parse(_source[_start.._current], CultureInfo.InvariantCulture));
                 }
                 else
                     AddToken(TokenType.DOT);
@@ -676,7 +677,7 @@ public class Lexer(string source)
         }
 
         string numberStr = _source[_start.._current].Replace("_", "");
-        AddToken(TokenType.NUMBER, double.Parse(numberStr));
+        AddToken(TokenType.NUMBER, double.Parse(numberStr, CultureInfo.InvariantCulture));
     }
 
     /// <summary>

@@ -456,7 +456,8 @@ public partial class Parser(List<Token> tokens, DecoratorMode decoratorMode = De
         if (Check(TokenType.NUMBER))
         {
             var lit = Advance();
-            return AliasEditorToken(new Token(TokenType.IDENTIFIER, lit.Literal!.ToString()!, null, lit.Line)
+            string key = Compilation.RuntimeTypes.FormatNumber((double)lit.Literal!);
+            return AliasEditorToken(new Token(TokenType.IDENTIFIER, key, null, lit.Line)
                 { SourceOrderOffset = lit.SourceOrderOffset }, lit);
         }
         return ConsumePropertyName(message);

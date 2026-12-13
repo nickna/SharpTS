@@ -1,3 +1,4 @@
+using System.Globalization;
 using SharpTS.Parsing;
 using Xunit;
 
@@ -21,13 +22,7 @@ public sealed class ClassMemberParsingTests
         var document = new SourceDocument("members.ts", source);
         var parser = new Parser(new Lexer(source).ScanTokens()).WithSourceDocument(document);
         if (editor) parser.WithEditorSyntax();
-        var statement = Assert.Single(parser.ParseOrThrow());
-        var (fields, initializers) = statement switch
-        {
-            Stmt.Class declaration => (declaration.Fields, declaration.StaticInitializers),
-            Stmt.Const { Initializer: Expr.ClassExpr value } => (value.Fields, value.StaticInitializers),
-            _ => throw new InvalidOperationException("Expected a class declaration or expression.")
-        };
+        var (fields, initializers) = GetMembers(Assert.Single(parser.ParseOrThrow()), expression);
 
         Assert.Equal(3, fields.Count);
         Assert.Equal(AccessModifier.Protected, fields[0].Access);
@@ -70,18 +65,47 @@ public sealed class ClassMemberParsingTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void InvalidStaticBlockDoesNotHideFollowingMembers(bool expression)
+    [InlineData("public static { if (true) {} }", "Static blocks cannot have access modifiers")]
+    [InlineData("abstract static {}", "Abstract methods can only appear within an abstract class")]
+    [InlineData("static override {}", "does not extend another class")]
+    [InlineData("override static {}", "'static' modifier must precede 'override'")]
+    public void InvalidStaticBlockDoesNotHideFollowingMembers(string block, string message)
     {
-        var source = Wrap(expression, "public static { if (true) {} } kept = 2;");
-        var result = new Parser(new Lexer(source).ScanTokens()).Parse();
-        Assert.Contains("Static blocks cannot have access modifiers", Assert.Single(result.Diagnostics).Message);
-        var statement = Assert.Single(result.Statements);
-        var fields = expression
-            ? Assert.IsType<Expr.ClassExpr>(Assert.IsType<Stmt.Const>(statement).Initializer).Fields
-            : Assert.IsType<Stmt.Class>(statement).Fields;
-        Assert.Equal("kept", Assert.Single(fields).Name.Lexeme);
+        foreach (bool expression in new[] { false, true })
+        {
+            var source = Wrap(expression, block + " kept = 2;");
+            var result = new Parser(new Lexer(source).ScanTokens()).Parse();
+            Assert.Contains(message, Assert.Single(result.Diagnostics).Message);
+            var (fields, initializers) = GetMembers(Assert.Single(result.Statements), expression);
+            Assert.Equal("kept", Assert.Single(fields).Name.Lexeme);
+            Assert.Null(initializers);
+        }
+    }
+
+    [Theory]
+    [InlineData("15e-1", "1.5")]
+    [InlineData("1.5", "1.5")]
+    [InlineData(".5", "0.5")]
+    [InlineData("1e-7", "1e-7")]
+    public void NumericFieldNamesUseJavaScriptFormattingRegardlessOfCulture(string written, string expected)
+    {
+        var previous = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("fr-FR");
+            foreach (bool expression in new[] { false, true })
+            {
+                string source = Wrap(expression, $"static {written} = 4;");
+                var document = new SourceDocument("members.ts", source);
+                var parser = new Parser(new Lexer(source).ScanTokens()).WithSourceDocument(document).WithEditorSyntax();
+                var (fields, _) = GetMembers(Assert.Single(parser.ParseOrThrow()), expression);
+                var field = Assert.Single(fields);
+                Assert.Equal(expected, field.Name.Lexeme);
+                var key = Assert.Single(document.EditorSyntax!.GetRecords(field), r => r.Role == EditorSyntaxRole.LiteralKey);
+                Assert.Equal(written, source[key.Span.Start..key.Span.End]);
+            }
+        }
+        finally { CultureInfo.CurrentCulture = previous; }
     }
 
     [Theory]
@@ -132,6 +156,17 @@ public sealed class ClassMemberParsingTests
         var method = Assert.Single(expression.Methods);
         Assert.False(method.IsDeclare);
         Assert.NotEmpty(method.Body!);
+    }
+
+    private static (List<Stmt.Field> Fields, List<Stmt>? Initializers) GetMembers(Stmt statement, bool expression)
+    {
+        if (expression)
+        {
+            var value = Assert.IsType<Expr.ClassExpr>(Assert.IsType<Stmt.Const>(statement).Initializer);
+            return (value.Fields, value.StaticInitializers);
+        }
+        var declaration = Assert.IsType<Stmt.Class>(statement);
+        return (declaration.Fields, declaration.StaticInitializers);
     }
 
     private static string Wrap(bool expression, string body) =>
