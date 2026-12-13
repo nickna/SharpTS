@@ -802,11 +802,23 @@ public static class SharpTSAtomics
                 return RuntimeValue.FromBoxed(Store(arr, (int)args[1].AsNumberUnsafe(), args[2].ToObject()));
             }),
 
-            "add" => BuiltInMethod.CreateV2("add", 3, static (_, _, args) =>
+            "add" => BuiltInMethod.CreateV2("add", 3, static (interpreter, _, args) =>
             {
-                if (args.Length < 3 || args[0].ToObject() is not SharpTSTypedArray arr || !args[1].IsNumber)
+                if (args.Length < 3 || args[0].ToObject() is not SharpTSTypedArray arr)
                     throw new Exception("Atomics.add requires a typed array, index, and value");
-                return RuntimeValue.FromBoxed(Add(arr, (int)args[1].AsNumberUnsafe(), args[2].ToObject()));
+                double index;
+                if (args[1].IsNumber)
+                    index = args[1].AsNumberUnsafe();
+                else
+                {
+                    // Validate the receiver before the index can invoke guest conversion hooks.
+                    ValidateIntegerTypedArray(arr, "add");
+                    index = interpreter.ToNumberWithPrimitive(args[1].ToObject());
+                }
+                // ToIndex truncates toward zero and maps NaN to zero. Saturating
+                // keeps oversized values outside the view for Add's range check.
+                int offset = double.IsNaN(index) ? 0 : int.CreateSaturating(index);
+                return RuntimeValue.FromBoxed(Add(arr, offset, args[2].ToObject()));
             }),
 
             "sub" => BuiltInMethod.CreateV2("sub", 3, static (_, _, args) =>

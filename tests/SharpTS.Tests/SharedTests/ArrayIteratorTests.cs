@@ -58,6 +58,26 @@ public class ArrayIteratorTests
     }
 
     [Theory, ModeData]
+    public void Array_DefaultIterator_ObservesSparseGrowthAndSpreadsHoles(ExecutionMode mode)
+    {
+        const string source = """
+            const proto: any = Array.prototype;
+            const a: number[] = [1];
+            const values: any = a.values();
+            console.log(values.next().value);
+            a[2048] = 7;
+            const hole = values.next();
+            console.log(hole.done, hole.value);
+            console.log(Math.max(...a));
+            function inspect(...items: number[]) {
+                console.log(items.length, items[1], items[2048]);
+            }
+            inspect(...a);
+            """;
+        Assert.Equal("1\nfalse undefined\nNaN\n2049 undefined 7\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
     public void Array_Iterators_ObserveGrowthUntilPermanentlyExhausted(ExecutionMode mode)
     {
         var source = """

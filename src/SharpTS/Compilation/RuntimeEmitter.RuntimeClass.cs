@@ -1892,7 +1892,7 @@ public partial class RuntimeEmitter
         );
         runtime.IteratorWrappers.CompleteEmission();
         EmitArrayIteratorType(arrayIteratorType, runtime.ArrayOperations,
-            new ArrayIteratorInputs(runtime.Arguments, runtime.ObjectRead.Property, runtime.ObjectRead.Index,
+            new ArrayIteratorInputs(runtime.Arguments, runtime.ArrayStorage, runtime.ObjectRead.Property, runtime.ObjectRead.Index,
                 runtime.NumericCoercion));
         if (runtime.Map is not null)
             EmitMapCollectionIteratorType(moduleBuilder, runtime.CollectionKeys, runtime.RequireMap());
