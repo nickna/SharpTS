@@ -6,6 +6,38 @@ namespace SharpTS.Tests.SharedTests;
 public sealed class GuardedParameterReturnTests
 {
     [Theory, ModeData]
+    public void RecursiveCallsObserveReplacementBetweenInvocations(ExecutionMode mode)
+    {
+        const string source = """
+            let calls = 0;
+            function product(n: number): number {
+                if (n < 2) return 1;
+                return n * product(n - 1);
+            }
+            const saved = product;
+            console.log(saved(5), calls);
+            product = (n: number) => ++calls + n;
+            console.log(saved(5), calls);
+            """;
+        Assert.Equal("120 0\n25 1\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void ArithmeticFallbackDoesNotReplayGuestCodeOrCoerceStrings(ExecutionMode mode)
+    {
+        const string source = """
+            let calls = 0;
+            function sum(n: any): any {
+                if (n <= 0) return 0;
+                return sum(n - 1) + (++calls);
+            }
+            function append(n: any): any { return n + 2; }
+            console.log(append("3"), sum(3), calls);
+            """;
+        Assert.Equal("32 6 3\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
     public void ParameterReturnsRespectArgumentsAndNestedFunctionBindings(ExecutionMode mode)
     {
         const string source = """

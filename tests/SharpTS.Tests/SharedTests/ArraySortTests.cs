@@ -473,6 +473,21 @@ public class ArraySortTests
     #region Stability
 
     [Theory, ModeData]
+    public void NumericKeysPreserveTiesAndOriginalReferences(ExecutionMode mode)
+    {
+        const string source = """
+            const first = { key: Infinity };
+            const second = { key: Infinity };
+            const input = [first, { key: -0 }, second, { key: 0 }, { key: -Infinity }];
+            const sorted = input.toSorted((a, b) => a.key - b.key);
+            console.log(sorted[0].key === -Infinity, 1 / sorted[1].key === -Infinity,
+                1 / sorted[2].key === Infinity);
+            console.log(sorted[3] === first, sorted[4] === second, input[0] === first);
+            """;
+        Assert.Equal("true true true\ntrue true true\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
     public void Array_Sort_IsStable(ExecutionMode mode)
     {
         // Objects with same key should preserve original order

@@ -12,6 +12,38 @@ public class GeneratorTests
 {
     #region For...Of Integration
 
+    internal const string GeneratorFactoryArithmetic = """
+        function* values() { for (let i = 0; i < 5; i++) yield i; }
+        function sum() {
+            let total: any = 0;
+            const source: any = values();
+            let calls = 0;
+            const actual: any = {
+                next() {
+                    if (this !== actual) throw "receiver";
+                    this.next = () => { throw "next looked up twice"; };
+                    calls++;
+                    if (calls === 1) return { done: false, value: 3 };
+                    if (calls === 2) return { done: false, value: "x" };
+                    if (calls === 3) return { done: false, value: 4 };
+                    return { done: true };
+                }
+            };
+            source[Symbol.iterator] = function() {
+                if (this !== source) throw "factory receiver";
+                return actual;
+            };
+            for (const item of source) total = total + item;
+            return total;
+        }
+        """;
+
+    [Theory, ModeData]
+    public void GeneratorArithmeticUsesTheFactoryResultAndItsCapturedNext(ExecutionMode mode)
+    {
+        Assert.Equal("3x4\n", TestHarness.Run(GeneratorFactoryArithmetic + "\nconsole.log(sum());", mode));
+    }
+
     [Theory, ModeData]
     public void ForOfCapturesGeneratorNextButReadsReturnOnBreak(ExecutionMode mode)
     {

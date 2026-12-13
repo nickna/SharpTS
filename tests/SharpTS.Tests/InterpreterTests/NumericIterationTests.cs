@@ -34,37 +34,14 @@ public sealed class NumericIterationTests
     }
 
     [Fact]
-    public void GeneratorArithmeticUsesTheFactoryResultAndItsCapturedNext()
+    public void GeneratorArithmeticRechecksTheAccumulatorWithScopeElisionEnabled()
     {
+        // The shared harness installs a timeout token that disables scope elision.
         using var interpreter = new Interpreter(TextWriter.Null, TextWriter.Null);
-        var statements = TestHarness.ParseOrThrow("""
-            function* values() { for (let i = 0; i < 5; i++) yield i; }
-            function sum() {
-                let total: any = 0;
-                const source: any = values();
-                let calls = 0;
-                const actual: any = {
-                    next() {
-                        if (this !== actual) throw "receiver";
-                        this.next = () => { throw "next looked up twice"; };
-                        calls++;
-                        if (calls === 1) return { done: false, value: 3 };
-                        if (calls === 2) return { done: false, value: "x" };
-                        if (calls === 3) return { done: false, value: 4 };
-                        return { done: true };
-                    }
-                };
-                source[Symbol.iterator] = function() {
-                    if (this !== source) throw "factory receiver";
-                    return actual;
-                };
-                for (const item of source) total = total + item;
-                return total;
-            }
-            sum;
-            """);
+        var statements = TestHarness.ParseOrThrow(SharedTests.GeneratorTests.GeneratorFactoryArithmetic + "\nsum;");
         new VariableResolver(interpreter).Resolve(statements);
         var sum = Assert.IsType<SharpTSFunction>(interpreter.InterpretRepl(statements));
+        Assert.True(interpreter.CanOmitSynchronousScope);
         Assert.Equal("3x4", sum.CallV2(interpreter, []).ToObject());
     }
 

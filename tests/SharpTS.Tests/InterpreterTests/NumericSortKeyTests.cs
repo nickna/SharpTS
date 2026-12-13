@@ -10,23 +10,6 @@ namespace SharpTS.Tests.InterpreterTests;
 public sealed class NumericSortKeyTests
 {
     [Fact]
-    public void NumericKeysPreserveTiesAndOriginalReferences()
-    {
-        using var interpreter = new Interpreter(TextWriter.Null, TextWriter.Null);
-        var statements = TestHarness.ParseOrThrow("""
-            const first = { key: Infinity };
-            const second = { key: Infinity };
-            const input = [first, { key: -0 }, second, { key: 0 }, { key: -Infinity }];
-            const sorted = input.toSorted((a, b) => a.key - b.key);
-            sorted[0].key === -Infinity && 1 / sorted[1].key === -Infinity
-                && 1 / sorted[2].key === Infinity && sorted[3] === first
-                && sorted[4] === second && input[0] === first;
-            """);
-        new VariableResolver(interpreter).Resolve(statements);
-        Assert.Equal(true, interpreter.InterpretRepl(statements));
-    }
-
-    [Fact]
     public void LiveKeysAreReadOnlyDuringComparisons()
     {
         using var interpreter = new Interpreter(TextWriter.Null, TextWriter.Null);
