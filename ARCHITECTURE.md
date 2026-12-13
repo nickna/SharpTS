@@ -378,7 +378,14 @@ returning the runtime. Completion validates all required handles and promise wra
 subsequent writes. Consumers can read the component but cannot replace its handles or mutate its
 wrapper registry.
 
-Zlib follows the same contract through `Zlib` / `RequireZlib()`. `EmitAll` starts the component
+The [compiler runtime folders](src/SharpTS/Compilation/Runtime) group TLS, Dgram and Zlib
+metadata with each feature's `RuntimeEmitter` partials. Each component owns its typed handles
+and validation order. [SingleAssignmentMetadata](src/SharpTS/Compilation/Runtime/SingleAssignmentMetadata.cs)
+allows immediate reads of declared handles, rejects duplicate declarations and freezes the
+component only after validation succeeds. Net allows replacements until completion and
+keeps its own checks.
+
+Zlib uses `Zlib` / `RequireZlib()`. `EmitAll` starts the component
 only when `UsesZlib` is enabled, before the transform constructor is emitted. `EmitZlibMethods`
 then emits compression and streaming handles in dependency order and registers named-import
 wrappers. `EmitAll` completes the component after type finalization. The 24 handles live only in
