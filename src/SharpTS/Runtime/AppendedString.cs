@@ -6,11 +6,11 @@ namespace SharpTS.Runtime;
 /// </summary>
 internal sealed class AppendedString
 {
-    // The suffix is nonempty, so the prefix is always shorter than Length.
+    // Appends have a nonempty suffix, so the prefix is shorter than Length.
     // Flattening publishes a full-length string in place of the prefix. Each
     // reader takes one snapshot per node, including shared, already read prefixes.
     private volatile object _prefixOrText;
-    private readonly string _suffix;
+    private volatile string _suffix;
     internal int Length { get; }
 
     internal AppendedString(object prefix, int length, string suffix)
@@ -29,14 +29,17 @@ internal sealed class AppendedString
         {
             while (true)
             {
+                // Read in reverse publication order. A reader that observes
+                // a cleared suffix must also observe the complete text.
+                string suffix = node._suffix;
                 object prefix = node._prefixOrText;
                 if (prefix is string flat && flat.Length == remaining.Length)
                 {
                     flat.AsSpan().CopyTo(remaining);
                     return;
                 }
-                int start = remaining.Length - node._suffix.Length;
-                node._suffix.AsSpan().CopyTo(remaining[start..]);
+                int start = remaining.Length - suffix.Length;
+                suffix.AsSpan().CopyTo(remaining[start..]);
                 remaining = remaining[..start];
                 if (prefix is string initial)
                 {
@@ -47,6 +50,7 @@ internal sealed class AppendedString
             }
         });
         _prefixOrText = result;
+        _suffix = string.Empty;
         return result;
     }
 }
