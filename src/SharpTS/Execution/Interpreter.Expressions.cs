@@ -1643,7 +1643,7 @@ public partial class Interpreter
                 && number >= 0
                 && number <= SharpTSArray.MaxWriteIndex
                 && Math.Truncate(number) == number
-                && array.TrySetDenseDataIndex((long)number, value))
+                && TryWriteDenseIndex(array, (long)number, value))
             {
                 return value;
             }
@@ -1671,7 +1671,7 @@ public partial class Interpreter
                 && number >= 0
                 && number <= SharpTSArray.MaxWriteIndex
                 && Math.Truncate(number) == number
-                && array.TrySetDenseDataIndex((long)number, value))
+                && TryWriteDenseIndex(array, (long)number, value))
             {
                 return value;
             }
@@ -1679,6 +1679,17 @@ public partial class Interpreter
 
         return PerformIndexSet(
             objectValue.ToObject(), indexValue.ToObject(), value.ToObject());
+    }
+
+    private bool TryWriteDenseIndex(SharpTSArray array, long index, RuntimeValue value)
+    {
+        if (array.TrySetDenseDataIndex(index, value)) return true;
+        // Only the next slot of a packed array can share push's growth proof.
+        // Check after evaluating the RHS, which may have installed a setter.
+        if (index != array.LongLength || !ArrayBuiltIns.CanGrowDenseQueue(this, array, index, 1))
+            return false;
+        array.Add(value.ToObject());
+        return true;
     }
 
     /// <summary>

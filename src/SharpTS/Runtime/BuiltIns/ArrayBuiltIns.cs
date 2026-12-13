@@ -437,7 +437,8 @@ public static class ArrayBuiltIns
         object? fromIndexValue,
         bool fromEnd)
     {
-        long len = ToLength(interpreter.GetPropertyValue(receiver, "length"), interpreter);
+        var array = receiver.GetType() == typeof(SharpTSArray) ? (SharpTSArray)receiver : null;
+        long len = array?.LongLength ?? ToLength(interpreter.GetPropertyValue(receiver, "length"), interpreter);
         if (len == 0) return -1;
 
         double fromIndex = hasFromIndex
@@ -467,11 +468,15 @@ public static class ArrayBuiltIns
         long step = fromEnd ? -1 : 1;
         for (; index >= 0 && index < len; index += step)
         {
-            string key = index.ToString(
-                System.Globalization.CultureInfo.InvariantCulture);
-            if (!interpreter.HasProperty(receiver, key)) continue;
-            if (IsStrictlyEqual(interpreter.GetPropertyValue(receiver, key), searchElement))
-                return index;
+            // Only present own data slots bypass HasProperty/Get. Probe on
+            // each iteration because an earlier getter can change later slots.
+            if (array is null || !array.TryGetPresentDataIndex(index, out var item))
+            {
+                string key = index.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                if (!interpreter.HasProperty(receiver, key)) continue;
+                item = interpreter.GetPropertyValue(receiver, key);
+            }
+            if (IsStrictlyEqual(item, searchElement)) return index;
         }
         return -1;
     }
@@ -966,7 +971,7 @@ public static class ArrayBuiltIns
     // Existing dense own data properties shadow prototypes. New tail indices
     // may encounter inherited setters, so check both intrinsic prototypes
     // before adding slots. These checks never scan array elements.
-    private static bool CanGrowDenseQueue(Interpreter interpreter, SharpTSArray dense, long length, int count) =>
+    internal static bool CanGrowDenseQueue(Interpreter interpreter, SharpTSArray dense, long length, int count) =>
         dense.CanUseDenseQueueFastPath(length)
         && length + count <= int.MaxValue
         && (dense.IntrinsicPrototype is null || ReferenceEquals(dense.IntrinsicPrototype, interpreter.GetArrayPrototype()))

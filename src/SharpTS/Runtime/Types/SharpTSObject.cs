@@ -1279,14 +1279,20 @@ public class SharpTSObject(Dictionary<string, object?> fields) : ISharpTSPropert
     internal bool HasIndexedOwnProperty(long exclusiveLength)
     {
         if (exclusiveLength <= 0) return false;
-        foreach (string key in StringPropertyOrder)
+        // Array growth checks both prototypes for every append. Enumerate
+        // the concrete collections to avoid boxing either struct enumerator.
+        if (_stringPropertyOrder is null)
         {
-            if (HasOwnStringProperty(key)
-                && PropertySemantics.TryGetArrayIndex(key, out uint index)
-                && index < exclusiveLength)
-            {
+            foreach (string key in _fields.Keys)
+                if (PropertySemantics.TryGetArrayIndex(key, out uint index) && index < exclusiveLength)
+                    return true;
+            return false;
+        }
+        foreach (string key in _stringPropertyOrder)
+        {
+            if (PropertySemantics.TryGetArrayIndex(key, out uint index)
+                && index < exclusiveLength && HasOwnStringProperty(key))
                 return true;
-            }
         }
         return false;
     }
