@@ -1,7 +1,7 @@
-using System.Collections.Immutable;
 using System.Reflection;
 using System.Reflection.Emit;
 using SharpTS.Parsing;
+using static SharpTS.Compilation.Emitters.Modules.ModuleExport;
 
 namespace SharpTS.Compilation.Emitters.Modules;
 
@@ -15,8 +15,7 @@ public sealed class FsModuleEmitter : IBuiltInModuleEmitter
     // served by stdlib/node/fs.ts, which imports from this primitive.
     public string ModuleName => "primitive:fs";
 
-    private static readonly IReadOnlyList<string> _exportedMembers = (ImmutableArray<string>)
-    [
+    private static readonly ModuleExportCatalog _exports = new(
         "existsSync", "readFileSync", "writeFileSync", "appendFileSync",
         "unlinkSync", "mkdirSync", "rmdirSync", "readdirSync",
         "statSync", "lstatSync", "statRaw", "lstatRaw", "fstatRaw",
@@ -31,16 +30,16 @@ public sealed class FsModuleEmitter : IBuiltInModuleEmitter
         "mkdtempSync", "opendirSync",
         // Hard links
         "linkSync",
-        "constants",
+        Property("constants"),
         // Stream factories
         "createReadStream", "createWriteStream",
         // Watch APIs
         "watch", "watchFile", "unwatchFile",
         // fs.promises namespace
-        "promises"
-    ];
+        Property("promises"));
 
-    public IReadOnlyList<string> GetExportedMembers() => _exportedMembers;
+    public IReadOnlyList<string> GetExportedMembers() => _exports.Names;
+    public bool IsExportedProperty(string memberName) => _exports.IsProperty(memberName);
 
     public bool TryEmitMethodCall(IEmitterContext emitter, string methodName, List<Expr> arguments)
     {

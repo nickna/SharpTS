@@ -919,9 +919,7 @@ public partial class Parser
     private Token ConsumeJsxIdentifierName(string message)
     {
         Token token = Peek();
-        if (token.Type == TokenType.IDENTIFIER ||
-            IsKeyword(token.Type) ||
-            IsContextualKeyword(token.Type))
+        if (IsIdentifierOrKeyword(token.Type))
         {
             Advance();
             return token.Type == TokenType.IDENTIFIER

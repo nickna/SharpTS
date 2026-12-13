@@ -19,6 +19,19 @@ public class ComputedLiteralClassFieldTests
         Assert.Contains(Check(invalid).Diagnostics, diagnostic => diagnostic.TsCode == "TS2322");
     }
 
+    [Theory]
+    [InlineData("class C", "")]
+    [InlineData("const C = class", ";")]
+    public void NumericIndicesFindExponentialFieldNames(string declaration, string ending)
+    {
+        var source = declaration + " { 1e-7: string = 'ok'; static readonly 1e-7: number = 1; }" + ending;
+        Assert.Empty(Check(source + " const good: string = new C()[1e-7];").Diagnostics);
+        Assert.Contains(Check(source + " const bad: number = new C()[1e-7];").Diagnostics,
+            diagnostic => diagnostic.TsCode == "TS2322");
+        Assert.Contains(Check(source + " C[1e-7] = 2;").Diagnostics,
+            diagnostic => diagnostic.TsCode == "TS2540");
+    }
+
     private static TypeCheckDiagnosticResult Check(string source) => new TypeChecker(strictNullChecks: true)
         .CheckWithRecovery(new Parser(new Lexer(source).ScanTokens()).ParseOrThrow());
 }

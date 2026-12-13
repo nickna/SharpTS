@@ -359,7 +359,7 @@ public partial class Parser
         if (Match(TokenType.IMPORT))
         {
             RejectDecorators();
-            if ((Check(TokenType.IDENTIFIER) || IsContextualKeyword(Peek().Type))
+            if (CanBeIdentifier(Peek().Type)
                 && PeekNext().Type == TokenType.EQUAL)
             {
                 return ParseImportWithEquals(isExported: true);
@@ -539,13 +539,7 @@ public partial class Parser
             // and module-map consumers.
             return new Token(TokenType.STRING, (string)token.Literal!, token.Literal, token.Line);
         }
-        if (Check(TokenType.IDENTIFIER) || Check(TokenType.DEFAULT))
-            return Advance();
-        if (IsContextualKeyword(Peek().Type))
-        {
-            var token = Advance();
-            return AliasEditorToken(new Token(TokenType.IDENTIFIER, token.Lexeme, null, token.Line), token);
-        }
-        throw new Exception($"Parse Error at line {Peek().Line}: {errorMessage}");
+        if (Check(TokenType.DEFAULT)) return Advance();
+        return TryConsumeIdentifierName() ?? throw new Exception($"Parse Error at line {Peek().Line}: {errorMessage}");
     }
 }

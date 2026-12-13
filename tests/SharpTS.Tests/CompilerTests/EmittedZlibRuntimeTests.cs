@@ -39,44 +39,8 @@ public class EmittedZlibRuntimeTests
         var runtime = new EmittedRuntime();
         runtime.BeginZlibEmission();
         var zlib = runtime.RequireZlib();
-        var assembly = new PersistedAssemblyBuilder(new AssemblyName($"zlib_contract_{Guid.NewGuid():N}"), typeof(object).Assembly);
-        var module = assembly.DefineDynamicModule("main");
-        var properties = typeof(EmittedZlibRuntime).GetProperties()
-            .Where(property => property.Name != nameof(EmittedZlibRuntime.IsComplete)).ToArray();
-        var declarations = new Dictionary<string, MemberInfo>();
-        foreach (var property in properties)
-        {
-            var type = module.DefineType(property.Name);
-            MemberInfo handle = property.PropertyType == typeof(TypeBuilder) ? type
-                : property.PropertyType == typeof(ConstructorBuilder)
-                    ? type.DefineConstructor(MethodAttributes.Public, CallingConventions.Standard, Type.EmptyTypes)
-                    : type.DefineMethod(property.Name, MethodAttributes.Public | MethodAttributes.Static, typeof(void), Type.EmptyTypes);
-            declarations.Add(property.Name, handle);
-            Assert.Contains(property.Name, Assert.IsType<InvalidOperationException>(
-                Assert.Throws<TargetInvocationException>(() => property.GetValue(zlib)).InnerException).Message);
-            Assert.IsType<ArgumentNullException>(Assert.Throws<TargetInvocationException>(() => property.SetValue(zlib, null)).InnerException);
-            if (property.Name == missingName)
-                continue;
-            property.SetValue(zlib, handle);
-            Assert.Contains(property.Name, Assert.IsType<InvalidOperationException>(
-                Assert.Throws<TargetInvocationException>(() => property.SetValue(zlib, handle)).InnerException).Message);
-            Assert.Same(handle, property.GetValue(zlib));
-        }
-
-        Assert.Contains(missingName, Assert.Throws<InvalidOperationException>(zlib.CompleteEmission).Message);
-        Assert.False(zlib.IsComplete);
-        var missing = properties.Single(property => property.Name == missingName);
-        missing.SetValue(zlib, declarations[missingName]);
-        Assert.IsType<InvalidOperationException>(Assert.Throws<TargetInvocationException>(
-            () => missing.SetValue(zlib, declarations[missingName])).InnerException);
-        zlib.CompleteEmission();
-        Assert.True(zlib.IsComplete);
-        foreach (var property in properties)
-        {
-            Assert.IsType<InvalidOperationException>(Assert.Throws<TargetInvocationException>(
-                () => property.SetValue(zlib, declarations[property.Name])).InnerException);
-            Assert.Same(declarations[property.Name], property.GetValue(zlib));
-        }
+        SingleAssignmentMetadataAssertions.Verify(
+            zlib, "Zlib", missingName, zlib.CompleteEmission, () => zlib.IsComplete);
     }
 
     [Fact]

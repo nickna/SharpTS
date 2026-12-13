@@ -1,6 +1,6 @@
-using System.Collections.Immutable;
 using System.Reflection.Emit;
 using SharpTS.Parsing;
+using static SharpTS.Compilation.Emitters.Modules.ModuleExport;
 
 namespace SharpTS.Compilation.Emitters.Modules;
 
@@ -17,16 +17,16 @@ public sealed class BufferModuleEmitter : IBuiltInModuleEmitter
 {
     public string ModuleName => "buffer";
 
-    private static readonly IReadOnlyList<string> _exportedMembers = (ImmutableArray<string>)
-    [
+    private static readonly ModuleExportCatalog _exports = new(
         "Buffer",
         "atob", "btoa",
         "isUtf8", "isAscii",
         "transcode", "SlowBuffer",
-        "constants", "kMaxLength", "kStringMaxLength", "INSPECT_MAX_BYTES",
-    ];
+        Property("constants"), Property("kMaxLength"), Property("kStringMaxLength"),
+        Property("INSPECT_MAX_BYTES"));
 
-    public IReadOnlyList<string> GetExportedMembers() => _exportedMembers;
+    public IReadOnlyList<string> GetExportedMembers() => _exports.Names;
+    public bool IsExportedProperty(string memberName) => _exports.IsProperty(memberName);
 
     public bool TryEmitMethodCall(IEmitterContext emitter, string methodName, List<Expr> arguments)
     {

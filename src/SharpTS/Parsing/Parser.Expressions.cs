@@ -70,7 +70,7 @@ public partial class Parser
     {
         bool singleAsyncArrow = Check(TokenType.ASYNC)
             && Peek().Line == PeekNext().Line
-            && (PeekNext().Type == TokenType.IDENTIFIER || IsContextualKeyword(PeekNext().Type))
+            && CanBeIdentifier(PeekNext().Type)
             && PeekAt(2).Type == TokenType.ARROW
             && PeekNext().Line == PeekAt(2).Line;
         int arrowStart = CurrentSourceStart();
@@ -78,7 +78,7 @@ public partial class Parser
         // Check for single-parameter arrow function without parentheses: x => expr.
         // Also accept TS contextual keywords as the param name (e.g.
         // `namespace => …`, `type => …`), since they are valid JS identifiers.
-        if ((Check(TokenType.IDENTIFIER) || IsContextualKeyword(Peek().Type))
+        if (CanBeIdentifier(Peek().Type)
             && CheckNext(TokenType.ARROW) && Peek().Line == PeekNext().Line)
         {
             Token raw = Advance(); // consume identifier/contextual keyword
@@ -418,7 +418,7 @@ public partial class Parser
     {
         if (!Check(TokenType.LESS)) return false;
         TokenType next = PeekNext().Type;
-        return next is TokenType.GREATER or TokenType.IDENTIFIER || IsContextualKeyword(next);
+        return next == TokenType.GREATER || CanBeIdentifier(next);
     }
 
     private Expr Shift()
@@ -1573,7 +1573,7 @@ public partial class Parser
         if (!Check(TokenType.RIGHT_PAREN))
         {
             // Must start with identifier (or contextual keyword usable as one), [, {, or ...
-            if (!Check(TokenType.IDENTIFIER) && !IsContextualKeyword(Peek().Type) &&
+            if (!CanBeIdentifier(Peek().Type) &&
                 !Check(TokenType.LEFT_BRACKET) && !Check(TokenType.LEFT_BRACE) && !Check(TokenType.DOT_DOT_DOT))
             {
                 RestoreCursor(savedCursor);
@@ -1609,7 +1609,7 @@ public partial class Parser
                     // Check for rest parameter
                     bool isRest = Match(TokenType.DOT_DOT_DOT);
 
-                    if (!Check(TokenType.IDENTIFIER) && !IsContextualKeyword(Peek().Type))
+                    if (!CanBeIdentifier(Peek().Type))
                     {
                         RestoreCursor(savedCursor);
                         return null;

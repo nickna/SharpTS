@@ -1777,39 +1777,55 @@ public class ModuleResolver
         return names;
     }
 
-    private string? ResolveTypeReferenceDirective(string typeName, string containingFile)
+    private string? ResolveTypeReferenceDirective(string typeName, string containingFile) =>
+        ResolveTypePackage(typeName, GetEffectiveTypeRoots(containingFile));
+
+    internal string? ResolveTypePackage(string typeName, IEnumerable<string> roots)
     {
         string packageDirectoryName = typeName.StartsWith('@')
             ? typeName[1..].Replace("/", "__", StringComparison.Ordinal)
             : typeName;
 
-        foreach (string root in GetEffectiveTypeRoots(containingFile))
+        foreach (string root in roots)
         {
             ThrowIfCancellationRequested();
-            string packageDir = Path.Combine(root, packageDirectoryName);
-            if (!ResolverDirectoryExists(packageDir))
-                continue;
-
-            var package = LoadPackageJson(Path.Combine(packageDir, "package.json"));
-            string? entry = package?.Types ?? package?.Typings;
-            string defaultEntry = string.IsNullOrWhiteSpace(entry) ? "index.d.ts" : entry;
-            string? versionedEntry = TryResolveTypesVersionEntry(
-                package, packageDir, defaultEntry);
-            if (versionedEntry is not null)
-                return versionedEntry;
-
-            if (!string.IsNullOrWhiteSpace(entry))
-            {
-                string? resolved = TryAddExtension(Path.GetFullPath(Path.Combine(packageDir, entry)));
-                if (resolved is not null)
-                    return resolved;
-            }
-
-            string index = Path.Combine(packageDir, "index.d.ts");
-            if (ResolverFileExists(index))
-                return index;
+            string? entry = ResolveTypePackageEntry(Path.Combine(root, packageDirectoryName));
+            if (entry is not null)
+                return entry;
         }
         return null;
+    }
+
+    // Project preloading and type directives must select the same typesVersions entry.
+    internal string? ResolveTypePackageEntry(string packageDir)
+    {
+        if (!ResolverDirectoryExists(packageDir))
+            return null;
+
+        var package = LoadPackageJson(Path.Combine(packageDir, "package.json"));
+        string? entry = string.IsNullOrWhiteSpace(package?.Types) ? package?.Typings : package.Types;
+        string defaultEntry = string.IsNullOrWhiteSpace(entry) ? "index.d.ts" : entry;
+        string index = Path.Combine(packageDir, "index.d.ts");
+        return TryResolveTypesVersionEntry(package, packageDir, defaultEntry)
+            ?? TryResolveTypePackageTarget(packageDir, package?.Types)
+            ?? TryResolveTypePackageTarget(packageDir, package?.Typings)
+            ?? (ResolverFileExists(index) ? index : null);
+    }
+
+    private string? TryResolveTypePackageTarget(string packageDir, string? target)
+    {
+        if (string.IsNullOrWhiteSpace(target))
+            return null;
+
+        try
+        {
+            return TryAddExtension(Path.Combine(packageDir, target.Replace('/', Path.DirectorySeparatorChar)));
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            // A malformed package path must not hide later targets or the default declaration.
+            return null;
+        }
     }
 
     private string? TryResolveTypesVersionEntry(
@@ -1847,9 +1863,7 @@ public class ModuleResolver
                         continue;
                     string mapped = target.GetString()!.Replace(
                         "*", wildcard, StringComparison.Ordinal);
-                    string? resolved = TryAddExtension(
-                        Path.GetFullPath(Path.Combine(
-                            packageDir, mapped.Replace('/', Path.DirectorySeparatorChar))));
+                    string? resolved = TryResolveTypePackageTarget(packageDir, mapped);
                     if (resolved is not null)
                         return resolved;
                 }

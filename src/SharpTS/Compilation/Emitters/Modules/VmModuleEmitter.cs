@@ -1,6 +1,6 @@
-using System.Collections.Immutable;
 using System.Reflection.Emit;
 using SharpTS.Parsing;
+using static SharpTS.Compilation.Emitters.Modules.ModuleExport;
 
 namespace SharpTS.Compilation.Emitters.Modules;
 
@@ -13,13 +13,12 @@ public sealed class VmModuleEmitter : IBuiltInModuleEmitter
 {
     public string ModuleName => "vm";
 
-    private static readonly IReadOnlyList<string> _exportedMembers = (ImmutableArray<string>)
-    [
+    private static readonly ModuleExportCatalog _exports = new(
         "runInNewContext", "runInThisContext", "runInContext", "createContext", "isContext",
-        "compileFunction", "measureMemory", "constants", "Script"
-    ];
+        "compileFunction", "measureMemory", Property("constants"), Property("Script"));
 
-    public IReadOnlyList<string> GetExportedMembers() => _exportedMembers;
+    public IReadOnlyList<string> GetExportedMembers() => _exports.Names;
+    public bool IsExportedProperty(string memberName) => _exports.IsProperty(memberName);
 
     public bool TryEmitMethodCall(IEmitterContext emitter, string methodName, List<Expr> arguments)
     {
@@ -56,8 +55,7 @@ public sealed class VmModuleEmitter : IBuiltInModuleEmitter
         }
 
         // Methods emitted as null for namespace dict — actual calls go through TryEmitMethodCall
-        if (propertyName is "runInNewContext" or "runInThisContext" or "runInContext"
-            or "createContext" or "isContext" or "compileFunction" or "measureMemory")
+        if (_exports.IsFunction(propertyName))
         {
             il.Emit(OpCodes.Ldnull);
             return true;
@@ -65,8 +63,6 @@ public sealed class VmModuleEmitter : IBuiltInModuleEmitter
 
         return false;
     }
-
-    public bool IsExportedProperty(string memberName) => memberName is "Script" or "constants";
 
     private static bool EmitRunInNewContext(IEmitterContext emitter, List<Expr> arguments)
     {

@@ -757,24 +757,13 @@ public class NativeClrAdmissionTests
     {
         var resolver = new ModuleResolver(entry, files);
         var entryModule = resolver.LoadModule(entry, DecoratorMode.Legacy);
-        var modules = resolver.GetModulesInOrder(entryModule);
-        var checker = new TypeChecker(); checker.SetDecoratorMode(DecoratorMode.Legacy);
-        var types = checker.CheckModules(modules, resolver);
-        var dynamicModules = new List<ParsedModule>();
-        var processed = new HashSet<(string Specifier, string ImportingModulePath)>();
-        while (true)
-        {
-            var pending = checker.DynamicImportReferences.Where(reference => processed.Add(reference)).ToArray();
-            if (pending.Length == 0) break;
-            var loaded = pending.SelectMany(reference => resolver.LoadDynamicImportModules(
-                [reference.Specifier], reference.ImportingModulePath, DecoratorMode.Legacy)).ToArray();
-            if (loaded.Length == 0) continue;
-            dynamicModules.AddRange(loaded);
-            modules = resolver.GetRuntimeModulesInOrder(dynamicModules.Append(entryModule));
-            types = checker.CheckModules(resolver.GetModulesInOrder(dynamicModules.Append(entryModule)), resolver);
-        }
+        var graph = new ModuleGraph(resolver, entryModule, [], DecoratorMode.Legacy);
+        var result = graph.CheckWithDynamicImports(new TypeChecker());
+
         var compiler = new ILCompiler("native_clr_exceptional_" + Guid.NewGuid().ToString("N"), false, true, null, null, null, OutputTarget.Dll);
-        if (native) compiler.EnableNativeAotProjectOutput(); compiler.CompileModules(modules, resolver, types); return compiler;
+        if (native) compiler.EnableNativeAotProjectOutput();
+        compiler.CompileModules(result.RuntimeModules, resolver, result.TypeMap);
+        return compiler;
     }
 
     private static ILCompiler Compile(string source, bool native)

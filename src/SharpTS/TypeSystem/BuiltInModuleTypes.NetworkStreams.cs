@@ -1,5 +1,6 @@
 using System.Collections.Frozen;
 using SharpTS.Parsing;
+using SharpTS.Runtime.BuiltIns.Modules;
 
 namespace SharpTS.TypeSystem;
 
@@ -29,7 +30,7 @@ public static partial class BuiltInModuleTypes
             ["service"] = stringType
         }.ToFrozenDictionary());
 
-        return new Dictionary<string, TypeInfo>
+        var types = new Dictionary<string, TypeInfo>
         {
             // dns.lookup(hostname[, options][, callback]) -> { address, family }
             // (sync direct-return form when no callback; Node form invokes the callback)
@@ -109,38 +110,14 @@ public static partial class BuiltInModuleTypes
             ["getDefaultResultOrder"] = new TypeInfo.Function([], stringType),
 
             // dns.promises sub-module
-            ["promises"] = anyType,
-
-            // Constants
-            ["ADDRCONFIG"] = numberType,
-            ["V4MAPPED"] = numberType,
-            ["ALL"] = numberType,
-            ["NODATA"] = stringType,
-            ["FORMERR"] = stringType,
-            ["SERVFAIL"] = stringType,
-            ["NOTFOUND"] = stringType,
-            ["NOTIMP"] = stringType,
-            ["REFUSED"] = stringType,
-            ["BADQUERY"] = stringType,
-            ["BADNAME"] = stringType,
-            ["BADFAMILY"] = stringType,
-            ["BADRESP"] = stringType,
-            ["CONNREFUSED"] = stringType,
-            ["TIMEOUT"] = stringType,
-            ["EOF"] = stringType,
-            ["FILE"] = stringType,
-            ["NOMEM"] = stringType,
-            ["DESTRUCTION"] = stringType,
-            ["BADSTR"] = stringType,
-            ["BADFLAGS"] = stringType,
-            ["NONAME"] = stringType,
-            ["BADHINTS"] = stringType,
-            ["NOTINITIALIZED"] = stringType,
-            ["LOADIPHLPAPI"] = stringType,
-            ["ADDRGETNETWORKPARAMS"] = stringType,
-            ["CANCELLED"] = stringType
+            ["promises"] = anyType
         };
+
+        foreach (var (name, value) in DnsConstants.Values)
+            types.Add(name, value is double ? numberType : stringType);
+        return types;
     }
+
     /// <summary>
     /// Gets the exported types for the dns/promises module.
     /// </summary>

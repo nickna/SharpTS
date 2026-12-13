@@ -383,9 +383,12 @@ public partial class Parser(List<Token> tokens, DecoratorMode decoratorMode = De
     }
 
     /// <summary>
-    /// TypeScript-only contextual keywords that are valid identifiers in JavaScript.
-    /// These tokens should be accepted anywhere a variable/parameter name is expected.
+    /// True for ordinary identifiers and contextual keywords usable as names.
+    /// The surrounding syntax still determines whether a keyword acts as an identifier.
     /// </summary>
+    public static bool CanBeIdentifier(TokenType type) =>
+        type == TokenType.IDENTIFIER || IsContextualKeyword(type);
+
     private static bool IsContextualKeyword(TokenType type) => type switch
     {
         // TypeScript-only keywords that are valid identifiers in JavaScript
@@ -413,76 +416,31 @@ public partial class Parser(List<Token> tokens, DecoratorMode decoratorMode = De
     };
 
     /// <summary>
-    /// Returns true if the token type opens a class method signature
-    /// (<c>(</c>, <c>&lt;</c>) or a class field declaration
-    /// (<c>:</c>, <c>=</c>, <c>;</c>, <c>?</c>, <c>!</c>). Used to
-    /// disambiguate <c>get</c> / <c>set</c> as regular method/field names
-    /// versus accessor keywords in class bodies.
-    /// </summary>
-    private static bool IsMethodOrFieldOpener(TokenType type) => type switch
-    {
-        TokenType.LEFT_PAREN => true,   // get() { ... }  — method
-        TokenType.LESS => true,          // get<T>() { ... } — generic method
-        TokenType.COLON => true,         // get: T — field
-        TokenType.EQUAL => true,         // get = 1 — field
-        TokenType.SEMICOLON => true,     // get; — field
-        TokenType.QUESTION => true,      // get?: T — optional field
-        TokenType.BANG => true,          // get!: T — definite-assign field
-        _ => false,
-    };
-
-    /// <summary>
     /// Returns true if the token type can begin an object/class property name:
     /// IDENTIFIER, STRING, NUMBER, LEFT_BRACKET (computed), or any keyword usable
     /// as a property name. Used to disambiguate accessor shorthand
     /// (<c>get foo() {}</c>, <c>get "x"() {}</c>, <c>get 3() {}</c>,
     /// <c>get [sym]() {}</c>) from a property literally named <c>get</c>/<c>set</c>.
     /// </summary>
-    private static bool IsPropertyNameStart(TokenType type) => type switch
-    {
-        TokenType.IDENTIFIER => true,
-        TokenType.STRING => true,
-        TokenType.NUMBER => true,
-        TokenType.LEFT_BRACKET => true,
-        _ => IsKeyword(type) || IsContextualKeyword(type),
-    };
-
-    /// <summary>
-    /// Token types that, following an identifier in a class body, mark
-    /// the declaration as a field (not a method). Includes `;` (bare ES
-    /// class field), `=` (initialized field), `:` (typed field), `?`/`!`
-    /// (optional / definite-assign) and `}` (last field in class body
-    /// with ASI terminating `name`).
-    /// </summary>
-    private static bool IsFieldDeclarationOpener(TokenType type) => type switch
-    {
-        TokenType.COLON or TokenType.QUESTION or TokenType.BANG or
-        TokenType.EQUAL or TokenType.SEMICOLON or
-        TokenType.RIGHT_BRACE => true,
-        _ => false,
-    };
+    private static bool IsPropertyNameStart(TokenType type) =>
+        IsIdentifierOrKeyword(type) || type is TokenType.STRING or TokenType.NUMBER or TokenType.LEFT_BRACKET;
 
     /// <summary>
     /// Consumes a token that can be used as a variable or parameter name.
     /// Accepts identifiers and TypeScript contextual keywords (which are valid JS identifiers).
     /// </summary>
-    private Token ConsumeIdentifierName(string message)
+    private Token ConsumeIdentifierName(string message) =>
+        TryConsumeIdentifierName() ?? throw new Exception(message);
+
+    private Token? TryConsumeIdentifierName()
     {
-        if (Check(TokenType.IDENTIFIER)) return Advance();
-
-        if (IsContextualKeyword(Peek().Type))
-        {
-            var token = Advance();
-            return AliasEditorToken(new Token(TokenType.IDENTIFIER, token.Lexeme, null, token.Line), token);
-        }
-
-        throw new Exception(message);
+        if (!CanBeIdentifier(Peek().Type)) return null;
+        var token = Advance();
+        return token.Type == TokenType.IDENTIFIER
+            ? token
+            : AliasEditorToken(new Token(TokenType.IDENTIFIER, token.Lexeme, null, token.Line), token);
     }
 
-    /// <summary>
-    /// Consumes a token that can be used as a property name after '.'.
-    /// This includes identifiers and reserved keywords (JavaScript allows keywords as property names).
-    /// </summary>
     /// <summary>
     /// Consumes a property name that may be an identifier, a keyword (e.g. <c>type</c>, <c>set</c>),
     /// or a string/numeric literal (e.g. <c>"1"</c>, <c>1</c>), returning it as an identifier-like token.
@@ -498,7 +456,8 @@ public partial class Parser(List<Token> tokens, DecoratorMode decoratorMode = De
         if (Check(TokenType.NUMBER))
         {
             var lit = Advance();
-            return AliasEditorToken(new Token(TokenType.IDENTIFIER, lit.Literal!.ToString()!, null, lit.Line)
+            string key = Compilation.RuntimeTypes.FormatNumber((double)lit.Literal!);
+            return AliasEditorToken(new Token(TokenType.IDENTIFIER, key, null, lit.Line)
                 { SourceOrderOffset = lit.SourceOrderOffset }, lit);
         }
         return ConsumePropertyName(message);
@@ -527,7 +486,7 @@ public partial class Parser(List<Token> tokens, DecoratorMode decoratorMode = De
             }
             if (computedKey is Expr.Literal { Value: double d })
             {
-                return (new Token(TokenType.IDENTIFIER, d.ToString(System.Globalization.CultureInfo.InvariantCulture), null, Previous().Line)
+                return (new Token(TokenType.IDENTIFIER, Compilation.RuntimeTypes.FormatNumber(d), null, Previous().Line)
                     { SourceOrderOffset = Previous().Start }, null);
             }
 
@@ -536,53 +495,28 @@ public partial class Parser(List<Token> tokens, DecoratorMode decoratorMode = De
         return (ConsumePropertyNameOrLiteral("Expect property name after 'get'/'set'."), null);
     }
 
+    /// <summary>Property names after a dot can be identifiers or reserved words.</summary>
     private Token ConsumePropertyName(string message)
     {
-        Token current = Peek();
-
-        // Accept any identifier
-        if (current.Type == TokenType.IDENTIFIER)
-            return Advance();
-
-        // Accept keywords that can be used as property names
-        // In JavaScript/TypeScript, all keywords are valid property names
-        if (IsKeyword(current.Type) || IsContextualKeyword(current.Type))
-        {
-            Advance();
-            // Convert keyword token to identifier token for AST consistency
-            return AliasEditorToken(new Token(TokenType.IDENTIFIER, current.Lexeme, null, current.Line)
+        if (!IsIdentifierOrKeyword(Peek().Type)) throw new Exception(message);
+        Token current = Advance();
+        return current.Type == TokenType.IDENTIFIER
+            ? current
+            : AliasEditorToken(new Token(TokenType.IDENTIFIER, current.Lexeme, null, current.Line)
                 { SourceOrderOffset = current.SourceOrderOffset }, current);
-        }
-
-        throw new Exception(message);
     }
 
-    /// <summary>
-    /// Checks if a token type is a keyword that can be used as a property name.
-    /// </summary>
-    private static bool IsKeyword(TokenType type)
-    {
-        return type switch
-        {
-            TokenType.ABSTRACT or TokenType.AS or TokenType.ASYNC or TokenType.AWAIT or
-            TokenType.BREAK or TokenType.CASE or TokenType.CATCH or TokenType.CLASS or
-            TokenType.CONST or TokenType.CONSTRUCTOR or TokenType.CONTINUE or
-            TokenType.DEFAULT or TokenType.DELETE or TokenType.DO or TokenType.ELSE or
-            TokenType.ENUM or TokenType.EXPORT or TokenType.EXTENDS or TokenType.FALSE or
-            TokenType.FINALLY or TokenType.FOR or TokenType.FROM or TokenType.FUNCTION or
-            TokenType.GET or TokenType.IF or TokenType.IMPLEMENTS or TokenType.IMPORT or
-            TokenType.IN or TokenType.INSTANCEOF or TokenType.INTERFACE or TokenType.IS or TokenType.LET or
-            TokenType.NEVER or TokenType.NEW or TokenType.NULL or TokenType.OF or TokenType.OVERRIDE or
-            TokenType.PRIVATE or TokenType.PROTECTED or TokenType.PUBLIC or TokenType.READONLY or
-            TokenType.RETURN or TokenType.SET or TokenType.STATIC or TokenType.SUPER or
-            TokenType.SWITCH or TokenType.THIS or TokenType.THROW or TokenType.TRUE or
-            TokenType.SATISFIES or
-            TokenType.TRY or TokenType.TYPE or TokenType.TYPEOF or TokenType.UNDEFINED or
-            TokenType.UNKNOWN or TokenType.USING or TokenType.VAR or TokenType.VOID or
-            TokenType.WHILE or TokenType.WITH or TokenType.YIELD => true,
-            _ => false
-        };
-    }
+    // Property names, tuple labels and JSX names also allow reserved words.
+    private static bool IsIdentifierOrKeyword(TokenType type) => CanBeIdentifier(type) || type is
+        TokenType.AWAIT or TokenType.BREAK or TokenType.CASE or TokenType.CATCH or TokenType.CLASS or
+        TokenType.CONST or TokenType.CONTINUE or TokenType.DEFAULT or TokenType.DELETE or TokenType.DO or
+        TokenType.ELSE or TokenType.ENUM or TokenType.EXPORT or TokenType.EXTENDS or TokenType.FALSE or
+        TokenType.FINALLY or TokenType.FOR or TokenType.FUNCTION or TokenType.IF or TokenType.IMPLEMENTS or
+        TokenType.IMPORT or TokenType.IN or TokenType.INSTANCEOF or TokenType.INTERFACE or TokenType.LET or
+        TokenType.NEW or TokenType.NULL or TokenType.PRIVATE or TokenType.PROTECTED or TokenType.PUBLIC or
+        TokenType.RETURN or TokenType.STATIC or TokenType.SUPER or TokenType.SWITCH or TokenType.THIS or
+        TokenType.THROW or TokenType.TRUE or TokenType.TRY or TokenType.TYPEOF or TokenType.VAR or
+        TokenType.VOID or TokenType.WHILE or TokenType.WITH or TokenType.YIELD;
 
     private bool Check(TokenType type) => !IsAtEnd() && Peek().Type == type;
 

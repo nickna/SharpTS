@@ -5,8 +5,6 @@ namespace SharpTS.Tests.SharedTests.BuiltInModules;
 
 /// <summary>
 /// Tests that CJS require() works for built-in modules in both interpreter and compiled modes.
-/// These validate the EmitCjsBuiltInModuleObject code path in compiled mode,
-/// which creates namespace objects for built-in modules accessed via require().
 /// </summary>
 public class CjsBuiltInModuleRequireTests
 {

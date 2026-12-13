@@ -3,7 +3,6 @@ using SharpTS.Configuration;
 using SharpTS.Declaration;
 using SharpTS.Diagnostics;
 using SharpTS.Modules;
-using SharpTS.Parsing;
 using SharpTS.References;
 using SharpTS.TypeSystem;
 
@@ -21,23 +20,25 @@ public static class ProjectCommandRunner
         try
         {
             var graph = ProjectGraph.Load(rootConfigPaths);
-            foreach (var project in graph.Projects)
+            foreach (var config in graph.Projects)
             {
-                string optionsKey = BuildOptionsKey(cliOptions);
+                var (resolved, project) = cliOptions.ResolveProject(config);
+                var options = ProjectCheckOptions.From(resolved);
                 bool useIncremental = buildMode || cliOptions.Incremental ||
                     project.Incremental == true || project.Composite == true;
-                if (useIncremental && !force && ProjectBuildState.IsUpToDate(project, optionsKey))
+                string? optionsKey = useIncremental ? ProjectBuildState.GetOptionsKey(options) : null;
+                if (optionsKey is not null && !force && ProjectBuildState.IsUpToDate(project, optionsKey))
                 {
                     Console.WriteLine($"{project.ConfigPath}: up to date");
                     continue;
                 }
 
-                if (!CheckProject(project, cliOptions, out var inputs, out var outputs))
+                if (!CheckProject(project, options, out var inputs, out var outputs))
                 {
                     return 1;
                 }
 
-                if (useIncremental)
+                if (optionsKey is not null)
                     ProjectBuildState.Write(project, optionsKey, inputs, outputs);
                 string emitted = outputs.Count == 0
                     ? ""
@@ -60,7 +61,8 @@ public static class ProjectCommandRunner
     {
         int exitCode = Run(rootConfigPaths, options, buildMode, force: options.Force);
         var graph = ProjectGraph.Load(rootConfigPaths);
-        var directories = CollapseWatchDirectories(graph.Projects.SelectMany(WatchDirectories));
+        var directories = CollapseWatchDirectories(
+            graph.Projects.SelectMany(config => WatchDirectories(options.ResolveProject(config).Config)));
 
         using var changed = new AutoResetEvent(false);
         using var cancelled = new ManualResetEvent(false);
@@ -127,7 +129,7 @@ public static class ProjectCommandRunner
 
     private static bool CheckProject(
         TsConfigResult project,
-        GlobalOptions cliOptions,
+        ProjectCheckOptions options,
         out IReadOnlyList<string> inputs,
         out IReadOnlyList<string> outputs)
     {
@@ -145,16 +147,15 @@ public static class ProjectCommandRunner
         }
 
         string projectDirectory = Path.GetDirectoryName(project.ConfigPath)!;
-        DotNetReferences.Load(projectDirectory, cliOptions.References);
+        DotNetReferences.Load(projectDirectory, options.References);
 
-        var options = MergeOptions(cliOptions, project);
         var resolver = new ModuleResolver(
             project.ConfigPath,
             project.ModuleResolution,
             virtualFiles: null,
-            options.TypeScriptProgramOptions)
+            options.Program)
         {
-            JsxOptions = options.ResolvedJsxOptions,
+            JsxOptions = options.Jsx,
         };
         var declarationRoots = project.DeclarationFiles
             .Select(path => resolver.LoadModule(path, options.DecoratorMode))
@@ -167,7 +168,7 @@ public static class ProjectCommandRunner
             .ToArray();
         var modules = resolver.GetModulesInOrder(declarationRoots.Concat(sourceRoots));
 
-        var checker = new TypeChecker(options.TypeCheckerOptions)
+        var checker = new TypeChecker(options.Checker)
             .WithSourceDiagnosticPolicy(options.CheckJs);
         checker.SetDecoratorMode(options.DecoratorMode);
         TypeMap typeMap = checker.CheckModules(modules, resolver);
@@ -182,7 +183,7 @@ public static class ProjectCommandRunner
         if (errors.Length > 0)
             return false;
 
-        if (options.Declaration && !options.NoEmit)
+        if (options.EmitDeclarations)
         {
             var declarations = SourceDeclarationEmitter.EmitModules(
                 modules,
@@ -199,46 +200,6 @@ public static class ProjectCommandRunner
         }
         return true;
     }
-
-    private static GlobalOptions MergeOptions(GlobalOptions cli, TsConfigResult project) =>
-        cli with
-        {
-            Strictness = new StrictnessOptions
-            {
-                Strict = cli.Strictness.Strict ?? project.Strictness.Strict,
-                StrictNullChecks = cli.Strictness.StrictNullChecks ?? project.Strictness.StrictNullChecks,
-                StrictFunctionTypes = cli.Strictness.StrictFunctionTypes ?? project.Strictness.StrictFunctionTypes,
-                NoImplicitAny = cli.Strictness.NoImplicitAny ?? project.Strictness.NoImplicitAny,
-                NoImplicitThis = cli.Strictness.NoImplicitThis ?? project.Strictness.NoImplicitThis,
-                UseUnknownInCatchVariables = cli.Strictness.UseUnknownInCatchVariables
-                    ?? project.Strictness.UseUnknownInCatchVariables,
-                StrictPropertyInitialization = cli.Strictness.StrictPropertyInitialization
-                    ?? project.Strictness.StrictPropertyInitialization,
-                ExactOptionalPropertyTypes = cli.Strictness.ExactOptionalPropertyTypes
-                    ?? project.Strictness.ExactOptionalPropertyTypes,
-                NoUncheckedIndexedAccess = cli.Strictness.NoUncheckedIndexedAccess
-                    ?? project.Strictness.NoUncheckedIndexedAccess,
-            },
-            CheckJs = cli.CheckJs || project.CheckJs == true,
-            EmitDecoratorMetadata = cli.EmitDecoratorMetadata || project.EmitDecoratorMetadata == true,
-            Declaration = cli.Declaration || project.Declaration == true ||
-                project.EmitDeclarationOnly == true || project.Composite == true,
-            EmitDeclarationOnly = cli.EmitDeclarationOnly || project.EmitDeclarationOnly == true,
-            DeclarationDir = cli.DeclarationDir is not null
-                ? Path.GetFullPath(cli.DeclarationDir)
-                : project.DeclarationDir,
-            DecoratorMode = cli.DecoratorMode == DecoratorMode.Stage3 && project.DecoratorMode is { } configured
-                ? configured
-                : cli.DecoratorMode,
-            Lib = cli.Lib ?? project.Lib,
-            NoLib = cli.NoLib ?? project.NoLib,
-            Types = cli.Types ?? project.Types,
-            TypeRoots = cli.TypeRoots ?? project.TypeRoots,
-            Jsx = cli.Jsx ?? project.Jsx,
-            JsxFactory = cli.JsxFactory ?? project.JsxFactory,
-            JsxFragmentFactory = cli.JsxFragmentFactory ?? project.JsxFragmentFactory,
-            JsxImportSource = cli.JsxImportSource ?? project.JsxImportSource,
-        };
 
     private static IReadOnlyList<string> CollapseWatchDirectories(IEnumerable<string> directories)
     {
@@ -305,38 +266,6 @@ public static class ProjectCommandRunner
             if (directory is not null && Directory.Exists(directory))
                 yield return directory;
         }
-    }
-
-    private static string BuildOptionsKey(GlobalOptions options)
-    {
-        string[] values =
-        [
-            options.Strictness.Strict?.ToString() ?? "",
-            options.Strictness.StrictNullChecks?.ToString() ?? "",
-            options.Strictness.StrictFunctionTypes?.ToString() ?? "",
-            options.Strictness.NoImplicitAny?.ToString() ?? "",
-            options.Strictness.NoImplicitThis?.ToString() ?? "",
-            options.Strictness.UseUnknownInCatchVariables?.ToString() ?? "",
-            options.Strictness.StrictPropertyInitialization?.ToString() ?? "",
-            options.Strictness.ExactOptionalPropertyTypes?.ToString() ?? "",
-            options.Strictness.NoUncheckedIndexedAccess?.ToString() ?? "",
-            options.CheckJs.ToString(),
-            options.DecoratorMode.ToString(),
-            options.EmitDecoratorMetadata.ToString(),
-            options.Declaration.ToString(),
-            options.EmitDeclarationOnly.ToString(),
-            options.DeclarationDir is null ? "" : Path.GetFullPath(options.DeclarationDir),
-            options.NoLib?.ToString() ?? "",
-            string.Join(",", options.Lib ?? []),
-            string.Join(",", options.Types ?? []),
-            .. (options.TypeRoots ?? [])
-                .Select(Path.GetFullPath)
-                .OrderBy(path => path, PathComparer),
-            .. options.References
-                .Select(Path.GetFullPath)
-                .OrderBy(path => path, PathComparer),
-        ];
-        return string.Join("|", values);
     }
 
     private static bool IsUnder(string candidate, string parent)

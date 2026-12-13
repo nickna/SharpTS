@@ -93,6 +93,20 @@ public class EmittedNetRuntimeTests
         Assert.Same(connect, net.SocketConnect);
     }
 
+    [Fact]
+    public void SocketDeclarationCanBeReplacedBeforeCompletion()
+    {
+        var net = new EmittedNetRuntime();
+        var assembly = new PersistedAssemblyBuilder(new AssemblyName("net_replacement"), typeof(object).Assembly);
+        var socket = assembly.DefineDynamicModule("main").DefineType("Socket");
+        net.SocketConnect = socket.DefineMethod("Placeholder", MethodAttributes.Public, typeof(void), Type.EmptyTypes);
+        var connect = socket.DefineMethod("Connect", MethodAttributes.Public, typeof(void), Type.EmptyTypes);
+
+        net.SocketConnect = connect;
+
+        Assert.Same(connect, net.SocketConnect);
+    }
+
     public static IEnumerable<object[]> HandleNames => typeof(EmittedNetRuntime).GetProperties()
         .Where(property => property.Name != nameof(EmittedNetRuntime.IsComplete))
         .Select(property => new object[] { property.Name });

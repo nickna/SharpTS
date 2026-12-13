@@ -886,12 +886,7 @@ public partial class TypeChecker
             TypeInfo.InstantiatedGeneric { GenericDefinition: TypeInfo.GenericClass })) return;
         bool isStatic = receiver is not TypeInfo.Instance;
         TypeInfo owner = receiver is TypeInfo.Instance instance ? instance.ResolvedClassType : receiver;
-        string? name = index switch
-        {
-            TypeInfo.StringLiteral text => text.Value,
-            TypeInfo.NumberLiteral number => number.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),
-            _ => null
-        };
+        string? name = GetLiteralPropertyKey(index);
         List<ClassMetadataCore> levels = [];
         HashSet<TypeInfo> visited = new(ReferenceEqualityComparer.Instance);
         for (TypeInfo? current = owner; current is not null && visited.Add(current); current = GetSuperclass(current))
@@ -1502,6 +1497,13 @@ public partial class TypeChecker
         return keys.Count > 0;
     }
 
+    private static string? GetLiteralPropertyKey(TypeInfo index) => index switch
+    {
+        TypeInfo.StringLiteral text => text.Value,
+        TypeInfo.NumberLiteral number => Compilation.RuntimeTypes.FormatNumber(number.Value),
+        _ => null
+    };
+
     private static bool TryGetLiteralPropertyKeys(TypeInfo indexType, out List<string> keys)
     {
         keys = [];
@@ -1509,12 +1511,7 @@ public partial class TypeChecker
             ? union.FlattenedTypes : [indexType];
         foreach (TypeInfo candidate in candidates)
         {
-            string? key = candidate switch
-            {
-                TypeInfo.NumberLiteral number => Runtime.PropertyKeyConverter.ToPropertyKeyString(number.Value),
-                TypeInfo.StringLiteral text => text.Value,
-                _ => null
-            };
+            string? key = GetLiteralPropertyKey(candidate);
             if (key is null)
             {
                 keys.Clear();
@@ -1915,12 +1912,7 @@ public partial class TypeChecker
 
     private TypeInfo? TryReadKnownIndexedInstanceMember(TypeInfo receiver, TypeInfo index, Expr.GetIndex syntax)
     {
-        string? name = index switch
-        {
-            TypeInfo.StringLiteral text => text.Value,
-            TypeInfo.NumberLiteral number => number.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),
-            _ => null
-        };
+        string? name = GetLiteralPropertyKey(index);
         if (name is null) return null;
         if (receiver is TypeInfo.TypedArray typedArray && index is TypeInfo.StringLiteral)
         {

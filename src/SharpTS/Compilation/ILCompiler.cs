@@ -624,7 +624,7 @@ public partial class ILCompiler
             Phase6_EmitArrowAndStateMachineBodies(statements);
             Phase7_EmitMethodBodies(statements);
             Phase8_EmitEntryPoint(statements);
-            Phase9_FinalizeTypes();
+            FinalizeTypes();
             return;
         }
 
@@ -650,7 +650,7 @@ public partial class ILCompiler
             () => Phase7_EmitMethodBodies(statements));
         _timingCollector.Measure(ExecutionPhaseTiming.EmitEntryPoint,
             () => Phase8_EmitEntryPoint(statements));
-        _timingCollector.Measure(ExecutionPhaseTiming.FinalizeTypes, Phase9_FinalizeTypes);
+        _timingCollector.Measure(ExecutionPhaseTiming.FinalizeTypes, FinalizeTypes);
     }
 
     private List<Stmt> PrepareSingleCompilation(
@@ -1249,100 +1249,6 @@ public partial class ILCompiler
     }
 
     /// <summary>
-    /// Phase 9: Finalize all types by calling CreateType().
-    /// </summary>
-    private void Phase9_FinalizeTypes()
-    {
-        GetClassRegistry().NativeOwnProperties?.CompleteDeclarations(_nativeOwnSourceDeclarations.Keys);
-        _classes.GenericParameters.CompleteEmission(_classes.Builders.Values
-            .Concat(_classes.BlockScopedBuilders.Values).Concat(_classExprs.Builders.Values));
-        _functions.GenericParameters.CompleteEmission();
-        _classes.PrivateElements.CompleteEmission();
-        _classes.PropertyDispatch.CompleteEmission();
-        _classes.ComputedMembers.CompleteEmission();
-        _classes.DeferredDefinitions.CompleteEmission();
-        _unionGenerator?.FinalizeAllUnionTypes();
-
-        // Finalize generated object-literal shape structs (#862) before any type that uses them.
-        foreach (var info in _closures.ObjectShapes.ByKey.Values)
-            ((TypeBuilder)info.ClrType).CreateType();
-
-        FinalizeDebugLexicalCellTypes();
-
-        // Finalize entry-point display class first (needed by closures)
-        _closures.EntryPointDisplayClass?.CreateType();
-
-        // Finalize function-level display classes
-        foreach (var tb in _closures.FunctionDisplayClasses.Values)
-        {
-            tb.CreateType();
-        }
-
-        // Finalize arrow scope display classes
-        foreach (var tb in _closures.ArrowScopeDisplayClasses.Values)
-        {
-            tb.CreateType();
-        }
-
-        // Finalize inner function display classes
-        FinalizeInnerFunctionDisplayClasses();
-
-        foreach (var tb in _closures.DisplayClasses.Values)
-        {
-            tb.CreateType();
-        }
-        foreach (var tb in _classes.Builders.Values)
-        {
-            tb.CreateType();
-        }
-        foreach (var tb in _classExprs.Builders.Values)
-        {
-            tb.CreateType();
-        }
-        _nativeSourceOwners?.CompleteEmission(_classes.GenericParameters, _classes.Builders.Values
-            .Concat(_classes.BlockScopedBuilders.Values).Concat(_classExprs.Builders.Values));
-        // Source expression, constructor-value and CLR conversion recorders are
-        // finished here. Late native completions emit metadata dispatch only.
-        // Keep the source catalog's creation phase unchanged while sealing the
-        // actual producer inventories before consumers finalize their tables.
-        _nativeClrAdmission?.Complete(_moduleBuilder);
-        _nativeClassInitialization?.CompleteEmission();
-        _nativeConstructorActivation?.CompleteEmission(_nativeSourceOwners!, _runtime);
-        _nativeClosedFamilies?.CompleteEmission(_nativeSourceOwners!, _nativeConstructorActivation!.CompletedSnapshot, _nativeClrAdmission!);
-        _nativeConstructorFactories?.CompleteEmission(_nativeSourceOwners!, _runtime);
-        _nativeNumericRest4Binding?.CompleteEmission();
-        _nativeGenericMethodNormalization?.CompleteEmission(_functions.GenericParameters, _runtime.FunctionAttributes, _runtime.Errors);
-        _nativeConstructedBodies?.CompleteEmission(_functions.GenericParameters, _nativeGenericMethodNormalization!, _newTargetBodies,
-            _runtime.FunctionAttributes, _runtime.Errors);
-        _nativeRuntimeClassInitialization?.CompleteEmission(_nativeSourceOwners!, _runtime, _nativeClosedFamilies?.Completed);
-        _nativeStaticMemberPresence?.CompleteEmission(_nativeRuntimeClassInitialization!, _nativeSourceOwners!, _runtime);
-        _nativeStaticFieldLookup?.CompleteEmission(_nativeRuntimeClassInitialization!, _nativeSourceOwners!, _runtime);
-        _nativeConstructorMembers?.CompleteEmission(_nativeRuntimeClassInitialization!, _nativeSourceOwners!, _runtime);
-
-        _nativeReceiverBinding?.CompleteEmission(_runtime.Errors);
-        _nativePropertyLookup?.CompleteEmission(_nativeSourceOwners!, _runtime);
-        _nativeMethodLookup?.CompleteEmission(_nativePropertyLookup!, _nativeSourceOwners!, _runtime.Errors, _runtime.FunctionValues.Type);
-        _nativeDeletionLookup?.CompleteEmission(_nativeRuntimeClassInitialization!, _nativePropertyLookup!, _nativeSourceOwners!, _runtime, _nativeClosedFamilies?.Completed);
-        _nativeHasInMembers?.CompleteEmission(_nativeMethodLookup!, _nativeSourceOwners!, _runtime);
-        _nativeReceiverInitializerLookup?.CompleteEmission(_nativeSourceOwners!, _nativeConstructorActivation!.CompletedSnapshot, _runtime, _receiverInitializers, _nativeClosedFamilies?.Completed);
-        if (_nativeEvaluatedConstructors is not null)
-            _nativeEvaluatedConstructors.CompleteEmission(_nativeConstructorActivation!.CompletedSnapshot, _runtime);
-        _programType.CreateType();
-        _nativeAotEntryFacade?.CreateType();
-        _hostedRuntimeType?.CreateType();
-        _hostedFactoryType?.CreateType();
-        _runtime.JsonShapes.CompleteEmission();
-        GetClassRegistry().NativeOwnProperties?.CompleteEmission();
-        _runtime.Deployment.CompleteEmission();
-        if (_nativeOwnerClosure is not null)
-            _nativeOwnerClosure.CompleteEmission(_nativeSourceOwners!, _nativeConstructorActivation!.CompletedSnapshot,
-                _nativeClrAdmission?.CompletedIngress, _runtime);
-        _nativeUnionArgumentConversion?.CompleteEmission(_unionGenerator!, _typeMapper, _runtime.UnionValues.Interface, _runtime.Errors, _runtime, _nativeClrAdmission?.CompletedIngress, _nativeMethodLookup, _nativeOwnerClosure);
-        _nativePrototypeFields?.CompleteEmission(_nativeSourceOwners!, _nativeClrAdmission?.CompletedIngress, _runtime, _nativeReceiverBinding!.RuntimeType, _nativeClosedFamilies?.Completed);
-        _nativeTypedArrayBuffers?.CompleteEmission(_nativeSourceOwners!, _nativeClrAdmission?.CompletedIngress, _runtime, _nativeOwnedTypeDeclarations);
-    }
-
-    /// <summary>
     /// Initializes typed interop support (union generator, type mapper).
     /// </summary>
     private void InitializeTypedInterop()
@@ -1379,7 +1285,7 @@ public partial class ILCompiler
             ModulePhase8_EmitMethodBodies(modules);
             ModulePhase9_EmitModuleInits(modules);
             ModulePhase10_EmitEntryPoint(modules);
-            ModulePhase11_FinalizeTypes();
+            FinalizeTypes();
             return;
         }
 
@@ -1410,7 +1316,7 @@ public partial class ILCompiler
             () => ModulePhase9_EmitModuleInits(modules));
         _timingCollector.Measure(ExecutionPhaseTiming.EmitEntryPoint,
             () => ModulePhase10_EmitEntryPoint(modules));
-        _timingCollector.Measure(ExecutionPhaseTiming.FinalizeTypes, ModulePhase11_FinalizeTypes);
+        _timingCollector.Measure(ExecutionPhaseTiming.FinalizeTypes, FinalizeTypes);
     }
 
     private void RejectHostedTopLevelAwait(IEnumerable<Stmt> statements)
@@ -1936,14 +1842,18 @@ public partial class ILCompiler
         EmitNativeAotEntryFacade();
     }
 
+    #endregion
+
     /// <summary>
-    /// Module Phase 11: Finalize all types including module types.
+    /// Completes emission in dependency order after the script or module entry point is emitted.
     /// </summary>
-    private void ModulePhase11_FinalizeTypes()
+    private void FinalizeTypes()
     {
         GetClassRegistry().NativeOwnProperties?.CompleteDeclarations(_nativeOwnSourceDeclarations.Keys);
-        _classes.GenericParameters.CompleteEmission(_classes.Builders.Values
-            .Concat(_classes.BlockScopedBuilders.Values).Concat(_classExprs.Builders.Values));
+        var sourceClasses = _classes.Builders.Values
+            .Concat(_classes.BlockScopedBuilders.Values)
+            .Concat(_classExprs.Builders.Values);
+        _classes.GenericParameters.CompleteEmission(sourceClasses);
         _functions.GenericParameters.CompleteEmission();
         _classes.PrivateElements.CompleteEmission();
         _classes.PropertyDispatch.CompleteEmission();
@@ -1987,12 +1897,14 @@ public partial class ILCompiler
         {
             tb.CreateType();
         }
+
+        // Module types must exist before native source owners complete. Scripts have no module types.
         foreach (var tb in _modules.Types.Values)
         {
             tb.CreateType();
         }
-        _nativeSourceOwners?.CompleteEmission(_classes.GenericParameters, _classes.Builders.Values
-            .Concat(_classes.BlockScopedBuilders.Values).Concat(_classExprs.Builders.Values));
+        _nativeSourceOwners?.CompleteEmission(_classes.GenericParameters, sourceClasses);
+
         // Source expression, constructor-value and CLR conversion recorders are
         // finished here. Late native completions emit metadata dispatch only.
         // Keep the source catalog's creation phase unchanged while sealing the
@@ -2033,8 +1945,6 @@ public partial class ILCompiler
         _nativePrototypeFields?.CompleteEmission(_nativeSourceOwners!, _nativeClrAdmission?.CompletedIngress, _runtime, _nativeReceiverBinding!.RuntimeType, _nativeClosedFamilies?.Completed);
         _nativeTypedArrayBuffers?.CompleteEmission(_nativeSourceOwners!, _nativeClrAdmission?.CompletedIngress, _runtime, _nativeOwnedTypeDeclarations);
     }
-
-    #endregion
 
     /// <summary>
     /// Materializes the compiled assembly as PE bytes — the form ALC's

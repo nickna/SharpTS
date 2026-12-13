@@ -65,7 +65,7 @@ public partial class TypeChecker
     private string? TryGetComputedClassMemberName(Expr? key) => key switch
     {
         Expr.Literal { Value: string name } => name,
-        Expr.Literal { Value: double number } => number.ToString(System.Globalization.CultureInfo.InvariantCulture),
+        Expr.Literal { Value: double number } => Compilation.RuntimeTypes.FormatNumber(number),
         Expr.Grouping grouping => TryGetComputedClassMemberName(grouping.Expression),
         _ => TryGetWellKnownSymbolMemberName(key)
     };
@@ -369,12 +369,7 @@ public partial class TypeChecker
                 || !IsCurrentClassInstance(objectType))
                 return null;
 
-            string? memberName = indexType switch
-            {
-                TypeInfo.StringLiteral literal => literal.Value,
-                TypeInfo.NumberLiteral literal => literal.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                _ => null
-            };
+            string? memberName = GetLiteralPropertyKey(indexType);
             if (memberName is null || !instanceFields.TryGetValue(memberName, out var dependency)
                 || (dependency.TypeAnnotationNode is null && dependency.TypeAnnotation is null)
                 || resolvingFields.Contains(dependency))
@@ -472,7 +467,7 @@ public partial class TypeChecker
                 string? memberName = key switch
                 {
                     string name => name,
-                    double number => number.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    double number => Compilation.RuntimeTypes.FormatNumber(number),
                     _ => null
                 };
                 if (memberName is not null && instanceFields.TryGetValue(memberName, out var dependency))

@@ -23,44 +23,8 @@ public class EmittedDgramRuntimeTests
         var runtime = new EmittedRuntime();
         runtime.BeginDgramEmission();
         var dgram = runtime.RequireDgram();
-        var assembly = new PersistedAssemblyBuilder(new AssemblyName($"dgram_contract_{Guid.NewGuid():N}"), typeof(object).Assembly);
-        var module = assembly.DefineDynamicModule("main");
-        var properties = typeof(EmittedDgramRuntime).GetProperties()
-            .Where(property => property.Name != nameof(EmittedDgramRuntime.IsComplete)).ToArray();
-        var declarations = new Dictionary<string, MemberInfo>();
-        foreach (var property in properties)
-        {
-            var type = module.DefineType(property.Name);
-            MemberInfo handle = property.PropertyType == typeof(TypeBuilder) ? type
-                : property.PropertyType == typeof(ConstructorBuilder)
-                    ? type.DefineConstructor(MethodAttributes.Public, CallingConventions.Standard, Type.EmptyTypes)
-                    : type.DefineMethod(property.Name, MethodAttributes.Public | MethodAttributes.Static, typeof(void), Type.EmptyTypes);
-            declarations.Add(property.Name, handle);
-            Assert.Contains(property.Name, Assert.IsType<InvalidOperationException>(
-                Assert.Throws<TargetInvocationException>(() => property.GetValue(dgram)).InnerException).Message);
-            Assert.IsType<ArgumentNullException>(Assert.Throws<TargetInvocationException>(() => property.SetValue(dgram, null)).InnerException);
-            if (property.Name == missingName)
-                continue;
-            property.SetValue(dgram, handle);
-            Assert.Contains(property.Name, Assert.IsType<InvalidOperationException>(
-                Assert.Throws<TargetInvocationException>(() => property.SetValue(dgram, handle)).InnerException).Message);
-            Assert.Same(handle, property.GetValue(dgram));
-        }
-
-        Assert.Contains(missingName, Assert.Throws<InvalidOperationException>(dgram.CompleteEmission).Message);
-        Assert.False(dgram.IsComplete);
-        var missing = properties.Single(property => property.Name == missingName);
-        missing.SetValue(dgram, declarations[missingName]);
-        Assert.IsType<InvalidOperationException>(Assert.Throws<TargetInvocationException>(
-            () => missing.SetValue(dgram, declarations[missingName])).InnerException);
-        dgram.CompleteEmission();
-        Assert.True(dgram.IsComplete);
-        foreach (var property in properties)
-        {
-            Assert.IsType<InvalidOperationException>(Assert.Throws<TargetInvocationException>(
-                () => property.SetValue(dgram, declarations[property.Name])).InnerException);
-            Assert.Same(declarations[property.Name], property.GetValue(dgram));
-        }
+        SingleAssignmentMetadataAssertions.Verify(
+            dgram, "Dgram", missingName, dgram.CompleteEmission, () => dgram.IsComplete);
     }
 
     [Fact]

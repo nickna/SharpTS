@@ -39,652 +39,496 @@ public partial class Parser
         return new Token(TokenType.IDENTIFIER, name, null, first.Line);
     }
 
-    // ============== CLASS DECLARATION ==============
-
     private Stmt ClassDeclaration(bool isAbstract, List<Decorator>? classDecorators = null, bool isDeclare = false)
     {
         int headerStart = _current > 0 ? _tokens[_current - 1].Start : CurrentSourceStart();
-        isDeclare |= _isDeclarationFile;
-
         Token name = ConsumeClassDeclarationName();
-        List<TypeParam>? typeParams = ParseTypeParameters();
-
-        Expr? superclassExpr = null;
-        List<string>? superclassTypeArgs = null;
-        List<TypeNode?>? superclassTypeArgNodes = null;
-        if (Match(TokenType.EXTENDS))
-        {
-            superclassExpr = Call();  // Parse LHS expression (identifiers, member access, calls)
-            superclassTypeArgs = TryParseTypeArguments(out superclassTypeArgNodes);
-        }
-
-        // Parse implements clause
-        List<Token>? interfaces = null;
-        List<List<string>>? interfaceTypeArgs = null;
-        List<List<TypeNode?>>? interfaceTypeArgNodes = null;
-        if (Match(TokenType.IMPLEMENTS))
-        {
-            interfaces = [];
-            interfaceTypeArgs = [];
-            interfaceTypeArgNodes = [];
-            do
-            {
-                interfaces.Add(ParseQualifiedImplementedTypeName());
-                interfaceTypeArgs.Add(TryParseTypeArguments(out var implArgNodes) ?? []);
-                // Empty inner list pairs with the empty string list, keeping indices aligned.
-                interfaceTypeArgNodes.Add(implArgNodes ?? []);
-            } while (Match(TokenType.COMMA));
-        }
-
-        Token bodyOpen = Consume(TokenType.LEFT_BRACE, "Expect '{' before class body.");
-        if (isDeclare) _ambientClassDepth++;
-
-        List<Stmt.Function> methods = [];
-        List<Stmt.Field> fields = [];
-        List<Stmt.Accessor> accessors = [];
-        List<Stmt.AutoAccessor> autoAccessors = [];
-        List<Stmt> staticInitializers = [];
-        List<Stmt.IndexSignature> indexSignatures = [];
-        while (!Check(TokenType.RIGHT_BRACKET) && !Check(TokenType.RIGHT_BRACE) && !IsAtEnd())
-        {
-            if (Match(TokenType.SEMICOLON)) continue;
-
-            try
-            {
-            // Parse member decorators before modifiers
-            List<Decorator>? memberDecorators = ParseDecorators();
-
-            // Parse modifiers
-            AccessModifier access = AccessModifier.Public;
-            bool hasExplicitAccessModifier = false;
-            bool isStatic = false;
-            bool isReadonly = false;
-            bool isMemberAbstract = false;
-            bool isOverride = false;
-            bool isMemberAsync = false;
-            bool isMemberDeclare = false;
-
-            while (!IsMethodOrFieldOpener(PeekNext().Type) &&
-                   Match(TokenType.PUBLIC, TokenType.PRIVATE, TokenType.PROTECTED, TokenType.STATIC, TokenType.READONLY, TokenType.ABSTRACT, TokenType.OVERRIDE, TokenType.ASYNC, TokenType.DECLARE))
-            {
-                var modifier = Previous().Type;
-                switch (modifier)
-                {
-                    case TokenType.PUBLIC: access = AccessModifier.Public; hasExplicitAccessModifier = true; break;
-                    case TokenType.PRIVATE: access = AccessModifier.Private; hasExplicitAccessModifier = true; break;
-                    case TokenType.PROTECTED: access = AccessModifier.Protected; hasExplicitAccessModifier = true; break;
-                    case TokenType.STATIC:
-                        if (isOverride)
-                            throw new Exception("Parse Error: 'static' modifier must precede 'override' modifier.");
-                        isStatic = true;
-                        break;
-                    case TokenType.READONLY: isReadonly = true; break;
-                    case TokenType.ABSTRACT: isMemberAbstract = true; break;
-                    case TokenType.OVERRIDE: isOverride = true; break;
-                    case TokenType.ASYNC: isMemberAsync = true; break;
-                    case TokenType.DECLARE: isMemberDeclare = true; break;
-                }
-            }
-
-            // Validate: abstract members can only be in abstract classes
-            if (isMemberAbstract && !isAbstract)
-            {
-                throw new Exception($"Parse Error: Abstract methods can only appear within an abstract class.");
-            }
-
-            // Validate: abstract and static are mutually exclusive
-            if (isMemberAbstract && isStatic)
-            {
-                throw new Exception($"Parse Error: A method cannot be both abstract and static.");
-            }
-
-            // Validate: override requires the class to have a superclass
-            if (isOverride && superclassExpr == null)
-            {
-                throw new Exception($"Parse Error: Cannot use 'override' modifier in a class that does not extend another class.");
-            }
-
-            // Validate: declare cannot be combined with abstract
-            if (isMemberDeclare && isMemberAbstract)
-            {
-                throw new Exception($"Parse Error: 'declare' modifier cannot be used with 'abstract'.");
-            }
-
-            // Validate: declare cannot be combined with override
-            if (isMemberDeclare && isOverride)
-            {
-                throw new Exception($"Parse Error: 'declare' modifier cannot be used with 'override'.");
-            }
-
-            // Check for static block: static { ... }
-            if (isStatic && Check(TokenType.LEFT_BRACE))
-            {
-                // Validate: no other modifiers allowed with static blocks
-                if (hasExplicitAccessModifier || isReadonly || isMemberAbstract || isOverride || isMemberAsync || isMemberDeclare)
-                {
-                    throw new Exception($"Parse Error at line {Previous().Line}: Static blocks cannot have access modifiers or other keywords.");
-                }
-                if (memberDecorators != null && memberDecorators.Count > 0)
-                {
-                    throw new Exception($"Parse Error at line {Previous().Line}: Static blocks cannot have decorators.");
-                }
-
-                Token staticBodyOpen = Consume(TokenType.LEFT_BRACE, "Expect '{' after 'static'.");
-                List<Stmt> blockBody = Block();
-                var staticBlock = new Stmt.StaticBlock(blockBody);
-                RecordEditorRange(staticBlock, new SourceSpan(staticBodyOpen.Start, ConsumedSourceEnd), EditorSyntaxKind.Block, EditorSyntaxRole.Body);
-                staticInitializers.Add(staticBlock);
-                continue;
-            }
-
-            // Check for generator method: * before method name
-            bool isMemberGenerator = Match(TokenType.STAR);
-
-            // `accessor` is a member name before a method/field continuation,
-            // including a final bare field; otherwise it starts an auto-accessor.
-            if (Check(TokenType.ACCESSOR) && !IsMethodOrFieldOpener(PeekNext().Type)
-                && PeekNext().Type != TokenType.RIGHT_BRACE)
-            {
-                // Validate: generator cannot be used with auto-accessor
-                if (isMemberGenerator)
-                {
-                    throw new Exception($"Parse Error at line {Peek().Line}: Auto-accessors cannot be generators.");
-                }
-
-                // Validate: abstract accessor is not valid
-                if (isMemberAbstract)
-                {
-                    throw new Exception($"Parse Error at line {Peek().Line}: An auto-accessor cannot be abstract.");
-                }
-
-                Advance(); // consume 'accessor'
-
-                // Validate: accessor #name (private identifier) is not valid
-                if (Check(TokenType.PRIVATE_IDENTIFIER))
-                {
-                    throw new Exception($"Parse Error at line {Peek().Line}: Auto-accessors cannot use private identifiers (#name).");
-                }
-
-                Token accessorName = Consume(TokenType.IDENTIFIER, "Expect property name after 'accessor'.");
-
-                string? typeAnnotation = null;
-                TypeNode? typeAnnotationNode = null;
-                if (Match(TokenType.COLON))
-                {
-                    typeAnnotation = ParseTypeAnnotation();
-                    typeAnnotationNode = TakeTypeNode();
-                }
-
-                Expr? initializer = null;
-                if (Match(TokenType.EQUAL))
-                {
-                    initializer = Expression();
-                }
-
-                ConsumeSemicolon("Expect ';' after auto-accessor declaration.");
-
-                var autoAccessor = new Stmt.AutoAccessor(
-                    accessorName,
-                    typeAnnotation,
-                    initializer,
-                    isStatic,
-                    access,
-                    isReadonly,
-                    isOverride,
-                    memberDecorators,
-                    typeAnnotationNode
-                );
-                RecordWrittenMember(autoAccessor, accessorName);
-                autoAccessors.Add(autoAccessor);
-                continue;
-            }
-
-            // Check for getter/setter. `get`/`set` only start an accessor
-            // when followed by a property name. If followed by a method/field
-            // opener (`(`, `<`, `:`, `=`, `;`, `?`, `!`), they're a regular
-            // method or field named `get` / `set` — fall through to the
-            // method/field paths below.
-            if ((Check(TokenType.GET) || Check(TokenType.SET)) && !IsMethodOrFieldOpener(PeekNext().Type))
-            {
-                // Validate: generator cannot be used with getter/setter
-                if (isMemberGenerator)
-                {
-                    throw new Exception($"Parse Error at line {Peek().Line}: Getters and setters cannot be generators.");
-                }
-
-                Token kind = Advance(); // consume 'get' or 'set'
-                if (Match(TokenType.PRIVATE_IDENTIFIER))
-                {
-                    methods.Add(ParsePrivateClassAccessor(kind, Previous(), isStatic, isDeclare,
-                        hasExplicitAccessModifier || isReadonly || isMemberAbstract || isOverride || isMemberAsync ||
-                        isMemberDeclare || memberDecorators is not null));
-                    continue;
-                }
-                (Token accessorName, Expr? accessorComputedKey) = ParseAccessorName();
-                Token accessorParametersOpen = Consume(TokenType.LEFT_PAREN, "Expect '(' after accessor name.");
-
-                Stmt.Parameter? setterParam = null;
-                if (kind.Type == TokenType.SET)
-                {
-                    // Setter must have exactly one parameter
-                    Token paramName = Consume(TokenType.IDENTIFIER, "Expect parameter name in setter.");
-                    string? paramType = null;
-                    TypeNode? paramTypeNode = null;
-                    if (Match(TokenType.COLON))
-                    {
-                        paramType = ParseTypeAnnotation();
-                        paramTypeNode = TakeTypeNode();
-                    }
-                    setterParam = new Stmt.Parameter(paramName, paramType, null, TypeAnnotationNode: paramTypeNode);
-                    RecordEditorRange(setterParam, new SourceSpan(paramName.Start, ConsumedSourceEnd), EditorSyntaxKind.Name, EditorSyntaxRole.Parameter);
-                }
-
-                Token accessorParametersClose = Consume(TokenType.RIGHT_PAREN, "Expect ')' after accessor parameters.");
-
-                string? returnType = null;
-                TypeNode? returnTypeNode = null;
-                if (Match(TokenType.COLON))
-                {
-                    returnType = ParseTypeAnnotation();
-                    returnTypeNode = TakeTypeNode();
-                }
-
-                List<Stmt> body;
-                SourceSpan? accessorBodySpan = null;
-                if (isMemberAbstract || isDeclare)
-                {
-                    // Abstract/ambient accessor: no body. Declaration files commonly
-                    // omit member semicolons, including after nested generic types.
-                    if (isDeclare)
-                        Match(TokenType.SEMICOLON);
-                    else
-                        ConsumeSemicolon("Expect ';' after abstract accessor declaration.");
-                    body = [];
-                }
-                else
-                {
-                    Token accessorBodyOpen = Consume(TokenType.LEFT_BRACE, "Expect '{' before accessor body.");
-                    body = VarHoister.Hoist(Block(), _spans);
-                    accessorBodySpan = new SourceSpan(accessorBodyOpen.Start, ConsumedSourceEnd);
-                }
-
-                var accessor = new Stmt.Accessor(accessorName, kind, setterParam, body, returnType, access, isMemberAbstract, isOverride, memberDecorators, isStatic, accessorComputedKey, returnTypeNode);
-                RecordWrittenMember(accessor, accessorName);
-                RecordAccessorSyntax(accessor, kind, accessorParametersOpen, accessorParametersClose, accessorBodySpan);
-                if (setterParam is not null) RecordEditorName(setterParam.Name, setterParam, EditorSyntaxRole.DeclarationName);
-                accessors.Add(accessor);
-            }
-            // Check for private field: #name...
-            else if (Peek().Type == TokenType.PRIVATE_IDENTIFIER)
-            {
-                // Validate: ES2022 private fields cannot have access modifiers
-                if (access != AccessModifier.Public || memberDecorators != null)
-                {
-                    throw new Exception($"Parse Error at line {Peek().Line}: ES2022 private fields (#name) cannot have access modifiers or decorators.");
-                }
-
-                // Validate: declare cannot be used with ES2022 private fields
-                if (isMemberDeclare)
-                {
-                    throw new Exception($"Parse Error at line {Peek().Line}: 'declare' modifier cannot be used with private fields (#name).");
-                }
-
-                Token fieldName = Consume(TokenType.PRIVATE_IDENTIFIER, "Expect private field name.");
-
-                // A private method may declare type parameters before its parameter list.
-                if (Check(TokenType.LEFT_PAREN) || Check(TokenType.LESS))
-                {
-                    // Private method: #name() { }
-                    List<TypeParam>? typeParams2 = ParseTypeParameters();
-                    Token parametersOpen = Consume(TokenType.LEFT_PAREN, "Expect '(' after private method name.");
-                    var (parameters, destructuredParams, thisType, thisTypeNode) =
-                        ParseRuntimeParameters(allowParameterDecoratorsAndProperties: false);
-                    Token parametersClose = Consume(TokenType.RIGHT_PAREN, "Expect ')' after parameters.");
-
-                    string? returnType = null;
-                    TypeNode? returnTypeNode = null;
-                    if (Match(TokenType.COLON))
-                    {
-                        returnType = ParseTypeAnnotation();
-                        returnTypeNode = EditorSyntaxEnabled ? TakeTypeNode() : null;
-                    }
-
-                    Token methodBodyOpen = Consume(TokenType.LEFT_BRACE, "Expect '{' before private method body.");
-                    List<Stmt> body = Block();
-                    body = PrependDestructuringPrologue(destructuredParams, body);
-
-                    var func = new Stmt.Function(fieldName, typeParams2, thisType, parameters, body, returnType, isStatic, AccessModifier.Public, IsAbstract: false, IsOverride: isOverride, IsAsync: isMemberAsync, IsGenerator: isMemberGenerator, Decorators: null, IsPrivate: true, ThisTypeNode: thisTypeNode);
-                    AttachEditorSyntax(func, thisTypeNode);
-                    AttachEditorSyntax(func, returnTypeNode);
-                    RecordFunctionSyntax(func, fieldName.Start, parametersOpen, parametersClose,
-                        methodBodyOpen.Start, new SourceSpan(methodBodyOpen.Start, ConsumedSourceEnd));
-                    methods.Add(func);
-                }
-                else
-                {
-                    // Validate: generator cannot be used with fields
-                    if (isMemberGenerator)
-                    {
-                        throw new Exception($"Parse Error at line {fieldName.Line}: Generator marker '*' can only be used with methods, not fields.");
-                    }
-
-                    // Private field: #name: type or #name = value
-                    bool hasDefiniteAssignmentAssertion = Match(TokenType.BANG);
-                    string? typeAnnotation = null;
-                    TypeNode? typeAnnotationNode = null;
-                    if (Match(TokenType.COLON))
-                    {
-                        typeAnnotation = ParseTypeAnnotation();
-                        typeAnnotationNode = TakeTypeNode();
-                    }
-                    Expr? initializer = null;
-                    if (Match(TokenType.EQUAL))
-                    {
-                        initializer = Expression();
-                    }
-
-                    if (hasDefiniteAssignmentAssertion && initializer != null)
-                    {
-                        throw new Exception($"Parse Error at line {fieldName.Line}: Definite assignment assertion '!' cannot be used with an initializer.");
-                    }
-
-                    if (isDeclare)
-                        Match(TokenType.SEMICOLON);
-                    else
-                        ConsumeSemicolon("Expect ';' after private field declaration.");
-                    var privateField = new Stmt.Field(fieldName, typeAnnotation, initializer, isStatic, AccessModifier.Public, isReadonly, IsOptional: false, HasDefiniteAssignmentAssertion: hasDefiniteAssignmentAssertion, Decorators: null, IsPrivate: true, TypeAnnotationNode: typeAnnotationNode);
-                    AttachEditorSyntax(privateField, typeAnnotationNode);
-                    RecordWrittenMember(privateField, fieldName);
-                    fields.Add(privateField);
-                    if (isStatic)
-                    {
-                        staticInitializers.Add(privateField);
-                    }
-                }
-            }
-            // Check for computed property name: [expression]: type = value
-            else if (Check(TokenType.LEFT_BRACKET))
-            {
-                // Index signature: [key: string|number|symbol]: ValueType. Distinguished from a
-                // computed property name ([expr]: T) by an identifier immediately followed by ':'.
-                if (TryParseClassIndexSignature(isStatic, isReadonly) is { } indexSig)
-                {
-                    indexSignatures.Add(indexSig);
-                    continue;
-                }
-
-                // Validate: computed properties cannot have access modifiers in TypeScript
-                // Actually TypeScript does allow this, so we'll support it
-
-                // Computed-name method ([Symbol.iterator]() {}) or field ([expr]: T = v).
-                ParseComputedClassMember(
-                    isStatic, isMemberAsync, isMemberGenerator, isOverride, isReadonly,
-                    access, memberDecorators, methods, fields, staticInitializers,
-                    isDeclare, isMemberDeclare);
-            }
-            else if ((Peek().Type == TokenType.IDENTIFIER || IsKeyword(Peek().Type)
-                      || IsContextualKeyword(Peek().Type)
-                      || Peek().Type == TokenType.STRING || Peek().Type == TokenType.NUMBER) &&
-                     IsFieldDeclarationOpener(PeekNext().Type)
-                     && !(PeekNext().Type == TokenType.QUESTION
-                          && PeekAt(2).Type is TokenType.LEFT_PAREN or TokenType.LESS))
-            {
-                // Field declaration. Supports TS (`name: T`, `name?: T`,
-                // `name!: T`, `name: T = value`) and ES (`name`, `name = value`,
-                // `name;`) forms. The name may be an identifier, keyword, or
-                // string/numeric literal (e.g. `1: string`, `"1": string`).
-                bool isLiteralName = Peek().Type is TokenType.STRING or TokenType.NUMBER;
-                Token fieldName = ConsumePropertyNameOrLiteral("Expect field name.");
-                bool isOptional = Match(TokenType.QUESTION);
-                bool hasDefiniteAssignment = Match(TokenType.BANG);
-
-                // Validate: ! and ? are mutually exclusive
-                if (isOptional && hasDefiniteAssignment)
-                {
-                    throw new Exception($"Parse Error at line {fieldName.Line}: A property cannot be both optional and have a definite assignment assertion.");
-                }
-
-                // Type annotation is optional (ES class fields). Capture the structured node
-                // immediately (before the initializer Expression() can touch the side channel).
-                string? typeAnnotation = null;
-                TypeNode? typeAnnotationNode = null;
-                if (Match(TokenType.COLON))
-                {
-                    typeAnnotation = ParseTypeAnnotation();
-                    typeAnnotationNode = TakeTypeNode();
-                }
-
-                Expr? initializer = null;
-                if (Match(TokenType.EQUAL))
-                {
-                    // Validate: declare fields cannot have initializers
-                    if (isMemberDeclare)
-                    {
-                        throw new Exception($"Parse Error at line {fieldName.Line}: 'declare' fields cannot have an initializer.");
-                    }
-                    initializer = Expression();
-                }
-
-                // Validate: ! cannot coexist with initializer
-                if (hasDefiniteAssignment && initializer != null)
-                {
-                    throw new Exception($"Parse Error at line {fieldName.Line}: Definite assignment assertion '!' cannot be used with an initializer.");
-                }
-
-                if (isDeclare)
-                    Match(TokenType.SEMICOLON);
-                else
-                    ConsumeSemicolon("Expect ';' after field declaration.");
-                var field = new Stmt.Field(fieldName, typeAnnotation, initializer, isStatic, access, isReadonly, isOptional, hasDefiniteAssignment, memberDecorators, IsPrivate: false, IsDeclare: isMemberDeclare, TypeAnnotationNode: typeAnnotationNode, IsLiteralName: isLiteralName);
-                RecordWrittenMember(field, field.Name);
-                fields.Add(field);
-                if (isStatic)
-                {
-                    staticInitializers.Add(field);
-                }
-            }
-            else
-            {
-                // Validate: declare modifier is only valid on fields, not methods
-                if (isMemberDeclare)
-                {
-                    throw new Exception("Parse Error: 'declare' modifier is only valid on fields, not methods.");
-                }
-
-                bool isConstructor = IsConstructorPropertyName();
-
-                // Abstract methods cannot be constructors
-                if (isMemberAbstract && isConstructor)
-                {
-                    throw new Exception("Parse Error: A constructor cannot be abstract.");
-                }
-
-                // Override cannot be used on constructors
-                if (isOverride && isConstructor)
-                {
-                    throw new Exception("Parse Error: A constructor cannot use the 'override' modifier.");
-                }
-
-                if (isMemberAsync && isConstructor && !isStatic)
-                {
-                    throw new Exception("Parse Error: A constructor cannot be async.");
-                }
-
-                if (isMemberAbstract)
-                {
-                    // Parse abstract method: signature only, no body
-                    int methodStart = CurrentSourceStart();
-                    Token methodName = ConsumePropertyNameOrLiteral("Expect method name.");
-                    List<TypeParam>? typeParams2 = ParseTypeParameters();
-                    Token parametersOpen = Consume(TokenType.LEFT_PAREN, "Expect '(' after method name.");
-
-                    // Check for 'this' parameter in abstract method
-                    string? thisType = null;
-                    TypeNode? thisTypeNode = null;
-                    if (Check(TokenType.THIS))
-                    {
-                        Advance(); // consume 'this'
-                        Consume(TokenType.COLON, "Expect ':' after 'this' in this parameter.");
-                        thisType = ParseTypeAnnotation();
-                        thisTypeNode = EditorSyntaxEnabled ? TakeTypeNode() : null;
-                        if (Check(TokenType.COMMA))
-                        {
-                            Advance(); // consume ','
-                        }
-                    }
-
-                    List<Stmt.Parameter> parameters = ParseMethodParameters();
-                    Token parametersClose = Consume(TokenType.RIGHT_PAREN, "Expect ')' after parameters.");
-
-                    string? returnType = null;
-                    TypeNode? returnTypeNode = null;
-                    if (Match(TokenType.COLON))
-                    {
-                        returnType = ParseTypeAnnotation();
-                        returnTypeNode = EditorSyntaxEnabled ? TakeTypeNode() : null;
-                    }
-
-                    ConsumeSemicolon("Expect ';' after abstract method declaration.");
-
-                    var func = new Stmt.Function(methodName, typeParams2, thisType, parameters, null, returnType, isStatic, access, IsAbstract: true, IsOverride: isOverride, IsAsync: isMemberAsync, IsGenerator: isMemberGenerator, Decorators: memberDecorators);
-                    AttachEditorSyntax(func, thisTypeNode);
-                    AttachEditorSyntax(func, returnTypeNode);
-                    RecordFunctionSyntax(func, methodStart, parametersOpen, parametersClose, ConsumedSourceEnd, null);
-                    methods.Add(func);
-                }
-                else
-                {
-                    // Validate: generator cannot be used with constructor
-                    if (isMemberGenerator && isConstructor)
-                    {
-                        throw new Exception("Parse Error: A constructor cannot be a generator.");
-                    }
-
-                    string kind = isConstructor ? "constructor" : "method";
-                    var func = (Stmt.Function)FunctionDeclaration(
-                        kind, isMemberAsync, isMemberGenerator, isDeclare: isDeclare);
-                    var originalFunction = func;
-                    func = func with { IsStatic = isStatic, Access = access, IsOverride = isOverride, Decorators = memberDecorators };
-                    CopyEditorSyntax(originalFunction, func);
-                    methods.Add(func);
-
-                    // Synthesize fields from constructor parameter properties
-                    if (kind == "constructor")
-                    {
-                        foreach (var param in func.Parameters)
-                        {
-                            if (param.IsParameterProperty)
-                            {
-                                // Check for conflicts with explicitly declared fields
-                                if (fields.Any(f => f.Name.Lexeme == param.Name.Lexeme))
-                                {
-                                    throw new Exception($"Parse Error: Parameter property '{param.Name.Lexeme}' conflicts with existing field declaration.");
-                                }
-
-                                fields.Add(CreateParameterPropertyField(param));
-                            }
-                        }
-                    }
-                }
-            }
-            }
-            catch (OperationCanceledException)
-            {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                RecordError(ex.Message);
-                SynchronizeInClassBody();
-                if (_diagnostics.HitErrorLimit) break;
-            }
-        }
-
-        if (isDeclare) _ambientClassDepth--;
-        ValidatePrivateAccessorNames(methods, fields);
-        Consume(TokenType.RIGHT_BRACE, "Expect '}' after class body.");
-        var declaration = new Stmt.Class(name, typeParams, superclassExpr, superclassTypeArgs, methods, fields, accessors.Count > 0 ? accessors : null, autoAccessors.Count > 0 ? autoAccessors : null, interfaces, interfaceTypeArgs, isAbstract, classDecorators, isDeclare, staticInitializers.Count > 0 ? staticInitializers : null, indexSignatures.Count > 0 ? indexSignatures : null, superclassTypeArgNodes, interfaceTypeArgNodes);
-        RecordClassSyntax(declaration, name, headerStart, bodyOpen.Start, ConsumedSourceEnd);
+        var parts = ParseClassContents(isExpression: false, isAbstract, isAmbient: isDeclare || _isDeclarationFile);
+        var declaration = new Stmt.Class(name, parts.TypeParams, parts.Superclass, parts.SuperclassTypeArgs,
+            parts.Methods, parts.Fields, parts.Accessors, parts.AutoAccessors, parts.Interfaces, parts.InterfaceTypeArgs,
+            isAbstract, classDecorators, parts.IsAmbient, parts.StaticInitializers, parts.IndexSignatures,
+            parts.SuperclassTypeArgNodes, parts.InterfaceTypeArgNodes);
+        RecordClassSyntax(declaration, name, headerStart, parts.BodyStart, ConsumedSourceEnd);
         return declaration;
     }
 
-    /// <summary>
-    /// Parses a computed-name class member positioned at the opening <c>[</c> — either a computed
-    /// symbol-keyed method (<c>[Symbol.iterator]() {}</c>, plus the generator <c>*[Symbol.iterator]()</c>
-    /// and async <c>async *[Symbol.asyncIterator]()</c> forms) or a computed-name field
-    /// (<c>[expr]: T = v</c>). Disambiguated by what follows the <c>]</c>: a <c>(</c> or <c>&lt;</c>
-    /// (generic) marks a method, otherwise a field. Index signatures must be ruled out by the caller first.
-    /// </summary>
-    private void ParseComputedClassMember(
-        bool isStatic, bool isMemberAsync, bool isMemberGenerator, bool isOverride, bool isReadonly,
-        AccessModifier access, List<Decorator>? memberDecorators,
-        List<Stmt.Function> methods, List<Stmt.Field> fields, List<Stmt> staticInitializers,
-        bool isDeclare = false, bool isMemberDeclare = false)
+    private Expr ClassExpression()
     {
-        Advance(); // consume '['
-        Expr computedKey = Expression();
-        Consume(TokenType.RIGHT_BRACKET, "Expect ']' after computed property name.");
+        int headerStart = _current > 0 ? _tokens[_current - 1].Start : CurrentSourceStart();
+        // A class expression's optional name is local to the class.
+        Token? name = Match(TokenType.IDENTIFIER) ? Previous() : null;
+        var parts = ParseClassContents(isExpression: true);
+        var expression = new Expr.ClassExpr(name, parts.TypeParams, parts.Superclass, parts.SuperclassTypeArgs,
+            parts.Methods, parts.Fields, parts.Accessors, parts.AutoAccessors, parts.Interfaces, parts.InterfaceTypeArgs,
+            IsAbstract: false, parts.StaticInitializers, parts.SuperclassTypeArgNodes, parts.InterfaceTypeArgNodes,
+            parts.IndexSignatures);
+        RecordClassSyntax(expression, name, headerStart, parts.BodyStart, ConsumedSourceEnd);
+        return expression;
+    }
 
-        // Synthetic name token for error reporting; the real key lives in ComputedKey.
-        Token syntheticName = new Token(TokenType.IDENTIFIER, "<computed>", null, Previous().Line, Previous().Start);
+    // Local to one parse, including when a class expression is nested in another class member.
+    private sealed class ClassParts(bool isExpression, bool isAbstract, bool isAmbient)
+    {
+        public bool IsExpression { get; } = isExpression;
+        public bool IsAbstract { get; } = isAbstract;
+        public bool IsAmbient { get; } = isAmbient;
+        public int BodyStart;
+        public List<TypeParam>? TypeParams;
+        public Expr? Superclass;
+        public List<string>? SuperclassTypeArgs;
+        public List<TypeNode?>? SuperclassTypeArgNodes;
+        public List<Token>? Interfaces;
+        public List<List<string>>? InterfaceTypeArgs;
+        public List<List<TypeNode?>>? InterfaceTypeArgNodes;
+        public readonly List<Stmt.Function> Methods = [];
+        public readonly List<Stmt.Field> Fields = [];
+        public List<Stmt.Accessor>? Accessors;
+        public List<Stmt.AutoAccessor>? AutoAccessors;
+        public List<Stmt.IndexSignature>? IndexSignatures;
+        public List<Stmt>? StaticInitializers;
 
-        // A '(' or '<' after ']' marks a method ([Symbol.iterator]() {} / generic form);
-        // anything else is a computed-name field ([expr]: T = v).
-        if (Check(TokenType.LEFT_PAREN) || Check(TokenType.LESS))
+        public void AddField(Stmt.Field field)
         {
-            if (isMemberDeclare)
-            {
-                throw new Exception("Parse Error: 'declare' modifier is only valid on fields, not methods.");
-            }
+            Fields.Add(field);
+            if (field.IsStatic) (StaticInitializers ??= []).Add(field);
+        }
+    }
 
-            var func = (Stmt.Function)FunctionDeclaration(
-                "method", isMemberAsync, isMemberGenerator, isDeclare: isDeclare,
-                computedMethod: (syntheticName, computedKey));
-            var originalFunction = func;
-            func = func with { IsStatic = isStatic, Access = access, IsOverride = isOverride, Decorators = memberDecorators };
-            CopyEditorSyntax(originalFunction, func);
-            methods.Add(func);
+    private ClassParts ParseClassContents(bool isExpression, bool isAbstract = false, bool isAmbient = false)
+    {
+        var parts = new ClassParts(isExpression, isAbstract, isAmbient) { TypeParams = ParseTypeParameters() };
+        if (Match(TokenType.EXTENDS))
+        {
+            parts.Superclass = Call();
+            parts.SuperclassTypeArgs = TryParseTypeArguments(out parts.SuperclassTypeArgNodes);
+        }
+
+        if (Match(TokenType.IMPLEMENTS))
+        {
+            parts.Interfaces = [];
+            parts.InterfaceTypeArgs = [];
+            parts.InterfaceTypeArgNodes = [];
+            do
+            {
+                parts.Interfaces.Add(ParseQualifiedImplementedTypeName());
+                parts.InterfaceTypeArgs.Add(TryParseTypeArguments(out var nodes) ?? []);
+                parts.InterfaceTypeArgNodes.Add(nodes ?? []);
+            } while (Match(TokenType.COMMA));
+        }
+
+        parts.BodyStart = Consume(TokenType.LEFT_BRACE, "Expect '{' before class body.").Start;
+        if (isAmbient) _ambientClassDepth++;
+        try
+        {
+            ParseClassMembers(parts);
+        }
+        finally
+        {
+            if (isAmbient) _ambientClassDepth--;
+        }
+
+        ValidatePrivateAccessorNames(parts.Methods, parts.Fields);
+        Consume(TokenType.RIGHT_BRACE, "Expect '}' after class body.");
+        return parts;
+    }
+
+    private void ParseClassMembers(ClassParts parts)
+    {
+        while (!Check(TokenType.RIGHT_BRACKET) && !Check(TokenType.RIGHT_BRACE) && !IsAtEnd())
+        {
+            if (Match(TokenType.SEMICOLON)) continue;
+            try
+            {
+                ParseClassMember(parts);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                RecordError(ex.Message);
+                SynchronizeInClassBody();
+            }
+            if (_diagnostics.HitErrorLimit) break;
+        }
+    }
+
+    // A closing brace terminates a final bare field through automatic semicolon insertion.
+    private static bool IsFieldDeclarationOpener(TokenType type) =>
+        type is TokenType.COLON or TokenType.QUESTION or TokenType.BANG or
+            TokenType.EQUAL or TokenType.SEMICOLON or TokenType.RIGHT_BRACE;
+
+    private static bool IsMethodOrFieldOpener(TokenType type) =>
+        type is TokenType.LEFT_PAREN or TokenType.LESS || IsFieldDeclarationOpener(type);
+
+    private struct ClassMemberModifiers
+    {
+        public List<Decorator>? Decorators;
+        public AccessModifier? ExplicitAccess;
+        public bool IsStatic;
+        public bool IsReadonly;
+        public bool IsAbstract;
+        public bool IsOverride;
+        public bool IsAsync;
+        public bool IsDeclare;
+        public bool IsGenerator;
+
+        public readonly AccessModifier Access => ExplicitAccess ?? AccessModifier.Public;
+        public readonly bool HasNonStaticModifiers =>
+            ExplicitAccess.HasValue || IsReadonly || IsAbstract || IsOverride || IsAsync || IsDeclare;
+    }
+
+    private ClassMemberModifiers ParseClassMemberModifiers(ClassParts parts, out string? error)
+    {
+        // Defer the first error until we know whether a static block needs to be consumed.
+        error = null;
+        var modifiers = new ClassMemberModifiers
+        {
+            Decorators = parts.IsExpression ? null : ParseDecorators()
+        };
+
+        // A contextual keyword can also be a method name or a final bare field.
+        while (!IsMethodOrFieldOpener(PeekNext().Type) &&
+               Match(TokenType.PUBLIC, TokenType.PRIVATE, TokenType.PROTECTED, TokenType.STATIC,
+                   TokenType.READONLY, TokenType.ABSTRACT, TokenType.OVERRIDE, TokenType.ASYNC, TokenType.DECLARE))
+        {
+            switch (Previous().Type)
+            {
+                case TokenType.PUBLIC: modifiers.ExplicitAccess = AccessModifier.Public; break;
+                case TokenType.PRIVATE: modifiers.ExplicitAccess = AccessModifier.Private; break;
+                case TokenType.PROTECTED: modifiers.ExplicitAccess = AccessModifier.Protected; break;
+                case TokenType.STATIC:
+                    if (modifiers.IsOverride)
+                        error = "Parse Error: 'static' modifier must precede 'override' modifier.";
+                    modifiers.IsStatic = true;
+                    break;
+                case TokenType.READONLY: modifiers.IsReadonly = true; break;
+                case TokenType.ABSTRACT: modifiers.IsAbstract = true; break;
+                case TokenType.OVERRIDE: modifiers.IsOverride = true; break;
+                case TokenType.ASYNC: modifiers.IsAsync = true; break;
+                case TokenType.DECLARE: modifiers.IsDeclare = true; break;
+            }
+        }
+
+        if (modifiers.IsAbstract && !parts.IsAbstract)
+            error ??= "Parse Error: Abstract methods can only appear within an abstract class.";
+        if (modifiers.IsAbstract && modifiers.IsStatic)
+            error ??= "Parse Error: A method cannot be both abstract and static.";
+        if (modifiers.IsOverride && parts.Superclass == null)
+            error ??= "Parse Error: Cannot use 'override' modifier in a class that does not extend another class.";
+        if (modifiers.IsDeclare && modifiers.IsAbstract)
+            error ??= "Parse Error: 'declare' modifier cannot be used with 'abstract'.";
+        if (modifiers.IsDeclare && modifiers.IsOverride)
+            error ??= "Parse Error: 'declare' modifier cannot be used with 'override'.";
+
+        return modifiers;
+    }
+
+    private void ParseClassMember(ClassParts parts)
+    {
+        var modifiers = ParseClassMemberModifiers(parts, out string? error);
+        if (modifiers.IsStatic && Check(TokenType.LEFT_BRACE))
+        {
+            ParseStaticBlock(parts, modifiers, error);
             return;
         }
+        if (error != null) throw new Exception(error);
 
-        // Computed-name field. Generator/async are method-only markers.
-        if (isMemberGenerator)
+        modifiers.IsGenerator = Match(TokenType.STAR);
+        // Before a field or method continuation, accessor, get and set are names.
+        if (!IsMethodOrFieldOpener(PeekNext().Type))
         {
-            throw new Exception($"Parse Error at line {syntheticName.Line}: Generator marker '*' can only be used with methods, not fields.");
+            if (Check(TokenType.ACCESSOR))
+            {
+                var accessor = ParseAutoAccessor(modifiers);
+                (parts.AutoAccessors ??= []).Add(accessor);
+                // Declarations initialize static auto-accessors separately.
+                if (parts.IsExpression && accessor.IsStatic)
+                    (parts.StaticInitializers ??= []).Add(accessor);
+                return;
+            }
+            if (Check(TokenType.GET) || Check(TokenType.SET))
+            {
+                ParseClassAccessor(parts, modifiers);
+                return;
+            }
         }
 
-        bool isOptional = Match(TokenType.QUESTION);
-
-        // Type annotation is optional (ES class fields), matching the identifier-keyed field path:
-        // `[Symbol.iterator] = 0;` / `[Symbol.iterator];` are both valid without a `: type`.
-        string? typeAnnotation = null;
-        TypeNode? typeAnnotationNode = null;
-        if (Match(TokenType.COLON))
+        if (Check(TokenType.PRIVATE_IDENTIFIER))
         {
-            typeAnnotation = ParseTypeAnnotation();
-            typeAnnotationNode = EditorSyntaxEnabled ? TakeTypeNode() : null;
+            ParsePrivateClassMember(parts, modifiers);
         }
+        else if (Check(TokenType.LEFT_BRACKET))
+        {
+            if (TryParseClassIndexSignature(modifiers.IsStatic, modifiers.IsReadonly) is { } signature)
+                (parts.IndexSignatures ??= []).Add(signature);
+            else
+                ParseComputedClassMember(parts, modifiers);
+        }
+        else if (IsPropertyNameStart(Peek().Type) && IsFieldDeclarationOpener(PeekNext().Type) &&
+                 !(PeekNext().Type == TokenType.QUESTION && PeekAt(2).Type is TokenType.LEFT_PAREN or TokenType.LESS))
+        {
+            // Consuming a literal normalizes its key and aliases the written token for the editor.
+            bool literal = Peek().Type is TokenType.STRING or TokenType.NUMBER;
+            var name = ConsumePropertyNameOrLiteral("Expect field name.");
+            ParseClassField(parts, modifiers, name, isLiteralName: literal);
+        }
+        else
+        {
+            ParseClassMethod(parts, modifiers);
+        }
+    }
+
+    private void ParseStaticBlock(ClassParts parts, ClassMemberModifiers modifiers, string? error)
+    {
+        if (modifiers.HasNonStaticModifiers)
+            error ??= $"Parse Error at line {Previous().Line}: Static blocks cannot have access modifiers or other keywords.";
+        else if (modifiers.Decorators != null)
+            error = $"Parse Error at line {Previous().Line}: Static blocks cannot have decorators.";
+        if (error != null) RecordError(error);
+
+        // Consume even an invalid block so its closing brace cannot end the class during recovery.
+        var open = Consume(TokenType.LEFT_BRACE, "Expect '{' after 'static'.");
+        var body = Block();
+        if (error != null) return;
+        var block = new Stmt.StaticBlock(body);
+        RecordEditorRange(block, new SourceSpan(open.Start, ConsumedSourceEnd), EditorSyntaxKind.Block, EditorSyntaxRole.Body);
+        (parts.StaticInitializers ??= []).Add(block);
+    }
+
+    // Take the structured node before an initializer or method body parses another annotation.
+    private (string? Text, TypeNode? Node) ParseClassAnnotation()
+    {
+        if (!Match(TokenType.COLON)) return (null, null);
+        string text = ParseTypeAnnotation();
+        return (text, TakeTypeNode());
+    }
+
+    private void ParseClassField(ClassParts parts, ClassMemberModifiers modifiers, Token name,
+        bool isLiteralName = false, Expr? computedKey = null)
+    {
+        if (modifiers.IsGenerator)
+            throw new Exception($"Parse Error at line {name.Line}: Generator marker '*' can only be used with methods, not fields.");
+
+        bool isPrivate = name.Type == TokenType.PRIVATE_IDENTIFIER;
+        bool optional = !isPrivate && Match(TokenType.QUESTION);
+        bool definite = computedKey == null && Match(TokenType.BANG);
+        if (optional && definite)
+            throw new Exception($"Parse Error at line {name.Line}: A property cannot be both optional and have a definite assignment assertion.");
+
+        var (type, typeNode) = ParseClassAnnotation();
         Expr? initializer = null;
         if (Match(TokenType.EQUAL))
         {
-            if (isMemberDeclare)
-            {
-                throw new Exception($"Parse Error at line {syntheticName.Line}: 'declare' fields cannot have an initializer.");
-            }
+            if (modifiers.IsDeclare)
+                throw new Exception($"Parse Error at line {name.Line}: 'declare' fields cannot have an initializer.");
             initializer = Expression();
         }
 
-        if (isDeclare)
+        if (definite && initializer != null)
+            throw new Exception($"Parse Error at line {name.Line}: Definite assignment assertion '!' cannot be used with an initializer.");
+
+        if (parts.IsAmbient)
             Match(TokenType.SEMICOLON);
         else
-            ConsumeSemicolon("Expect ';' after computed property field declaration.");
-        var field = new Stmt.Field(syntheticName, typeAnnotation, initializer, isStatic, access, isReadonly, IsOptional: isOptional, HasDefiniteAssignmentAssertion: false, memberDecorators, IsPrivate: false, IsDeclare: isDeclare || isMemberDeclare, ComputedKey: computedKey);
-        AttachEditorSyntax(field, typeAnnotationNode);
-        fields.Add(field);
-        if (isStatic)
+            ConsumeSemicolon(isPrivate ? "Expect ';' after private field declaration." :
+                computedKey != null ? "Expect ';' after computed property field declaration." : "Expect ';' after field declaration.");
+
+        var field = new Stmt.Field(name, type, initializer, modifiers.IsStatic, modifiers.Access,
+            modifiers.IsReadonly, optional, definite, modifiers.Decorators, IsPrivate: isPrivate,
+            IsDeclare: modifiers.IsDeclare || (parts.IsAmbient && computedKey != null),
+            ComputedKey: computedKey, TypeAnnotationNode: typeNode, IsLiteralName: isLiteralName);
+        RecordWrittenMember(field, name);
+        parts.AddField(field);
+    }
+
+    private Stmt.AutoAccessor ParseAutoAccessor(ClassMemberModifiers modifiers)
+    {
+        if (modifiers.IsGenerator)
+            throw new Exception($"Parse Error at line {Peek().Line}: Auto-accessors cannot be generators.");
+        if (modifiers.IsAbstract)
+            throw new Exception($"Parse Error at line {Peek().Line}: An auto-accessor cannot be abstract.");
+
+        Advance(); // accessor
+        if (Check(TokenType.PRIVATE_IDENTIFIER))
+            throw new Exception($"Parse Error at line {Peek().Line}: Auto-accessors cannot use private identifiers (#name).");
+
+        Token name = Consume(TokenType.IDENTIFIER, "Expect property name after 'accessor'.");
+        var (type, typeNode) = ParseClassAnnotation();
+        Expr? initializer = Match(TokenType.EQUAL) ? Expression() : null;
+        ConsumeSemicolon("Expect ';' after auto-accessor declaration.");
+
+        var accessor = new Stmt.AutoAccessor(name, type, initializer, modifiers.IsStatic, modifiers.Access,
+            modifiers.IsReadonly, modifiers.IsOverride, modifiers.Decorators, typeNode);
+        RecordWrittenMember(accessor, name);
+        return accessor;
+    }
+
+    private void ParseClassAccessor(ClassParts parts, ClassMemberModifiers modifiers)
+    {
+        if (modifiers.IsGenerator)
+            throw new Exception($"Parse Error at line {Peek().Line}: Getters and setters cannot be generators.");
+
+        Token kind = Advance();
+        if (Match(TokenType.PRIVATE_IDENTIFIER))
         {
-            staticInitializers.Add(field);
+            parts.Methods.Add(ParsePrivateClassAccessor(kind, Previous(), modifiers.IsStatic, parts.IsAmbient,
+                modifiers.HasNonStaticModifiers || modifiers.Decorators != null));
+            return;
         }
+
+        var (name, computedKey) = ParseAccessorName();
+        Token open = Consume(TokenType.LEFT_PAREN, "Expect '(' after accessor name.");
+        Stmt.Parameter? setterParam = null;
+        if (kind.Type == TokenType.SET)
+        {
+            Token paramName = Consume(TokenType.IDENTIFIER, "Expect parameter name in setter.");
+            var (type, typeNode) = ParseClassAnnotation();
+            setterParam = new Stmt.Parameter(paramName, type, null, TypeAnnotationNode: typeNode);
+            RecordEditorRange(setterParam, new SourceSpan(paramName.Start, ConsumedSourceEnd), EditorSyntaxKind.Name, EditorSyntaxRole.Parameter);
+            RecordEditorName(paramName, setterParam, EditorSyntaxRole.DeclarationName);
+        }
+
+        Token close = Consume(TokenType.RIGHT_PAREN, "Expect ')' after accessor parameters.");
+        var (returnType, returnTypeNode) = ParseClassAnnotation();
+        List<Stmt> body;
+        SourceSpan? bodySpan = null;
+        if (parts.IsAmbient || modifiers.IsAbstract)
+        {
+            if (parts.IsAmbient) Match(TokenType.SEMICOLON);
+            else ConsumeSemicolon("Expect ';' after abstract accessor declaration.");
+            body = [];
+        }
+        else
+        {
+            Token bodyOpen = Consume(TokenType.LEFT_BRACE, "Expect '{' before accessor body.");
+            body = VarHoister.Hoist(Block(), _spans);
+            bodySpan = new SourceSpan(bodyOpen.Start, ConsumedSourceEnd);
+        }
+
+        var accessor = new Stmt.Accessor(name, kind, setterParam, body, returnType, modifiers.Access,
+            modifiers.IsAbstract, modifiers.IsOverride, modifiers.Decorators, modifiers.IsStatic, computedKey, returnTypeNode);
+        RecordWrittenMember(accessor, name);
+        RecordAccessorSyntax(accessor, kind, open, close, bodySpan);
+        (parts.Accessors ??= []).Add(accessor);
+    }
+
+    private void ParsePrivateClassMember(ClassParts parts, ClassMemberModifiers modifiers)
+    {
+        if (modifiers.ExplicitAccess.HasValue || modifiers.Decorators != null)
+            throw new Exception($"Parse Error at line {Peek().Line}: ES2022 private fields (#name) cannot have access modifiers or decorators.");
+        if (modifiers.IsDeclare)
+            throw new Exception($"Parse Error at line {Peek().Line}: 'declare' modifier cannot be used with private fields (#name).");
+
+        Token name = Advance();
+        if (!Check(TokenType.LEFT_PAREN) && !Check(TokenType.LESS))
+        {
+            ParseClassField(parts, modifiers, name);
+            return;
+        }
+
+        var typeParams = ParseTypeParameters();
+        Token open = Consume(TokenType.LEFT_PAREN, "Expect '(' after private method name.");
+        var (parameters, destructured, thisType, thisTypeNode) =
+            ParseRuntimeParameters(allowParameterDecoratorsAndProperties: false);
+        Token close = Consume(TokenType.RIGHT_PAREN, "Expect ')' after parameters.");
+        var (returnType, returnTypeNode) = ParseClassAnnotation();
+
+        Token bodyOpen = Consume(TokenType.LEFT_BRACE, "Expect '{' before private method body.");
+        var body = PrependDestructuringPrologue(destructured, Block());
+        var method = new Stmt.Function(name, typeParams, thisType, parameters, body, returnType,
+            modifiers.IsStatic, IsOverride: modifiers.IsOverride, IsAsync: modifiers.IsAsync,
+            IsGenerator: modifiers.IsGenerator, IsPrivate: true, ThisTypeNode: thisTypeNode);
+        AttachEditorSyntax(method, thisTypeNode);
+        AttachEditorSyntax(method, returnTypeNode);
+        RecordFunctionSyntax(method, name.Start, open, close, bodyOpen.Start, new SourceSpan(bodyOpen.Start, ConsumedSourceEnd));
+        parts.Methods.Add(method);
+    }
+
+    private void ParseComputedClassMember(ClassParts parts, ClassMemberModifiers modifiers)
+    {
+        Advance(); // [
+        Expr key = Expression();
+        Token close = Consume(TokenType.RIGHT_BRACKET, "Expect ']' after computed property name.");
+        var name = new Token(TokenType.IDENTIFIER, "<computed>", null, close.Line, close.Start);
+
+        if (Check(TokenType.LEFT_PAREN) || Check(TokenType.LESS))
+            ParseClassMethod(parts, modifiers, (name, key));
+        else
+            ParseClassField(parts, modifiers, name, computedKey: key);
+    }
+
+    private void ParseClassMethod(ClassParts parts, ClassMemberModifiers modifiers,
+        (Token Name, Expr ComputedKey)? computedMethod = null)
+    {
+        if (modifiers.IsDeclare)
+            throw new Exception("Parse Error: 'declare' modifier is only valid on fields, not methods.");
+
+        bool isConstructor = computedMethod == null && IsConstructorPropertyName();
+        if (isConstructor)
+        {
+            if (modifiers.IsAbstract)
+                throw new Exception("Parse Error: A constructor cannot be abstract.");
+            if (modifiers.IsOverride)
+                throw new Exception("Parse Error: A constructor cannot use the 'override' modifier.");
+            if (modifiers.IsAsync && !modifiers.IsStatic)
+                throw new Exception("Parse Error: A constructor cannot be async.");
+            if (modifiers.IsGenerator)
+                throw new Exception("Parse Error: A constructor cannot be a generator.");
+        }
+
+        if (modifiers.IsAbstract && computedMethod == null)
+        {
+            parts.Methods.Add(ParseAbstractClassMethod(modifiers));
+            return;
+        }
+
+        var original = (Stmt.Function)FunctionDeclaration(isConstructor ? "constructor" : "method",
+            modifiers.IsAsync, modifiers.IsGenerator, isDeclare: parts.IsAmbient, computedMethod: computedMethod);
+        var method = original with
+        {
+            IsStatic = modifiers.IsStatic, Access = modifiers.Access,
+            IsOverride = modifiers.IsOverride, Decorators = modifiers.Decorators
+        };
+        CopyEditorSyntax(original, method);
+        parts.Methods.Add(method);
+
+        if (!isConstructor) return;
+        foreach (var param in method.Parameters)
+        {
+            if (!param.IsParameterProperty) continue;
+            if (parts.Fields.Any(f => f.Name.Lexeme == param.Name.Lexeme))
+                throw new Exception($"Parse Error: Parameter property '{param.Name.Lexeme}' conflicts with existing field declaration.");
+            parts.AddField(CreateParameterPropertyField(param));
+        }
+    }
+
+    private Stmt.Function ParseAbstractClassMethod(ClassMemberModifiers modifiers)
+    {
+        int start = CurrentSourceStart();
+        Token name = ConsumePropertyNameOrLiteral("Expect method name.");
+        var typeParams = ParseTypeParameters();
+        Token open = Consume(TokenType.LEFT_PAREN, "Expect '(' after method name.");
+
+        string? thisType = null;
+        TypeNode? thisTypeNode = null;
+        if (Match(TokenType.THIS))
+        {
+            Consume(TokenType.COLON, "Expect ':' after 'this' in this parameter.");
+            thisType = ParseTypeAnnotation();
+            thisTypeNode = TakeTypeNode();
+            Match(TokenType.COMMA);
+        }
+
+        var parameters = ParseMethodParameters();
+        Token close = Consume(TokenType.RIGHT_PAREN, "Expect ')' after parameters.");
+        var (returnType, returnTypeNode) = ParseClassAnnotation();
+        ConsumeSemicolon("Expect ';' after abstract method declaration.");
+
+        var method = new Stmt.Function(name, typeParams, thisType, parameters, null, returnType,
+            modifiers.IsStatic, modifiers.Access, IsAbstract: true, IsOverride: modifiers.IsOverride,
+            IsAsync: modifiers.IsAsync, IsGenerator: modifiers.IsGenerator, Decorators: modifiers.Decorators);
+        AttachEditorSyntax(method, thisTypeNode);
+        AttachEditorSyntax(method, returnTypeNode);
+        RecordFunctionSyntax(method, start, open, close, ConsumedSourceEnd, null);
+        return method;
     }
 
     /// <summary>
@@ -761,463 +605,6 @@ public partial class Parser
             // Check if we just passed a semicolon (field boundary)
             if (Previous().Type == TokenType.SEMICOLON) return;
         }
-    }
-
-    // ============== CLASS EXPRESSION ==============
-
-    /// <summary>
-    /// Parses a class expression: class [Name] [extends Base] [implements Interfaces] { members }
-    /// Unlike class declarations, the name is optional (anonymous class).
-    /// </summary>
-    private Expr ClassExpression()
-    {
-        int headerStart = _current > 0 ? _tokens[_current - 1].Start : CurrentSourceStart();
-        // Optional class name (visible inside class body for self-reference)
-        Token? name = null;
-        if (Check(TokenType.IDENTIFIER))
-        {
-            name = Advance();
-        }
-
-        List<TypeParam>? typeParams = ParseTypeParameters();
-
-        Expr? superclassExpr = null;
-        List<string>? superclassTypeArgs = null;
-        List<TypeNode?>? superclassTypeArgNodes = null;
-        if (Match(TokenType.EXTENDS))
-        {
-            superclassExpr = Call();  // Parse LHS expression (identifiers, member access, calls)
-            superclassTypeArgs = TryParseTypeArguments(out superclassTypeArgNodes);
-        }
-
-        // Parse implements clause
-        List<Token>? interfaces = null;
-        List<List<string>>? interfaceTypeArgs = null;
-        List<List<TypeNode?>>? interfaceTypeArgNodes = null;
-        if (Match(TokenType.IMPLEMENTS))
-        {
-            interfaces = [];
-            interfaceTypeArgs = [];
-            interfaceTypeArgNodes = [];
-            do
-            {
-                interfaces.Add(ParseQualifiedImplementedTypeName());
-                interfaceTypeArgs.Add(TryParseTypeArguments(out var implArgNodes) ?? []);
-                // Empty inner list pairs with the empty string list, keeping indices aligned.
-                interfaceTypeArgNodes.Add(implArgNodes ?? []);
-            } while (Match(TokenType.COMMA));
-        }
-
-        Token bodyOpen = Consume(TokenType.LEFT_BRACE, "Expect '{' before class body.");
-
-        List<Stmt.Function> methods = [];
-        List<Stmt.Field> fields = [];
-        List<Stmt.Accessor> accessors = [];
-        List<Stmt.AutoAccessor> autoAccessors = [];
-        List<Stmt> staticInitializers = [];
-        List<Stmt.IndexSignature> indexSignatures = [];
-        while (!Check(TokenType.RIGHT_BRACKET) && !Check(TokenType.RIGHT_BRACE) && !IsAtEnd())
-        {
-            if (Match(TokenType.SEMICOLON)) continue;
-
-            try
-            {
-            // Parse modifiers (no decorators on class expression members per TypeScript spec)
-            AccessModifier access = AccessModifier.Public;
-            bool hasExplicitAccessModifier = false;
-            bool isStatic = false;
-            bool isReadonly = false;
-            bool isOverride = false;
-            bool isMemberAsync = false;
-            bool isMemberDeclare = false;
-
-            while (!IsMethodOrFieldOpener(PeekNext().Type) &&
-                   !(Check(TokenType.OVERRIDE) && PeekNext().Type == TokenType.RIGHT_BRACE) &&
-                   Match(TokenType.PUBLIC, TokenType.PRIVATE, TokenType.PROTECTED, TokenType.STATIC, TokenType.READONLY, TokenType.OVERRIDE, TokenType.ASYNC, TokenType.DECLARE))
-            {
-                var modifier = Previous().Type;
-                switch (modifier)
-                {
-                    case TokenType.PUBLIC: access = AccessModifier.Public; hasExplicitAccessModifier = true; break;
-                    case TokenType.PRIVATE: access = AccessModifier.Private; hasExplicitAccessModifier = true; break;
-                    case TokenType.PROTECTED: access = AccessModifier.Protected; hasExplicitAccessModifier = true; break;
-                    case TokenType.STATIC:
-                        if (isOverride)
-                            throw new Exception("Parse Error: 'static' modifier must precede 'override' modifier.");
-                        isStatic = true;
-                        break;
-                    case TokenType.READONLY: isReadonly = true; break;
-                    case TokenType.OVERRIDE: isOverride = true; break;
-                    case TokenType.ASYNC: isMemberAsync = true; break;
-                    case TokenType.DECLARE: isMemberDeclare = true; break;
-                }
-            }
-
-            if (isOverride && superclassExpr == null)
-                throw new Exception("Parse Error: Cannot use 'override' modifier in a class that does not extend another class.");
-            if (isMemberDeclare && isOverride)
-                throw new Exception("Parse Error: 'declare' modifier cannot be used with 'override'.");
-
-            // Check for static block: static { ... }
-            if (isStatic && Check(TokenType.LEFT_BRACE))
-            {
-                // Validate: no other modifiers allowed with static blocks
-                if (access != AccessModifier.Public || isReadonly || isOverride || isMemberAsync || isMemberDeclare)
-                {
-                    throw new Exception($"Parse Error at line {Previous().Line}: Static blocks cannot have access modifiers or other keywords.");
-                }
-
-                Token staticBodyOpen = Consume(TokenType.LEFT_BRACE, "Expect '{' after 'static'.");
-                List<Stmt> blockBody = Block();
-                var staticBlock = new Stmt.StaticBlock(blockBody);
-                RecordEditorRange(staticBlock, new SourceSpan(staticBodyOpen.Start, ConsumedSourceEnd), EditorSyntaxKind.Block, EditorSyntaxRole.Body);
-                staticInitializers.Add(staticBlock);
-                continue;
-            }
-
-            // Check for generator method: * before method name
-            bool isMemberGenerator = Match(TokenType.STAR);
-
-            // `accessor` is a member name before a method/field continuation,
-            // including a final bare field; otherwise it starts an auto-accessor.
-            if (Check(TokenType.ACCESSOR) && !IsMethodOrFieldOpener(PeekNext().Type)
-                && PeekNext().Type != TokenType.RIGHT_BRACE)
-            {
-                // Validate: generator cannot be used with auto-accessor
-                if (isMemberGenerator)
-                {
-                    throw new Exception($"Parse Error at line {Peek().Line}: Auto-accessors cannot be generators.");
-                }
-
-                Advance(); // consume 'accessor'
-
-                // Validate: accessor #name (private identifier) is not valid
-                if (Check(TokenType.PRIVATE_IDENTIFIER))
-                {
-                    throw new Exception($"Parse Error at line {Peek().Line}: Auto-accessors cannot use private identifiers (#name).");
-                }
-
-                Token accessorName = Consume(TokenType.IDENTIFIER, "Expect property name after 'accessor'.");
-
-                string? typeAnnotation = null;
-                TypeNode? typeAnnotationNode = null;
-                if (Match(TokenType.COLON))
-                {
-                    typeAnnotation = ParseTypeAnnotation();
-                    typeAnnotationNode = TakeTypeNode();
-                }
-
-                Expr? initializer = null;
-                if (Match(TokenType.EQUAL))
-                {
-                    initializer = Expression();
-                }
-
-                ConsumeSemicolon("Expect ';' after auto-accessor declaration.");
-
-                var autoAccessor = new Stmt.AutoAccessor(
-                    accessorName,
-                    typeAnnotation,
-                    initializer,
-                    isStatic,
-                    access,
-                    isReadonly,
-                    IsOverride: isOverride,
-                    Decorators: null,   // Class expressions don't support decorators on members
-                    TypeAnnotationNode: typeAnnotationNode
-                );
-                RecordWrittenMember(autoAccessor, accessorName);
-                autoAccessors.Add(autoAccessor);
-                if (isStatic) staticInitializers.Add(autoAccessor);
-                continue;
-            }
-
-            // Check for getter/setter. `get`/`set` only start an accessor
-            // when followed by a property name. If followed by a method/field
-            // opener (`(`, `<`, `:`, `=`, `;`, `?`, `!`), they're a regular
-            // method or field named `get` / `set` — fall through to the
-            // method/field paths below.
-            if ((Check(TokenType.GET) || Check(TokenType.SET)) && !IsMethodOrFieldOpener(PeekNext().Type))
-            {
-                // Validate: generator cannot be used with getter/setter
-                if (isMemberGenerator)
-                {
-                    throw new Exception($"Parse Error at line {Peek().Line}: Getters and setters cannot be generators.");
-                }
-
-                Token kind = Advance(); // consume 'get' or 'set'
-                if (Match(TokenType.PRIVATE_IDENTIFIER))
-                {
-                    methods.Add(ParsePrivateClassAccessor(kind, Previous(), isStatic, isDeclare: false,
-                        hasExplicitAccessModifier || isReadonly || isOverride || isMemberAsync || isMemberDeclare));
-                    continue;
-                }
-                (Token accessorName, Expr? accessorComputedKey) = ParseAccessorName();
-                Token accessorParametersOpen = Consume(TokenType.LEFT_PAREN, "Expect '(' after accessor name.");
-
-                Stmt.Parameter? setterParam = null;
-                if (kind.Type == TokenType.SET)
-                {
-                    Token paramName = Consume(TokenType.IDENTIFIER, "Expect parameter name in setter.");
-                    string? paramType = null;
-                    TypeNode? paramTypeNode = null;
-                    if (Match(TokenType.COLON))
-                    {
-                        paramType = ParseTypeAnnotation();
-                        paramTypeNode = TakeTypeNode();
-                    }
-                    setterParam = new Stmt.Parameter(paramName, paramType, null, TypeAnnotationNode: paramTypeNode);
-                    RecordEditorRange(setterParam, new SourceSpan(paramName.Start, ConsumedSourceEnd), EditorSyntaxKind.Name, EditorSyntaxRole.Parameter);
-                }
-
-                Token accessorParametersClose = Consume(TokenType.RIGHT_PAREN, "Expect ')' after accessor parameters.");
-
-                string? returnType = null;
-                TypeNode? returnTypeNode = null;
-                if (Match(TokenType.COLON))
-                {
-                    returnType = ParseTypeAnnotation();
-                    returnTypeNode = TakeTypeNode();
-                }
-
-                Token accessorBodyOpen = Consume(TokenType.LEFT_BRACE, "Expect '{' before accessor body.");
-                List<Stmt> body = VarHoister.Hoist(Block(), _spans);
-
-                var accessor = new Stmt.Accessor(accessorName, kind, setterParam, body, returnType, access, IsOverride: isOverride, IsStatic: isStatic, ComputedKey: accessorComputedKey, ReturnTypeNode: returnTypeNode);
-                RecordWrittenMember(accessor, accessorName);
-                RecordAccessorSyntax(accessor, kind, accessorParametersOpen, accessorParametersClose,
-                    new SourceSpan(accessorBodyOpen.Start, ConsumedSourceEnd));
-                if (setterParam is not null) RecordEditorName(setterParam.Name, setterParam, EditorSyntaxRole.DeclarationName);
-                accessors.Add(accessor);
-            }
-            // Check for private field/method: #name...
-            else if (Peek().Type == TokenType.PRIVATE_IDENTIFIER)
-            {
-                // Validate: ES2022 private fields cannot have access modifiers
-                if (access != AccessModifier.Public)
-                {
-                    throw new Exception($"Parse Error at line {Peek().Line}: ES2022 private fields (#name) cannot have access modifiers.");
-                }
-
-                // Validate: declare cannot be used with ES2022 private fields
-                if (isMemberDeclare)
-                {
-                    throw new Exception($"Parse Error at line {Peek().Line}: 'declare' modifier cannot be used with private fields (#name).");
-                }
-
-                Token fieldName = Consume(TokenType.PRIVATE_IDENTIFIER, "Expect private field name.");
-
-                // A private method may declare type parameters before its parameter list.
-                if (Check(TokenType.LEFT_PAREN) || Check(TokenType.LESS))
-                {
-                    // Private method: #name() { }
-                    List<TypeParam>? typeParams2 = ParseTypeParameters();
-                    Token parametersOpen = Consume(TokenType.LEFT_PAREN, "Expect '(' after private method name.");
-                    var (parameters, destructuredParams, thisType, thisTypeNode) =
-                        ParseRuntimeParameters(allowParameterDecoratorsAndProperties: false);
-                    Token parametersClose = Consume(TokenType.RIGHT_PAREN, "Expect ')' after parameters.");
-
-                    string? returnType = null;
-                    TypeNode? returnTypeNode = null;
-                    if (Match(TokenType.COLON))
-                    {
-                        returnType = ParseTypeAnnotation();
-                        returnTypeNode = EditorSyntaxEnabled ? TakeTypeNode() : null;
-                    }
-
-                    Token methodBodyOpen = Consume(TokenType.LEFT_BRACE, "Expect '{' before private method body.");
-                    List<Stmt> body = Block();
-                    body = PrependDestructuringPrologue(destructuredParams, body);
-
-                    var func = new Stmt.Function(fieldName, typeParams2, thisType, parameters, body, returnType, isStatic, AccessModifier.Public, IsAbstract: false, IsOverride: isOverride, IsAsync: isMemberAsync, IsGenerator: isMemberGenerator, Decorators: null, IsPrivate: true, ThisTypeNode: thisTypeNode);
-                    AttachEditorSyntax(func, thisTypeNode);
-                    AttachEditorSyntax(func, returnTypeNode);
-                    RecordFunctionSyntax(func, fieldName.Start, parametersOpen, parametersClose,
-                        methodBodyOpen.Start, new SourceSpan(methodBodyOpen.Start, ConsumedSourceEnd));
-                    methods.Add(func);
-                }
-                else
-                {
-                    // Validate: generator cannot be used with fields
-                    if (isMemberGenerator)
-                    {
-                        throw new Exception($"Parse Error at line {fieldName.Line}: Generator marker '*' can only be used with methods, not fields.");
-                    }
-
-                    // Private field: #name: type or #name = value
-                    bool hasDefiniteAssignmentAssertion = Match(TokenType.BANG);
-                    string? typeAnnotation = null;
-                    TypeNode? typeAnnotationNode = null;
-                    if (Match(TokenType.COLON))
-                    {
-                        typeAnnotation = ParseTypeAnnotation();
-                        typeAnnotationNode = TakeTypeNode();
-                    }
-                    Expr? initializer = null;
-                    if (Match(TokenType.EQUAL))
-                    {
-                        initializer = Expression();
-                    }
-
-                    if (hasDefiniteAssignmentAssertion && initializer != null)
-                    {
-                        throw new Exception($"Parse Error at line {fieldName.Line}: Definite assignment assertion '!' cannot be used with an initializer.");
-                    }
-
-                    ConsumeSemicolon("Expect ';' after private field declaration.");
-                    var privateField = new Stmt.Field(fieldName, typeAnnotation, initializer, isStatic, AccessModifier.Public, isReadonly, IsOptional: false, HasDefiniteAssignmentAssertion: hasDefiniteAssignmentAssertion, Decorators: null, IsPrivate: true, TypeAnnotationNode: typeAnnotationNode);
-                    AttachEditorSyntax(privateField, typeAnnotationNode);
-                    RecordWrittenMember(privateField, fieldName);
-                    fields.Add(privateField);
-                    if (isStatic)
-                    {
-                        staticInitializers.Add(privateField);
-                    }
-                }
-            }
-            else if ((Peek().Type == TokenType.IDENTIFIER || IsKeyword(Peek().Type)
-                      || IsContextualKeyword(Peek().Type)) &&
-                     IsFieldDeclarationOpener(PeekNext().Type))
-            {
-                // Field declaration. Supports TS and ES class-field forms,
-                // including bare `name;` and `name = value;`.
-                Token fieldName = ConsumePropertyName("Expect field name.");
-                bool isOptional = Match(TokenType.QUESTION);
-                bool hasDefiniteAssignment = Match(TokenType.BANG);
-
-                // Validate: ! and ? are mutually exclusive
-                if (isOptional && hasDefiniteAssignment)
-                {
-                    throw new Exception($"Parse Error at line {fieldName.Line}: A property cannot be both optional and have a definite assignment assertion.");
-                }
-
-                string? typeAnnotation = null;
-                TypeNode? typeAnnotationNode = null;
-                if (Match(TokenType.COLON))
-                {
-                    typeAnnotation = ParseTypeAnnotation();
-                    typeAnnotationNode = EditorSyntaxEnabled ? TakeTypeNode() : null;
-                }
-
-                Expr? initializer = null;
-                if (Match(TokenType.EQUAL))
-                {
-                    // Validate: declare fields cannot have initializers
-                    if (isMemberDeclare)
-                    {
-                        throw new Exception($"Parse Error at line {fieldName.Line}: 'declare' fields cannot have an initializer.");
-                    }
-                    initializer = Expression();
-                }
-
-                // Validate: ! cannot coexist with initializer
-                if (hasDefiniteAssignment && initializer != null)
-                {
-                    throw new Exception($"Parse Error at line {fieldName.Line}: Definite assignment assertion '!' cannot be used with an initializer.");
-                }
-
-                ConsumeSemicolon("Expect ';' after field declaration.");
-                var field = new Stmt.Field(fieldName, typeAnnotation, initializer, isStatic, access, isReadonly, isOptional, hasDefiniteAssignment, Decorators: null, IsPrivate: false, IsDeclare: isMemberDeclare);
-                AttachEditorSyntax(field, typeAnnotationNode);
-                RecordWrittenMember(field, field.Name);
-                fields.Add(field);
-                if (isStatic)
-                {
-                    staticInitializers.Add(field);
-                }
-            }
-            // Computed-name member: [Symbol.iterator]() {} (method) or [expr]: T = v (field).
-            else if (Check(TokenType.LEFT_BRACKET))
-            {
-                if (TryParseClassIndexSignature(isStatic, isReadonly) is { } indexSig)
-                {
-                    indexSignatures.Add(indexSig);
-                    continue;
-                }
-                ParseComputedClassMember(isStatic, isMemberAsync, isMemberGenerator, isOverride, isReadonly, access, memberDecorators: null, methods, fields, staticInitializers, isMemberDeclare: isMemberDeclare);
-            }
-            else
-            {
-                // Validate: declare modifier is only valid on fields, not methods
-                if (isMemberDeclare)
-                {
-                    throw new Exception("Parse Error: 'declare' modifier is only valid on fields, not methods.");
-                }
-
-                bool isConstructor = IsConstructorPropertyName();
-
-                if (isOverride && isConstructor)
-                    throw new Exception("Parse Error: A constructor cannot use the 'override' modifier.");
-
-                // Validate: generator cannot be used with constructor
-                if (isMemberGenerator && isConstructor)
-                {
-                    throw new Exception("Parse Error: A constructor cannot be a generator.");
-                }
-
-                if (isMemberAsync && isConstructor && !isStatic)
-                {
-                    throw new Exception("Parse Error: A constructor cannot be async.");
-                }
-
-                string kind = isConstructor ? "constructor" : "method";
-                var func = (Stmt.Function)FunctionDeclaration(kind, isMemberAsync, isMemberGenerator);
-                var originalFunction = func;
-                func = func with { IsStatic = isStatic, Access = access, IsOverride = isOverride };
-                CopyEditorSyntax(originalFunction, func);
-                methods.Add(func);
-
-                // Synthesize fields from constructor parameter properties
-                if (kind == "constructor")
-                {
-                    foreach (var param in func.Parameters)
-                    {
-                        if (param.IsParameterProperty)
-                        {
-                            if (fields.Any(f => f.Name.Lexeme == param.Name.Lexeme))
-                            {
-                                throw new Exception($"Parse Error: Parameter property '{param.Name.Lexeme}' conflicts with existing field declaration.");
-                            }
-                            fields.Add(CreateParameterPropertyField(param));
-                        }
-                    }
-                }
-            }
-            }
-            catch (OperationCanceledException)
-            {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                RecordError(ex.Message);
-                SynchronizeInClassBody();
-                if (_diagnostics.HitErrorLimit) break;
-            }
-        }
-
-        ValidatePrivateAccessorNames(methods, fields);
-        Consume(TokenType.RIGHT_BRACE, "Expect '}' after class body.");
-
-        var expression = new Expr.ClassExpr(
-            name,
-            typeParams,
-            superclassExpr,
-            superclassTypeArgs,
-            methods,
-            fields,
-            accessors.Count > 0 ? accessors : null,
-            autoAccessors.Count > 0 ? autoAccessors : null,
-            interfaces,
-            interfaceTypeArgs,
-            IsAbstract: false,  // Class expressions cannot be abstract
-            staticInitializers.Count > 0 ? staticInitializers : null,
-            superclassTypeArgNodes,
-            interfaceTypeArgNodes,
-            indexSignatures.Count > 0 ? indexSignatures : null
-        );
-        RecordClassSyntax(expression, name, headerStart, bodyOpen.Start, ConsumedSourceEnd);
-        return expression;
     }
 
     private static Stmt.Field CreateParameterPropertyField(Stmt.Parameter parameter)
@@ -1320,6 +707,7 @@ public partial class Parser
         if (!EditorSyntaxEnabled) return;
         if (owner is Stmt.Accessor { ComputedKey: not null } or Stmt.Field { ComputedKey: not null }) return;
         RecordEditorName(name, owner, name.Type == TokenType.PRIVATE_IDENTIFIER ? EditorSyntaxRole.PrivateName :
-            name.Type is TokenType.STRING or TokenType.NUMBER ? EditorSyntaxRole.LiteralKey : EditorSyntaxRole.MemberName);
+            owner is Stmt.Field { IsLiteralName: true } || name.Type is TokenType.STRING or TokenType.NUMBER
+                ? EditorSyntaxRole.LiteralKey : EditorSyntaxRole.MemberName);
     }
 }

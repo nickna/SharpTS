@@ -1,6 +1,6 @@
-using System.Collections.Immutable;
 using System.Reflection.Emit;
 using SharpTS.Parsing;
+using static SharpTS.Compilation.Emitters.Modules.ModuleExport;
 
 namespace SharpTS.Compilation.Emitters.Modules;
 
@@ -12,27 +12,31 @@ public sealed class ProcessModuleEmitter : IBuiltInModuleEmitter
 {
     public string ModuleName => "process";
 
-    private static readonly IReadOnlyList<string> _exportedMembers = (ImmutableArray<string>)
-    [
-        "processObject",
-        "platform", "arch", "pid", "ppid", "version", "versions", "env",
-        "argv", "argv0", "execPath", "execArgv", "exitCode", "title",
-        "config", "release", "features", "debugPort", "allowedNodeEnvironmentFlags",
-        "stdin", "stdout", "stderr", "report",
-        "throwDeprecation", "traceDeprecation", "noDeprecation", "sourceMapsEnabled",
-        "connected", "channel", "send", "disconnect",
-        "getuid", "geteuid", "getgid", "getegid", "getgroups", "setuid", "setgid",
-        "cwd", "chdir", "exit", "hrtime", "uptime", "memoryUsage", "nextTick",
+    private static readonly ModuleExportCatalog _exports = new(
+        Property("processObject"),
+        Property("platform"), Property("arch"), Property("pid"), Property("ppid"), Property("version"),
+        Property("versions"), Property("env"),
+        Property("argv"), Property("argv0"), Property("execPath"), Property("execArgv"),
+        Property("exitCode"), Property("title"),
+        Property("config"), Property("release"), Property("features"), Property("debugPort"),
+        Property("allowedNodeEnvironmentFlags"),
+        Property("stdin"), Property("stdout"), Property("stderr"), Property("report"),
+        Property("throwDeprecation"), Property("traceDeprecation"), Property("noDeprecation"),
+        Property("sourceMapsEnabled"),
+        Property("connected"), Property("channel"), Property("send"), Property("disconnect"),
+        Property("getuid"), Property("geteuid"), Property("getgid"), Property("getegid"),
+        Property("getgroups"), Property("setuid"), Property("setgid"),
+        "cwd", "chdir", "exit", Property("hrtime"), "uptime", Property("memoryUsage"), "nextTick",
         "kill", "abort", "umask", "cpuUsage", "resourceUsage",
         "availableMemory", "constrainedMemory", "getActiveResourcesInfo",
         "emitWarning", "setSourceMapsEnabled",
         "on", "addListener", "once", "off", "removeListener", "emit",
         "removeAllListeners", "listeners", "rawListeners", "listenerCount",
         "eventNames", "prependListener", "prependOnceListener",
-        "setMaxListeners", "getMaxListeners",
-    ];
+        "setMaxListeners", "getMaxListeners");
 
-    public IReadOnlyList<string> GetExportedMembers() => _exportedMembers;
+    public IReadOnlyList<string> GetExportedMembers() => _exports.Names;
+    public bool IsExportedProperty(string memberName) => _exports.IsProperty(memberName);
 
     public bool TryEmitMethodCall(IEmitterContext emitter, string methodName, List<Expr> arguments)
     {
@@ -499,15 +503,4 @@ public sealed class ProcessModuleEmitter : IBuiltInModuleEmitter
     }
 
     #endregion
-
-    public bool IsExportedProperty(string memberName) => memberName is
-        "platform" or "arch" or "pid" or "version" or "env" or "argv" or "exitCode" or
-        "stdin" or "stdout" or "stderr" or
-        "processObject" or "ppid" or "title" or "versions" or "execPath" or
-        "execArgv" or "argv0" or "config" or "release" or "features" or
-        "debugPort" or "allowedNodeEnvironmentFlags" or "report" or
-        "throwDeprecation" or "traceDeprecation" or "noDeprecation" or
-        "sourceMapsEnabled" or "connected" or "channel" or "send" or "disconnect" or
-        "getuid" or "geteuid" or "getgid" or "getegid" or "getgroups" or
-        "setuid" or "setgid" or "hrtime" or "memoryUsage";
 }

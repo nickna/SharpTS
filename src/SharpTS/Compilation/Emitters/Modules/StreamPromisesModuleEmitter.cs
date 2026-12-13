@@ -37,7 +37,7 @@ public sealed class StreamPromisesModuleEmitter : IBuiltInModuleEmitter
 
     public bool TryEmitPropertyGet(IEmitterContext emitter, string propertyName)
     {
-        // Return false so that EmitBuiltInModuleMethodWrapper creates proper TSFunction wrappers.
+        // Namespace construction wraps these functions as TSFunctions.
         return false;
     }
 

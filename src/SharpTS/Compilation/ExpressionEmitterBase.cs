@@ -1069,47 +1069,6 @@ public abstract partial class ExpressionEmitterBase : IEmitterContext
     /// then falls back to dynamic SetProperty.
     /// ILEmitter overrides (property descriptor, additional patterns).
     /// </summary>
-    /// <summary>
-    /// Built-in module live property reads (cluster.schedulingPolicy, #1170): opt-in
-    /// members route through the module emitter at each access site instead of the
-    /// import-time namespace-dict snapshot. Shared by EmitGet here and in ILEmitter
-    /// (which overrides EmitGet without calling base).
-    /// </summary>
-    protected bool TryEmitBuiltInModuleLivePropertyGet(Expr.Get g)
-    {
-        if (g.Object is Expr.Variable modVar &&
-            Ctx.BuiltInModuleNamespaces != null &&
-            Ctx.BuiltInModuleNamespaces.TryGetValue(modVar.Name.Lexeme, out var moduleName) &&
-            Ctx.BuiltInModuleEmitterRegistry?.GetEmitter(moduleName) is { } moduleEmitter &&
-            moduleEmitter.HasLivePropertyGet(g.Name.Lexeme) &&
-            moduleEmitter.TryEmitPropertyGet((IEmitterContext)this, g.Name.Lexeme))
-        {
-            SetStackUnknown();
-            return true;
-        }
-        return false;
-    }
-
-    /// <summary>
-    /// Built-in module property writes (cluster.schedulingPolicy = x, #1170): route
-    /// through the module emitter so the write reaches the runtime singleton rather
-    /// than landing on the namespace-dict snapshot. The module emitter leaves the
-    /// assigned value on the stack.
-    /// </summary>
-    protected bool TryEmitBuiltInModulePropertySet(Expr.Set s)
-    {
-        if (s.Object is Expr.Variable modVar &&
-            Ctx.BuiltInModuleNamespaces != null &&
-            Ctx.BuiltInModuleNamespaces.TryGetValue(modVar.Name.Lexeme, out var moduleName) &&
-            Ctx.BuiltInModuleEmitterRegistry?.GetEmitter(moduleName) is { } moduleEmitter &&
-            moduleEmitter.TryEmitPropertySet((IEmitterContext)this, s.Name.Lexeme, s.Value))
-        {
-            SetStackUnknown();
-            return true;
-        }
-        return false;
-    }
-
     protected virtual void EmitSet(Expr.Set s)
     {
         if (TryEmitGuestThisSet(s)) return;

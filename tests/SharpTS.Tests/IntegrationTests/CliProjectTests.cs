@@ -240,4 +240,120 @@ public class CliProjectTests
         Assert.DoesNotContain("up to date", strict.StandardOutput);
         Assert.Contains("not assignable", strict.StandardOutput);
     }
+
+    [Fact]
+    public void IncrementalProjectEmitsDeclarationsAfterCachedNoEmitCheck()
+    {
+        using var dir = CliTestHelper.CreateTempDirectory();
+        dir.CreateFile("main.ts", "export const value: number = 1;");
+        dir.CreateFile("tsconfig.json", """
+            { "files": ["main.ts"], "compilerOptions": { "incremental": true, "declaration": true } }
+            """);
+
+        Assert.Equal(0, CliTestHelper.RunCli("--noEmit -p .", dir.Path).ExitCode);
+        Assert.Contains("up to date", CliTestHelper.RunCli("--noEmit -p .", dir.Path).StandardOutput);
+        Assert.False(File.Exists(dir.GetPath("main.d.ts")));
+
+        var emit = CliTestHelper.RunCli("-p .", dir.Path);
+
+        Assert.Equal(0, emit.ExitCode);
+        Assert.Contains("emitted 1 declaration file", emit.StandardOutput);
+        Assert.True(File.Exists(dir.GetPath("main.d.ts")));
+        // Restating a configured option doesn't change the effective build.
+        Assert.Contains("up to date", CliTestHelper.RunCli("--declaration -p .", dir.Path).StandardOutput);
+    }
+
+    [Fact]
+    public void IncrementalProjectInvalidatesWhenJsxModeChanges()
+    {
+        using var dir = CliTestHelper.CreateTempDirectory();
+        dir.CreateFile("main.tsx", "const view = <div />;");
+        dir.CreateFile("tsconfig.json", """
+            { "files": ["main.tsx"], "compilerOptions": { "incremental": true } }
+            """);
+
+        Assert.Equal(0, CliTestHelper.RunCli("--jsx react-jsx -p .", dir.Path).ExitCode);
+        Assert.Contains("up to date", CliTestHelper.RunCli("--jsx react-jsx -p .", dir.Path).StandardOutput);
+        var disabled = CliTestHelper.RunCli("--jsx none -p .", dir.Path);
+
+        Assert.Equal(1, disabled.ExitCode);
+        Assert.Contains("Cannot use JSX", disabled.StandardOutput);
+    }
+
+    [Theory]
+    [InlineData("--typeRoots b,a", "not assignable")]
+    [InlineData("--typeRoots a,b --types=", "Undefined variable 'projectName'")]
+    public void IncrementalProjectInvalidatesWhenTypeDiscoveryChanges(string options, string diagnostic)
+    {
+        using var dir = CliTestHelper.CreateTempDirectory();
+        dir.CreateFile("a/custom/index.d.ts", "declare const projectName: string;");
+        dir.CreateFile("b/custom/index.d.ts", "declare const projectName: number;");
+        dir.CreateFile("main.ts", "const value: string = projectName;");
+        dir.CreateFile("tsconfig.json", """
+            { "files": ["main.ts"], "compilerOptions": { "incremental": true } }
+            """);
+
+        Assert.Equal(0, CliTestHelper.RunCli("--typeRoots a,b -p .", dir.Path).ExitCode);
+        var changed = CliTestHelper.RunCli($"{options} -p .", dir.Path);
+
+        Assert.Equal(1, changed.ExitCode);
+        Assert.Contains(diagnostic, changed.StandardOutput);
+    }
+
+    [Theory]
+    [InlineData("-p .")]
+    [InlineData("--noEmit main.ts")]
+    public void CliTypeRootsLoadsOnlyTheMatchingTypesVersionsEntry(string target)
+    {
+        using var dir = CliTestHelper.CreateTempDirectory();
+        dir.CreateFile("tsconfig.json", """{ "files": ["main.ts"] }""");
+        dir.CreateFile("main.ts", "const version: number = packageVersion;");
+        dir.CreateFile("types/example/package.json", """
+            {
+              "types": "index.d.ts",
+              "typesVersions": { ">=5.0": { "*": ["versioned/*"] } }
+            }
+            """);
+        dir.CreateFile("types/example/index.d.ts", """/// <reference path="missing.d.ts" />""");
+        dir.CreateFile("types/example/versioned/index.d.ts", "declare const packageVersion: number;");
+
+        var result = CliTestHelper.RunCli($"--typeRoots types {target}", dir.Path);
+
+        Assert.Equal(0, result.ExitCode);
+    }
+
+    [Theory]
+    [InlineData("-p .")]
+    [InlineData("--noEmit main.ts")]
+    public void EmptyCliTypesOverridesConfiguredDeclarations(string target)
+    {
+        using var dir = CliTestHelper.CreateTempDirectory();
+        dir.CreateFile("types/custom/index.d.ts", "declare const projectName: string;");
+        dir.CreateFile("main.ts", "const value: string = projectName;");
+        dir.CreateFile("tsconfig.json", """
+            { "files": ["main.ts"], "compilerOptions": { "typeRoots": ["types"], "types": ["custom"] } }
+            """);
+
+        Assert.Equal(0, CliTestHelper.RunCli(target, dir.Path).ExitCode);
+        var result = CliTestHelper.RunCli($"--types= {target}", dir.Path);
+
+        Assert.Equal(1, result.ExitCode);
+        Assert.Contains("Undefined variable 'projectName'", result.StandardOutput);
+    }
+
+    [Theory]
+    [InlineData("-p .")]
+    [InlineData("main.ts")]
+    public void ExplicitFalseOverridesProjectStrictNullChecksForBothEntryPoints(string target)
+    {
+        using var dir = CliTestHelper.CreateTempDirectory();
+        dir.CreateFile("main.ts", "const value: number = null;");
+        dir.CreateFile("tsconfig.json", """
+            { "files": ["main.ts"], "compilerOptions": { "strictNullChecks": true } }
+            """);
+
+        var result = CliTestHelper.RunCli($"--strictNullChecks=false --noEmit {target}", dir.Path);
+
+        Assert.Equal(0, result.ExitCode);
+    }
 }

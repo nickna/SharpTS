@@ -1,6 +1,6 @@
-using System.Collections.Immutable;
 using System.Reflection.Emit;
 using SharpTS.Parsing;
+using static SharpTS.Compilation.Emitters.Modules.ModuleExport;
 
 namespace SharpTS.Compilation.Emitters.Modules;
 
@@ -12,15 +12,14 @@ public sealed class WorkerThreadsModuleEmitter : IBuiltInModuleEmitter
 {
     public string ModuleName => "worker_threads";
 
-    private static readonly IReadOnlyList<string> _exportedMembers = (ImmutableArray<string>)
-    [
+    private static readonly ModuleExportCatalog _exports = new(
         "Worker", "MessageChannel", "MessagePort", "BroadcastChannel",
-        "isMainThread", "threadId", "workerData", "parentPort",
+        Property("isMainThread"), Property("threadId"), Property("workerData"), Property("parentPort"),
         "receiveMessageOnPort", "getEnvironmentData", "setEnvironmentData",
-        "markAsUntransferable"
-    ];
+        "markAsUntransferable");
 
-    public IReadOnlyList<string> GetExportedMembers() => _exportedMembers;
+    public IReadOnlyList<string> GetExportedMembers() => _exports.Names;
+    public bool IsExportedProperty(string memberName) => _exports.IsProperty(memberName);
 
     public bool TryEmitMethodCall(IEmitterContext emitter, string methodName, List<Expr> arguments)
     {

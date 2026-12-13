@@ -81,6 +81,54 @@ public class CliTimingTests
     }
 
     [Fact]
+    public void Compile_TimingsJson_NestedDynamicImportFailsAtSecondRecheck()
+    {
+        using var tempDir = CliTestHelper.CreateTempDirectory();
+        // The same specifier resolves to a different file from each importing directory.
+        tempDir.CreateFile("main.ts", "export const first = import('./next/lazy');");
+        tempDir.CreateFile("next/lazy.ts", "export const second = import('./next/lazy');");
+        tempDir.CreateFile("next/next/lazy.ts", "export const value: number = 'wrong';");
+
+        var result = CliTestHelper.RunCli("-c main.ts --no-tsconfig --noEmit --timings-json", tempDir.Path);
+
+        Assert.Equal(1, result.ExitCode);
+        var report = Deserialize(result.StandardOutput);
+        Assert.False(report.Success);
+        Assert.Equal(
+            [
+                "resolveConfiguration", "loadReferences", "loadModules", "typeCheck",
+                "loadDynamicImports", "typeCheckDynamicImports",
+                "loadDynamicImports", "typeCheckDynamicImports"
+            ],
+            report.Timings.Select(timing => timing.Name));
+        Assert.All(report.Timings[..^1], timing => Assert.Equal(ExecutionPhaseTiming.CompletedStatus, timing.Status));
+        Assert.Equal(ExecutionPhaseTiming.FailedStatus, report.Timings[^1].Status);
+        Assert.Contains("next/next/lazy.ts", result.StandardError.Replace('\\', '/'));
+        Assert.Contains("not assignable", result.StandardError);
+    }
+
+    [Fact]
+    public void Compile_TimingsJson_DynamicImportBackToEntryDoesNotRecheckCachedModules()
+    {
+        using var tempDir = CliTestHelper.CreateTempDirectory();
+        tempDir.CreateFile("main.ts", "export const first = import('./lazy');");
+        tempDir.CreateFile("lazy.ts", "export const back = import('./main');");
+
+        var result = CliTestHelper.RunCli("-c main.ts --no-tsconfig --noEmit --timings-json", tempDir.Path);
+
+        Assert.Equal(0, result.ExitCode);
+        var report = Deserialize(result.StandardOutput);
+        Assert.True(report.Success);
+        Assert.Equal(
+            [
+                "resolveConfiguration", "loadReferences", "loadModules", "typeCheck",
+                "loadDynamicImports", "typeCheckDynamicImports", "loadDynamicImports"
+            ],
+            report.Timings.Select(timing => timing.Name));
+        Assert.All(report.Timings, timing => Assert.Equal(ExecutionPhaseTiming.CompletedStatus, timing.Status));
+    }
+
+    [Fact]
     public void Compile_TimingsJson_BackendFailureReportsFailedSerialization()
     {
         using var tempDir = CliTestHelper.CreateTempDirectory();

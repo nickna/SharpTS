@@ -149,9 +149,10 @@ public sealed class SemanticSignatureHelpService(SemanticAnalysisService analysi
             {
                 if (token.Start < offset && opens.TryPeek(out var parent)) parent.HasHole = false;
                 bool call = token.Type == TokenType.LEFT_PAREN && previous is not null &&
-                    (previous.Type is TokenType.IDENTIFIER or TokenType.RIGHT_PAREN or
-                    TokenType.RIGHT_BRACKET or TokenType.GREATER or TokenType.GREATER_GREATER or TokenType.GREATER_GREATER_GREATER or
-                    TokenType.PRIVATE_IDENTIFIER or TokenType.QUESTION_DOT || EditorTokenFacts.IsContextualIdentifier(previous.Type));
+                    (Parser.CanBeIdentifier(previous.Type) ||
+                     previous.Type is TokenType.RIGHT_PAREN or TokenType.RIGHT_BRACKET or TokenType.GREATER or
+                         TokenType.GREATER_GREATER or TokenType.GREATER_GREATER_GREATER or
+                         TokenType.PRIVATE_IDENTIFIER or TokenType.QUESTION_DOT);
                 opens.Push(new(token.Type, token.Start, call));
             }
             else if (token.Type is TokenType.RIGHT_PAREN or TokenType.RIGHT_BRACKET or TokenType.RIGHT_BRACE)

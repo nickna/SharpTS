@@ -1,6 +1,7 @@
 using System.IO;
 using System.Reflection;
 using System.Reflection.Emit;
+using SharpTS.Compilation.Emitters.Modules;
 using SharpTS.Modules;
 using SharpTS.Parsing;
 using SharpTS.Runtime.BuiltIns.Modules;
@@ -212,8 +213,8 @@ public partial class ILEmitter
 
         if (builtInModuleName != null)
         {
-            // Built-in module - create namespace object
-            EmitBuiltInModuleNamespace(builtInModuleName, importReq.AliasName.Lexeme);
+            EmitBuiltInModuleNamespace(builtInModuleName, importReq.AliasName.Lexeme,
+                _ctx.BuiltInModuleEmitterRegistry?.GetEmitter(builtInModuleName));
             return;
         }
 
@@ -337,49 +338,17 @@ public partial class ILEmitter
     /// <summary>
     /// Emits a namespace object for a built-in module.
     /// </summary>
-    private void EmitBuiltInModuleNamespace(string moduleName, string localName)
+    private void EmitBuiltInModuleNamespace(string moduleName, string localName, IBuiltInModuleEmitter? emitter)
     {
-        var emitter = _ctx.BuiltInModuleEmitterRegistry?.GetEmitter(moduleName);
         var local = _ctx.Locals.GetLocal(localName) ?? _ctx.Locals.DeclareLocal(localName, _ctx.Types.Object);
-
-        if (emitter == null)
+        if (emitter != null)
         {
-            // Module emitter not registered - store null
-            IL.Emit(OpCodes.Ldnull);
-            IL.Emit(OpCodes.Stloc, local);
-            return;
+            // Track the binding for direct dispatch only when the module is available.
+            _ctx.BuiltInModuleNamespaces ??= new Dictionary<string, string>();
+            _ctx.BuiltInModuleNamespaces[localName] = moduleName;
         }
 
-        // Track this variable as a built-in module namespace for direct method dispatch
-        _ctx.BuiltInModuleNamespaces ??= new Dictionary<string, string>();
-        _ctx.BuiltInModuleNamespaces[localName] = moduleName;
-
-        // Create a dictionary to hold all module exports
-        var dictType = _ctx.Types.DictionaryStringObject;
-        var dictCtor = _ctx.Types.GetDefaultConstructor(dictType);
-        var addMethod = _ctx.Types.GetMethod(dictType, "Add", _ctx.Types.String, _ctx.Types.Object);
-
-        IL.Emit(OpCodes.Newobj, dictCtor);
-
-        // Add each exported member to the dictionary
-        foreach (var memberName in emitter.GetExportedMembers())
-        {
-            IL.Emit(OpCodes.Dup);
-            IL.Emit(OpCodes.Ldstr, memberName);
-
-            // Try to emit the property value, or create a function wrapper
-            if (!emitter.TryEmitPropertyGet(this, memberName))
-            {
-                // For methods, create a TSFunction wrapper
-                EmitBuiltInModuleMethodWrapper(moduleName, memberName);
-            }
-
-            EnsureBoxed();
-            IL.Emit(OpCodes.Callvirt, addMethod);
-        }
-
-        // Wrap dictionary in SharpTSObject
-        IL.Emit(OpCodes.Call, _ctx.Runtime!.ObjectConstruction.Create);
+        EmitBuiltInModuleObject(moduleName, emitter);
         IL.Emit(OpCodes.Stloc, local);
     }
 
@@ -843,45 +812,8 @@ public partial class ILEmitter
             return;
         }
 
-        // Namespace import: import * as mod from 'module'
         if (import.NamespaceImport != null)
-        {
-            string localName = import.NamespaceImport.Lexeme;
-            var local = _ctx.Locals.GetLocal(localName) ?? _ctx.Locals.DeclareLocal(localName, _ctx.Types.Object);
-
-            // Track this variable as a built-in module namespace for direct method dispatch
-            _ctx.BuiltInModuleNamespaces ??= new Dictionary<string, string>();
-            _ctx.BuiltInModuleNamespaces[localName] = moduleName;
-
-            // Create a dictionary to hold all module exports
-            var dictType = _ctx.Types.DictionaryStringObject;
-            var dictCtor = _ctx.Types.GetDefaultConstructor(dictType);
-            var addMethod = _ctx.Types.GetMethod(dictType, "Add", _ctx.Types.String, _ctx.Types.Object);
-
-            IL.Emit(OpCodes.Newobj, dictCtor);
-
-            // Add each exported member to the dictionary
-            foreach (var memberName in emitter.GetExportedMembers())
-            {
-                IL.Emit(OpCodes.Dup);
-                IL.Emit(OpCodes.Ldstr, memberName);
-
-                // Try to emit the property value, or create a function wrapper
-                if (!emitter.TryEmitPropertyGet(this, memberName))
-                {
-                    // For methods, we need to create a TSFunction wrapper
-                    // This will be handled by EmitBuiltInModuleMethodWrapper
-                    EmitBuiltInModuleMethodWrapper(moduleName, memberName);
-                }
-
-                EnsureBoxed();
-                IL.Emit(OpCodes.Call, addMethod);
-            }
-
-            // Wrap dictionary in SharpTSObject
-            IL.Emit(OpCodes.Call, _ctx.Runtime!.ObjectConstruction.Create);
-            IL.Emit(OpCodes.Stloc, local);
-        }
+            EmitBuiltInModuleNamespace(moduleName, import.NamespaceImport.Lexeme, emitter);
 
         // Named imports: import { readFileSync, writeFileSync } from 'fs'
         // These are stored as static fields so they're accessible from functions
@@ -896,13 +828,7 @@ public partial class ILEmitter
                 _ctx.BuiltInModuleMethodBindings ??= new Dictionary<string, (string, string)>();
                 _ctx.BuiltInModuleMethodBindings[localName] = (moduleName, importedName);
 
-                // Try property first, then method
-                if (!emitter.TryEmitPropertyGet(this, importedName))
-                {
-                    EmitBuiltInModuleMethodWrapper(moduleName, importedName);
-                }
-
-                EnsureBoxed();
+                EmitBuiltInModuleMember(moduleName, emitter, importedName);
 
                 // Store in static field (created in PreScanBuiltInModuleImports)
                 if (_ctx.TopLevelStaticVars?.TryGetValue(localName, out var staticField) == true)
@@ -918,44 +844,9 @@ public partial class ILEmitter
             }
         }
 
-        // Default import: treat same as namespace import for built-in modules
-        // Node.js allows: import fs from 'fs' which works like import * as fs from 'fs'
+        // A built-in default import binds the same namespace as import *.
         if (import.DefaultImport != null)
-        {
-            string localName = import.DefaultImport.Lexeme;
-            var local = _ctx.Locals.GetLocal(localName) ?? _ctx.Locals.DeclareLocal(localName, _ctx.Types.Object);
-
-            // Track this variable as a built-in module namespace for direct method dispatch
-            _ctx.BuiltInModuleNamespaces ??= new Dictionary<string, string>();
-            _ctx.BuiltInModuleNamespaces[localName] = moduleName;
-
-            // Create a dictionary to hold all module exports
-            var dictType = _ctx.Types.DictionaryStringObject;
-            var dictCtor = _ctx.Types.GetDefaultConstructor(dictType);
-            var addMethod = _ctx.Types.GetMethod(dictType, "Add", _ctx.Types.String, _ctx.Types.Object);
-
-            IL.Emit(OpCodes.Newobj, dictCtor);
-
-            // Add each exported member to the dictionary
-            foreach (var memberName in emitter.GetExportedMembers())
-            {
-                IL.Emit(OpCodes.Dup);
-                IL.Emit(OpCodes.Ldstr, memberName);
-
-                // Try to emit the property value, or create a function wrapper
-                if (!emitter.TryEmitPropertyGet(this, memberName))
-                {
-                    EmitBuiltInModuleMethodWrapper(moduleName, memberName);
-                }
-
-                EnsureBoxed();
-                IL.Emit(OpCodes.Call, addMethod);
-            }
-
-            // Wrap dictionary in SharpTSObject
-            IL.Emit(OpCodes.Call, _ctx.Runtime!.ObjectConstruction.Create);
-            IL.Emit(OpCodes.Stloc, local);
-        }
+            EmitBuiltInModuleNamespace(moduleName, import.DefaultImport.Lexeme, emitter);
     }
 
     /// <summary>
@@ -968,28 +859,6 @@ public partial class ILEmitter
     {
         if (Modules.Stdlib.PrimitiveRegistry.IsPrimitive(path)) return path;
         return BuiltInModuleRegistry.GetModuleName(path);
-    }
-
-    /// <summary>
-    /// Emits a TSFunction wrapper for a built-in module method.
-    /// This allows the method to be passed around as a first-class function.
-    /// </summary>
-    private void EmitBuiltInModuleMethodWrapper(string moduleName, string methodName)
-    {
-        // Create a TSFunction that wraps the built-in method
-        // The runtime helper will be generated to handle the dispatch
-        var helperMethod = _ctx.Runtime?.BuiltInModules.GetOptional(moduleName, methodName);
-        if (helperMethod != null)
-        {
-            IL.Emit(OpCodes.Ldnull); // target (null for static methods)
-            _ctx.Types.EmitLoadMethodInfoViaHandle(IL, helperMethod);
-            IL.Emit(OpCodes.Newobj, _ctx.Runtime!.FunctionConstruction.Constructor);
-        }
-        else
-        {
-            // Fallback: emit null for unknown methods
-            IL.Emit(OpCodes.Ldnull);
-        }
     }
 
     #endregion

@@ -141,17 +141,10 @@ public partial class ILEmitter
             return;
         }
 
-        // Built-in module property access (path.sep, path.delimiter, os.EOL, etc.)
-        if (g.Object is Expr.Variable builtInVar &&
-            _ctx.BuiltInModuleNamespaces != null &&
-            _ctx.BuiltInModuleNamespaces.TryGetValue(builtInVar.Name.Lexeme, out var builtInModuleName) &&
-            _ctx.BuiltInModuleEmitterRegistry?.GetEmitter(builtInModuleName) is { } builtInEmitter)
+        if (ResolveBuiltInModuleEmitter(g.Object)?.TryEmitPropertyGet(this, g.Name.Lexeme) == true)
         {
-            if (builtInEmitter.TryEmitPropertyGet(this, g.Name.Lexeme))
-            {
-                SetStackUnknown();
-                return;
-            }
+            SetStackUnknown();
+            return;
         }
 
         // EventEmitter.defaultMaxListeners static property

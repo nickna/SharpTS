@@ -39,6 +39,20 @@ public sealed record StrictnessOptions
         && NoImplicitThis is null && UseUnknownInCatchVariables is null && StrictPropertyInitialization is null
         && ExactOptionalPropertyTypes is null && NoUncheckedIndexedAccess is null;
 
+    /// <summary>Merge per key before applying the strict umbrella or checker defaults.</summary>
+    internal StrictnessOptions WithFallback(StrictnessOptions? fallback) => fallback is null ? this : new()
+    {
+        Strict = Strict ?? fallback.Strict,
+        StrictNullChecks = StrictNullChecks ?? fallback.StrictNullChecks,
+        StrictFunctionTypes = StrictFunctionTypes ?? fallback.StrictFunctionTypes,
+        NoImplicitAny = NoImplicitAny ?? fallback.NoImplicitAny,
+        NoImplicitThis = NoImplicitThis ?? fallback.NoImplicitThis,
+        UseUnknownInCatchVariables = UseUnknownInCatchVariables ?? fallback.UseUnknownInCatchVariables,
+        StrictPropertyInitialization = StrictPropertyInitialization ?? fallback.StrictPropertyInitialization,
+        ExactOptionalPropertyTypes = ExactOptionalPropertyTypes ?? fallback.ExactOptionalPropertyTypes,
+        NoUncheckedIndexedAccess = NoUncheckedIndexedAccess ?? fallback.NoUncheckedIndexedAccess,
+    };
+
     /// <summary>
     /// Folds the layers into the checker's resolved options, following tsc's model:
     /// per-key CLI-over-tsconfig first, then <c>strict</c> as the fallback for any key still
@@ -58,39 +72,28 @@ public sealed record StrictnessOptions
     {
         var d = TypeCheckerOptions.Default;
 
-        // `strict` itself merges per-key like any other option before it acts as a fallback.
-        bool? umbrella = cli?.Strict ?? tsConfig?.Strict;
-        bool? configuredStrictNullChecks =
-            cli?.StrictNullChecks ?? tsConfig?.StrictNullChecks ?? umbrella;
-        bool strictNullChecks = configuredStrictNullChecks ?? d.StrictNullChecks;
+        var options = cli?.WithFallback(tsConfig) ?? tsConfig ?? new StrictnessOptions();
+        bool? umbrella = options.Strict;
+        bool? configuredStrictNullChecks = options.StrictNullChecks ?? umbrella;
 
         return new TypeCheckerOptions
         {
-            StrictNullChecks = strictNullChecks,
-            StrictFunctionTypes =
-                cli?.StrictFunctionTypes ?? tsConfig?.StrictFunctionTypes ?? umbrella ?? d.StrictFunctionTypes,
-            NoImplicitAny =
-                cli?.NoImplicitAny ?? tsConfig?.NoImplicitAny ?? umbrella ?? d.NoImplicitAny,
-            NoImplicitThis =
-                cli?.NoImplicitThis ?? tsConfig?.NoImplicitThis ?? umbrella ?? d.NoImplicitThis,
+            StrictNullChecks = configuredStrictNullChecks ?? d.StrictNullChecks,
+            StrictFunctionTypes = options.StrictFunctionTypes ?? umbrella ?? d.StrictFunctionTypes,
+            NoImplicitAny = options.NoImplicitAny ?? umbrella ?? d.NoImplicitAny,
+            NoImplicitThis = options.NoImplicitThis ?? umbrella ?? d.NoImplicitThis,
             UseUnknownInCatchVariables =
-                cli?.UseUnknownInCatchVariables ?? tsConfig?.UseUnknownInCatchVariables
-                ?? umbrella ?? d.UseUnknownInCatchVariables,
+                options.UseUnknownInCatchVariables ?? umbrella ?? d.UseUnknownInCatchVariables,
             StrictPropertyInitialization =
-                cli?.StrictPropertyInitialization ?? tsConfig?.StrictPropertyInitialization
-                ?? umbrella ?? d.StrictPropertyInitialization,
+                options.StrictPropertyInitialization ?? umbrella ?? d.StrictPropertyInitialization,
             // TS2454 was added after SharpTS's historical strict-null default. Preserve the
             // no-options behavior, but enable it whenever strict null checking is explicitly
             // selected (directly or through the strict umbrella).
             CheckVariableUseBeforeAssignment =
                 configuredStrictNullChecks ?? d.CheckVariableUseBeforeAssignment,
             // These flags are not members of the strict umbrella in tsc.
-            ExactOptionalPropertyTypes =
-                cli?.ExactOptionalPropertyTypes ?? tsConfig?.ExactOptionalPropertyTypes
-                ?? d.ExactOptionalPropertyTypes,
-            NoUncheckedIndexedAccess =
-                cli?.NoUncheckedIndexedAccess ?? tsConfig?.NoUncheckedIndexedAccess
-                ?? d.NoUncheckedIndexedAccess,
+            ExactOptionalPropertyTypes = options.ExactOptionalPropertyTypes ?? d.ExactOptionalPropertyTypes,
+            NoUncheckedIndexedAccess = options.NoUncheckedIndexedAccess ?? d.NoUncheckedIndexedAccess,
             MaxErrors = d.MaxErrors,
         };
     }

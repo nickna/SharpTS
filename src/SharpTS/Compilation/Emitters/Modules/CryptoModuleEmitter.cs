@@ -1,7 +1,7 @@
-using System.Collections.Immutable;
 using System.Reflection.Emit;
 using System.Security.Cryptography;
 using SharpTS.Parsing;
+using static SharpTS.Compilation.Emitters.Modules.ModuleExport;
 
 namespace SharpTS.Compilation.Emitters.Modules;
 
@@ -12,35 +12,30 @@ public sealed class CryptoModuleEmitter : IBuiltInModuleEmitter
 {
     public string ModuleName => "crypto";
 
-    private static readonly IReadOnlyList<string> _exportedMembers = (ImmutableArray<string>)
-    [
-        "createHash", "createHmac", "createCipheriv", "createDecipheriv", "randomBytes", "randomFillSync", "randomUUID", "randomInt",
+    private static readonly ModuleExportCatalog _exports = new(
+        "createHash", "createHmac", "createCipheriv", "createDecipheriv", "randomBytes", "randomFillSync",
+        "randomUUID", "randomInt",
         "pbkdf2Sync", "scryptSync", "timingSafeEqual", "createSign", "createVerify",
-        "getHashes", "getCiphers", "generateKeyPairSync", "createDiffieHellman", "getDiffieHellman", "createECDH",
+        "getHashes", "getCiphers", "generateKeyPairSync", "createDiffieHellman", "getDiffieHellman",
+        "createECDH",
         "publicEncrypt", "privateDecrypt", "privateEncrypt", "publicDecrypt",
         "hkdfSync", "createSecretKey", "createPublicKey", "createPrivateKey",
         "pbkdf2", "scrypt", "generateKeyPair", "hkdf",
         // epic #1054 additions
         "hash", "sign", "verify", "getCipherInfo", "getCurves",
         "generatePrime", "generatePrimeSync", "checkPrime", "checkPrimeSync",
-        "randomFill", "constants",
+        "randomFill", Property("constants"),
         // #1059/#1060
-        "generateKey", "generateKeySync", "getFips", "setFips", "createDiffieHellmanGroup", "diffieHellman", "ECDH",
+        "generateKey", "generateKeySync", "getFips", "setFips", Property("fips"),
+        "createDiffieHellmanGroup", "diffieHellman", Property("ECDH"),
         // #1064
         "X509Certificate",
         // WebCrypto (#1063)
-        "webcrypto", "subtle", "getRandomValues"
-    ];
+        LiveProperty("webcrypto"), LiveProperty("subtle"), "getRandomValues");
 
-    public IReadOnlyList<string> GetExportedMembers() => _exportedMembers;
-
-    /// <summary>
-    /// webcrypto/subtle resolve to the $WebCrypto singleton at each access site (#1063)
-    /// — the import-time namespace-dict snapshot has no value form for them.
-    /// </summary>
-    public bool HasLivePropertyGet(string memberName) => memberName is "webcrypto" or "subtle";
-
-    public bool IsExportedProperty(string memberName) => memberName is "webcrypto" or "subtle";
+    public IReadOnlyList<string> GetExportedMembers() => _exports.Names;
+    public bool IsExportedProperty(string memberName) => _exports.IsProperty(memberName);
+    public bool HasLivePropertyGet(string memberName) => _exports.IsLiveProperty(memberName);
 
     public bool TryEmitMethodCall(IEmitterContext emitter, string methodName, List<Expr> arguments)
     {

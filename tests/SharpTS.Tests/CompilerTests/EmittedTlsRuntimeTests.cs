@@ -31,44 +31,8 @@ public class EmittedTlsRuntimeTests
         var runtime = new EmittedRuntime();
         runtime.BeginTlsEmission();
         var tls = runtime.RequireTls();
-        var assembly = new PersistedAssemblyBuilder(new AssemblyName($"tls_contract_{Guid.NewGuid():N}"), typeof(object).Assembly);
-        var module = assembly.DefineDynamicModule("main");
-        var properties = typeof(EmittedTlsRuntime).GetProperties()
-            .Where(property => property.Name != nameof(EmittedTlsRuntime.IsComplete)).ToArray();
-        var declarations = new Dictionary<string, MemberInfo>();
-        foreach (var property in properties)
-        {
-            var type = module.DefineType(property.Name);
-            MemberInfo handle = property.PropertyType == typeof(Type) ? type
-                : property.PropertyType == typeof(ConstructorBuilder)
-                    ? type.DefineConstructor(MethodAttributes.Public, CallingConventions.Standard, Type.EmptyTypes)
-                    : type.DefineMethod(property.Name, MethodAttributes.Public | MethodAttributes.Static, typeof(void), Type.EmptyTypes);
-            declarations.Add(property.Name, handle);
-            Assert.Contains(property.Name, Assert.IsType<InvalidOperationException>(
-                Assert.Throws<TargetInvocationException>(() => property.GetValue(tls)).InnerException).Message);
-            Assert.IsType<ArgumentNullException>(Assert.Throws<TargetInvocationException>(() => property.SetValue(tls, null)).InnerException);
-            if (property.Name == missingName)
-                continue;
-            property.SetValue(tls, handle);
-            Assert.Contains(property.Name, Assert.IsType<InvalidOperationException>(
-                Assert.Throws<TargetInvocationException>(() => property.SetValue(tls, handle)).InnerException).Message);
-            Assert.Same(handle, property.GetValue(tls));
-        }
-
-        Assert.Contains(missingName, Assert.Throws<InvalidOperationException>(tls.CompleteEmission).Message);
-        Assert.False(tls.IsComplete);
-        var missing = properties.Single(property => property.Name == missingName);
-        missing.SetValue(tls, declarations[missingName]);
-        Assert.IsType<InvalidOperationException>(Assert.Throws<TargetInvocationException>(
-            () => missing.SetValue(tls, declarations[missingName])).InnerException);
-        tls.CompleteEmission();
-        Assert.True(tls.IsComplete);
-        foreach (var property in properties)
-        {
-            Assert.IsType<InvalidOperationException>(Assert.Throws<TargetInvocationException>(
-                () => property.SetValue(tls, declarations[property.Name])).InnerException);
-            Assert.Same(declarations[property.Name], property.GetValue(tls));
-        }
+        SingleAssignmentMetadataAssertions.Verify(
+            tls, "TLS", missingName, tls.CompleteEmission, () => tls.IsComplete);
     }
 
     [Theory]

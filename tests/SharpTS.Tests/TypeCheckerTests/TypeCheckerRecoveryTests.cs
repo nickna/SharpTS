@@ -96,6 +96,26 @@ public class TypeCheckerRecoveryTests
         Assert.Equal(new[] { 1, 2 }, diagnostics.Select(diagnostic => diagnostic.Line));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void StandaloneCheckDoesNotInheritModuleLibrarySelection(bool recovery)
+    {
+        var checker = new TypeChecker();
+        string directory = Path.GetFullPath("library-reuse-test");
+        var library = new ParsedModule(Path.Combine(directory, "lib.test.d.ts"), [])
+        {
+            IsDefaultLibrary = true,
+            IsDeclarationFile = true,
+        };
+        const string source = "const values = Object.values({ a: 1 });";
+        var module = new ParsedModule(Path.Combine(directory, "main.ts"), ParseStatements(source));
+        checker.CheckModules([library, module], new ModuleResolver(directory));
+        Assert.Equal("TS2550", Assert.Single(checker.GetDiagnostics()).TsCode);
+
+        CheckAcceptedInput(checker, source, recovery);
+    }
+
     private static void CheckAcceptedInput(TypeChecker checker, string source, bool recovery)
     {
         if (recovery)
@@ -125,7 +145,7 @@ public class TypeCheckerRecoveryTests
     [InlineData(false, true)]
     [InlineData(true, false)]
     [InlineData(true, true)]
-    public void CancellationDuringLastStatement_Propagates(bool defaultLibrary, bool throwImmediately)
+    public void CancellationDuringLastStatement_PropagatesAndRestoresSourceContext(bool defaultLibrary, bool throwImmediately)
     {
         using var cancellation = new CancellationTokenSource();
         TypeChecker checker = CheckerWithCallback(() =>
@@ -133,13 +153,17 @@ public class TypeCheckerRecoveryTests
             cancellation.Cancel();
             if (throwImmediately)
                 cancellation.Token.ThrowIfCancellationRequested();
-        }).WithCancellation(cancellation.Token);
+        }).WithFilePath("standalone.ts").WithCancellation(cancellation.Token);
 
         var failure = Assert.Throws<OperationCanceledException>(() =>
             CheckInjectedStatement(checker, defaultLibrary));
         Assert.Equal(cancellation.Token, failure.CancellationToken);
         Assert.DoesNotContain(checker.GetDiagnostics(), diagnostic =>
             diagnostic.Message.Contains("canceled", StringComparison.OrdinalIgnoreCase));
+
+        checker.WithCancellation(CancellationToken.None);
+        var next = checker.CheckWithRecovery(ParseStatements("const invalid: number = 'wrong';"));
+        Assert.Equal("standalone.ts", Assert.Single(next.Diagnostics).FilePath);
     }
 
     [Fact]
@@ -392,6 +416,30 @@ public class TypeCheckerRecoveryTests
     #endregion
 
     #region Recovery and Continuation
+
+    [Fact]
+    public void ReuseAfterErrorLimitRefreshesAliasesAndKeepsPriorDeclarations()
+    {
+        var checker = new TypeChecker(maxErrors: 1);
+        checker.Check(ParseStatements("const retained: string = 'ok';"));
+        var first = checker.CheckWithRecovery(ParseStatements("""
+            { type Item = number; type Alias = Item; const invalid: Alias = 'wrong'; }
+            const skipped = 1;
+            """));
+        Assert.True(first.HitErrorLimit);
+        Assert.Equal("TS2322", Assert.Single(first.Diagnostics).TsCode);
+
+        // The alias spelling is unchanged, but Item now belongs to a different scope.
+        var second = checker.CheckWithRecovery(ParseStatements("""
+            type Item = string;
+            type Alias = Item;
+            const accepted: Alias = retained;
+            const rejected: Alias = 1;
+            """));
+        var error = Assert.Single(second.Diagnostics);
+        Assert.Equal("TS2322", error.TsCode);
+        Assert.Equal(4, error.Line);
+    }
 
     [Fact]
     public void TypeCheck_ValidStatementAfterError_StillChecked()

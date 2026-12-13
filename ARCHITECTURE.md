@@ -378,7 +378,14 @@ returning the runtime. Completion validates all required handles and promise wra
 subsequent writes. Consumers can read the component but cannot replace its handles or mutate its
 wrapper registry.
 
-Zlib follows the same contract through `Zlib` / `RequireZlib()`. `EmitAll` starts the component
+The [compiler runtime folders](src/SharpTS/Compilation/Runtime) group TLS, Dgram and Zlib
+metadata with each feature's `RuntimeEmitter` partials. Each component owns its typed handles
+and validation order. [SingleAssignmentMetadata](src/SharpTS/Compilation/Runtime/SingleAssignmentMetadata.cs)
+allows immediate reads of declared handles, rejects duplicate declarations and freezes the
+component only after validation succeeds. Net allows replacements until completion and
+keeps its own checks.
+
+Zlib uses `Zlib` / `RequireZlib()`. `EmitAll` starts the component
 only when `UsesZlib` is enabled, before the transform constructor is emitted. `EmitZlibMethods`
 then emits compression and streaming handles in dependency order and registers named-import
 wrappers. `EmitAll` completes the component after type finalization. The 24 handles live only in
@@ -2167,10 +2174,20 @@ registered instance identity both before and after completion, and unknown names
 an optional miss. Alias-only primitive names do not require a canonical registration.
 The index stores strategies, not generated metadata; strategies resolve per-compilation
 handles through the supplied emission context. `EmittedBuiltInModuleRegistry` separately
-indexes generated callable declarations. Module strategies keep their ordered export names in immutable arrays boxed once into
-cached read-only views. Callers cannot change later compilations through either generic or
-non-generic list interfaces; HTTPS shares HTTP's immutable view. Cluster property classification
-uses an immutable ordinal set. Strategies retain no generated metadata in these catalogs.
+indexes generated callable declarations.
+
+Strategies expose ordered names through immutable arrays boxed once into cached read-only
+views. HTTPS shares HTTP's view. For modules that also export values, `ModuleExportCatalog`
+derives this view and an ordinal lookup from one declaration. Bare names are known functions.
+`Property` requires a runtime `typeof` check, and `LiveProperty` also reads from the runtime
+at each direct access, as with `cluster.schedulingPolicy`. These catalogs hold no generated
+metadata. The `primitive:dns` strategy takes its constants from the same ordered
+`DnsConstants.Values` table as the interpreter and type checker.
+
+`ExpressionEmitterBase.BuiltInModules.cs` builds the same namespace object for default and
+namespace imports, TypeScript import assignments, and CommonJS `require()`. Named imports
+share its member emission logic. Each strategy can emit a specialized value, including a
+callable, before the compiler falls back to wrapping the registered method.
 Other compiler registries remain part of the broader ownership audit.
 
 ### Type emitter strategy registry

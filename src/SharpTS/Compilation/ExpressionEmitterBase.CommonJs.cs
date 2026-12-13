@@ -175,7 +175,8 @@ public abstract partial class ExpressionEmitterBase
         var builtInName = BuiltInModuleRegistry.GetModuleName(resolvedPath);
         if (builtInName != null)
         {
-            EmitCjsBuiltInModuleObject(builtInName);
+            EmitBuiltInModuleObject(builtInName, Ctx.BuiltInModuleEmitterRegistry?.GetEmitter(builtInName));
+            SetStackUnknown();
             return true;
         }
 
@@ -228,55 +229,6 @@ public abstract partial class ExpressionEmitterBase
         EmitRuntimeModuleNotFound(specifier,
             $"resolved to '{resolvedPath}' which is not a CJS module in this assembly");
         return true;
-    }
-
-    /// <summary>
-    /// Emits a built-in module namespace object for CJS require() calls.
-    /// Creates a Dictionary&lt;string, object?&gt; wrapped in a SharpTSObject with all exported members.
-    /// </summary>
-    private void EmitCjsBuiltInModuleObject(string moduleName)
-    {
-        var emitter = Ctx.BuiltInModuleEmitterRegistry?.GetEmitter(moduleName);
-        if (emitter == null)
-        {
-            IL.Emit(OpCodes.Ldnull);
-            SetStackUnknown();
-            return;
-        }
-
-        var dictType = Ctx.Types.DictionaryStringObject;
-        var dictCtor = Ctx.Types.GetDefaultConstructor(dictType);
-        var addMethod = Ctx.Types.GetMethod(dictType, "Add", Ctx.Types.String, Ctx.Types.Object);
-
-        IL.Emit(OpCodes.Newobj, dictCtor);
-
-        foreach (var memberName in emitter.GetExportedMembers())
-        {
-            IL.Emit(OpCodes.Dup);
-            IL.Emit(OpCodes.Ldstr, memberName);
-
-            if (!emitter.TryEmitPropertyGet(this, memberName))
-            {
-                // For methods, create a TSFunction wrapper
-                var helperMethod = Ctx.Runtime?.BuiltInModules.GetOptional(moduleName, memberName);
-                if (helperMethod != null)
-                {
-                    IL.Emit(OpCodes.Ldnull);
-                    Ctx.Types.EmitLoadMethodInfoViaHandle(IL, helperMethod);
-                    IL.Emit(OpCodes.Newobj, Ctx.Runtime!.FunctionConstruction.Constructor);
-                }
-                else
-                {
-                    IL.Emit(OpCodes.Ldnull);
-                }
-            }
-
-            EnsureBoxed();
-            IL.Emit(OpCodes.Callvirt, addMethod);
-        }
-
-        IL.Emit(OpCodes.Call, Ctx.Runtime!.ObjectConstruction.Create);
-        SetStackUnknown();
     }
 
     /// <summary>

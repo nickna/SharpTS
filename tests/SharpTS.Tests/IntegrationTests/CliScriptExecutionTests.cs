@@ -20,6 +20,19 @@ public class CliScriptExecutionTests
     }
 
     [Fact]
+    public void Execute_UnusedDynamicImportIsNotCheckedAheadOfTime()
+    {
+        using var tempDir = CliTestHelper.CreateTempDirectory();
+        tempDir.CreateFile("main.ts", "export function load() { return import('./lazy'); } console.log('ready');");
+        tempDir.CreateFile("lazy.ts", "export const value: number = 'wrong';");
+
+        var result = CliTestHelper.RunCli("--no-tsconfig main.ts", tempDir.Path);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("ready", result.StandardOutput.Trim());
+    }
+
+    [Fact]
     public void Execute_WithArgs_PassesToProcessArgv()
     {
         using var tempDir = CliTestHelper.CreateTempDirectory();

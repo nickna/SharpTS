@@ -1,6 +1,6 @@
-using System.Collections.Immutable;
 using System.Reflection.Emit;
 using SharpTS.Parsing;
+using static SharpTS.Compilation.Emitters.Modules.ModuleExport;
 
 namespace SharpTS.Compilation.Emitters.Modules;
 
@@ -20,22 +20,21 @@ public sealed class HttpModuleEmitter : IBuiltInModuleEmitter
 {
     public string ModuleName => "http";
 
-    private static readonly IReadOnlyList<string> _exportedMembers = (ImmutableArray<string>)
-    [
+    private static readonly ModuleExportCatalog _exports = new(
         "createServer",
         "request",
         "get",
-        "METHODS",
-        "STATUS_CODES",
-        "globalAgent",
-        "Agent",
+        Property("METHODS"),
+        Property("STATUS_CODES"),
+        Property("globalAgent"),
+        Property("Agent"),
         "validateHeaderName",
         "validateHeaderValue",
         "setMaxIdleHTTPParsers",
-        "maxHeaderSize"
-    ];
+        Property("maxHeaderSize"));
 
-    public IReadOnlyList<string> GetExportedMembers() => _exportedMembers;
+    public IReadOnlyList<string> GetExportedMembers() => _exports.Names;
+    public bool IsExportedProperty(string memberName) => _exports.IsProperty(memberName);
 
     public bool TryEmitMethodCall(IEmitterContext emitter, string methodName, List<Expr> arguments)
     {
@@ -227,7 +226,4 @@ public sealed class HttpModuleEmitter : IBuiltInModuleEmitter
         emitter.SetStackUnknown();
         return true;
     }
-
-    public bool IsExportedProperty(string memberName) => memberName is
-        "METHODS" or "STATUS_CODES" or "globalAgent" or "Agent" or "maxHeaderSize";
 }
