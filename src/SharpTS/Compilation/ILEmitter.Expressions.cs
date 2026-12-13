@@ -127,6 +127,29 @@ public partial class ILEmitter
             return;
         }
 
+        // Build a fresh ordinary object at the row's sole escape. All earlier
+        // updates were local, so only the final field values need boxing.
+        if (_ctx.TypeMap?.IsMaterializedObjectArgument(v) == true &&
+            _ctx.TryGetPromotedObjectLocal(name) is { } row)
+        {
+            IL.Emit(OpCodes.Ldc_I4, row.Shape.Fields.Count);
+            IL.Emit(OpCodes.Newobj, _ctx.Types.GetConstructor(_ctx.Types.DictionaryStringObject, _ctx.Types.Int32));
+            foreach (var field in row.Shape.Fields)
+            {
+                var builder = row.Shape.FieldBuilders[field.Name];
+                IL.Emit(OpCodes.Dup);
+                IL.Emit(OpCodes.Ldstr, field.Name);
+                IL.Emit(OpCodes.Ldloca, row.Local);
+                IL.Emit(OpCodes.Ldfld, builder);
+                if (builder.FieldType.IsValueType) IL.Emit(OpCodes.Box, builder.FieldType);
+                IL.Emit(OpCodes.Callvirt, _ctx.Types.GetMethod(_ctx.Types.DictionaryStringObject, "set_Item",
+                    _ctx.Types.String, _ctx.Types.Object));
+            }
+            RecordVmSourceObjectLiteral();
+            SetStackUnknown();
+            return;
+        }
+
         // Try resolver first (user-defined variables: parameters, locals, captured)
         var stackType = _resolver.TryLoadVariable(name);
         if (stackType.HasValue)

@@ -126,6 +126,7 @@ public class TypeMap
     private readonly HashSet<Token> _promotableStringAccumulators = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<Token, ObjectShapeInfo> _promotableObjectLocals = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<Expr.Call, ObjectConsumerInfo> _promotedObjectCalls = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<Expr.Variable> _materializedObjectArguments = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<Token, ClassScalarReplacementInfo> _scalarReplaceableClassLocals =
         new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<Stmt.ForOf> _stableNumericMapIterations = new(ReferenceEqualityComparer.Instance);
@@ -408,6 +409,9 @@ public class TypeMap
     /// the generated types). Empty when no object local was promoted.
     /// </summary>
     public IEnumerable<ObjectShapeInfo> PromotableObjectLocalShapes => _promotableObjectLocals.Values;
+
+    internal void MarkMaterializedObjectArgument(Expr.Variable argument) => _materializedObjectArguments.Add(argument);
+    internal bool IsMaterializedObjectArgument(Expr.Variable argument) => _materializedObjectArguments.Contains(argument);
 
     public void MarkPromotedObjectCall(Expr.Call call, ObjectConsumerInfo summary) => _promotedObjectCalls[call] = summary;
     public bool TryGetPromotedObjectCall(Expr.Call call, out ObjectConsumerInfo summary) =>
