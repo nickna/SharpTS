@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using SharpTS.Runtime;
 using SharpTS.TypeSystem;
 
@@ -14,9 +15,36 @@ namespace SharpTS.Runtime.Types;
 /// </remarks>
 /// <seealso cref="SharpTSInstance"/>
 /// <seealso cref="SharpTSArray"/>
-public class SharpTSObject(Dictionary<string, object?> fields) : ISharpTSPropertyAccessor, ITypeCategorized
+public class SharpTSObject : ISharpTSPropertyAccessor, ITypeCategorized
 {
-    private readonly Dictionary<string, object?> _fields = fields;
+    private Dictionary<string, object?>? _fields;
+
+    public SharpTSObject(Dictionary<string, object?> fields) => _fields = fields;
+
+    // Iterator results already store both data properties for host reads.
+    // Exposing the dictionary or changing a string property permanently
+    // switches them to the same backing store as any ordinary object.
+    private protected SharpTSObject() { }
+
+    private Dictionary<string, object?> DataFields => _fields ?? MaterializeFields();
+
+    private Dictionary<string, object?> MaterializeFields()
+    {
+        var fields = CreateInitialFields();
+        return Interlocked.CompareExchange(ref _fields, fields, null) ?? fields;
+    }
+
+    private protected virtual Dictionary<string, object?> CreateInitialFields() => [];
+
+    private protected virtual bool TryGetInitialField(string name, out object? value)
+        => DataFields.TryGetValue(name, out value);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TryGetDataField(string name, out object? value)
+        => _fields is { } fields
+            ? fields.TryGetValue(name, out value)
+            : TryGetInitialField(name, out value);
+
     // Only actual ES module namespace producers install this hidden data read.
     // Guest descriptors remain data descriptors, with no visible getter.
     internal Func<string, object?, object?>? NamespaceDataReader { get; init; }
@@ -24,7 +52,7 @@ public class SharpTSObject(Dictionary<string, object?> fields) : ISharpTSPropert
     // Dictionary preserves insertion order for the untouched, descriptor-free
     // object-literal shape. Keep the permanent side table lazy so the common
     // JSON record never pays for a second collection per object. Mutations that
-    // can detach property existence from _fields materialize it first.
+    // can detach property existence from DataFields materialize it first.
     private List<string>? _stringPropertyOrder;
     // Ordinary objects overwhelmingly contain string keys only. Allocate
     // permanent symbol storage only when the first symbol data property is
@@ -132,7 +160,7 @@ public class SharpTSObject(Dictionary<string, object?> fields) : ISharpTSPropert
     {
         _descriptors ??= [];
 
-        foreach (var name in _fields.Keys)
+        foreach (var name in DataFields.Keys)
         {
             var current = GetPropertyFlags(name);
             _descriptors[name] = PropertyDescriptorFlags.ForDefineProperty(
@@ -184,15 +212,15 @@ public class SharpTSObject(Dictionary<string, object?> fields) : ISharpTSPropert
         => _symbolFields ??= [];
 
     private List<string> EnsureStringPropertyOrder()
-        => _stringPropertyOrder ??= [.. _fields.Keys];
+        => _stringPropertyOrder ??= [.. DataFields.Keys];
 
     private IEnumerable<string> StringPropertyOrder
         => _stringPropertyOrder is not null
             ? _stringPropertyOrder
-            : _fields.Keys;
+            : DataFields.Keys;
 
     private int StringPropertyOrderCount
-        => _stringPropertyOrder?.Count ?? _fields.Count;
+        => _stringPropertyOrder?.Count ?? DataFields.Count;
 
     private List<SharpTSSymbol> EnsureSymbolPropertyOrder()
     {
@@ -215,7 +243,7 @@ public class SharpTSObject(Dictionary<string, object?> fields) : ISharpTSPropert
     /// Expose fields for Object.keys() and object rest patterns
     /// </summary>
     public IReadOnlyDictionary<string, object?> Fields => NamespaceDataReader is null
-        ? _fields
+        ? DataFields
         : _namespaceFields ??= new NamespaceFieldView(this);
 
     private object? ReadDataProperty(string name, object? value)
@@ -223,14 +251,14 @@ public class SharpTSObject(Dictionary<string, object?> fields) : ISharpTSPropert
 
     private sealed class NamespaceFieldView(SharpTSObject owner) : IReadOnlyDictionary<string, object?>
     {
-        public object? this[string key] => owner.ReadDataProperty(key, owner._fields[key]);
-        public IEnumerable<string> Keys => owner._fields.Keys;
+        public object? this[string key] => owner.ReadDataProperty(key, owner.DataFields[key]);
+        public IEnumerable<string> Keys => owner.DataFields.Keys;
         public IEnumerable<object?> Values => Keys.Select(key => this[key]);
-        public int Count => owner._fields.Count;
-        public bool ContainsKey(string key) => owner._fields.ContainsKey(key);
+        public int Count => owner.DataFields.Count;
+        public bool ContainsKey(string key) => owner.DataFields.ContainsKey(key);
         public bool TryGetValue(string key, out object? value)
         {
-            if (!owner._fields.TryGetValue(key, out value)) return false;
+            if (!owner.DataFields.TryGetValue(key, out value)) return false;
             value = owner.ReadDataProperty(key, value);
             return true;
         }
@@ -242,7 +270,7 @@ public class SharpTSObject(Dictionary<string, object?> fields) : ISharpTSPropert
     }
 
     /// <inheritdoc />
-    public IEnumerable<string> PropertyNames => _fields.Keys;
+    public IEnumerable<string> PropertyNames => DataFields.Keys;
 
     /// <summary>
     /// Names of accessor properties on this object. Disjoint from
@@ -257,7 +285,7 @@ public class SharpTSObject(Dictionary<string, object?> fields) : ISharpTSPropert
     /// <inheritdoc />
     public object? GetProperty(string name)
     {
-        if (_fields.TryGetValue(name, out object? value))
+        if (TryGetDataField(name, out object? value))
         {
             return ReadDataProperty(name, value);
         }
@@ -279,7 +307,7 @@ public class SharpTSObject(Dictionary<string, object?> fields) : ISharpTSPropert
     {
         if (_accessorProperties is null)
         {
-            if (!_fields.TryGetValue(name, out value)) return false;
+            if (!TryGetDataField(name, out value)) return false;
             value = ReadDataProperty(name, value);
             return true;
         }
@@ -289,11 +317,11 @@ public class SharpTSObject(Dictionary<string, object?> fields) : ISharpTSPropert
     }
 
     // A host-supplied dictionary comparer or a live module binding can run
-    // code on lookup. Such reads must stay inside the sort comparator.
-    internal bool CanSnapshotSortKey =>
+    // code on lookup. Avoid speculative reads of those dictionaries.
+    internal bool HasOrdinaryDataStorage =>
         GetType() == typeof(SharpTSObject) && !IsPrimitiveWrapper && NamespaceDataReader is null
-        && (ReferenceEquals(_fields.Comparer, EqualityComparer<string>.Default)
-            || ReferenceEquals(_fields.Comparer, StringComparer.Ordinal));
+        && (ReferenceEquals(DataFields.Comparer, EqualityComparer<string>.Default)
+            || ReferenceEquals(DataFields.Comparer, StringComparer.Ordinal));
 
     /// <summary>
     /// Reflection-friendly field accessor used by the compiled-mode
@@ -305,10 +333,7 @@ public class SharpTSObject(Dictionary<string, object?> fields) : ISharpTSPropert
     /// result objects like <c>{value, done}</c>) without a type-specific
     /// dispatch branch.
     /// </summary>
-    public object? GetMember(string name)
-    {
-        return _fields.TryGetValue(name, out var value) ? ReadDataProperty(name, value) : SharpTSUndefined.Instance;
-    }
+    public object? GetMember(string name) => GetProperty(name);
 
     /// <inheritdoc />
     public void SetProperty(string name, object? value)
@@ -333,7 +358,7 @@ public class SharpTSObject(Dictionary<string, object?> fields) : ISharpTSPropert
             return false;
         }
 
-        bool exists = _fields.ContainsKey(name) || IsAccessorProperty(name);
+        bool exists = DataFields.ContainsKey(name) || IsAccessorProperty(name);
         if (!IsExtensible && !exists)
         {
             // Non-extensible objects silently ignore new property additions
@@ -349,7 +374,7 @@ public class SharpTSObject(Dictionary<string, object?> fields) : ISharpTSPropert
         }
 
         if (!exists) EnsureStringPropertyOrder().Add(name);
-        _fields[name] = value;
+        DataFields[name] = value;
         return true;
     }
 
@@ -385,7 +410,7 @@ public class SharpTSObject(Dictionary<string, object?> fields) : ISharpTSPropert
             return;
         }
 
-        bool exists = _fields.ContainsKey(name) || IsAccessorProperty(name);
+        bool exists = DataFields.ContainsKey(name) || IsAccessorProperty(name);
         if (!IsExtensible && !exists)
         {
             if (strictMode)
@@ -408,7 +433,7 @@ public class SharpTSObject(Dictionary<string, object?> fields) : ISharpTSPropert
         }
 
         if (!exists) EnsureStringPropertyOrder().Add(name);
-        _fields[name] = value;
+        DataFields[name] = value;
     }
 
     /// <summary>
@@ -466,13 +491,13 @@ public class SharpTSObject(Dictionary<string, object?> fields) : ISharpTSPropert
     /// </summary>
     private bool RemoveOwnProperty(string name)
     {
-        bool present = _fields.ContainsKey(name) || IsAccessorProperty(name);
+        bool present = DataFields.ContainsKey(name) || IsAccessorProperty(name);
         if (!present) return true;
         if (_descriptors != null && _descriptors.TryGetValue(name, out var flags)
             && flags.HasExplicitDescriptor && !flags.Configurable)
             return false;
         List<string> propertyOrder = EnsureStringPropertyOrder();
-        _fields.Remove(name);
+        DataFields.Remove(name);
         _getters?.Remove(name);
         _setters?.Remove(name);
         _accessorProperties?.Remove(name);
@@ -483,7 +508,7 @@ public class SharpTSObject(Dictionary<string, object?> fields) : ISharpTSPropert
 
     public bool HasProperty(string name)
     {
-        if (_fields.ContainsKey(name)) return true;
+        if (DataFields.ContainsKey(name)) return true;
         if (IsAccessorProperty(name)) return true;
         return false;
     }
@@ -493,7 +518,7 @@ public class SharpTSObject(Dictionary<string, object?> fields) : ISharpTSPropert
     /// </summary>
     public void DefineGetter(string name, ISharpTSCallable getter)
     {
-        if (!_fields.ContainsKey(name) && !IsAccessorProperty(name))
+        if (!DataFields.ContainsKey(name) && !IsAccessorProperty(name))
             EnsureStringPropertyOrder().Add(name);
         _accessorProperties ??= [];
         _accessorProperties.Add(name);
@@ -506,7 +531,7 @@ public class SharpTSObject(Dictionary<string, object?> fields) : ISharpTSPropert
     /// </summary>
     public void DefineSetter(string name, ISharpTSCallable setter)
     {
-        if (!_fields.ContainsKey(name) && !IsAccessorProperty(name))
+        if (!DataFields.ContainsKey(name) && !IsAccessorProperty(name))
             EnsureStringPropertyOrder().Add(name);
         _accessorProperties ??= [];
         _accessorProperties.Add(name);
@@ -803,7 +828,7 @@ public class SharpTSObject(Dictionary<string, object?> fields) : ISharpTSPropert
     public bool DefineProperty(string name, SharpTSPropertyDescriptor descriptor)
     {
         // Get existing descriptor flags if any
-        bool hasExisting = _fields.ContainsKey(name) || IsAccessorProperty(name);
+        bool hasExisting = DataFields.ContainsKey(name) || IsAccessorProperty(name);
         bool existingIsAccessor = IsAccessorProperty(name);
         bool descriptorIsAccessor = descriptor.HasGet || descriptor.HasSet;
         bool descriptorIsData = descriptor.HasValue || descriptor.HasWritable;
@@ -843,7 +868,7 @@ public class SharpTSObject(Dictionary<string, object?> fields) : ISharpTSPropert
                 {
                     if (descriptor.HasWritable && descriptor.Writable)
                         return false;
-                    var currentValue = _fields.TryGetValue(name, out var value) ? value : SharpTSUndefined.Instance;
+                    var currentValue = DataFields.TryGetValue(name, out var value) ? value : SharpTSUndefined.Instance;
                     if (descriptor.HasValue && !PropertySemantics.SameValue(descriptor.Value, currentValue))
                         return false;
                 }
@@ -867,7 +892,7 @@ public class SharpTSObject(Dictionary<string, object?> fields) : ISharpTSPropert
         if (!descriptor.HasEnumerable || !descriptor.HasConfigurable
             || !(descriptor.HasValue && descriptor.HasWritable || descriptor.HasGet && descriptor.HasSet))
             throw new ArgumentException("Expected a complete property descriptor.", nameof(descriptor));
-        bool hasExisting = _fields.ContainsKey(name) || IsAccessorProperty(name);
+        bool hasExisting = DataFields.ContainsKey(name) || IsAccessorProperty(name);
         PropertyDescriptorFlags flags = default;
         if (_descriptors?.TryGetValue(name, out flags) != true) flags = PropertyDescriptorFlags.Default;
         ApplyPropertyDefinition(name, descriptor, hasExisting, IsAccessorProperty(name), flags);
@@ -913,7 +938,7 @@ public class SharpTSObject(Dictionary<string, object?> fields) : ISharpTSPropert
             || (!descSpecifiesAccessor && !descriptor.HasValue && !descriptor.HasWritable && existingIsAccessor))
         {
             // Accessor property - remove any data property value
-            _fields.Remove(name);
+            DataFields.Remove(name);
             _accessorProperties ??= [];
             _accessorProperties.Add(name);
 
@@ -943,14 +968,14 @@ public class SharpTSObject(Dictionary<string, object?> fields) : ISharpTSPropert
             // `value` was omitted (#801).
             if (descriptor.HasValue)
             {
-                _fields[name] = descriptor.Value;
+                DataFields[name] = descriptor.Value;
             }
             else if (!hasExisting || existingIsAccessor)
             {
                 // A brand-new data property whose descriptor omits `value` defaults
                 // to undefined per spec — store the sentinel (not C# null, which
                 // would read back as typeof "object").
-                _fields[name] = SharpTSUndefined.Instance;
+                DataFields[name] = SharpTSUndefined.Instance;
             }
         }
 
@@ -963,7 +988,7 @@ public class SharpTSObject(Dictionary<string, object?> fields) : ISharpTSPropert
     /// </summary>
     public SharpTSPropertyDescriptor? GetOwnPropertyDescriptor(string name)
     {
-        bool hasDataProperty = _fields.TryGetValue(name, out var fieldValue);
+        bool hasDataProperty = DataFields.TryGetValue(name, out var fieldValue);
         bool isAccessor = IsAccessorProperty(name);
 
         if (!hasDataProperty && !isAccessor)
@@ -1192,7 +1217,7 @@ public class SharpTSObject(Dictionary<string, object?> fields) : ISharpTSPropert
             && _accessorProperties is null
             && _stringPropertyOrder is null)
         {
-            foreach (string key in _fields.Keys)
+            foreach (string key in DataFields.Keys)
             {
                 if (PropertySemantics.TryGetArrayIndex(key, out _))
                 {
@@ -1201,7 +1226,7 @@ public class SharpTSObject(Dictionary<string, object?> fields) : ISharpTSPropert
                 }
             }
 
-            fields = _fields;
+            fields = DataFields;
             return true;
         }
 
@@ -1226,12 +1251,12 @@ public class SharpTSObject(Dictionary<string, object?> fields) : ISharpTSPropert
 
         // Preserve numeric key ordering and the interpreter's callable binding behavior by
         // retaining the general path. Validate everything before modifying the destination.
-        foreach (var entry in _fields)
+        foreach (var entry in DataFields)
             if (PropertySemantics.TryGetArrayIndex(entry.Key, out _) || entry.Value is ISharpTSCallable)
                 return false;
 
-        destination.EnsureCapacity(destination.Count + _fields.Count);
-        foreach (var entry in _fields)
+        destination.EnsureCapacity(destination.Count + DataFields.Count);
+        foreach (var entry in DataFields)
             destination[entry.Key] = entry.Value;
         return true;
     }
@@ -1290,7 +1315,7 @@ public class SharpTSObject(Dictionary<string, object?> fields) : ISharpTSPropert
         // the concrete collections to avoid boxing either struct enumerator.
         if (_stringPropertyOrder is null)
         {
-            foreach (string key in _fields.Keys)
+            foreach (string key in DataFields.Keys)
                 if (PropertySemantics.TryGetArrayIndex(key, out uint index) && index < exclusiveLength)
                     return true;
             return false;
@@ -1305,7 +1330,7 @@ public class SharpTSObject(Dictionary<string, object?> fields) : ISharpTSPropert
     }
 
     internal bool HasOwnStringProperty(string name)
-        => _fields.ContainsKey(name) || IsAccessorProperty(name);
+        => DataFields.ContainsKey(name) || IsAccessorProperty(name);
 
-    public override string ToString() => $"{{ {string.Join(", ", _fields.Select(f => $"{f.Key}: {f.Value}"))} }}";
+    public override string ToString() => $"{{ {string.Join(", ", DataFields.Select(f => $"{f.Key}: {f.Value}"))} }}";
 }

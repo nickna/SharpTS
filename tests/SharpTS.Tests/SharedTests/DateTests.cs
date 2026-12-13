@@ -37,6 +37,61 @@ public class DateTests
     }
 
     [Theory, ModeData]
+    public void NumericConstructorAndSetTimeTruncateTowardZero(ExecutionMode mode)
+    {
+        const string source = """
+            const d = new Date(-1.75);
+            console.log(d.getTime(), d.setTime(1.75), d.getTime());
+            console.log(new Date(0.9).getTime(), Object.is(d.setTime(-0.9), 0));
+            console.log(Number.isNaN(d.setTime(NaN)), Number.isNaN(d.getTime()));
+            console.log(Number.isNaN(d.setTime(Infinity)), d.setTime(-42.25));
+            """;
+        Assert.Equal("-1 1 1\n0 true\ntrue true\ntrue -42\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void NumericMethodsUseTheCallReceiverAndResolveBeforeArguments(ExecutionMode mode)
+    {
+        const string source = """
+            const d: any = new Date(123);
+            const p: any = Date.prototype;
+            const read = d.getTime;
+            console.log(read === p.getTime, d.setTime === p.setTime);
+            console.log(Object.getOwnPropertyDescriptor(p, "getTime")!.value === read);
+            try { console.log(read()); } catch (e) { console.log(e instanceof TypeError); }
+            console.log(read.call(new Date(42)), d["getTime"]());
+            function replace() { p.setTime = () => 7; return 54; }
+            console.log(d.setTime(replace()), d.setTime(8), d.getTime());
+            d.getTime = () => 12;
+            console.log(d.getTime(), read.call(d));
+            """;
+        Assert.Equal("true true\ntrue\ntrue\n42 123\n54 7 54\n12 54\n", TestHarness.Run(source, mode));
+    }
+
+    [Fact]
+    public void InterpreterTracksDatePrototypeDeletionAndReplacementWithoutGettingDuringHas()
+    {
+        const string source = """
+            const d: any = new Date(123);
+            const p: any = Date.prototype;
+            const read = d.getTime;
+            console.log(delete p.getTime, typeof d.getTime, typeof d["getTime"], "getTime" in d);
+            console.log(d.getTime?.(), read.call(d));
+            let seen = 0;
+            Object.defineProperty(p, "getTime", {
+                get() { seen++; return function() { return this === d ? 33 : 0; }; },
+                configurable: true
+            });
+            console.log("getTime" in d, seen, d.getTime(), seen);
+            delete p.getTime;
+            p.getTime = read;
+            console.log(d.getTime(), d.getTime === read);
+            """;
+        Assert.Equal("true undefined undefined false\nundefined 123\ntrue 0 33 1\n123 true\n",
+            TestHarness.RunInterpreted(source));
+    }
+
+    [Theory, ModeData]
     public void Date_Components_CreatesCorrectDate(ExecutionMode mode)
     {
         // Create date from year, month, day

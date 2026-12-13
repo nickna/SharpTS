@@ -60,7 +60,7 @@ public static class DateBuiltIns
             .MethodV2("getUTCMilliseconds", 0, (_, date, _) => RuntimeValue.FromNumber(date.GetUTCMilliseconds()))
             // Setter Methods
             .MethodV2("setTime", 1, (_, date, args) =>
-                RuntimeValue.FromNumber(date.SetTime(Interpreter.ToNumber(args[0]))))
+                RuntimeValue.FromNumber(date.SetTime(Interpreter.ToNumber(args[0]))), RequireDateValue)
             .MethodV2("setFullYear", 1, 3, (_, date, args) =>
                 RuntimeValue.FromNumber(date.SetFullYear(
                     Interpreter.ToNumber(args[0]),
@@ -169,4 +169,9 @@ public static class DateBuiltIns
     /// </summary>
     public static object? GetMember(SharpTSDate receiver, string name)
         => _instanceLookup.GetMember(receiver, name);
+
+    // The numeric methods validate their own receiver, including detached calls.
+    // Reads expose the unbound function. Only a call supplies the receiver.
+    internal static BuiltInMethod? GetNumericMethod(string name)
+        => name is "getTime" or "setTime" ? _instanceLookup.GetMethod(name) : null;
 }

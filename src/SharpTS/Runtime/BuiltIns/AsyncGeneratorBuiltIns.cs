@@ -18,7 +18,7 @@ public static class AsyncGeneratorBuiltIns
     {
         return name switch
         {
-            "next" => new BuiltInAsyncMethod("next", 0, 1, async (_, receiver, args) =>
+            "next" => new BuiltInAsyncMethod("next", 0, int.MaxValue, async (_, receiver, args) =>
             {
                 if (receiver is SharpTSAsyncGenerator gen)
                 {
@@ -29,7 +29,7 @@ public static class AsyncGeneratorBuiltIns
                 }
                 throw new ThrowException(new SharpTSTypeError("next() called on non-async-generator."));
             }),
-            "return" => new BuiltInAsyncMethod("return", 0, 1, async (_, receiver, args) =>
+            "return" => new BuiltInAsyncMethod("return", 0, int.MaxValue, async (_, receiver, args) =>
             {
                 if (receiver is SharpTSAsyncGenerator gen)
                 {
@@ -40,7 +40,7 @@ public static class AsyncGeneratorBuiltIns
                 }
                 throw new ThrowException(new SharpTSTypeError("return() called on non-async-generator."));
             }),
-            "throw" => new BuiltInAsyncMethod("throw", 0, 1, async (_, receiver, args) =>
+            "throw" => new BuiltInAsyncMethod("throw", 0, int.MaxValue, async (_, receiver, args) =>
             {
                 if (receiver is SharpTSAsyncGenerator gen)
                 {

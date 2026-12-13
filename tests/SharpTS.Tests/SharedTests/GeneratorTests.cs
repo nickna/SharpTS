@@ -590,6 +590,55 @@ public class GeneratorTests
     }
 
     [Theory, ModeData]
+    public void GeneratorMethodsEvaluateAndIgnoreSurplusArguments(ExecutionMode mode)
+    {
+        const string source = """
+            function* values() { yield 1; }
+            async function* asyncValues() { yield 1; }
+            async function check(iter: any) {
+                let effects = 0;
+                console.log(iter.next.length, iter.return.length, iter.throw.length);
+                const first = await iter.next(4, ++effects);
+                console.log(first.value, first.done);
+                const last = await iter.return(6, ++effects);
+                console.log(last.value, last.done);
+                try { await iter.throw(8, ++effects); } catch (e) { console.log(e, effects); }
+            }
+            async function runBoth() {
+                await check(values());
+                await check(asyncValues());
+            }
+            runBoth();
+            """;
+        const string expected = "1 1 1\n1 false\n6 true\n8 3\n";
+        Assert.Equal(expected + expected, TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void PublicResultsRemainIndependentMutableObjects(ExecutionMode mode)
+    {
+        const string source = """
+            function* range() { for (let i = 0; i < 3; i++) yield i; }
+            const iter = range();
+            const first: any = iter.next();
+            const second: any = iter.next();
+            console.log(first.value, second.value, first.done);
+            first.value = 40;
+            Object.defineProperty(second, "done", { get() { return this.value === 1; } });
+            console.log(first.value, first.done, second.value, second.done);
+            delete first.value;
+            first.value = 42;
+            console.log(Object.keys(first).join(","), JSON.stringify(first));
+            const third: any = Object.freeze(iter.next());
+            const descriptor: any = Object.getOwnPropertyDescriptor(third, "value");
+            console.log(third.value, descriptor.enumerable, descriptor.writable, descriptor.configurable);
+            console.log(Object.keys(iter.next()).join(","));
+            """;
+        Assert.Equal("0 1 false\n40 false 1 true\ndone,value {\"done\":false,\"value\":42}\n2 true false false\nvalue,done\n",
+            TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
     public void Generator_IteratorResult_HasCorrectStructure(ExecutionMode mode)
     {
         var source = """

@@ -594,6 +594,16 @@ public partial class Interpreter
             var intrinsic = receiver switch
             {
                 string => GetStringPrototype().GetUnmodifiedMethod(member.Name.Lexeme),
+                SharpTSGenerator generator when member.Name.Lexeme == "next"
+                    && _currentModule is not { DotNetExtensionTypes.Count: > 0 }
+                    => GetUnmodifiedGeneratorNext(generator),
+                SharpTSDate { IsPrototype: false } date
+                    when _currentModule is not { DotNetExtensionTypes.Count: > 0 }
+                    && DateBuiltIns.GetNumericMethod(member.Name.Lexeme) is { } numericMethod
+                    && !date.HasExtra(member.Name.Lexeme)
+                    && !GetDatePrototype().HasExtra(member.Name.Lexeme)
+                    && !GetDatePrototype().IsBuiltInDeleted(member.Name.Lexeme)
+                    => numericMethod,
                 SharpTSArray array when array.GetType() == typeof(SharpTSArray)
                     && CanCallArrayIntrinsic(member.Name.Lexeme, call.Arguments)
                     && !array.HasExplicitPrototype && !array.HasNamedProperty(member.Name.Lexeme)

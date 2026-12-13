@@ -1584,7 +1584,7 @@ public static partial class ObjectBuiltIns
         {
             if (!date.IsPrototype || date.IsBuiltInDeleted(propertyKey))
                 return null;
-            var dateMember = DateBuiltIns.GetMember(date, propertyKey);
+            var dateMember = DateBuiltIns.GetNumericMethod(propertyKey) ?? DateBuiltIns.GetMember(date, propertyKey);
 
             return dateMember is null
                 ? null

@@ -12,7 +12,8 @@ public partial class Interpreter
     internal readonly record struct NumericReturnGuard(TokenType Test, double Bound, double? Constant);
 
     internal bool TryEvaluateNumericReturn(Expr expression, string parameter, double argument,
-        NumericReturnGuard? guard, RuntimeEnvironment closure, SharpTSFunction function, out RuntimeValue result)
+        NumericReturnGuard? guard, RuntimeEnvironment closure, SharpTSFunction function, out RuntimeValue result,
+        string? secondParameter = null, double secondArgument = 0)
     {
         // Check the whole expression before executing any of it. Only numeric
         // operations and calls back to this very function are admitted. There
@@ -23,7 +24,18 @@ public partial class Interpreter
             return false;
         }
 
-        result = RuntimeValue.FromNumber(Evaluate(expression, argument, 1));
+        // A guarded binary recurrence can decode both operands once per outer
+        // call. Still evaluate every self-call, in order, using Number arithmetic.
+        if (guard is { } test && expression is Expr.Binary binary
+            && TryGetRecursiveOffset(binary.Left, out double? left)
+            && TryGetRecursiveOffset(binary.Right, out double? right)
+            && (left.HasValue || right.HasValue))
+        {
+            var recurrence = new NumericRecurrence(test, binary.Operator.Type, left, right);
+            result = RuntimeValue.FromNumber(recurrence.Evaluate(argument, 1));
+        }
+        else
+            result = RuntimeValue.FromNumber(Evaluate(expression, argument, 1));
         return true;
 
         bool IsNumeric(Expr node, int depth)
@@ -33,14 +45,15 @@ public partial class Interpreter
             return node switch
             {
                 Expr.Literal { Value: double } => true,
-                Expr.Variable v => !v.Name.IsGeneratedTemporary && v.Name.Lexeme == parameter
+                Expr.Variable v => !v.Name.IsGeneratedTemporary
+                    && (v.Name.Lexeme == parameter || v.Name.Lexeme == secondParameter)
                     && (!_locals.TryGetValue(v, out int slot) || slot == 0),
                 Expr.Grouping g => IsNumeric(g.Expression, depth + 1),
                 Expr.Binary b => b.Operator.Type is TokenType.PLUS or TokenType.MINUS
                         or TokenType.STAR or TokenType.SLASH or TokenType.PERCENT
                     && IsNumeric(b.Left, depth + 1) && IsNumeric(b.Right, depth + 1),
                 Expr.Call { Callee: Expr.Variable target, Arguments: [var input],
-                    Optional: false, EvalObjectEnvironments: null } => guard.HasValue
+                    Optional: false, EvalObjectEnvironments: null } => guard.HasValue && secondParameter is null
                     && IsSelfReference(target) && IsNumeric(input, depth + 1),
                 _ => false
             };
@@ -62,8 +75,9 @@ public partial class Interpreter
         {
             switch (node)
             {
-                case Expr.Variable:
-                    return input;
+                case Expr.Variable variable:
+                    return secondParameter is not null && variable.Name.Lexeme == secondParameter
+                        ? secondArgument : input;
                 case Expr.Literal literal:
                     return (double)literal.Value!;
                 case Expr.Grouping group:
@@ -75,11 +89,7 @@ public partial class Interpreter
                         ? left + right : EvaluateArithmetic(binary.Operator.Type, left, right);
                 case Expr.Call call:
                     double next = Evaluate(call.Arguments[0], input, callDepth);
-                    // The optimizing JIT can turn a tail call into a jump. Bound
-                    // guest depth even when the native stack stops growing.
-                    const int maxCallDepth = 8192;
-                    if (callDepth >= maxCallDepth || !RuntimeHelpers.TryEnsureSufficientExecutionStack())
-                        throw new ThrowException(new SharpTSRangeError("Maximum call stack size exceeded"));
+                    CheckNumericCallDepth(callDepth);
                     var test = guard!.Value;
                     if (EvaluateComparison(test.Test, next, test.Bound))
                         return test.Constant ?? next;
@@ -88,5 +98,47 @@ public partial class Interpreter
                     throw new System.Diagnostics.UnreachableException();
             }
         }
+    }
+
+    // IsNumeric has already checked each variable and the live self binding.
+    // Null means use the input unchanged, including the sign of zero.
+    private static bool TryGetRecursiveOffset(Expr operand, out double? offset)
+    {
+        if (operand is Expr.Call { Arguments: [Expr.Binary
+            {
+                Left: Expr.Variable, Operator.Type: TokenType.PLUS or TokenType.MINUS,
+                Right: Expr.Literal { Value: double shift }
+            } input] })
+        {
+            offset = input.Operator.Type == TokenType.MINUS ? -shift : shift;
+            return true;
+        }
+        offset = null;
+        return operand is Expr.Variable;
+    }
+
+    private readonly record struct NumericRecurrence(
+        NumericReturnGuard Guard, TokenType Operator, double? LeftOffset, double? RightOffset)
+    {
+        internal double Evaluate(double input, int depth)
+        {
+            if (EvaluateComparison(Guard.Test, input, Guard.Bound))
+                return Guard.Constant ?? input;
+
+            // Both calls are made from the same frame at the same depth.
+            CheckNumericCallDepth(depth);
+            double left = LeftOffset is double l ? Evaluate(input + l, depth + 1) : input;
+            double right = RightOffset is double r ? Evaluate(input + r, depth + 1) : input;
+            return Operator == TokenType.PLUS ? left + right : EvaluateArithmetic(Operator, left, right);
+        }
+    }
+
+    private static void CheckNumericCallDepth(int depth)
+    {
+        // The optimizing JIT can turn a tail call into a jump. Bound guest
+        // depth even when the native stack stops growing.
+        const int maxCallDepth = 8192;
+        if (depth >= maxCallDepth || !RuntimeHelpers.TryEnsureSufficientExecutionStack())
+            throw new ThrowException(new SharpTSRangeError("Maximum call stack size exceeded"));
     }
 }

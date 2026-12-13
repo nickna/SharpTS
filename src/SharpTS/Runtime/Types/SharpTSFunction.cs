@@ -386,6 +386,11 @@ public class SharpTSFunction : ISharpTSCallable, ITypeCategorized
     public SharpTSFunction BindThis(object? thisValue)
         => new(this, receiverScope: null, boundThis: thisValue);
 
+    private static bool IsPlainParameter(Stmt.Parameter parameter)
+        => parameter is { IsRest: false, DefaultValue: null, HasBindingExpressions: false,
+            DestructuredProperties: null, Name.IsGeneratedTemporary: false }
+            && parameter.Name.Lexeme is not ("this" or "arguments");
+
     // A direct parameter return cannot expose its activation. A numeric guard
     // can also finish the call here, provided no declaration can shadow the
     // parameter. On a miss the ordinary body still runs from its first statement.
@@ -393,9 +398,19 @@ public class SharpTSFunction : ISharpTSCallable, ITypeCategorized
         out RuntimeValue value)
     {
         value = default;
-        if (_declaration.Parameters is not [{ IsRest: false, DefaultValue: null, HasBindingExpressions: false,
-                DestructuredProperties: null } parameter]
-            || parameter.Name.IsGeneratedTemporary || parameter.Name.Lexeme is "this" or "arguments"
+        if (_declaration.Parameters is [var firstParameter, var secondParameter])
+        {
+            // Only direct arithmetic on two actual numbers. Defaults, aliasing
+            // and any expression with guest effects require ordinary binding.
+            return arguments.Length >= 2 && arguments[0].IsNumber && arguments[1].IsNumber
+                && _declaration.Body is [Stmt.Return { Value: { } body }]
+                && IsPlainParameter(firstParameter) && IsPlainParameter(secondParameter)
+                && firstParameter.Name.Lexeme != secondParameter.Name.Lexeme
+                && !_declaration.IsStatic && !_hasReceiverScope && interpreter.CanOmitSynchronousScope
+                && interpreter.TryEvaluateNumericReturn(body, firstParameter.Name.Lexeme, arguments[0].AsNumber(),
+                    null, _closure, this, out value, secondParameter.Name.Lexeme, arguments[1].AsNumber());
+        }
+        if (_declaration.Parameters is not [var parameter] || !IsPlainParameter(parameter)
             || !interpreter.CanOmitSynchronousScope)
             return false;
 

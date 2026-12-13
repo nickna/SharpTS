@@ -59,6 +59,7 @@ public class SharpTSGenerator : IEnumerable<object?>, IDisposable, ITypeCategori
 {
     private SharpTSObject? _ownProperties;
     SharpTSObject ISharpTSOwnPropertyObject.OwnProperties => _ownProperties ??= new([]);
+    internal bool HasOwnNext => _ownProperties?.HasProperty("next") == true;
 
     private object? _prototype;
     internal bool HasExplicitPrototype { get; private set; }

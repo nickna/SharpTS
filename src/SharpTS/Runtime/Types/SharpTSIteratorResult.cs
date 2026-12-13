@@ -12,6 +12,8 @@ namespace SharpTS.Runtime.Types;
 /// </remarks>
 public class SharpTSIteratorResult : SharpTSObject
 {
+    private static readonly object BoxedTrue = true;
+    private static readonly object BoxedFalse = false;
     private readonly object? _value;
     private readonly bool _done;
     private readonly Interpreter? _interpreter;
@@ -24,14 +26,25 @@ public class SharpTSIteratorResult : SharpTSObject
         ? RuntimeValue.FromBoxed(_interpreter!.GetPropertyValue(result, "done")).IsTruthy() : _done;
 
     public SharpTSIteratorResult(object? value, bool done)
-        : base(new Dictionary<string, object?>
-        {
-            ["value"] = value,
-            ["done"] = done
-        })
     {
         _value = value;
         _done = done;
+    }
+
+    private protected override Dictionary<string, object?> CreateInitialFields() => new()
+    {
+        ["value"] = _value,
+        ["done"] = _done ? BoxedTrue : BoxedFalse
+    };
+
+    private protected override bool TryGetInitialField(string name, out object? value)
+    {
+        switch (name)
+        {
+            case "value": value = _value; return true;
+            case "done": value = _done ? BoxedTrue : BoxedFalse; return true;
+            default: value = null; return false;
+        }
     }
 
     // Preserve the typed host API without reading value or normalizing the

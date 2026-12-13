@@ -12,6 +12,22 @@ public partial class Interpreter
     private (SharpTSObject FunctionPrototype, SharpTSObject GeneratorPrototype)? _asyncGeneratorIntrinsics;
     private BuiltInMethod? _intrinsicGeneratorNext;
 
+    private BuiltInMethod? GetUnmodifiedGeneratorNext(SharpTSGenerator generator)
+    {
+        // Check each link without invoking guest code. A generator may have
+        // its own next, a replacement prototype, or a modified shared method.
+        if (_generatorIntrinsics is not { } intrinsics || _intrinsicGeneratorNext is not { } next
+            || generator.GetType() != typeof(SharpTSGenerator) || generator.HasOwnNext
+            || generator.Prototype is not SharpTSObject { HasOrdinaryDataStorage: true } prototype)
+            return null;
+        var shared = intrinsics.GeneratorPrototype;
+        if (!ReferenceEquals(prototype, shared)
+            && (!ReferenceEquals(prototype.Prototype, shared) || prototype.HasProperty("next")))
+            return null;
+        return shared.TryGetOrdinaryDataProperty("next", out var value) && ReferenceEquals(value, next)
+            ? next : null;
+    }
+
     private SharpTSObject? _arrayIteratorPrototype;
 
     internal SharpTSObject GetArrayIteratorPrototype()
