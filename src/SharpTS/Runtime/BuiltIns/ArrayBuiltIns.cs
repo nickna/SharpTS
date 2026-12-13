@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Runtime.CompilerServices;
 using SharpTS.Compilation;
 using SharpTS.Execution;
@@ -163,9 +164,44 @@ public static class ArrayBuiltIns
         return new SharpTSArray(sorted) { IntrinsicPrototype = interp.GetArrayPrototype() };
     }
 
-    /// <summary>
-    /// Performs a stable sort using LINQ OrderBy (which is stable).
-    /// </summary>
+    // Keep the original position as a tie-breaker, including for signed zeros
+    // and equal infinities. The scratch array contains no guest references.
+    private readonly record struct NumericSortKey(double Value, int Index) : IComparable<NumericSortKey>
+    {
+        public int CompareTo(NumericSortKey other)
+            => Value < other.Value ? -1 : Value > other.Value ? 1 : Index.CompareTo(other.Index);
+    }
+
+    private static List<object?>? TrySortByNumericKey(List<object?> items, string property)
+    {
+        var buffer = ArrayPool<NumericSortKey>.Shared.Rent(items.Count);
+        try
+        {
+            var keys = buffer.AsSpan(0, items.Count);
+            for (int i = 0; i < keys.Length; i++)
+            {
+                object? value = items[i];
+                // Only snapshot ordinary own data. A getter, live namespace
+                // binding or coercion can change the next comparison.
+                if (property.Length != 0 && (value is not SharpTSObject { CanSnapshotSortKey: true } record
+                    || !record.TryGetOrdinaryDataProperty(property, out value)))
+                    return null;
+                // Subtraction involving NaN compares equal to *every* value.
+                // Preserve the ordinary comparison sequence in that case.
+                if (value is not double number || double.IsNaN(number)) return null;
+                keys[i] = new(number, i);
+            }
+            keys.Sort();
+            var sorted = new List<object?>(items.Count);
+            foreach (var key in keys) sorted.Add(items[key.Index]);
+            return sorted;
+        }
+        finally
+        {
+            ArrayPool<NumericSortKey>.Shared.Return(buffer);
+        }
+    }
+
     private static List<object?> StableSort(
         List<object?> items,
         ISharpTSCallable? compareFn,
@@ -173,6 +209,11 @@ public static class ArrayBuiltIns
     {
         if (items.Count <= 1)
             return items;
+
+        if (interp.DebugController is null
+            && compareFn is SharpTSArrowFunction { SimpleSortProperty: { } property }
+            && TrySortByNumericKey(items, property) is { } sorted)
+            return sorted;
 
         try
         {
@@ -208,7 +249,7 @@ public static class ArrayBuiltIns
             // Keep ordinary invocation while debugging so comparator frames and
             // expression breakpoints remain visible.
             if (interp.DebugController is null
-                && fn is SharpTSArrowFunction { HasSimpleSortComparator: true } arrow)
+                && fn is SharpTSArrowFunction { SimpleSortProperty: not null } arrow)
                 _simpleNumericArrow = arrow;
         }
 
@@ -1197,6 +1238,7 @@ public static class ArrayBuiltIns
                 interpreter, denseArray, length, checkForHoles: false);
         if (useDenseFastPath)
         {
+            defined.EnsureCapacity((int)length);
             for (int index = 0; index < length; index++)
             {
                 object? value = denseArray!.GetRaw(index);
