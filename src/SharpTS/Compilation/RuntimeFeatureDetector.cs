@@ -47,6 +47,7 @@ public sealed partial class RuntimeFeatureDetector
         "String"
     };
     private readonly HashSet<string> _stringPrototypeAliases = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _arrayConstructorAliases = new(StringComparer.Ordinal) { "Array" };
     private readonly HashSet<string> _mathAliases = new(StringComparer.Ordinal)
     {
         "Math"
@@ -832,6 +833,7 @@ public sealed partial class RuntimeFeatureDetector
                     TrackGlobalObjectAlias(var.Name.Lexeme, var.Initializer);
                     TrackNumberAlias(var.Name.Lexeme, var.Initializer);
                     TrackStringAlias(var.Name.Lexeme, var.Initializer);
+                    TrackArrayConstructorAlias(var.Name.Lexeme, var.Initializer);
                     TrackMathAlias(var.Name.Lexeme, var.Initializer);
                     TrackDateAlias(var.Name.Lexeme, var.Initializer);
                     TrackRegExpAlias(var.Name.Lexeme, var.Initializer);
@@ -846,6 +848,7 @@ public sealed partial class RuntimeFeatureDetector
                 TrackGlobalObjectAlias(cst.Name.Lexeme, cst.Initializer);
                 TrackNumberAlias(cst.Name.Lexeme, cst.Initializer);
                 TrackStringAlias(cst.Name.Lexeme, cst.Initializer);
+                TrackArrayConstructorAlias(cst.Name.Lexeme, cst.Initializer);
                 TrackMathAlias(cst.Name.Lexeme, cst.Initializer);
                 TrackDateAlias(cst.Name.Lexeme, cst.Initializer);
                 TrackRegExpAlias(cst.Name.Lexeme, cst.Initializer);
@@ -1274,6 +1277,8 @@ public sealed partial class RuntimeFeatureDetector
                     _set.UsesDate = true;
                 if (IsDatePrototype(gi))
                     _set.UsesDatePrototypeMutation = true;
+                if (IsArrayPrototype(gi) || gi.Index is Expr.Literal { Value: "__proto__" })
+                    _set.UsesArrayPrototypeMutation = true;
                 if (IsStringPrototype(gi))
                     _set.UsesStringPrototypeMutation = true;
                 if (gi.Index is Expr.Literal { Value: string computedGlobalName })
@@ -1526,6 +1531,7 @@ public sealed partial class RuntimeFeatureDetector
                 TrackGlobalObjectAlias(asg.Name.Lexeme, asg.Value);
                 TrackNumberAlias(asg.Name.Lexeme, asg.Value);
                 TrackStringAlias(asg.Name.Lexeme, asg.Value);
+                TrackArrayConstructorAlias(asg.Name.Lexeme, asg.Value);
                 TrackMathAlias(asg.Name.Lexeme, asg.Value);
                 TrackDateAlias(asg.Name.Lexeme, asg.Value);
                 TrackRegExpAlias(asg.Name.Lexeme, asg.Value);
@@ -2444,17 +2450,27 @@ public sealed partial class RuntimeFeatureDetector
             || _typeMap?.Get(expr) is TypeInfo.Promise;
     }
 
-    private static bool IsArrayPrototype(Expr expr) => expr switch
+    private void TrackArrayConstructorAlias(string name, Expr initializer)
     {
-        Expr.Get
-        {
-            Object: Expr.Variable { Name.Lexeme: "Array" },
-            Name.Lexeme: "prototype"
-        } => true,
-        Expr.Grouping grouping => IsArrayPrototype(grouping.Expression),
-        Expr.TypeAssertion assertion => IsArrayPrototype(assertion.Expression),
-        Expr.Satisfies satisfies => IsArrayPrototype(satisfies.Expression),
-        Expr.NonNullAssertion nonNull => IsArrayPrototype(nonNull.Expression),
+        if (IsArrayConstructor(initializer))
+            _arrayConstructorAliases.Add(name);
+    }
+
+    private bool IsArrayConstructor(Expr expr) => ExpressionUnwrapper.Unwrap(expr) switch
+    {
+        Expr.Variable variable => _arrayConstructorAliases.Contains(variable.Name.Lexeme),
+        Expr.Get { Name.Lexeme: "Array" } get => IsGlobalObject(get.Object),
+        Expr.GetIndex { Index: Expr.Literal { Value: "Array" } } get => IsGlobalObject(get.Object),
+        _ => false
+    };
+
+    private bool IsArrayPrototype(Expr expr) => ExpressionUnwrapper.Unwrap(expr) switch
+    {
+        Expr.Get { Name.Lexeme: "prototype" } get => IsArrayConstructor(get.Object),
+        // An opaque key on the constructor can export Array.prototype. Once
+        // exported, a later alias write can replace push before a private loop.
+        Expr.GetIndex { Index: Expr.Literal { Value: "prototype" } or not Expr.Literal } get =>
+            IsArrayConstructor(get.Object),
         _ => false
     };
 

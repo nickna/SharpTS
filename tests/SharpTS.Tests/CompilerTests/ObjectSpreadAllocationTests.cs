@@ -54,6 +54,18 @@ public class ObjectSpreadAllocationTests
     }
 
     [Fact]
+    public void ComputedPrototypeReadDisablesPrivateRowStorage()
+    {
+        const string source = RetainedRows + "\nconst proto: any = Array['prototype'];";
+        var collect = StableNumericHotPathTests.FindFunction(StableNumericHotPathTests.Compile(source), "collect");
+        Assert.DoesNotContain(collect.GetMethodBody()!.LocalVariables, local =>
+            local.LocalType.IsGenericType && local.LocalType.GetGenericTypeDefinition() == typeof(List<>) &&
+            local.LocalType.GetGenericArguments()[0].IsValueType);
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal(27d, collect.Invoke(null, [2d]));
+    }
+
+    [Fact]
     public void DynamicBoundsStillCoerceOnEveryLoopCondition()
     {
         const string source = RetainedRows + """
