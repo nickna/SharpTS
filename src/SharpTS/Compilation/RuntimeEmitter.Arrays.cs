@@ -33,6 +33,7 @@ public partial class RuntimeEmitter
         Type UndefinedType,
         FunctionOwnPrototypeInputs OwnPrototype,
         MethodInfo IsBuiltinDeleted,
+        FieldInfo MathSingleton,
         EmittedGuestOwnPropertyRuntime? GuestOwnProperties = null,
         EmittedTypedArrayRuntime? TypedArrays = null
     );
@@ -383,7 +384,8 @@ public partial class RuntimeEmitter
                 inputs.ProxyDescriptor,
                 inputs.ProxyOwnKeys,
                 inputs.Symbols,
-                inputs.UndefinedType
+                inputs.UndefinedType,
+                new ProxyRecordInputs(inputs.DescriptorStorage.HasPropertyDescriptors, inputs.MathSingleton)
             ),
             () => il.Emit(OpCodes.Ldarg_0),
             notProxyLabel,

@@ -11,6 +11,45 @@ namespace SharpTS.Tests.InterpreterTests;
 [Collection(GarbageCollectionTestsCollection.Name)]
 public sealed class InterpreterExecutionFrameLifetimeTests
 {
+    [Fact]
+    public void ScopeUnwindRestoresOnlyTheEnvironmentAndCapturedContextsRemainIndependent()
+    {
+        using var interpreter = new Interpreter(TextWriter.Null, TextWriter.Null);
+        var root = interpreter.Environment;
+        var scope = new RuntimeEnvironment(root);
+        Func<object?, bool, object?> callback = (value, _) => value;
+        var generator = new SharpTSAsyncGenerator([], scope, interpreter, "nested", new object());
+        ExecutionContext? captured = null;
+        scope.Define("capture", BuiltInMethod.CreateV2("capture", 0, (owner, _, _) =>
+        {
+            owner.YieldCallback = callback;
+            owner.CurrentAsyncGenerator = generator;
+            captured = ExecutionContext.Capture();
+            return RuntimeValue.Undefined;
+        }));
+
+        var result = interpreter.ExecuteBlock(TestHarness.ParseOrThrow("capture();"), scope);
+        Assert.False(result.IsAbrupt);
+        Assert.Same(root, interpreter.Environment);
+        Assert.Same(callback, interpreter.YieldCallback);
+        Assert.Same(generator, interpreter.CurrentAsyncGenerator);
+
+        Assert.NotNull(captured);
+        interpreter.YieldCallback = null;
+        interpreter.CurrentAsyncGenerator = null;
+        ExecutionContext.Run(captured, _ =>
+        {
+            Assert.Same(scope, interpreter.Environment);
+            Assert.Same(callback, interpreter.YieldCallback);
+            Assert.Same(generator, interpreter.CurrentAsyncGenerator);
+            interpreter.SetEnvironment(new RuntimeEnvironment(scope));
+        }, null);
+        Assert.Same(root, interpreter.Environment);
+        Assert.Null(interpreter.YieldCallback);
+        Assert.Null(interpreter.CurrentAsyncGenerator);
+        captured.Dispose();
+    }
+
     private sealed class GuestPayload(Interpreter owner)
     {
         public Interpreter Owner { get; } = owner;

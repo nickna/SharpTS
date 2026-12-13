@@ -31,6 +31,30 @@ namespace SharpTS.Tests.SharedTests;
 /// </summary>
 public class LoopBodyBlockScopeCaptureTests
 {
+    [Theory, ModeData]
+    public void BranchBindingsStayLocalWhenTheOuterBlockHasNoDeclarations(ExecutionMode mode)
+    {
+        const string source = """
+            function collect() {
+                const reads: any[] = [];
+                const x = 90;
+                for (let i = 0; i < 4; i++) {
+                    if (i % 2 === 0) {
+                        const x = i;
+                        reads.push(() => x);
+                    } else {
+                        let x = i;
+                        const offset = 10;
+                        reads.push(() => x + offset);
+                    }
+                }
+                console.log(x, reads[0](), reads[1](), reads[2](), reads[3]());
+            }
+            collect();
+            """;
+        Assert.Equal("90 0 11 2 13\n", TestHarness.Run(source, mode));
+    }
+
     [Fact]
     public void SingleLexicalBindingPreservesInitializationCaptureAndEvalConflicts()
     {

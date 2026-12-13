@@ -284,8 +284,8 @@ public partial class ILCompiler
                         .Take(flattenedInfo.RegularParameterCount)
                         .Concat(Enumerable.Repeat(_types.Double, restArity))
                         .ToArray();
-                    var companionReturn = StableNumericRestFunctionAnalyzer.ReturnsNumberForArity(funcStmt, restArity)
-                        ? _types.Double : returnType;
+                    bool numericBody = StableNumericRestFunctionAnalyzer.ReturnsNumberForArity(funcStmt, restArity);
+                    var companionReturn = numericBody ? _types.Double : returnType;
                     var companion = _programType.DefineMethod(
                         $"{qualifiedFunctionName}$rest$arity{restArity}$variant{variantIndex}",
                         MethodAttributes.Private | MethodAttributes.Static | MethodAttributes.HideBySig,
@@ -316,6 +316,11 @@ public partial class ILCompiler
                         entryIL.Emit(OpCodes.Call, companion);
                         entryIL.Emit(OpCodes.Ret);
                         _functionEmissionPolicy.RequireNumericRest4Producer();
+                        // Eliding a selected function value requires a proof from
+                        // the body, independent of the public return annotation.
+                        if (numericBody && !EmitDebugSymbols && !funcStmt.HasDynamicThis &&
+                            funcStmt.ThisType is null && funcStmt.Decorators is not { Count: > 0 })
+                            _functions.NumericRest4Companions[methodBuilder] = (funcStmt.Name, companion);
                         if (_nativeNumericRest4Binding is { } nativeBinding)
                             nativeBinding.RegisterProducer(methodBuilder, entry, _runtime!.FunctionAttributes.NumericRest4Ctor);
                         else

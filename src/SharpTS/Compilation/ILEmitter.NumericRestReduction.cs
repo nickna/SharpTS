@@ -44,6 +44,7 @@ public partial class ILEmitter
             return null;
 
         int firstArg, secondArg = -1;
+        MethodBuilder? firstCompanion = null, secondCompanion = null;
         Expr? selection = null;
         if (body.Count == 1)
         {
@@ -57,9 +58,15 @@ public partial class ILEmitter
                 name.Lexeme == first.Name.Lexeme || name.Lexeme == second.Name.Lexeme ||
                 test.Operator.Type is not (TokenType.EQUAL_EQUAL or TokenType.EQUAL_EQUAL_EQUAL or TokenType.BANG_EQUAL or
                     TokenType.BANG_EQUAL_EQUAL or TokenType.LESS or TokenType.LESS_EQUAL or TokenType.GREATER or TokenType.GREATER_EQUAL) ||
-                !IsCounterNumber(test.Left) || !IsCounterNumber(test.Right) ||
-                !IsPlainParameter(first, _ctx.Types.Object, out firstArg) || !IsPlainParameter(second, _ctx.Types.Object, out secondArg))
+                !IsCounterNumber(test.Left) || !IsCounterNumber(test.Right))
                 return null;
+            if (!IsPlainParameter(first, _ctx.Types.Object, out firstArg) ||
+                !IsPlainParameter(second, _ctx.Types.Object, out secondArg))
+            {
+                firstCompanion = ResolveCompanion(first);
+                secondCompanion = ResolveCompanion(second);
+                if (firstCompanion == null || secondCompanion == null) return null;
+            }
             selection = test;
         }
 
@@ -76,8 +83,8 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Ldloc, accumulator);
         IL.Emit(OpCodes.Isinst, _ctx.Types.Double);
         IL.Emit(OpCodes.Brfalse, fallback);
-        var firstEntry = GuardEntry(firstArg);
-        var secondEntry = selection is null ? null : GuardEntry(secondArg);
+        var firstEntry = firstCompanion is null ? GuardEntry(firstArg) : null;
+        var secondEntry = selection is not null && secondCompanion is null ? GuardEntry(secondArg) : null;
         IL.Emit(OpCodes.Ldloc, accumulator);
         IL.Emit(OpCodes.Unbox_Any, _ctx.Types.Double);
         IL.Emit(OpCodes.Stloc, sum);
@@ -89,21 +96,26 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Bge_Un, finish);
         IL.Emit(OpCodes.Ldloc, sum);
         if (selection is null)
-            IL.Emit(OpCodes.Ldloc, firstEntry);
+            IL.Emit(OpCodes.Ldloc, firstEntry!);
         else
         {
             var alternate = IL.DefineLabel();
             var selected = IL.DefineLabel();
             EmitConditionCheck(selection);
             IL.Emit(OpCodes.Brfalse, alternate);
-            IL.Emit(OpCodes.Ldloc, firstEntry);
+            if (firstCompanion != null) EmitCompanionCall(firstCompanion);
+            else IL.Emit(OpCodes.Ldloc, firstEntry!);
             IL.Emit(OpCodes.Br, selected);
             IL.MarkLabel(alternate);
-            IL.Emit(OpCodes.Ldloc, secondEntry!);
+            if (secondCompanion != null) EmitCompanionCall(secondCompanion);
+            else IL.Emit(OpCodes.Ldloc, secondEntry!);
             IL.MarkLabel(selected);
         }
-        foreach (var argument in call.Arguments) EmitExpressionAsDouble(argument);
-        IL.Emit(OpCodes.Callvirt, entryType.GetMethod("Invoke")!);
+        if (firstCompanion is null)
+        {
+            foreach (var argument in call.Arguments) EmitExpressionAsDouble(argument);
+            IL.Emit(OpCodes.Callvirt, entryType.GetMethod("Invoke")!);
+        }
         IL.Emit(OpCodes.Add);
         IL.Emit(OpCodes.Stloc, sum);
         IL.Emit(OpCodes.Ldloc, counter);
@@ -130,6 +142,32 @@ public partial class ILEmitter
                 TokenType.SLASH or TokenType.PERCENT => IsCounterNumber(b.Left) && IsCounterNumber(b.Right),
             _ => false
         };
+
+        MethodBuilder? ResolveCompanion(Expr.Variable variable)
+        {
+            // A local, capture, or live module slot must still resolve as a value.
+            // Also match the checked declaration so a same-named method from
+            // another scope cannot grant permission to bypass value dispatch.
+            string name = variable.Name.Lexeme;
+            if (Resolver.HasVariable(name) || TryGetClassDefinitionCaptureSlot(name, out _) ||
+                _ctx.HasLoopBodyBindingAccess(name) ||
+                !_ctx.Functions.TryGetValue(_ctx.ResolveFunctionName(name), out var method) ||
+                _ctx.NumericRest4Companions?.TryGetValue(method, out var target) != true ||
+                types.GetValueBinding(variable.Name) is not { } binding ||
+                types.GetValueBinding(target.Declaration) != binding)
+                return null;
+            return target.Companion;
+        }
+
+        void EmitCompanionCall(MethodBuilder companion)
+        {
+            // The const alias is used only by this call. Evaluate arguments on
+            // the selected branch without materializing either function value.
+            foreach (var argument in call.Arguments) EmitExpressionAsDouble(argument);
+            // Match the delegate's cancellation poll after argument evaluation.
+            IL.Emit(OpCodes.Call, runtime.Cancellation.Check);
+            IL.Emit(OpCodes.Call, companion);
+        }
 
         LocalBuilder GuardEntry(int parameter)
         {

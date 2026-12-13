@@ -63,13 +63,16 @@ public partial class RuntimeEmitter
 
     private readonly record struct ProxyOwnKeysHelperBodiesInputs(MethodBuilder GetProperty, EmittedNumericCoercionRuntime NumericCoercion);
 
+    private readonly record struct ProxyRecordInputs(MethodInfo HasPropertyDescriptors, FieldInfo MathSingleton);
+
     private readonly record struct ProxyOwnKeysCheckInputs(
         EmittedBooleanRuntime Booleans,
         MethodBuilder GetProperty,
         ProxyDescriptorCallInputs ProxyDescriptor,
         ProxyOwnKeysCallInputs ProxyOwnKeys,
         EmittedSymbolRuntime Symbols,
-        Type UndefinedType
+        Type UndefinedType,
+        ProxyRecordInputs? Record = null
     );
 
     private readonly record struct ProxySetCallInputs(MethodInfo Set, MethodInfo GetOwnPropertyDescriptor,
@@ -973,8 +976,8 @@ public partial class RuntimeEmitter
 
         il.MarkLabel(proxyLabel);
 
-        if (enumerableOnly && _features.UsesProxy && inputs.ProxyOwnKeys.NativeProxyRejection is null)
-            EmitOwnedProxyEnumerableKeys(il, inputs, emitLoadObj);
+        if (enumerableOnly && inputs.Record is { } record && _features.UsesProxy && inputs.ProxyOwnKeys.NativeProxyRejection is null)
+            EmitOwnedProxyEnumerableKeys(il, inputs, record, emitLoadObj);
 
         var keysListLocal = il.DeclareLocal(_types.ListOfObject);
         EmitProxyOwnKeysCompiledCall(il, inputs.ProxyOwnKeys, emitLoadObj);

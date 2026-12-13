@@ -159,7 +159,35 @@ public class SharpTSGenerator : IEnumerable<object?>, IDisposable, ITypeCategori
     /// Ignored on the first call, which only starts the body — there is no suspended
     /// yield waiting to receive it.
     /// </param>
-    public SharpTSIteratorResult Next(object? sentValue)
+    public SharpTSIteratorResult Next(object? sentValue) => NextCore(sentValue).ToResult(_interpreter);
+
+    // Only public calls expose an iterator result. Native consumers read the
+    // step directly, except when yield* forwards an observable guest object.
+    private readonly record struct Step(object? Value, bool Done, bool Delegated = false)
+    {
+        internal SharpTSIteratorResult ToResult(Interpreter interpreter) => Delegated
+            ? new SharpTSIteratorResult(interpreter, Value!)
+            : new SharpTSIteratorResult(Value, Done);
+    }
+
+    internal bool TryMoveNext(out object? value)
+    {
+        var step = NextCore(SharpTSUndefined.Instance);
+        if (step.Delegated)
+        {
+            if (!RuntimeValue.FromBoxed(_interpreter.GetPropertyValue(step.Value, "done")).IsTruthy())
+            {
+                value = _interpreter.GetPropertyValue(step.Value, "value");
+                return true;
+            }
+            value = null;
+            return false;
+        }
+        value = step.Value;
+        return !step.Done;
+    }
+
+    private Step NextCore(object? sentValue)
     {
         ThrowIfExecuting();
 
@@ -167,7 +195,7 @@ public class SharpTSGenerator : IEnumerable<object?>, IDisposable, ITypeCategori
         // delivered exactly once (when the body finishes); later next() calls report
         // undefined (ECMA-262 §27.5.3.3 → CreateIterResultObject(undefined, true)).
         if (_closed || _state == State.Completed || _shutdownToken.IsCancellationRequested)
-            return new SharpTSIteratorResult(SharpTSUndefined.Instance, done: true);
+            return new Step(SharpTSUndefined.Instance, Done: true);
 
         if (_workerThread is null)
         {
@@ -180,11 +208,11 @@ public class SharpTSGenerator : IEnumerable<object?>, IDisposable, ITypeCategori
                     if (_range.MoveNext(resumed: _state == State.Suspended))
                     {
                         _state = State.Suspended;
-                        return new SharpTSIteratorResult(_range.Current, done: false);
+                        return new Step(_range.Current, Done: false);
                     }
                     _range = null;
                     _state = State.Completed;
-                    return new SharpTSIteratorResult(SharpTSUndefined.Instance, done: true);
+                    return new Step(SharpTSUndefined.Instance, Done: true);
                 }
             }
 
@@ -236,7 +264,7 @@ public class SharpTSGenerator : IEnumerable<object?>, IDisposable, ITypeCategori
         _state = State.Running;
         _callerReady.Set();
 
-        return AwaitWorker();
+        return AwaitWorker().ToResult(_interpreter);
     }
 
     /// <summary>
@@ -264,7 +292,7 @@ public class SharpTSGenerator : IEnumerable<object?>, IDisposable, ITypeCategori
         _state = State.Running;
         _callerReady.Set();
 
-        return AwaitWorker();
+        return AwaitWorker().ToResult(_interpreter);
     }
 
     /// <summary>
@@ -272,7 +300,7 @@ public class SharpTSGenerator : IEnumerable<object?>, IDisposable, ITypeCategori
     /// worker exception (an uncaught throw or a finally that threw) or builds the iterator
     /// result. Shared by <see cref="Next(object?)"/>, <see cref="Return"/> and <see cref="Throw"/>.
     /// </summary>
-    private SharpTSIteratorResult AwaitWorker()
+    private Step AwaitWorker()
     {
         _workerReady.Wait();
         _workerReady.Reset();
@@ -286,11 +314,9 @@ public class SharpTSGenerator : IEnumerable<object?>, IDisposable, ITypeCategori
         }
 
         if (_state == State.Completed)
-            return new SharpTSIteratorResult(_returnValue, done: true);
+            return new Step(_returnValue, Done: true);
 
-        return _yieldedIteratorResult
-            ? new SharpTSIteratorResult(_interpreter, _yieldedValue!)
-            : new SharpTSIteratorResult(_yieldedValue, done: false);
+        return new Step(_yieldedValue, Done: false, Delegated: _yieldedIteratorResult);
     }
 
     /// <summary>
@@ -486,10 +512,9 @@ public class SharpTSGenerator : IEnumerable<object?>, IDisposable, ITypeCategori
             while (true)
             {
                 done = true;
-                var result = Next();
-                if (result.Done) yield break;
+                if (!TryMoveNext(out var value)) yield break;
                 done = false;
-                yield return result.Value;
+                yield return value;
             }
         }
         finally

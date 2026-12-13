@@ -61,8 +61,7 @@ internal static class ParameterBinder
         Interpreter interpreter,
         List<Stmt>? body = null)
     {
-        ReserveParameterBindings(parameters, body, environment);
-        var initializers = ParameterInitializers(body);
+        var initializers = ReserveParameterBindings(parameters, body, environment, out _).Initializers;
         for (int i = 0; i < parameters.Count; i++)
         {
             var param = parameters[i];
@@ -108,18 +107,18 @@ internal static class ParameterBinder
     }
 
     /// <summary>
-    /// Binds parameters to RuntimeValue arguments without boxing.
-    /// Used by the V2 call path for user-defined functions.
+    /// Binds RuntimeValue arguments and prepares the body with a single
+    /// lookup of its declaration layout and scan of the formal parameters.
     /// </summary>
-    internal static void BindRV(
+    internal static (List<Stmt> Statements, RuntimeEnvironment Environment) BindAndPrepareBodyRV(
         List<Stmt.Parameter> parameters,
         ReadOnlySpan<RuntimeValue> arguments,
         RuntimeEnvironment environment,
         Interpreter interpreter,
         List<Stmt>? body = null)
     {
-        ReserveParameterBindings(parameters, body, environment);
-        var initializers = ParameterInitializers(body);
+        var bindings = ReserveParameterBindings(parameters, body, environment, out bool separateBody);
+        var initializers = bindings.Initializers;
         for (int i = 0; i < parameters.Count; i++)
         {
             var param = parameters[i];
@@ -164,6 +163,7 @@ internal static class ParameterBinder
             environment.DefineRV(param.Name.Lexeme, value);
             InitializeBinding(param, initializers, environment, interpreter);
         }
+        return PrepareBody(parameters, bindings, separateBody, environment, interpreter);
     }
 
     /// <summary>
@@ -180,8 +180,7 @@ internal static class ParameterBinder
         Interpreter interpreter,
         List<Stmt>? body = null)
     {
-        ReserveParameterBindings(parameters, body, environment);
-        var initializers = ParameterInitializers(body);
+        var initializers = ReserveParameterBindings(parameters, body, environment, out _).Initializers;
         for (int i = 0; i < parameters.Count; i++)
         {
             var param = parameters[i];
@@ -246,17 +245,20 @@ internal static class ParameterBinder
                 yield return (i, parameters[i].Name);
     }
 
-    private static void ReserveParameterBindings(List<Stmt.Parameter> parameters, List<Stmt>? body,
-        RuntimeEnvironment environment)
+    private static BodyBindings ReserveParameterBindings(List<Stmt.Parameter> parameters, List<Stmt>? body,
+        RuntimeEnvironment environment, out bool separateBody)
     {
         environment.EvalVariableEnvironment = environment;
-        if (!HasParameterExpressions(parameters)) return;
+        var bindings = GetBodyBindings(body);
+        separateBody = HasParameterExpressions(parameters);
+        if (!separateBody) return bindings;
         // Every formal binding owns its TDZ before any default runs. A formal named
         // arguments also masks the invocation's already-materialized arguments object.
         foreach (var parameter in parameters)
             environment.ReserveLexical(parameter.Name.Lexeme, replaceExisting: true);
-        foreach (var name in GetBodyBindings(body).DestructuredNames)
+        foreach (var name in bindings.DestructuredNames)
             environment.ReserveLexical(name.Lexeme, replaceExisting: true);
+        return bindings;
     }
 
     internal static Dictionary<string, Stmt.Sequence>? ParameterInitializers(List<Stmt>? body)
@@ -311,24 +313,34 @@ internal static class ParameterBinder
     internal static (List<Stmt> Statements, RuntimeEnvironment Environment) PrepareBody(
         List<Stmt.Parameter> parameters, List<Stmt>? body, RuntimeEnvironment parameterEnvironment,
         Interpreter interpreter)
+        => PrepareBody(parameters, GetBodyBindings(body), HasParameterExpressions(parameters),
+            parameterEnvironment, interpreter);
+
+    private static (List<Stmt> Statements, RuntimeEnvironment Environment) PrepareBody(
+        List<Stmt.Parameter> parameters, BodyBindings bindings, bool separateBody,
+        RuntimeEnvironment parameterEnvironment, Interpreter interpreter)
     {
-        var bindings = GetBodyBindings(body);
         if (bindings.HasUseStrict)
             parameterEnvironment.RequireUnmappedArguments();
         var statements = bindings.Statements;
-        bool separateBody = HasParameterExpressions(parameters);
         var environment = separateBody
             ? new RuntimeEnvironment(parameterEnvironment)
             : parameterEnvironment;
         environment.EvalVariableEnvironment = environment;
         if (bindings.Declarations.Count == 0) return (statements, environment);
-        var parameterNames = parameters.Select(parameter => parameter.Name.Lexeme).ToHashSet(StringComparer.Ordinal);
-        if (parameterEnvironment.IsDefinedLocally("arguments")) parameterNames.Add("arguments");
-        foreach (var name in bindings.DestructuredNames) parameterNames.Add(name.Lexeme);
+        // A var-only body sharing the parameter scope already has the right
+        // slots. Only separate scopes or hoisted functions need a name set.
+        HashSet<string>? parameterNames = null;
+        if (separateBody || bindings.FunctionNames.Count != 0)
+        {
+            parameterNames = parameters.Select(parameter => parameter.Name.Lexeme).ToHashSet(StringComparer.Ordinal);
+            if (parameterEnvironment.IsDefinedLocally("arguments")) parameterNames.Add("arguments");
+            foreach (var name in bindings.DestructuredNames) parameterNames.Add(name.Lexeme);
+        }
 
         // Replace a shared parameter binding before the body executes. An
         // arguments map still observes this same environment slot.
-        if (!separateBody && bindings.FunctionNames.Overlaps(parameterNames))
+        if (!separateBody && parameterNames is not null && bindings.FunctionNames.Overlaps(parameterNames))
             foreach (var function in statements.OfType<Stmt.Function>())
                 if (function.Body is not null && parameterNames.Contains(function.Name.Lexeme))
                     environment.Define(function.Name.Lexeme, interpreter.CreateHoistedFunction(function, environment));
@@ -338,7 +350,7 @@ internal static class ParameterBinder
             // Function initialization runs in ExecuteBlock and overrides a
             // same-name parameter copy. Do not hide it behind a precreated slot.
             if (isFunction || bindings.FunctionNames.Contains(name.Lexeme) || environment.IsDefinedLocally(name.Lexeme)) continue;
-            environment.Define(name.Lexeme, parameterNames.Contains(name.Lexeme)
+            environment.DefineRV(name.Lexeme, parameterNames?.Contains(name.Lexeme) == true
                 ? parameterEnvironment.Get(name) : RuntimeValue.Undefined);
         }
         return (statements, environment);

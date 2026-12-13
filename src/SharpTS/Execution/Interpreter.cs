@@ -410,8 +410,8 @@ public partial class Interpreter : IDisposable
     /// </summary>
     internal Func<object?, bool, object?>? YieldCallback
     {
-        get => CurrentExecutionFrame.YieldCallback;
-        set => CurrentExecutionFrame = CurrentExecutionFrame with { YieldCallback = value };
+        get => _yieldCallback.Value;
+        set => _yieldCallback.Value = _isDisposed ? null : value;
     }
 
     /// <summary>
@@ -424,8 +424,8 @@ public partial class Interpreter : IDisposable
     /// </summary>
     internal Runtime.Types.SharpTSAsyncGenerator? CurrentAsyncGenerator
     {
-        get => CurrentExecutionFrame.AsyncGenerator;
-        set => CurrentExecutionFrame = CurrentExecutionFrame with { AsyncGenerator = value };
+        get => _asyncGenerator.Value;
+        set => _asyncGenerator.Value = _isDisposed ? null : value;
     }
 
     /// <summary>
@@ -1240,7 +1240,9 @@ public partial class Interpreter : IDisposable
         // AsyncLocal values are rooted by the caller's ExecutionContext, even
         // after this interpreter is otherwise unreachable. Clear on every call
         // so idempotent disposal also releases a separately inherited context.
-        _executionFrame.Value = null;
+        _activeEnvironment.Value = null;
+        _yieldCallback.Value = null;
+        _asyncGenerator.Value = null;
         if (_isDisposed)
         {
             // Already disposed - idempotent disposal pattern

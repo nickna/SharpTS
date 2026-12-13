@@ -2071,6 +2071,7 @@ public partial class RuntimeEmitter
                 runtime.Sentinels.UndefinedType,
                 new FunctionOwnPrototypeInputs(runtime.FunctionValues, runtime.FunctionAttributes, runtime.GeneratorPrototypes.Kind),
                 runtime.ObjectState.IsBuiltinDeleted,
+                runtime.Math.SingletonField,
                 runtime.GuestOwnProperties,
                 TypedArrays: runtime.TypedArrays
             )
