@@ -245,7 +245,7 @@ internal static class StableCustomIteratorAnalyzer
             if (property.Key is Expr.ComputedKey computed)
             {
                 // Any other computed key might overwrite either method.
-                if (iterator is not null || !IsSymbolIterator(computed.Expression) ||
+                if (iterator is not null || !IsSymbolIterator(computed.Expression, typeMap) ||
                     property.Value is not Expr.ArrowFunction method)
                     return false;
                 iterator = method;
@@ -275,19 +275,15 @@ internal static class StableCustomIteratorAnalyzer
         return true;
     }
 
-    private static bool IsSymbolIterator(Expr expression) => expression switch
-    {
-        Expr.Get
+    // A lexical Symbol can supply an arbitrary key, including "next".
+    private static bool IsSymbolIterator(Expr expression, TypeMap types) =>
+        ExpressionUnwrapper.Unwrap(expression) is Expr.Get
         {
-            Object: Expr.Variable { Name.Lexeme: "Symbol" },
-            Name.Lexeme: "iterator"
-        } => true,
-        Expr.Grouping grouping => IsSymbolIterator(grouping.Expression),
-        Expr.TypeAssertion assertion => IsSymbolIterator(assertion.Expression),
-        Expr.Satisfies satisfies => IsSymbolIterator(satisfies.Expression),
-        Expr.NonNullAssertion nonNull => IsSymbolIterator(nonNull.Expression),
-        _ => false
-    };
+            Object: Expr.Variable { Name.Lexeme: "Symbol" } symbol,
+            Name.Lexeme: "iterator", Optional: false
+        } && (types.GetValueBinding(symbol.Name) is null ||
+            types.GetValueBinding(symbol.Name) is { Declarations.Count: 0 } &&
+            types.Get(symbol) is TypeInfo.Interface { Name: "SymbolConstructor" });
 
     private static bool ReturnsOnlyThis(Expr.ArrowFunction method)
     {

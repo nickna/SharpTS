@@ -9,6 +9,54 @@ namespace SharpTS.Tests.InterpreterTests;
 
 public sealed class NumericIterationTests
 {
+    [Theory]
+    [InlineData("+", 16)]
+    [InlineData("-", 4)]
+    [InlineData("*", 60)]
+    [InlineData("/", 10d / 3 / 2)]
+    [InlineData("%", 0)]
+    public void PartlyConsumedDescendingRangePreservesOrderAndCompletes(string op, double expected)
+    {
+        using var interpreter = new Interpreter(TextWriter.Null, TextWriter.Null);
+        var statements = TestHarness.ParseOrThrow($$"""
+            function* values() { for (let i = 4; i >= 1; --i) yield i; }
+            function run() {
+                const iter = values();
+                iter.next();
+                let total = 10;
+                for (const item of iter) total = total {{op}} item;
+                return iter.next().done ? total : -1;
+            }
+            run();
+            """);
+        new VariableResolver(interpreter).Resolve(statements);
+        Assert.True(interpreter.CanOmitSynchronousScope);
+        Assert.Equal(expected, interpreter.InterpretRepl(statements));
+    }
+
+    [Fact]
+    public void OverriddenNextCanChangeTheAccumulatorWhileResumingANumericRange()
+    {
+        using var interpreter = new Interpreter(TextWriter.Null, TextWriter.Null);
+        var statements = TestHarness.ParseOrThrow("""
+            function* values() { for (let i = 1; i <= 3; i++) yield i; }
+            function run() {
+                const iter: any = values();
+                const next = iter.next;
+                let total = 0;
+                iter.next = () => {
+                    total = total * 10;
+                    return next.call(iter);
+                };
+                for (const item of iter) total = total + item;
+                return total;
+            }
+            run();
+            """);
+        new VariableResolver(interpreter).Resolve(statements);
+        Assert.Equal(1230d, interpreter.InterpretRepl(statements));
+    }
+
     [Fact]
     public void GeneratorArithmeticAvoidsPerElementEnvironmentsAndNumberBoxes()
     {

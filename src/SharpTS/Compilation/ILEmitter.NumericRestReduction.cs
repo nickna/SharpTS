@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Reflection.Emit;
 using SharpTS.Parsing;
 
@@ -72,7 +73,6 @@ public partial class ILEmitter
 
         var fallback = IL.DefineLabel();
         var complete = _ctx.ILBuilder.DefineLabel("rest_reduction_complete");
-        var start = IL.DefineLabel();
         var finish = IL.DefineLabel();
         var sum = IL.DeclareLocal(_ctx.Types.Double);
         var entryType = typeof(Func<double, double, double, double, double>);
@@ -88,13 +88,36 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Ldloc, accumulator);
         IL.Emit(OpCodes.Unbox_Any, _ctx.Types.Double);
         IL.Emit(OpCodes.Stloc, sum);
-        IL.MarkLabel(start);
-        EmitCancellationCheck();
-        IL.Emit(OpCodes.Ldloc, counter);
-        IL.Emit(OpCodes.Conv_R8);
-        IL.Emit(OpCodes.Ldarg, boundArg);
-        IL.Emit(OpCodes.Bge_Un, finish);
-        IL.Emit(OpCodes.Ldloc, sum);
+        if (selection is null && types.GetValueBinding(op.Name) is { } parameter &&
+            _ctx.NumericRest4Hints?.GetValueOrDefault(parameter) is { } hint)
+        {
+            // GuardEntry already checked the wrapper's capability. Compare by
+            // reference so an unrelated callable can never select this body.
+            IL.Emit(OpCodes.Ldarg, firstArg);
+            IL.Emit(OpCodes.Castclass, runtime.FunctionValues.Type);
+            IL.Emit(OpCodes.Call, runtime.FunctionValues.GetMethodInfo);
+            // GetMethodFromHandle can allocate even after warmup. All calls
+            // for this declaration share the same immutable expected method.
+            var cached = hint.CachedMethod ??= _ctx.ProgramType!.DefineField(
+                $"{hint.Method.Name}$numericRest4<Method>", _ctx.Types.MethodInfo, FieldAttributes.Static | FieldAttributes.Private);
+            var ready = IL.DefineLabel();
+            IL.Emit(OpCodes.Ldsfld, cached);
+            IL.Emit(OpCodes.Dup);
+            IL.Emit(OpCodes.Brtrue, ready);
+            IL.Emit(OpCodes.Pop);
+            _ctx.Types.EmitLoadMethodInfoViaHandle(IL, hint.Method);
+            IL.Emit(OpCodes.Dup);
+            IL.Emit(OpCodes.Stsfld, cached);
+            IL.MarkLabel(ready);
+            var indirect = IL.DefineLabel();
+            IL.Emit(OpCodes.Bne_Un, indirect);
+            var directStart = BeginReduction();
+            EmitCompanionCall(hint.Companion);
+            EndReduction(directStart);
+            IL.MarkLabel(indirect);
+        }
+
+        var start = BeginReduction();
         if (selection is null)
             IL.Emit(OpCodes.Ldloc, firstEntry!);
         else
@@ -116,14 +139,7 @@ public partial class ILEmitter
             foreach (var argument in call.Arguments) EmitExpressionAsDouble(argument);
             IL.Emit(OpCodes.Callvirt, entryType.GetMethod("Invoke")!);
         }
-        IL.Emit(OpCodes.Add);
-        IL.Emit(OpCodes.Stloc, sum);
-        IL.Emit(OpCodes.Ldloc, counter);
-        IL.Emit(OpCodes.Ldc_I4_1);
-        IL.Emit(OpCodes.Conv_I8);
-        IL.Emit(OpCodes.Add);
-        IL.Emit(OpCodes.Stloc, counter);
-        IL.Emit(OpCodes.Br, start);
+        EndReduction(start);
         IL.MarkLabel(finish);
         IL.Emit(OpCodes.Ldloc, sum);
         IL.Emit(OpCodes.Box, _ctx.Types.Double);
@@ -159,10 +175,33 @@ public partial class ILEmitter
             return target.Companion;
         }
 
+        Label BeginReduction()
+        {
+            var backEdge = IL.DefineLabel();
+            IL.MarkLabel(backEdge);
+            EmitCancellationCheck();
+            IL.Emit(OpCodes.Ldloc, counter);
+            IL.Emit(OpCodes.Conv_R8);
+            IL.Emit(OpCodes.Ldarg, boundArg);
+            IL.Emit(OpCodes.Bge_Un, finish);
+            IL.Emit(OpCodes.Ldloc, sum);
+            return backEdge;
+        }
+
+        void EndReduction(Label backEdge)
+        {
+            IL.Emit(OpCodes.Add);
+            IL.Emit(OpCodes.Stloc, sum);
+            IL.Emit(OpCodes.Ldloc, counter);
+            IL.Emit(OpCodes.Ldc_I4_1);
+            IL.Emit(OpCodes.Conv_I8);
+            IL.Emit(OpCodes.Add);
+            IL.Emit(OpCodes.Stloc, counter);
+            IL.Emit(OpCodes.Br, backEdge);
+        }
+
         void EmitCompanionCall(MethodBuilder companion)
         {
-            // The const alias is used only by this call. Evaluate arguments on
-            // the selected branch without materializing either function value.
             foreach (var argument in call.Arguments) EmitExpressionAsDouble(argument);
             // Match the delegate's cancellation poll after argument evaluation.
             IL.Emit(OpCodes.Call, runtime.Cancellation.Check);

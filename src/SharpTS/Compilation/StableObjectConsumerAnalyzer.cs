@@ -29,7 +29,7 @@ internal static class StableObjectConsumerAnalyzer
         {
             if (!TrySummarize(function, out var summary)) continue;
             foreach (var call in calls.GetValueOrDefault(function) ?? [])
-                if (!call.Optional && call.Arguments is [Expr.Variable]
+                if (!call.Optional && call.Arguments is [Expr.Variable or Expr.GetIndex]
                     && call.Callee is Expr.Variable callee && callee.Name.Lexeme == function.Name.Lexeme)
                     results[call] = summary;
         }

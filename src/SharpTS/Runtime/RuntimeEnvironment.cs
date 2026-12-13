@@ -253,17 +253,26 @@ public class RuntimeEnvironment : ScopeChain<RuntimeValue, RuntimeEnvironment>
         => new(enclosing, name, ReservedLexical, isCatchParameter: false);
 
     // A separate activation still owns each call's bindings, including when a closure keeps
-    // them alive. Small calls can hold both the receiver and one parameter without a dictionary.
-    internal sealed class SingleParameterCall(RuntimeEnvironment enclosing, bool strictMode, string parameter)
+    // them alive. Only two-parameter calls pay for a second inline slot.
+    internal class ParameterCall(RuntimeEnvironment enclosing, bool strictMode, string parameter)
         : RuntimeEnvironment(enclosing, parameter, RuntimeValue.Undefined, isCatchParameter: false, strictMode: strictMode)
     {
         internal RuntimeValue Receiver;
     }
 
+    internal sealed class TwoParameterCall(RuntimeEnvironment enclosing, bool strictMode, string first, string second)
+        : ParameterCall(enclosing, strictMode, first)
+    {
+        internal readonly string SecondName = second;
+        internal RuntimeValue SecondValue = RuntimeValue.Undefined;
+    }
+
     private ref RuntimeValue InlineBinding(string name)
     {
-        if (_hasDirectBinding && name == _directBindingName) return ref _directBindingValue;
-        if (name == "this" && this is SingleParameterCall call) return ref call.Receiver;
+        if (!_hasDirectBinding) return ref Unsafe.NullRef<RuntimeValue>();
+        if (name == _directBindingName) return ref _directBindingValue;
+        if (name == "this" && this is ParameterCall call) return ref call.Receiver;
+        if (this is TwoParameterCall pair && name == pair.SecondName) return ref pair.SecondValue;
         return ref Unsafe.NullRef<RuntimeValue>();
     }
 
@@ -273,10 +282,12 @@ public class RuntimeEnvironment : ScopeChain<RuntimeValue, RuntimeEnvironment>
         {
             if (VmLexicalBindings is { } lexicals)
                 foreach (string name in lexicals.Names) yield return name;
-            if (this is SingleParameterCall)
+            if (this is ParameterCall)
                 yield return "this";
             if (_hasDirectBinding)
                 yield return _directBindingName!;
+            if (this is TwoParameterCall pair)
+                yield return pair.SecondName;
             if (_values != null)
             {
                 foreach (string name in _values.Keys)

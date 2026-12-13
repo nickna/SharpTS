@@ -78,3 +78,39 @@ The dynamic control improved in all five pairs and the exact loop in four.
 Concurrent local builds and tests affected the timings, especially the first
 two rounds. The allocation deltas and code size changes are more reliable
 than the estimated speedups.
+
+## Keeping a numeric range counter local
+
+On `b0cace56e`, the JIT already inlined the exact iterator's `next` method.
+With tiering disabled, `DOTNET_JitDisasm=*stableCustomIterator*` showed a
+load and store of the captured counter on every step. Keeping the counter
+and sum in separate registers removed that dependency. The emitted loop
+still polls for cancellation before each step. It stores the counter back
+on both normal exit and cancellation so a subsequent read observes the
+completed steps. Both versions acquire the iterator and read its `next`
+method before the loop.
+
+The compiler checks the bindings and storage for both numeric captures
+and the local sum. Only a comparison, a snapshot of the prior counter, a
+literal increment or decrement and plain result records qualify. A step
+with other effects or a different loop body keeps the ordinary direct
+call. An alias or a protocol mutation keeps dynamic dispatch.
+
+Three fresh processes per cell used the same Windows host, SDK, Node,
+drivers and 1,000 ms warm-up and 600 ms sampling target as above. Each
+round rotated the order starting with main, candidate and Node. The
+drivers verified **4,999,950,000** for 100,000 steps. Both builds passed
+IL verification. Measurements used default tiering. The development
+build preceded the final lexical `Symbol` and closure-owner checks.
+
+| Driver | Main launch means (ms) | Candidate launch means (ms) | Node launch means (ms) |
+| --- | ---: | ---: | ---: |
+| Exact | 0.17544 / 0.18320 / 0.18539 | 0.05244 / 0.04885 / 0.05089 | 0.36448 / 0.31521 / 0.32791 |
+| Dynamic | 2.10897 / 1.94577 / 1.59586 | 1.72513 / 1.58999 / 1.60141 | 0.28015 / 0.30579 / 0.26240 |
+
+The exact median fell from **0.18320 to 0.05089 ms**. The final checks
+preserved the 441-byte candidate method body byte for byte, down from
+459 bytes on main. Its three launch means were 0.05192, 0.05370 and
+0.06991 ms. The dynamic control produced identical 1,193-byte IL on
+all three builds. Its final means were 1.92517, 1.76793 and 2.71564 ms.
+Concurrent builds and tests contribute to variation on this host.

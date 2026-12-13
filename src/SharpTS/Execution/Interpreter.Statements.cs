@@ -806,8 +806,10 @@ public partial class Interpreter
         // captured next can both be overridden, even on a native generator.
         if (iterable is SharpTSGenerator && TryGetCustomIteratorProtocol(iterable) is { } record)
         {
+            var intrinsic = ReferenceEquals(record.Next, _intrinsicGeneratorNext)
+                ? record.Iterator as SharpTSGenerator : null;
             return IterateWithBreakContinue(EnumerateIteratorRecord(record), static step => step.ToRuntimeValue(),
-                forOf.Variable, forOf.IsDeclaration && !forOf.IsVar, forOf.Body, labels);
+                forOf.Variable, forOf.IsDeclaration && !forOf.IsVar, forOf.Body, labels, intrinsic);
         }
 
         // First, check for Symbol.iterator protocol on objects/instances
@@ -1473,7 +1475,8 @@ public partial class Interpreter
 
     // next() can mutate the accumulator or change the type of either operand.
     // Recheck each step before skipping the observable scope.
-    private bool TryApplyNumericIterationUpdate(Token target, TokenType op, double right, out RuntimeValue value)
+    private bool TryApplyNumericIterationUpdate(Token target, TokenType op, double right,
+        SharpTSGenerator? intrinsic, out RuntimeValue value)
     {
         value = default;
         if (!CanOmitSynchronousScope) return false;
@@ -1482,8 +1485,15 @@ public partial class Interpreter
         if (scope.VmLexicalBindings is not null || scope.HasObjectBinding(name)
             || scope.IsUninitializedLocally(name) || scope.GetAt(0, name) is not { IsNumber: true } left)
             return false;
-        value = RuntimeValue.FromNumber(op == TokenType.PLUS
-            ? left.AsNumber() + right : EvaluateArithmetic(op, left.AsNumber(), right));
+        // A private numeric range has no observable steps between yields.
+        // Commit before resuming the enumerator, including on a switch to the
+        // worker path. Other iterators commit after every individual step.
+        double result = left.AsNumber();
+        do
+        {
+            result = op == TokenType.PLUS ? result + right : EvaluateArithmetic(op, result, right);
+        } while (intrinsic is not null && intrinsic.TryAdvanceNumericRange(this, out right));
+        value = RuntimeValue.FromNumber(result);
         scope.AssignAt(0, target, value);
         return true;
     }
@@ -1495,7 +1505,8 @@ public partial class Interpreter
         => IterateWithBreakContinue(elements, RuntimeValue.FromBoxed, variable, isDeclaration, body, labels);
 
     private ExecutionResult IterateWithBreakContinue<T>(IEnumerable<T> elements, Func<T, RuntimeValue> readValue,
-        Token variable, bool isDeclaration, Stmt body, IReadOnlyList<string>? labels)
+        Token variable, bool isDeclaration, Stmt body, IReadOnlyList<string>? labels,
+        SharpTSGenerator? intrinsic = null)
     {
         var completion = ExecutionResult.Success(RuntimeValue.Undefined);
         var update = isDeclaration ? GetNumericIterationUpdate(variable, body) : null;
@@ -1508,7 +1519,8 @@ public partial class Interpreter
                 ThrowIfExecutionCancelled();
                 var current = readValue(iterator.Current);
                 if (update is { } operation && current.IsNumber
-                    && TryApplyNumericIterationUpdate(operation.Target, operation.Operation, current.AsNumber(), out var value))
+                    && TryApplyNumericIterationUpdate(operation.Target, operation.Operation, current.AsNumber(),
+                        intrinsic, out var value))
                 {
                     completion = ExecutionResult.Success(value);
                     continue;

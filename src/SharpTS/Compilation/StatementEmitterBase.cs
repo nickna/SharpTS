@@ -610,7 +610,11 @@ public abstract partial class StatementEmitterBase : ExpressionEmitterBase
     /// reintroducing the #74 hang. The volatile read forbids that hoist and was
     /// measured to cost nothing here.
     /// </remarks>
-    protected void EmitCancellationCheck()
+    protected void EmitCancellationCheck() => EmitCancellationCheck(null);
+
+    // Optimized loops may need to publish a deferred store before cancellation
+    // becomes observable to an enclosing catch or finally.
+    private protected void EmitCancellationCheck(Action? beforeThrow)
     {
         if (Ctx.Runtime is null)
             return;
@@ -619,6 +623,7 @@ public abstract partial class StatementEmitterBase : ExpressionEmitterBase
         IL.Emit(OpCodes.Volatile);
         IL.Emit(OpCodes.Ldsfld, Ctx.Runtime.Cancellation.Requested);
         IL.Emit(OpCodes.Brfalse, notCancelled);
+        beforeThrow?.Invoke();
         IL.Emit(OpCodes.Call, Ctx.Runtime.Cancellation.BuildException);
         IL.Emit(OpCodes.Throw);
         IL.MarkLabel(notCancelled);
@@ -902,7 +907,7 @@ public abstract partial class StatementEmitterBase : ExpressionEmitterBase
 
         EnterLoop(endLabel, continueLabel);
         IL.MarkLabel(startLabel);
-        EmitCancellationCheckWithAccumulatorFlush(accumulatorName, accumulatorLocal);
+        EmitCancellationCheck(() => EmitBoxedAccumulatorStore(accumulatorName, accumulatorLocal));
 
         IL.Emit(OpCodes.Ldloc, counterLocal);
         IL.Emit(OpCodes.Ldloc, valuesLocal);
@@ -1031,26 +1036,6 @@ public abstract partial class StatementEmitterBase : ExpressionEmitterBase
         IL.Emit(OpCodes.Box, Ctx.Types.Double);
         if (!Resolver.TryStoreVariable(name))
             throw new InvalidOperationException($"Unable to store Promise.all accumulator '{name}'.");
-    }
-
-    private void EmitCancellationCheckWithAccumulatorFlush(string name, LocalBuilder accumulator)
-    {
-        if (Ctx.Runtime is null)
-        {
-            return;
-        }
-
-        var notCancelled = IL.DefineLabel();
-        IL.Emit(OpCodes.Volatile);
-        IL.Emit(OpCodes.Ldsfld, Ctx.Runtime.Cancellation.Requested);
-        IL.Emit(OpCodes.Brfalse, notCancelled);
-
-        // The generic loop stores after each iteration. Mirror its observable partial value on
-        // the cold cancellation path without introducing a hot-path box.
-        EmitBoxedAccumulatorStore(name, accumulator);
-        IL.Emit(OpCodes.Call, Ctx.Runtime.Cancellation.BuildException);
-        IL.Emit(OpCodes.Throw);
-        IL.MarkLabel(notCancelled);
     }
 
     protected virtual string GetForLoopCellStorageName(Stmt.For loop, string name) => name;

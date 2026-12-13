@@ -11,6 +11,73 @@ namespace SharpTS.Tests.CompilerTests;
 
 public class ObjectSpreadAllocationTests
 {
+    private const string RetainedRows = """
+        function consume(value: any): number {
+            value.x = value.x + value.b;
+            return value.x + value.b;
+        }
+        function collect(n: number): number {
+            const rows: any[] = [];
+            for (let i = 0; i < n; i++) {
+                const source = { x: i };
+                const row = { ...source, b: i + 1 };
+                row.b = row.b + 1;
+                rows.push(row);
+            }
+            let total: number = 0;
+            for (let j = 0; j < n; j++) {
+                total = total + consume(rows[j]);
+            }
+            for (let k = 0; k < n; k++) {
+                total = total + consume(rows[k]);
+            }
+            return total;
+        }
+        """;
+
+    [Fact]
+    public void PrivateListStoresIndependentRowsAndCommitsConsumerWrites()
+    {
+        var collect = StableNumericHotPathTests.FindFunction(StableNumericHotPathTests.Compile(RetainedRows), "collect");
+        Assert.Contains(collect.GetMethodBody()!.LocalVariables, local =>
+            local.LocalType.IsGenericType && local.LocalType.GetGenericTypeDefinition() == typeof(List<>) &&
+            local.LocalType.GetGenericArguments()[0].IsValueType);
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(RetainedRows));
+        Assert.Equal(51d, collect.Invoke(null, [2.5d]));
+        Assert.Equal(0d, collect.Invoke(null, [double.NaN]));
+        Assert.Equal(0d, collect.Invoke(null, [-1d]));
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        object? result = collect.Invoke(null, [10_000d]);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(350_065_000d, result);
+        Assert.True(allocated < 200_000, $"Allocated {allocated} bytes for 10,000 two-number rows.");
+    }
+
+    [Fact]
+    public void DynamicBoundsStillCoerceOnEveryLoopCondition()
+    {
+        const string source = RetainedRows + """
+
+            let calls = 0;
+            const input: any = { value: { valueOf() { calls++; return 2; } } };
+            console.log(collect(input.value), calls);
+            """;
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("27 9\n", TestHarness.RunCompiled(source));
+    }
+
+    [Theory]
+    [InlineData("rows[0].x = 20;", "67\n")]
+    [InlineData("const alias = rows; alias[0] = rows[1];", "46\n")]
+    [InlineData("Object.defineProperty(rows[0], 'b', { get() { return 3; } });", "32\n")]
+    public void ObservedRowsKeepOrdinaryProperties(string observation, string expected)
+    {
+        var source = RetainedRows.Replace("let total", observation + " let total", StringComparison.Ordinal) +
+            "\nconsole.log(collect(2));";
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal(expected, TestHarness.RunCompiled(source));
+    }
+
     [Fact]
     public void LastPushMaterializesIndependentRowsAfterTheirLocalUpdates()
     {

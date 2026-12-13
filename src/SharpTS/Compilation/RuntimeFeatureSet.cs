@@ -26,6 +26,7 @@ public sealed class RuntimeFeatureSet
     internal bool UsesArrayConstructorMutation { get; set; }
     internal HashSet<Expr.ArrayLiteral> LocalRecordNumericArrays { get; } = new(ReferenceEqualityComparer.Instance);
     internal Dictionary<Stmt.Const, ProjectedRecordListPlan> ProjectedRecordLists { get; } = new(ReferenceEqualityComparer.Instance);
+    internal Dictionary<Expr.Call, TypeSystem.ObjectConsumerInfo> IndexedObjectConsumers { get; } = new(ReferenceEqualityComparer.Instance);
     /// <summary>
     /// Closed record shapes reachable from a direct, one-argument
     /// <c>JSON.stringify</c> call. Object-literal emission uses this allow-list

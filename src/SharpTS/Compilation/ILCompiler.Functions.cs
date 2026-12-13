@@ -570,7 +570,7 @@ public partial class ILCompiler
             var parameters = methodBuilder.GetParameters();
             if (parameters.Length == funcStmt.Parameters.Count && parameters.Any(p => p.ParameterType == _types.Object) &&
                 parameters.All(p => p.ParameterType == _types.Object || p.ParameterType == _types.Double) &&
-                GuardedNumericLoopBounds.Analyze(funcStmt, _typeMap, i => parameters[i].ParameterType == _types.Object)
+                GuardedNumericLoopBounds.Analyze(funcStmt, _typeMap, _features, i => parameters[i].ParameterType == _types.Object)
                     is { } bounds)
             {
                 var numericMethod = _programType.DefineMethod(
@@ -584,10 +584,11 @@ public partial class ILCompiler
                 EmitNumericBoundsDispatch(methodBuilder, parameters, numericMethod);
                 EmitSyncFunctionBody(funcStmt, qualifiedFunctionName, ordinaryEntry, numericMethod, bounds);
             }
-            else if (_typeMap.HasPromotedObjectCalls && parameters.Length == funcStmt.Parameters.Count &&
+            else if ((_typeMap.HasPromotedObjectCalls || _features?.IndexedObjectConsumers.Count > 0) &&
+                parameters.Length == funcStmt.Parameters.Count &&
                 parameters.All(p => p.ParameterType == _types.Double))
             {
-                directBounds = GuardedNumericLoopBounds.Analyze(funcStmt, _typeMap, _ => false);
+                directBounds = GuardedNumericLoopBounds.Analyze(funcStmt, _typeMap, _features, _ => false);
             }
         }
         EmitSyncFunctionBody(funcStmt, qualifiedFunctionName, ordinaryEntry, methodBuilder, directBounds);
@@ -618,6 +619,35 @@ public partial class ILCompiler
         il.MarkLabel(fallback);
     }
 
+    private Dictionary<BindingSymbol, NumericRest4Hint?>? _numericRest4Hints;
+
+    // Select at most one direct-call candidate per callback parameter. The
+    // actual argument can differ even when every visible caller passes it.
+    private Dictionary<BindingSymbol, NumericRest4Hint?> FindNumericRest4Hints(RawCallStorageAnalysis storage)
+    {
+        var targets = new Dictionary<BindingSymbol, NumericRest4Hint>(ReferenceEqualityComparer.Instance);
+        foreach (var (method, target) in _functions.NumericRest4Companions)
+            if (_typeMap.GetValueBinding(target.Declaration) is { } binding)
+                targets[binding] = new(method, target.Companion);
+
+        var hints = new Dictionary<BindingSymbol, NumericRest4Hint?>(ReferenceEqualityComparer.Instance);
+        foreach (var call in storage.Calls)
+        {
+            if (storage.DirectTarget(call) is not Stmt.Function function) continue;
+            for (int i = 0; i < Math.Min(call.Arguments.Count, function.Parameters.Count); i++)
+            {
+                if (call.Arguments[i] is not Expr.Variable argument ||
+                    _typeMap.GetValueBinding(argument.Name) is not { } binding ||
+                    !targets.TryGetValue(binding, out var hint) ||
+                    _typeMap.GetValueBinding(function.Parameters[i].Name) is not { } parameter)
+                    continue;
+                if (!hints.TryAdd(parameter, hint) && hints[parameter] != hint)
+                    hints[parameter] = null;
+            }
+        }
+        return hints;
+    }
+
     private void EmitSyncFunctionBody(Stmt.Function funcStmt, string qualifiedFunctionName,
         MethodBuilder ordinaryEntry, MethodBuilder methodBuilder, GuardedNumericLoopBounds? bounds)
     {
@@ -642,6 +672,8 @@ public partial class ILCompiler
 
         var ctx = CreateModuleMemberContext(il, methodBuilder);
         ctx.NumericLoopBounds = bounds;
+        if (_functions.NumericRest4Companions.Count != 0 && _rawCallStorage != null)
+            ctx.NumericRest4Hints = _numericRest4Hints ??= FindNumericRest4Hints(_rawCallStorage);
         ConfigureNewTargetBody(ctx, methodBuilder);
         if (_stableSelfCallFunctions.Contains(funcStmt))
             ctx.StableDirectSelfCallTarget = ordinaryEntry;

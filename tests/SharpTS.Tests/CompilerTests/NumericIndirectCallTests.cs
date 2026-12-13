@@ -135,6 +135,43 @@ public class NumericIndirectCallTests
         }
     }
 
+    [Fact]
+    public void ObservedParameterDirectCallStillChecksTheActualTarget()
+    {
+        const string source = """
+            function add(...v: number[]): number { return v[0] + v[1] + v[2] + v[3]; }
+            function extra(...v: number[]): number { return v[0] + v[1] + v[2] + v[3] + 1; }
+            function raw(...v: number[]): number { const value: any = "x"; return value; }
+            function sum(n: number, op: (...v: number[]) => number): any {
+                let total: any = 0.5;
+                for (let i = 0; i < n; i++) total = total + op(i, 1, 2, 3);
+                return total;
+            }
+            function call(n: number): any { return sum(n, add); }
+            """;
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        var assembly = Compile(source);
+        var sum = FindFunction(assembly, "sum");
+        var calls = ReadInstructions(sum).Select(i => i.Operand).OfType<MethodBase>().ToArray();
+        Assert.Contains(calls, m => m.Name.Contains("add$rest$arity4", StringComparison.Ordinal));
+        Assert.Contains(calls, m => m.DeclaringType == typeof(Func<double, double, double, double, double>));
+        Assert.Contains(calls, m => m.Name == "InvokeMethodValue");
+        var factory = assembly.GetType("$TSFunction")!.GetMethod("GetOrCreate")!;
+        object Wrap(string name) => factory.Invoke(null, [FindFunction(assembly, name), name, 0])!;
+        var run = sum.CreateDelegate<Func<double, object, object>>();
+        object add = Wrap("add");
+        Assert.Equal(21.5, run(3, add));
+        Assert.Equal(24.5, run(3, Wrap("extra")));
+        Assert.Equal("0.5xxx", run(3, Wrap("raw")));
+        Assert.Equal(0.5, run(0, new object()));
+        for (int i = 0; i < 10; i++) run(1000, add);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        object result = run(10000, add);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(50055000.5, result);
+        Assert.InRange(allocated, 0L, 512L);
+    }
+
     [Theory, ModeData]
     public void RestUpdatesPreserveSequentialReadsCalleeCaptureAndEscapingAliases(ExecutionMode mode)
     {

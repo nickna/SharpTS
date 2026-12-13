@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using SharpTS.Compilation;
 using SharpTS.Execution;
 using SharpTS.Runtime;
@@ -172,12 +173,12 @@ public static class ArrayBuiltIns
             => Value < other.Value ? -1 : Value > other.Value ? 1 : Index.CompareTo(other.Index);
     }
 
-    private static List<object?>? TrySortByNumericKey(List<object?> items, string property)
+    private static bool TrySortByNumericKey(Span<object?> items, string property)
     {
-        var buffer = ArrayPool<NumericSortKey>.Shared.Rent(items.Count);
+        var buffer = ArrayPool<NumericSortKey>.Shared.Rent(items.Length);
         try
         {
-            var keys = buffer.AsSpan(0, items.Count);
+            var keys = buffer.AsSpan(0, items.Length);
             for (int i = 0; i < keys.Length; i++)
             {
                 object? value = items[i];
@@ -185,16 +186,28 @@ public static class ArrayBuiltIns
                 // binding or coercion can change the next comparison.
                 if (property.Length != 0 && (value is not SharpTSObject { HasOrdinaryDataStorage: true } record
                     || !record.TryGetOrdinaryDataProperty(property, out value)))
-                    return null;
+                    return false;
                 // Subtraction involving NaN compares equal to *every* value.
                 // Preserve the ordinary comparison sequence in that case.
-                if (value is not double number || double.IsNaN(number)) return null;
+                if (value is not double number || double.IsNaN(number)) return false;
                 keys[i] = new(number, i);
             }
+            // Sort only the keys so swapping them doesn't also move guest
+            // references at every comparison. Gather each reference once.
             keys.Sort();
-            var sorted = new List<object?>(items.Count);
-            foreach (var key in keys) sorted.Add(items[key.Index]);
-            return sorted;
+            var sorted = ArrayPool<object?>.Shared.Rent(items.Length);
+            try
+            {
+                var scratch = sorted.AsSpan(0, items.Length);
+                for (int i = 0; i < keys.Length; i++)
+                    scratch[i] = items[keys[i].Index];
+                scratch.CopyTo(items);
+            }
+            finally
+            {
+                ArrayPool<object?>.Shared.Return(sorted, clearArray: true);
+            }
+            return true;
         }
         finally
         {
@@ -212,8 +225,8 @@ public static class ArrayBuiltIns
 
         if (interp.DebugController is null
             && compareFn is SharpTSArrowFunction { SimpleSortProperty: { } property }
-            && TrySortByNumericKey(items, property) is { } sorted)
-            return sorted;
+            && TrySortByNumericKey(CollectionsMarshal.AsSpan(items), property))
+            return items;
 
         try
         {
@@ -1243,12 +1256,20 @@ public static class ArrayBuiltIns
 
         long length = ToLength(
             interpreter.GetPropertyValue(receiver, "length"), interpreter);
-        var defined = new List<object?>();
-        long undefinedCount = 0;
         var denseArray = receiver as SharpTSArray;
         bool useDenseFastPath = denseArray is not null
             && CanUseDenseSortFastPath(
                 interpreter, denseArray, length, checkForHoles: false);
+        // A hole, undefined, a non-numeric key or any observable lookup
+        // rejects the live span before the first write.
+        if (useDenseFastPath && length > 1 && interpreter.DebugController is null
+            && compareFn is SharpTSArrowFunction { SimpleSortProperty: { } property }
+            && denseArray!.TryGetDenseSortSpan(out var items)
+            && TrySortByNumericKey(items, property))
+            return receiver;
+
+        var defined = new List<object?>();
+        long undefinedCount = 0;
         if (useDenseFastPath)
         {
             defined.EnsureCapacity((int)length);

@@ -40,7 +40,9 @@ public sealed class StableCustomIteratorTests
     [Fact]
     public void StableCustomIterator_UsesDirectNextAndCompactResultSlots()
     {
-        Assembly assembly = Compile(StableSource);
+        // A general body still consumes the actual next result.
+        string source = StableSource.Replace("total + value", "total + value * 2");
+        Assembly assembly = Compile(source);
         MethodInfo iterate = FindFunction(assembly, "iterate");
         var instructions = ReadInstructions(iterate).ToArray();
 
@@ -65,7 +67,77 @@ public sealed class StableCustomIteratorTests
             .Single(method => method.ReturnType.Name == "$StableNumberIteratorResult");
         Assert.DoesNotContain(ReadInstructions(next), instruction =>
             instruction.OpCode == OpCodes.Box);
+        Assert.Equal(90d, iterate.Invoke(null, [10d]));
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+    }
+
+    [Fact]
+    public void ShadowedSymbol_DoesNotProveTheIteratorProtocol()
+    {
+        var assembly = Compile(StableSource.Replace("iterate(n: number)", "iterate(n: number, Symbol: any)"));
+        Assert.Contains(ReadInstructions(FindFunction(assembly, "iterate")),
+            i => i.Operand is MethodBase { Name: "InvokeCapturedIteratorNext" });
+    }
+
+    [Fact]
+    public void NumericRangeSum_AcquiresTheIteratorAndKeepsTheCounterLocal()
+    {
+        var iterate = FindFunction(Compile(StableSource), "iterate");
+        var instructions = ReadInstructions(iterate).ToArray();
+        Assert.Contains(instructions, i => i.Operand is MethodBase { Name: "GetIteratorFunction" });
+        Assert.Contains(instructions, i => i.OpCode == OpCodes.Volatile);
+        int cancel = Array.FindIndex(instructions, i => i.Operand is MethodBase { Name: "BuildCancellationException" });
+        Assert.True(cancel > 0);
+        Assert.Equal(OpCodes.Stfld, instructions[cancel - 1].OpCode);
+        Assert.Equal("current", instructions[cancel - 1].Operand?.Name);
+        Assert.DoesNotContain(instructions, i =>
+            i.Operand is MethodInfo { ReturnType.Name: "$StableNumberIteratorResult" });
+        Assert.Equal(0d, iterate.Invoke(null, [double.NaN]));
+        Assert.Equal(6d, iterate.Invoke(null, [3.5d]));
         Assert.Empty(TestHarness.CompileAndVerifyOnly(StableSource));
+    }
+
+    [Theory, ModeData]
+    public void NumericRangeSum_PublishesTheCounterAndReadsEachNewLimit(ExecutionMode mode)
+    {
+        const string source = """
+            function run(limit: number) {
+                let current: number = 3;
+                const range = {
+                    [Symbol.iterator]() { return this; },
+                    next() {
+                        if (current >= limit) {
+                            const old = current;
+                            current = current - 0.5;
+                            return { value: old, done: false };
+                        }
+                        return { value: 0, done: true };
+                    },
+                    return() { console.log("closed"); return { value: 0, done: true }; }
+                };
+                let total: number = 1;
+                for (const value of range) total = total + value;
+                console.log(total, current);
+                limit = 1;
+                let second: number = 0;
+                for (const value of range) second = second + value;
+                console.log(second, current);
+            }
+            run(2);
+            """;
+        if (mode == ExecutionMode.Compiled)
+        {
+            Assert.DoesNotContain(ReadInstructions(FindFunction(Compile(source), "run")), i =>
+                i.Operand is MethodInfo { ReturnType.Name: "$StableNumberIteratorResult" });
+        }
+        Assert.Equal("8.5 1.5\n2.5 0.5\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void NumericRangeSum_DoesNotSkipEffectsAtExhaustion(ExecutionMode mode)
+    {
+        string source = StableSource.Replace("value: 0, done: true", "value: 0, done: (console.log(current), true)");
+        Assert.Equal("4\n6\n", TestHarness.Run(source + "\nconsole.log(iterate(4));", mode));
     }
 
     [Fact]
