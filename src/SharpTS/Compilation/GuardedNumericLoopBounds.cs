@@ -4,7 +4,7 @@ using SharpTS.TypeSystem;
 
 namespace SharpTS.Compilation;
 
-/// <summary>Numeric storage facts valid only after a function's actual arguments pass its Number guards.</summary>
+/// <summary>Numeric storage facts for a function with native or runtime-guarded Number arguments.</summary>
 internal sealed class GuardedNumericLoopBounds(TypeMap types) : AstVisitorBase
 {
     private readonly HashSet<BindingSymbol> _guardedArguments = [];
@@ -14,6 +14,8 @@ internal sealed class GuardedNumericLoopBounds(TypeMap types) : AstVisitorBase
     private readonly HashSet<BindingSymbol> _seenReferences = [];
     private readonly List<Expr?> _returns = [];
     private readonly List<Stmt.For> _loops = [];
+    private readonly HashSet<BindingSymbol> _localRecords = [];
+    private readonly HashSet<Expr.Call> _recordCalls = new(ReferenceEqualityComparer.Instance);
 
     internal bool ReturnsNumber { get; private set; }
     internal bool IsNumeric(Token name) => types.GetValueBinding(name) is { } symbol && _numeric.Contains(symbol);
@@ -24,6 +26,7 @@ internal sealed class GuardedNumericLoopBounds(TypeMap types) : AstVisitorBase
         Expr.Variable v when types.GetValueBinding(v.Name) is { } binding => _numeric.Contains(binding) ||
             (!_stores.ContainsKey(binding) && types.GetConstInitializer(v.Name) is Expr.Literal { Value: double }),
         Expr.Grouping g => IsNumeric(g.Expression),
+        Expr.Call call => _recordCalls.Contains(call),
         Expr.Binary b when b.Operator.Type is TokenType.PLUS or TokenType.MINUS or
             TokenType.STAR or TokenType.SLASH or TokenType.PERCENT => IsNumeric(b.Left) && IsNumeric(b.Right),
         _ => false
@@ -64,7 +67,11 @@ internal sealed class GuardedNumericLoopBounds(TypeMap types) : AstVisitorBase
         }
         foreach (var statement in body)
             facts.Visit(statement);
-        if (!facts.ShouldContinue || !facts._loops.Any(facts.HasGuardedBound))
+        // For an all-double entry, the existing signature already proves the
+        // parameters. Only specialize these bodies for inlined record consumers.
+        if (!facts.ShouldContinue || (facts._guardedArguments.Count == 0
+            ? facts._recordCalls.Count == 0 || facts._loops.Count == 0
+            : !facts._loops.Any(facts.HasGuardedBound)))
             return null;
 
         // Every store must preserve Number, including writes inside loops. Removing a binding
@@ -139,6 +146,9 @@ internal sealed class GuardedNumericLoopBounds(TypeMap types) : AstVisitorBase
                 return;
             case Stmt.Const c:
                 Declare(c.Name, c.Initializer);
+                if (types.IsPromotableObjectLocal(c.Name, out _) &&
+                    types.GetValueBinding(c.Name) is { } record)
+                    _localRecords.Add(record);
                 return;
             case Stmt.For loop:
                 _loops.Add(loop);
@@ -184,6 +194,14 @@ internal sealed class GuardedNumericLoopBounds(TypeMap types) : AstVisitorBase
                 break;
             case Expr.Literal or Expr.Grouping or Expr.Binary or Expr.Unary or Expr.ArrayLiteral or
                 Expr.Get or Expr.GetIndex or Expr.Set or Expr.SetIndex:
+                break;
+            // Match the exact local and call for which the emitter substitutes
+            // numeric field operations. Other calls to this helper may return
+            // arbitrary guest values through its public object ABI.
+            case Expr.Call { Arguments: [Expr.Variable receiver] } call when
+                types.TryGetPromotedObjectCall(call, out _) &&
+                types.GetValueBinding(receiver.Name) is { } argument && _localRecords.Contains(argument):
+                _recordCalls.Add(call);
                 break;
             case Expr.Call { Callee: Expr.Get, EvalObjectEnvironments: null, PreparedEvalStatements: null,
                 IsCapturedIntrinsicEval: false }:

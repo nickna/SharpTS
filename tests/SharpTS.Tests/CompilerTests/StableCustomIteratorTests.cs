@@ -222,10 +222,13 @@ public sealed class StableCustomIteratorTests
         return Assembly.Load(compiler.SaveToBytes());
     }
 
-    [Fact]
-    public void DynamicIterator_UsesCapturedProtocolAndTypedClosureFields()
+    [Theory]
+    [InlineData("iterable")]
+    [InlineData("iterable: any")]
+    public void DynamicIterator_UsesCapturedProtocolAndTypedClosureFields(string declaration)
     {
-        string source = StableSource.Replace("let total: number = 0;", """
+        string source = StableSource.Replace("const iterable =", $"const {declaration} =")
+            .Replace("let total: number = 0;", """
             const alias: any = iterable;
             alias.next = alias.next;
             let total: number = 0;
@@ -236,6 +239,11 @@ public sealed class StableCustomIteratorTests
             instruction.Operand is MethodBase { Name: "InvokeCapturedIteratorNext" });
         Assert.Contains(ReadInstructions(iterate), instruction =>
             instruction.Operand is MethodBase { Name: "GetIteratorDone" });
+        Assert.Contains(ReadInstructions(iterate), instruction =>
+            instruction.Operand is MethodBase { Name: "GetIteratorValue" });
+        Assert.Contains(ReadInstructions(iterate), instruction => instruction.OpCode == OpCodes.Ldfld &&
+            instruction.Operand is FieldInfo field && field.FieldType == typeof(double) &&
+            field.DeclaringType?.Name.StartsWith("$CompactObjectRecord", StringComparison.Ordinal) == true);
         Assert.DoesNotContain(assembly.GetTypes(), type => type.Name == "$StableNumberIteratorResult");
         Assert.Contains(assembly.GetTypes().SelectMany(type => type.GetFields()), field =>
             field.Name == "current" && field.FieldType == typeof(double));
@@ -255,8 +263,100 @@ public sealed class StableCustomIteratorTests
         long largeBytes = GC.GetAllocatedBytesForCurrentThread() - before;
         Assert.Equal(499_500d, small);
         Assert.Equal(4_999_950_000d, large);
-        Assert.True(largeBytes - smallBytes < 128L * 99_000,
+        // A result and boxed sum remain. Boxing the intermediate value as
+        // well would raise the per-step growth from 56 to 80 bytes on x64.
+        Assert.True(largeBytes - smallBytes < 72L * 99_000,
             $"Generic iterator allocation grew by {largeBytes - smallBytes} bytes.");
+    }
+
+    [Fact]
+    public void DynamicIterationChecksTheCurrentResultAndSumWithoutReacquiringNext()
+    {
+        const string source = """
+            function collect(): any {
+                let step: number = 0;
+                const iterable: any = {
+                    [Symbol.iterator]() { return this; },
+                    next() { return { value: 9, done: true }; }
+                };
+                const alias: any = iterable;
+                alias.next = function(this: any): any {
+                    if (this !== iterable) throw "wrong receiver";
+                    step = step + 1;
+                    if (step === 1) {
+                        alias.next = () => ({ value: 9, done: true });
+                        return { value: 2, done: false };
+                    }
+                    if (step === 2) {
+                        const result: any = { value: 3, done: false };
+                        result.value = "x";
+                        return result;
+                    }
+                    if (step === 3) return { value: 4, done: false };
+                    return { value: 0, done: true };
+                };
+                let total: any = 0;
+                for (const value of iterable) total = total + value;
+                return total;
+            }
+            console.log(collect());
+            """;
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("2x4\n", TestHarness.RunCompiled(source));
+    }
+
+    [Fact]
+    public void DynamicIterationObservesGetterOrderAndClosesOnAbruptAddition()
+    {
+        const string source = """
+            function collect(): any {
+                let step: number = 0;
+                const iterable: any = {
+                    [Symbol.iterator]() { return this; },
+                    next(): any {
+                        step = step + 1;
+                        if (step === 1) return { value: 1, done: false };
+                        return {
+                            get done() { console.log("done"); return false; },
+                            get value() { console.log("value"); return { valueOf() { throw "failed"; } }; }
+                        };
+                    },
+                    return() { console.log("close"); return { value: 0, done: true }; }
+                };
+                let total: any = 0;
+                for (const value of iterable) total = total + value;
+                return total;
+            }
+            try { collect(); } catch (e) { console.log(e); }
+            """;
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("done\nvalue\nclose\nfailed\n", TestHarness.RunCompiled(source));
+    }
+
+    [Fact]
+    public void DynamicIterationObservesCapturedAccumulatorUpdates()
+    {
+        const string source = """
+            function collect(): any {
+                let total: any = 1;
+                let step: number = 0;
+                const iterable: any = {
+                    [Symbol.iterator]() { return this; },
+                    next() {
+                        step = step + 1;
+                        if (step === 2) total = "x";
+                        return { value: step, done: step > 2 };
+                    }
+                };
+                const alias = iterable;
+                alias.next = alias.next;
+                for (const value of iterable) total = total + value;
+                return total;
+            }
+            console.log(collect());
+            """;
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("x2\n", TestHarness.RunCompiled(source));
     }
 
     [Fact]

@@ -88,6 +88,94 @@ public class ObjectConsumerAllocationTests
     }
 
     [Fact]
+    public void OtherDynamicCallsDoNotBoxTheLocalRecordReduction()
+    {
+        const string source = """
+            function consume(value: any): number {
+                value.d = value.d + 1;
+                return value.a + value.d;
+            }
+            function work(n: number): number {
+                let total: number = 0;
+                for (let i = 0; i < n; i++) {
+                    const original = { a: i, b: i + 1 };
+                    const result = { ...original, d: i + 3 };
+                    result.b = result.b + 1;
+                    total = total + consume(result);
+                }
+                return total;
+            }
+            function raw(x: number): number { return x; }
+            const data: any = { x: "str" };
+            console.log(raw(data.x));
+            const other: any = { a: "a", d: 1 };
+            console.log(consume(other), other.d);
+            console.log(work(3));
+            """;
+        // As in object-spread.ts, the caller supplies a Number while the helper
+        // also sees dynamic values at a separate call site.
+        var work = FindFunction(Compile(source), "work").CreateDelegate<Func<double, object>>();
+        for (int i = 0; i < 5; i++) work(10_000);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        object result = work(10_000);
+        long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(100_030_000d, result);
+        Assert.True(bytes < 1024, $"Allocated {bytes} bytes for 10,000 rows.");
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("str\na2 2\n18\n", TestHarness.RunCompiled(source));
+    }
+
+    [Fact]
+    public void GuardedRecordConsumer_StillCoercesAnObjectBoundEachIteration()
+    {
+        const string source = """
+            function addOne(value: any): number { value.a = value.a + 1; return value.a; }
+            function collect(n: number): number {
+                let sum: number = 0;
+                for (let i = 0; i < n; i++) {
+                    const row = { a: i };
+                    sum = sum + addOne(row);
+                }
+                return sum;
+            }
+            const input: any = { value: { valueOf() { console.log("bound"); return 2; } } };
+            console.log(collect(input.value));
+            """;
+        var method = Compile(source).GetType("$Program")!.GetMethod("collect")!;
+        var collect = method.CreateDelegate<Func<object, object>>();
+        object input = 10_000d;
+        for (int i = 0; i < 5; i++) collect(input);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        object result = collect(input);
+        long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(50_005_000d, result);
+        Assert.True(bytes < 1024, $"Allocated {bytes} bytes for 10,000 rows.");
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("bound\nbound\nbound\n3\n", TestHarness.RunCompiled(source));
+    }
+
+    [Fact]
+    public void RecordConsumer_DoesNotNarrowAnAccumulatorWithAnotherRawStore()
+    {
+        const string source = """
+            function increment(record: any): number { record.a = record.a + 1; return record.a; }
+            const data: any = { value: "s" };
+            function work(count: number): number {
+                let total: number = 0;
+                for (let i = 0; i < count; i++) {
+                    const row = { a: i };
+                    if (i === 1) total = data.value;
+                    total = total + increment(row);
+                }
+                return total;
+            }
+            console.log(work(3));
+            """;
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("s23\n", TestHarness.RunCompiled(source));
+    }
+
+    [Fact]
     public void EscapingResult_KeepsSourceInTypedStorage()
     {
         const string source = """

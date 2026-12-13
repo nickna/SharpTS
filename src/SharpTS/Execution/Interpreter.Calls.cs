@@ -139,7 +139,8 @@ public partial class Interpreter
     {
         "shift" or "pop" => args.Count == 0,
         "join" or "sort" => args is [] or [not Expr.Spread],
-        "push" or "unshift" or "slice" => args is [] or [not Expr.Spread] or [not Expr.Spread, not Expr.Spread],
+        "push" or "unshift" or "slice" or "includes" or "indexOf" or "lastIndexOf" =>
+            args is [] or [not Expr.Spread] or [not Expr.Spread, not Expr.Spread],
         _ => false
     };
 

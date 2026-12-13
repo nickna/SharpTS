@@ -389,6 +389,10 @@ public static class ArrayBuiltIns
         if (from >= length) return false;
         long start = from < 0 ? (long)Math.Max(0, length + from) : (long)from;
 
+        // A host-injected method template resolves to a different guest object
+        // in each realm. Use ordinary Get when comparing method identities.
+        if (search.IsObject && search.ToObject() is BuiltInMethod) array = null;
+
         // Validation follows fromIndex coercion, which may change length or install a getter.
         if (array is not null && array.TryGetPackedReadSegments(length, start, out var first, out var second))
             return Contains(first, search) || Contains(second, search);
@@ -478,7 +482,8 @@ public static class ArrayBuiltIns
         object? fromIndexValue,
         bool fromEnd)
     {
-        long len = ToLength(interpreter.GetPropertyValue(receiver, "length"), interpreter);
+        var array = receiver.GetType() == typeof(SharpTSArray) ? (SharpTSArray)receiver : null;
+        long len = array?.LongLength ?? ToLength(interpreter.GetPropertyValue(receiver, "length"), interpreter);
         if (len == 0) return -1;
 
         double fromIndex = hasFromIndex
@@ -508,11 +513,19 @@ public static class ArrayBuiltIns
         long step = fromEnd ? -1 : 1;
         for (; index >= 0 && index < len; index += step)
         {
-            string key = index.ToString(
-                System.Globalization.CultureInfo.InvariantCulture);
-            if (!interpreter.HasProperty(receiver, key)) continue;
-            if (IsStrictlyEqual(interpreter.GetPropertyValue(receiver, key), searchElement))
-                return index;
+            // Only present own data slots bypass HasProperty/Get. Probe on
+            // each iteration because an earlier getter can change later slots.
+            if (array is null || !array.TryGetPresentDataIndex(index, out var item))
+            {
+                string key = index.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                if (!interpreter.HasProperty(receiver, key)) continue;
+                item = interpreter.GetPropertyValue(receiver, key);
+            }
+            else if (item is BuiltInMethod)
+            {
+                item = interpreter.LocalizeBuiltInValue(item);
+            }
+            if (IsStrictlyEqual(item, searchElement)) return index;
         }
         return -1;
     }
@@ -1007,7 +1020,7 @@ public static class ArrayBuiltIns
     // Existing dense own data properties shadow prototypes. New tail indices
     // may encounter inherited setters, so check both intrinsic prototypes
     // before adding slots. These checks never scan array elements.
-    private static bool CanGrowDenseQueue(Interpreter interpreter, SharpTSArray dense, long length, int count) =>
+    internal static bool CanGrowDenseQueue(Interpreter interpreter, SharpTSArray dense, long length, int count) =>
         dense.CanUseDenseQueueFastPath(length)
         && length + count <= int.MaxValue
         && (dense.IntrinsicPrototype is null || ReferenceEquals(dense.IntrinsicPrototype, interpreter.GetArrayPrototype()))
@@ -1687,7 +1700,7 @@ public static class ArrayBuiltIns
         double actualIndex = index < 0 ? len + index : index;
         if (actualIndex < 0 || actualIndex >= len)
             return RuntimeValue.Undefined;
-        return RuntimeValue.FromBoxed(arr[(int)actualIndex]);
+        return RuntimeValue.FromBoxed(interpreter.LocalizeBuiltInValue(arr[(int)actualIndex]));
     }
 
     private static RuntimeValue FillV2(Interpreter interpreter, SharpTSArray arr, ReadOnlySpan<RuntimeValue> args)

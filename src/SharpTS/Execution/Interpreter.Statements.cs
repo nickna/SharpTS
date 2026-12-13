@@ -1547,9 +1547,7 @@ public partial class Interpreter
     }
 
     /// <summary>
-    /// Core while-loop execution logic shared by the sync and async evaluators. The evaluation
-    /// context supplies the condition/body evaluation strategy so a single body serves both paths,
-    /// replacing the former lambda-based sync core and the hand-copied async twin.
+    /// While loop for evaluators whose condition or body may suspend.
     /// Uses HandleLoopResult for consistent break/continue handling.
     /// </summary>
     private async ValueTask<ExecutionResult> ExecuteWhileCore(
@@ -1578,7 +1576,7 @@ public partial class Interpreter
     }
 
     /// <summary>
-    /// Core do-while-loop execution logic shared by the sync and async evaluators; the body runs
+    /// Do-while loop for evaluators that may suspend. The body runs
     /// at least once before the condition is tested.
     /// </summary>
     private async ValueTask<ExecutionResult> ExecuteDoWhileCore(
@@ -1979,16 +1977,32 @@ public partial class Interpreter
         return ExecutionResult.Success(RuntimeValue.Undefined);
     }
 
-    internal ExecutionResult VisitWhile(Stmt.While whileStmt)
-    {
-        var labels = TakePendingLoopLabels();
-        return ExecuteWhileCore(_syncContext, whileStmt, labels).GetAwaiter().GetResult();
-    }
+    internal ExecutionResult VisitWhile(Stmt.While loop)
+        => ExecuteWhileSync(loop.Condition, loop.Body, bodyFirst: false);
 
-    internal ExecutionResult VisitDoWhile(Stmt.DoWhile doWhileStmt)
+    internal ExecutionResult VisitDoWhile(Stmt.DoWhile loop)
+        => ExecuteWhileSync(loop.Condition, loop.Body, bodyFirst: true);
+
+    private ExecutionResult ExecuteWhileSync(Expr condition, Stmt body, bool bodyFirst)
     {
         var labels = TakePendingLoopLabels();
-        return ExecuteDoWhileCore(_syncContext, doWhileStmt, labels).GetAwaiter().GetResult();
+        var completion = ExecutionResult.Success(RuntimeValue.Undefined);
+        if (!bodyFirst && !EvaluateRV(condition).IsTruthy()) return completion;
+        do
+        {
+            ThrowIfExecutionCancelled();
+            var result = UpdateLoopCompletion(ref completion, Execute(body));
+            if (result.IsAbrupt)
+            {
+                var (shouldBreak, shouldContinue, abruptResult) = HandleLoopResult(result, labels);
+                if (shouldBreak) break;
+                if (shouldContinue) continue;
+                if (abruptResult.HasValue) return abruptResult.Value;
+            }
+            if (HasPendingLoopCallbacks)
+                ProcessPendingCallbacks(processMicrotasks: false);
+        } while (EvaluateRV(condition).IsTruthy());
+        return completion;
     }
 
     internal ExecutionResult VisitFor(Stmt.For forStmt)

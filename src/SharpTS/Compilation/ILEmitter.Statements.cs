@@ -2681,6 +2681,7 @@ public partial class ILEmitter
 
             // IteratorValue and binding/body evaluation are protected: every
             // abrupt exit closes, while a continue of this loop clears the flag.
+            var additionComplete = EmitGuardedIteratorAddition(f, resultLocal);
             IL.Emit(OpCodes.Ldloc, resultLocal);
             IL.Emit(OpCodes.Call, _ctx.Runtime!.IteratorProtocol.Value);
             IL.Emit(OpCodes.Stloc, loopVar);
@@ -2690,6 +2691,7 @@ public partial class ILEmitter
                 closeNeeded, iterContinueLabel, escapingTargets));
             EmitStatement(f.Body);
             _iteratorLoopCompletionScopes.Pop();
+            if (additionComplete.HasValue) builder.MarkLabel(additionComplete.Value);
 
             IL.Emit(OpCodes.Ldc_I4_0);
             IL.Emit(OpCodes.Stloc, closeNeeded);
@@ -2870,6 +2872,66 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Call, _ctx.Types.GetMethod(enumeratorType, "Dispose")!);
         _ctx.ExitLoop();
         _ctx.Locals.ExitScope();
+    }
+
+    // A dynamic iterator can return a fresh compact numeric result on one
+    // step and a getter or a different kind of value on the next. Guard only
+    // this step's value read and addition. Leave both the iterator and its
+    // captured next method alone, and keep the accumulator's object slot.
+    private Label? EmitGuardedIteratorAddition(Stmt.ForOf loop, LocalBuilder result)
+    {
+        if (!loop.IsDeclaration || loop.IsVar || loop.IsAsync || _ctx.Locals.SymbolSink != null ||
+            _ctx.RuntimeFeatures is not { UsesWithEnvironment: false, UsesDynamicPropertyDescriptors: false,
+                CompactObjectRecordIteratorResultShapes.Count: 1 } features ||
+            _ctx.TypeMap is not { } types || _ctx.ClosureAnalyzer is not { } closures ||
+            loop.Body is not Stmt.Expression { Expr: Expr.Assign
+                { IsVarRedeclaration: false, IsLexicalInitialization: false, Name: var target,
+                  Value: Expr.Binary { Operator.Type: TokenType.PLUS, Left: Expr.Variable sum, Right: Expr.Variable item } } } ||
+            types.GetValueBinding(loop.Variable) is not { } iteration || types.GetValueBinding(item.Name) != iteration ||
+            closures.IsLoopBodyCellDeclaration(loop.Variable) ||
+            types.GetValueBinding(target) is not { } binding || binding == iteration ||
+            types.GetValueBinding(sum.Name) != binding || !closures.IsUncapturedFunctionBinding(sum, binding, types) ||
+            types.IsConstBinding(target) || _ctx.TryGetParameter(target.Lexeme, out _) ||
+            TryResolveExternalReceiverType(sum, out _) || TryResolveExternalReceiverType(item, out _) ||
+            _ctx.StaticDirectEvalStatements is { Count: > 0 } ||
+            TryGetClassDefinitionCaptureSlot(target.Lexeme, out _) ||
+            _ctx.HasLoopBodyBindingAccess(target.Lexeme) || _ctx.CellBindingLocals.ContainsKey(target.Lexeme) ||
+            _ctx.Locals.GetLocal(target.Lexeme) is not { } accumulator || accumulator.LocalType != _ctx.Types.Object)
+            return null;
+
+        string fingerprint = features.CompactObjectRecordIteratorResultShapes.Single();
+        var records = _ctx.Runtime!.Records;
+        int index = features.CompactObjectRecordShapes[fingerprint].Fields[0].Key == "value" ? 0 : 1;
+        if (!records.CompactTypes.TryGetValue(fingerprint, out var carrier) ||
+            !records.CompactValueFields.TryGetValue((fingerprint, index), out var value) ||
+            value.FieldType != _ctx.Types.Double ||
+            !records.CompactIsMaterializedGetters.TryGetValue(fingerprint, out var isMaterialized))
+            return null;
+
+        var fallback = IL.DefineLabel();
+        var complete = _ctx.ILBuilder.DefineLabel("iterator_add_complete");
+        var record = IL.DeclareLocal(carrier);
+        IL.Emit(OpCodes.Ldloc, result);
+        IL.Emit(OpCodes.Isinst, carrier);
+        IL.Emit(OpCodes.Stloc, record);
+        IL.Emit(OpCodes.Ldloc, record);
+        IL.Emit(OpCodes.Brfalse, fallback);
+        IL.Emit(OpCodes.Ldloc, record);
+        IL.Emit(OpCodes.Call, isMaterialized);
+        IL.Emit(OpCodes.Brtrue, fallback);
+        IL.Emit(OpCodes.Ldloc, accumulator);
+        IL.Emit(OpCodes.Isinst, _ctx.Types.Double);
+        IL.Emit(OpCodes.Brfalse, fallback);
+        IL.Emit(OpCodes.Ldloc, accumulator);
+        IL.Emit(OpCodes.Unbox_Any, _ctx.Types.Double);
+        IL.Emit(OpCodes.Ldloc, record);
+        IL.Emit(OpCodes.Ldfld, value);
+        IL.Emit(OpCodes.Add);
+        IL.Emit(OpCodes.Box, _ctx.Types.Double);
+        EmitStoreAssignmentBindingValue(target.Lexeme);
+        IL.Emit(OpCodes.Br, complete);
+        IL.MarkLabel(fallback);
+        return complete;
     }
 
     private void EmitStableCustomIterator(

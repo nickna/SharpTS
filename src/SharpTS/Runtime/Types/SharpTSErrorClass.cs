@@ -23,6 +23,7 @@ public class SharpTSErrorClass : SharpTSClass
     /// </summary>
     private readonly string _errorTypeName;
     private readonly bool _isBuiltIn;
+    private static readonly string[] NonEnumerableFields = ["name", "message", "stack", "cause", "errors"];
     internal override bool RequiresNew => !_isBuiltIn;
 
     /// <summary>
@@ -183,7 +184,7 @@ public class SharpTSErrorClass : SharpTSClass
         // Error's standard own slots are non-enumerable. Assigning a new value
         // to one of these existing properties preserves that attribute, while
         // later user-created expandos remain enumerable.
-        foreach (var key in new[] { "name", "message", "stack", "cause", "errors" })
+        foreach (var key in NonEnumerableFields)
             instance.MarkNonEnumerable(key);
         interpreter.RecordVmCreatedError(instance);
     }

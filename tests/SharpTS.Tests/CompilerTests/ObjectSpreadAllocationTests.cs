@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
 using SharpTS.Compilation;
 using SharpTS.Parsing;
@@ -10,6 +11,129 @@ namespace SharpTS.Tests.CompilerTests;
 
 public class ObjectSpreadAllocationTests
 {
+    [Fact]
+    public void LastPushMaterializesIndependentRowsAfterTheirLocalUpdates()
+    {
+        const string source = """
+            function collect(n: number): any[] {
+                const rows: any[] = [];
+                for (let i = 0; i < n; i++) {
+                    const source = { a: i, b: i + 1, c: i + 2 };
+                    const row = { ...source, b: i + 3, d: i + 4 };
+                    row.b = row.b + 1;
+                    row.d = row.b + row.d;
+                    rows.push(row);
+                }
+                return rows;
+            }
+            const list = collect(2);
+            console.log(Object.keys(list[0]).join(","), list[0].b, list[0].d);
+            list[0].b = "changed";
+            console.log(list[0].b, list[1].b, list[1].d, list[0] === list[1]);
+            """;
+        var method = StableNumericHotPathTests.FindFunction(StableNumericHotPathTests.Compile(source), "collect");
+        var instructions = StableNumericHotPathTests.ReadInstructions(method).ToArray();
+        Assert.Contains(instructions, i => i.OpCode == OpCodes.Newobj &&
+            i.Operand?.DeclaringType == typeof(Dictionary<string, object>));
+        Assert.DoesNotContain(instructions, i =>
+            i.Operand is MethodBase { Name: "SetPropertyStrict" or "SetProperty" or "GetProperty" });
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("a,b,c,d 4 8\nchanged 5 10 false\n", TestHarness.RunCompiled(source));
+    }
+
+    [Fact]
+    public void MaterializedRowsRetainTheirOwnDescriptorsInVmContexts()
+    {
+        const string source = """
+            import * as vm from "node:vm";
+            function collect(n: number): any[] {
+                const rows: any[] = [];
+                for (let i = 0; i < n; i++) {
+                    const source = { a: i, b: i + 1 };
+                    const row = { ...source, d: i + 2 };
+                    row.b = row.b + 1;
+                    rows.push(row);
+                }
+                return rows;
+            }
+            const ctx = collect(1)[0];
+            Object.defineProperty(ctx, "b", { value: 7, writable: false });
+            console.log(vm.runInNewContext("b=9; b", ctx), ctx.b);
+            """;
+        Assert.Equal("7 7\n", TestHarness.RunModules(
+            new Dictionary<string, string> { ["main.ts"] = source }, "main.ts", ExecutionMode.Compiled));
+    }
+
+    [Fact]
+    public void RetainedRowsPreserveAliasesAndUnprovenFieldValues()
+    {
+        const string source = """
+            function collect(n: number, input: any): any[] {
+                const rows: any[] = [];
+                for (let i = 0; i < n; i++) {
+                    const first = { a: i, b: i + 1 };
+                    const shared = { ...first, c: i + 2 };
+                    shared.b = shared.b + 1;
+                    rows.push(shared);
+                    shared.b = shared.b + 1;
+                    rows.push(shared);
+                }
+                for (let i = 0; i < n; i++) {
+                    const second = { a: i, b: i + 1 };
+                    const opaque = { ...second, c: input.value as number };
+                    opaque.b = opaque.b + 1;
+                    rows.push(opaque);
+                }
+                return rows;
+            }
+            const rows = collect(1, { value: "raw" });
+            console.log(rows[0] === rows[1], rows[0].b, rows[2].c, typeof rows[2].c);
+            """;
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("true 3 raw string\n", TestHarness.RunCompiled(source));
+    }
+
+    [Fact]
+    public void TypeAssertionsOnTheSourceDoNotCoerceSpreadFields()
+    {
+        const string source = """
+            function collect(n: number, input: any): any[] {
+                const rows: any[] = [];
+                for (let i = 0; i < n; i++) {
+                    const source = { a: (input.value as number), b: i + 1 };
+                    const row = { ...source, d: i + 2 };
+                    row.b = row.b + 1;
+                    rows.push(row);
+                }
+                return rows;
+            }
+            const value = collect(1, {value: "raw"})[0];
+            console.log(value.a, typeof value.a);
+            """;
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("raw string\n", TestHarness.RunCompiled(source));
+    }
+
+    [Fact]
+    public void PrototypeSetterIsNotAnEnumerableFieldOfAPromotedSpreadSource()
+    {
+        const string source = """
+            function collect(n: number): any[] {
+                const rows: any[] = [];
+                for (let i = 0; i < n; i++) {
+                    const input = { __proto__: i, value: i };
+                    const copy = { ...input, extra: i + 1 };
+                    copy.value = copy.value + 1;
+                    rows.push(copy);
+                }
+                return rows;
+            }
+            console.log(Object.keys(collect(2)[0]).join(","));
+            """;
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("value,extra\n", TestHarness.RunCompiled(source));
+    }
+
     [Fact]
     public void WritesToRetainedSpreadResultsHonorLaterDescriptorsAndIntegrityChanges()
     {

@@ -26,6 +26,7 @@ namespace SharpTS.Compilation;
 ///         <c>o.KEY = v</c>, stable spread, proven numeric-only consumers, and direct
 ///         <c>Object.keys(o)</c> calls. The latter can
 ///         materialize the immutable key metadata without exposing the struct itself.
+///         A fresh numeric row can also be materialized at its single terminal append.
 ///         Any other appearance of the bare variable — argument pass, return, store to another binding,
 ///         unstable spread, <c>===</c>, <c>typeof</c>, <c>o[expr]</c>, <c>o.unknownKey</c>, <c>delete</c>,
 ///         compound/logical member assign, reassignment — disqualifies it;</item>
@@ -83,6 +84,9 @@ public static class ObjectLocalPromotionAnalyzer
             var candidate = visitor.Candidates[name];
             typeMap.MarkPromotableObjectLocal(candidate.NameToken, candidate.Shape);
         }
+        foreach (var argument in visitor.TerminalArguments)
+            if (eligible.Contains(argument.Name.Lexeme))
+                typeMap.MarkMaterializedObjectArgument(argument);
         foreach (var (call, receiver) in visitor.ConsumerCalls)
             if (eligible.Contains(receiver))
                 typeMap.MarkPromotedObjectCall(call, visitor.Consumers[call]);
@@ -115,6 +119,7 @@ public static class ObjectLocalPromotionAnalyzer
         /// <summary>Names with at least one disqualifying occurrence.</summary>
         public HashSet<string> Disqualified { get; } = new();
         public HashSet<string> ObjectKeysReceivers { get; } = new();
+        public HashSet<Expr.Variable> TerminalArguments { get; } = new(ReferenceEqualityComparer.Instance);
 
         protected override void VisitVar(Stmt.Var stmt) =>
             HandleDeclaration(stmt.Name, stmt.Initializer);
@@ -146,6 +151,65 @@ public static class ObjectLocalPromotionAnalyzer
                 Visit(initializer);
         }
 
+        protected override void VisitFor(Stmt.For loop)
+        {
+            // The counter starts as a Number, and the only change to it is ++ or --.
+            // The final argument's local binding dies at the end of each iteration.
+            if (loop.Initializer is Stmt.Var { IsVar: false, Initializer: Expr.Literal { Value: double } } counter &&
+                loop.Condition is Expr.Binary { Left: Expr.Variable left, Right: Expr.Variable } &&
+                loop.Increment is Expr.PostfixIncrement { Operand: Expr.Variable step } &&
+                left.Name.Lexeme == counter.Name.Lexeme && step.Name.Lexeme == counter.Name.Lexeme &&
+                loop.Body is Stmt.Block { Statements.Count: >= 3 } body &&
+                body.Statements[^1] is Stmt.Expression { Expr: Expr.Call
+                {
+                    Optional: false,
+                    Callee: Expr.Get { Optional: false, Object: Expr.Variable list, Name.Lexeme: "push" },
+                    Arguments: [Expr.Variable row]
+                } } && _typeMap.Get(list) is TypeInfo.Array &&
+                CanDelayMaterialization(body, counter.Name.Lexeme, row.Name.Lexeme))
+                TerminalArguments.Add(row);
+
+            // Keep all ordinary escape, capture, duplicate name and spread checks.
+            base.VisitFor(loop);
+        }
+
+        private static bool CanDelayMaterialization(Stmt.Block body, string counter, string row)
+        {
+            // These names have dedicated write lowering before ordinary field stores.
+            if (row is "process" or "globalThis" or "module") return false;
+
+            // Type annotations alone cannot establish that a field holds a Number.
+            // Accept only straight-line arithmetic on a fresh counter and own fields.
+            var records = new HashSet<string>(StringComparer.Ordinal);
+            bool updated = false;
+            foreach (var statement in body.Statements.SkipLast(1))
+            {
+                if (statement is Stmt.Const { Initializer: Expr.ObjectLiteral literal } local &&
+                    local.Name.Lexeme != counter && literal.Properties.All(p => p.IsSpread
+                        ? p.Value is Expr.Variable v && records.Contains(v.Name.Lexeme)
+                        : p.Key is Expr.IdentifierKey key && key.Name.Lexeme != "__proto__" &&
+                          p.Kind == Expr.ObjectPropertyKind.Value && Numeric(p.Value, allowField: false)) &&
+                    records.Add(local.Name.Lexeme))
+                    continue;
+                if (statement is not Stmt.Expression { Expr: Expr.Set { Object: Expr.Variable target } write } ||
+                    target.Name.Lexeme != row || !records.Contains(row) || !Numeric(write.Value, allowField: true))
+                    return false;
+                updated = true;
+            }
+            return updated;
+
+            bool Numeric(Expr expression, bool allowField) => expression switch
+            {
+                Expr.Literal { Value: double } => true,
+                Expr.Variable v => v.Name.Lexeme == counter,
+                Expr.Get { Optional: false, Object: Expr.Variable v } => allowField && v.Name.Lexeme == row,
+                Expr.Grouping g => Numeric(g.Expression, allowField),
+                Expr.Binary { Operator.Type: TokenType.PLUS or TokenType.MINUS or TokenType.STAR or
+                    TokenType.SLASH or TokenType.PERCENT } b => Numeric(b.Left, allowField) && Numeric(b.Right, allowField),
+                _ => false
+            };
+        }
+
         protected override void VisitGet(Expr.Get expr)
         {
             // `o.KEY` read — permitted when receiver is a candidate variable and KEY is one of its
@@ -168,7 +232,7 @@ public static class ObjectLocalPromotionAnalyzer
                 Visit(expr.Value);
                 // The written value must be the SAME primitive kind as the field; otherwise the typed
                 // slot would coerce it (a number field written with `any`/string diverges). Disqualify.
-                if (_typeMap.IsUndefinedReachableReturn(expr.Value) ||
+                if (RequiresRawField(expr.Value) ||
                     ClassifyKind(_typeMap.Get(expr.Value)) != FieldKind(c.Shape, expr.Name.Lexeme))
                     Disqualified.Add(v.Name.Lexeme);
                 return;
@@ -228,6 +292,8 @@ public static class ObjectLocalPromotionAnalyzer
 
         protected override void VisitVariable(Expr.Variable expr)
         {
+            if (TerminalArguments.Contains(expr)) return;
+
             // Catch-all: any bare variable occurrence not consumed by a permitted read/write override
             // is an escape (returned, passed, spread, compared, dynamically indexed, compound-assigned,
             // reassigned, ...).
@@ -365,12 +431,12 @@ public static class ObjectLocalPromotionAnalyzer
                     continue;
                 }
 
-                if (prop.Kind != Expr.ObjectPropertyKind.Value || prop.IsShorthandDefault)
+                if (prop.IsPrototypeSetter || prop.Kind != Expr.ObjectPropertyKind.Value || prop.IsShorthandDefault)
                     return false;
                 if (prop.Key is not Expr.IdentifierKey idk)
                     return false; // computed / string-literal / numeric keys: not o.KEY-accessible
                 var fname = idk.Name.Lexeme;
-                if (_typeMap.IsUndefinedReachableReturn(prop.Value) || ClassifyKind(_typeMap.Get(prop.Value)) is not { } kind)
+                if (RequiresRawField(prop.Value) || ClassifyKind(_typeMap.Get(prop.Value)) is not { } kind)
                     return false; // non-primitive / undefined-admitting field
                 if (!hasSpread && names.Contains(fname))
                     return false; // retain the original conservative rule for ordinary literals
@@ -396,6 +462,18 @@ public static class ObjectLocalPromotionAnalyzer
                 fields.Add(new ObjectShapeField(name, kind));
             }
         }
+
+        // Type assertions don't convert the supplied value. A struct field
+        // would coerce it before either a direct read or a later spread.
+        private bool RequiresRawField(Expr value) => _typeMap.IsUndefinedReachableReturn(value)
+            || _typeMap.IsRawNumericResult(value) || value switch
+            {
+                Expr.TypeAssertion or Expr.NonNullAssertion => true,
+                Expr.Grouping group => RequiresRawField(group.Expression),
+                Expr.Satisfies satisfies => RequiresRawField(satisfies.Expression),
+                Expr.Variable v => _typeMap.IsRawNumericStorage(v.Name) || _typeMap.IsAssertedAssignmentStorage(v.Name),
+                _ => false
+            };
 
         private static TokenType FieldKind(ObjectShapeInfo shape, string name)
         {
