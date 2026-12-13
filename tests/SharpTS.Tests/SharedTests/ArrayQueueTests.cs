@@ -6,6 +6,30 @@ namespace SharpTS.Tests.SharedTests;
 public class ArrayQueueTests
 {
     [Theory, ModeData]
+    public void Queue_CapturesMethodBeforeArgumentsAndChecksShapeAfterwards(ExecutionMode mode)
+    {
+        const string source = """
+            const a: any = [1];
+            function change(): number {
+                a.push = () => 77;
+                Object.defineProperty(a, "length", { writable: false });
+                return 5;
+            }
+            try { a.push(change()); } catch (e) { console.log(e instanceof TypeError); }
+            console.log(a.length, a.push(2));
+            const b: any = [3, 4];
+            Object.defineProperty(b, "shift", { get() { return () => 8; } });
+            console.log(b.shift(), b.length);
+            const original = Array.prototype.unshift;
+            (Array.prototype as any).unshift = () => 9;
+            console.log(b.unshift(1), b.length);
+            (Array.prototype as any).unshift = original;
+            console.log(b.unshift(1), b[0]);
+            """;
+        Assert.Equal("true\n1 77\n8 2\n9 2\n3 1\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
     public void Queue_NumericKeysDoNotTruncateFractionalOrHugeIndices(ExecutionMode mode)
     {
         const string source = """

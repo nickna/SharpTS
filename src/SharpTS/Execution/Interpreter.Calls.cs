@@ -135,6 +135,14 @@ public partial class Interpreter
         return BindLiveNamedCallReceiver(member, receiver);
     }
 
+    private static bool CanCallArrayIntrinsic(string name, IReadOnlyList<Expr> args) => name switch
+    {
+        "shift" or "pop" => args.Count == 0,
+        "join" or "sort" => args is [] or [not Expr.Spread],
+        "push" or "unshift" or "slice" => args is [] or [not Expr.Spread] or [not Expr.Spread, not Expr.Spread],
+        _ => false
+    };
+
     private object? BindLiveNamedCallReceiver(Expr.Get member, object? receiver)
     {
         if (_currentModule is { DotNetExtensionTypes.Count: > 0 }
@@ -586,11 +594,10 @@ public partial class Interpreter
             {
                 string => GetStringPrototype().GetUnmodifiedMethod(member.Name.Lexeme),
                 SharpTSArray array when array.GetType() == typeof(SharpTSArray)
-                    && member.Name.Lexeme == "join" && !array.HasExplicitPrototype
-                    && !array.HasNamedProperty("join")
+                    && CanCallArrayIntrinsic(member.Name.Lexeme, call.Arguments)
+                    && !array.HasExplicitPrototype && !array.HasNamedProperty(member.Name.Lexeme)
                     && _currentModule is not { DotNetExtensionTypes.Count: > 0 }
-                    && call.Arguments is [] or [not Expr.Spread]
-                    => (array.IntrinsicPrototype ?? GetArrayPrototype()).GetUnmodifiedJoin(),
+                    => (array.IntrinsicPrototype ?? GetArrayPrototype()).GetUnmodifiedMethod(member.Name.Lexeme),
                 _ => null
             };
             if (intrinsic is not null)
@@ -1001,7 +1008,7 @@ public partial class Interpreter
     /// <summary>
     /// Evaluates comparison operators (&lt;, &gt;, &lt;=, &gt;=).
     /// </summary>
-    private static bool EvaluateComparison(TokenType op, double left, double right) => op switch
+    internal static bool EvaluateComparison(TokenType op, double left, double right) => op switch
     {
         TokenType.LESS => left < right,
         TokenType.GREATER => left > right,

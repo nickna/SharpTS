@@ -59,7 +59,7 @@ public class SharpTSFunction : ISharpTSCallable, ITypeCategorized
     private readonly Stmt.Function _declaration;
     private readonly RuntimeEnvironment _closure;
     private readonly int _arity;
-    private SharpTSFunction? _selfReference;
+    private readonly SharpTSFunction? _selfReference;
     internal bool IsConstructible { get; }
     internal bool IsStaticMethod => _declaration.IsStatic;
     internal IReadOnlyList<Stmt.Parameter> Parameters => _declaration.Parameters;
@@ -69,11 +69,11 @@ public class SharpTSFunction : ISharpTSCallable, ITypeCategorized
     // match the runtime chain and outer-variable captures would be off-by-one.
     private readonly object? _boundThis;
     private readonly bool _hasBoundThis;
-    private bool _hasReceiverScope;
+    private readonly bool _hasReceiverScope;
     // Functions are ordinary objects for their user-defined string properties.
     // Reuse the descriptor-aware object store for assignment, accessors, and
     // Object.defineProperty invariants.
-    private SharpTSObject _properties = new([]);
+    private readonly SharpTSObject _properties;
     internal SharpTSObject OwnPropertyStorage => _properties;
 
     public SharpTSFunction(Stmt.Function declaration, RuntimeEnvironment closure)
@@ -82,22 +82,31 @@ public class SharpTSFunction : ISharpTSCallable, ITypeCategorized
     }
 
     internal SharpTSFunction(Stmt.Function declaration, RuntimeEnvironment closure, bool isConstructible)
-        : this(declaration, closure, isConstructible, boundThis: null, hasBoundThis: false)
-    {
-    }
-
-    private SharpTSFunction(Stmt.Function declaration, RuntimeEnvironment closure, bool isConstructible,
-        object? boundThis, bool hasBoundThis)
     {
         _declaration = declaration;
         _closure = closure;
         IsConstructible = isConstructible;
-        _boundThis = boundThis;
-        _hasBoundThis = hasBoundThis;
+        _properties = new([]);
         _arity = declaration.IsPrivate
             ? declaration.Parameters.TakeWhile(p => p.DefaultValue == null && !p.IsRest).Count()
             : declaration.Parameters.Count(p => p.DefaultValue == null && !p.IsRest && !p.IsOptional);
         InitializeIntrinsicProperties(declaration.Name.Lexeme);
+    }
+
+    // A receiver view shares the original function object and its intrinsic
+    // descriptors. Only class binding supplies a replacement lexical scope.
+    private SharpTSFunction(SharpTSFunction source, RuntimeEnvironment? receiverScope, object? boundThis)
+    {
+        _selfReference = source._selfReference ?? source;
+        _declaration = source._declaration;
+        _closure = receiverScope ?? source._closure;
+        _arity = source._arity;
+        IsConstructible = source.IsConstructible;
+        PrivateOwner = source.PrivateOwner;
+        _properties = source._properties;
+        _hasReceiverScope = receiverScope is not null || source._hasReceiverScope;
+        _hasBoundThis = receiverScope is null;
+        _boundThis = boundThis;
     }
 
     private void InitializeIntrinsicProperties(string name)
@@ -351,9 +360,7 @@ public class SharpTSFunction : ISharpTSCallable, ITypeCategorized
             environment.Define("super", superclass);
         }
 
-        var bound = ShareObjectState(new SharpTSFunction(_declaration, environment, IsConstructible));
-        bound._hasReceiverScope = true;
-        return bound;
+        return new SharpTSFunction(this, environment, boundThis: null);
     }
 
     /// <summary>
@@ -369,9 +376,7 @@ public class SharpTSFunction : ISharpTSCallable, ITypeCategorized
         {
             environment.Define("super", klass.Superclass);
         }
-        var bound = ShareObjectState(new SharpTSFunction(_declaration, environment, IsConstructible));
-        bound._hasReceiverScope = true;
-        return bound;
+        return new SharpTSFunction(this, environment, boundThis: null);
     }
 
     /// <summary>
@@ -379,18 +384,49 @@ public class SharpTSFunction : ISharpTSCallable, ITypeCategorized
     /// to bind the fresh instance, and by `Function.prototype.call/apply`.
     /// </summary>
     public SharpTSFunction BindThis(object? thisValue)
-    {
-        return ShareObjectState(new SharpTSFunction(
-            _declaration, _closure, IsConstructible, boundThis: thisValue, hasBoundThis: true));
-    }
+        => new(this, receiverScope: null, boundThis: thisValue);
 
-    private SharpTSFunction ShareObjectState(SharpTSFunction bound)
+    // A direct parameter return cannot expose its activation. A numeric guard
+    // can also finish the call here, provided no declaration can shadow the
+    // parameter. On a miss the ordinary body still runs from its first statement.
+    private bool TryReturnWithoutActivation(Interpreter interpreter, ReadOnlySpan<RuntimeValue> arguments,
+        out RuntimeValue value)
     {
-        bound._selfReference = _selfReference ?? this;
-        bound._properties = _properties;
-        bound.PrivateOwner = PrivateOwner;
-        bound._hasReceiverScope = _hasReceiverScope;
-        return bound;
+        value = default;
+        if (_declaration.Parameters is not [{ IsRest: false, DefaultValue: null, HasBindingExpressions: false,
+                DestructuredProperties: null } parameter]
+            || parameter.Name.IsGeneratedTemporary || parameter.Name.Lexeme is "this" or "arguments"
+            || !interpreter.CanOmitSynchronousScope)
+            return false;
+
+        var argument = arguments.IsEmpty ? RuntimeValue.Undefined : arguments[0];
+        Expr? expression;
+        if (_declaration.Body is [Stmt.Return direct])
+            expression = direct.Value;
+        else if (_declaration.Body is [Stmt.If
+            {
+                Condition: Expr.Binary
+                {
+                    Left: Expr.Variable variable, Right: Expr.Literal { Value: double bound },
+                    Operator.Type: TokenType.LESS or TokenType.LESS_EQUAL or TokenType.GREATER or TokenType.GREATER_EQUAL
+                } comparison,
+                ThenBranch: Stmt.Return early, ElseBranch: null
+            }, Stmt.Return fallback]
+            && argument.IsNumber && !variable.Name.IsGeneratedTemporary && variable.Name.Lexeme == parameter.Name.Lexeme)
+            expression = Interpreter.EvaluateComparison(comparison.Operator.Type, argument.AsNumber(), bound)
+                ? early.Value : fallback.Value;
+        else
+            return false;
+
+        // Object-tagged host values still need VisitReturn's normalization.
+        if (expression is Expr.Variable result && !result.Name.IsGeneratedTemporary
+            && result.Name.Lexeme == parameter.Name.Lexeme && !argument.IsObject)
+            value = argument;
+        else if (expression is Expr.Literal { Value: double number })
+            value = RuntimeValue.FromNumber(number);
+        else
+            return false;
+        return true;
     }
 
     /// <summary>
@@ -407,6 +443,8 @@ public class SharpTSFunction : ISharpTSCallable, ITypeCategorized
         }
 
         bool usesArguments = ArgumentsUsage.UsesArguments(_declaration);
+        if (!usesArguments && TryReturnWithoutActivation(interpreter, arguments, out var direct))
+            return direct;
         var environment = CreateCallEnvironment(interpreter, usesArguments, RuntimeValue.Undefined, null);
 
         // See Call for the JS-spec rationale; materialize the args span into a

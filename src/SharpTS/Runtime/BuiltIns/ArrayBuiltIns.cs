@@ -146,14 +146,14 @@ public static class ArrayBuiltIns
         }
 
         // Same logic but returns NEW array
-        var defined = new List<(object? Element, long Index)>();
+        var defined = new List<object?>();
         int undefinedCount = 0;
         for (int i = 0; i < arr.Length; i++)
         {
             if (IsUndefined(arr[i]))
                 undefinedCount++;
             else
-                defined.Add((arr[i], i));
+                defined.Add(arr[i]);
         }
 
         var sorted = StableSort(defined, compareFn, interp);
@@ -167,28 +167,20 @@ public static class ArrayBuiltIns
     /// Performs a stable sort using LINQ OrderBy (which is stable).
     /// </summary>
     private static List<object?> StableSort(
-        List<(object? Element, long Index)> items,
+        List<object?> items,
         ISharpTSCallable? compareFn,
         Interpreter interp)
     {
         if (items.Count <= 1)
-            return items.Select(x => x.Element).ToList();
-
-        IEnumerable<(object? Element, long Index)> sorted;
-        if (compareFn != null)
-        {
-            sorted = items.OrderBy(x => x, new CompareFnComparer(compareFn, interp));
-        }
-        else
-        {
-            // Default lexicographic sort (JavaScript behavior: numbers sorted as strings)
-            sorted = items.OrderBy(x => CoerceToJsString(interp, x.Element), StringComparer.Ordinal)
-                          .ThenBy(x => x.Index);
-        }
+            return items;
 
         try
         {
-            return sorted.Select(x => x.Element).ToList();
+            // OrderBy preserves input order on ties. The collected values are
+            // already in index order, even when the receiver contains holes.
+            return compareFn is null
+                ? items.OrderBy(x => CoerceToJsString(interp, x), StringComparer.Ordinal).ToList()
+                : items.OrderBy(x => x, new CompareFnComparer(compareFn, interp)).ToList();
         }
         catch (InvalidOperationException ex) when (ex.InnerException is Exceptions.ThrowException te)
         {
@@ -203,7 +195,7 @@ public static class ArrayBuiltIns
     /// <summary>
     /// Comparer that uses a user-provided comparison function.
     /// </summary>
-    private class CompareFnComparer : IComparer<(object? Element, long Index)>
+    private sealed class CompareFnComparer : IComparer<object?>
     {
         private readonly ISharpTSCallable _fn;
         private readonly Interpreter _interp;
@@ -220,14 +212,14 @@ public static class ArrayBuiltIns
                 _simpleNumericArrow = arrow;
         }
 
-        public int Compare((object? Element, long Index) x, (object? Element, long Index) y)
+        public int Compare(object? x, object? y)
         {
             double numericResult;
             if (_simpleNumericArrow?.TryEvaluateSimpleSortComparator(
-                    _interp, x.Element, y.Element, out numericResult) != true)
+                    _interp, x, y, out numericResult) != true)
             {
-                _compareArgs[0] = x.Element;
-                _compareArgs[1] = y.Element;
+                _compareArgs[0] = x;
+                _compareArgs[1] = y;
                 // NOTE: deliberately stays on the legacy boxed Call rather than CallV2. For the
                 // common trivial comparator (`(a,b)=>a-b`), eagerly converting both boxed args to
                 // RuntimeValue here (FromBoxed) costs more than this near-free reference copy and
@@ -238,8 +230,7 @@ public static class ArrayBuiltIns
             }
             if (!double.IsNaN(numericResult) && numericResult != 0)
                 return numericResult < 0 ? -1 : 1;
-            // Stability tie-breaker: preserve original order
-            return x.Index.CompareTo(y.Index);
+            return 0;
         }
     }
 
@@ -304,6 +295,14 @@ public static class ArrayBuiltIns
 
     private static RuntimeValue PushV2(Interpreter interpreter, SharpTSArray arr, ReadOnlySpan<RuntimeValue> args)
     {
+        // Argument evaluation may have changed the array or its prototype.
+        // Check the live shape here, after capturing the method and arguments.
+        if (CanGrowDenseQueue(interpreter, arr, arr.LongLength, args.Length))
+        {
+            foreach (var item in args) arr.Add(item.ToObject());
+            return RuntimeValue.FromNumber(arr.LongLength);
+        }
+
         var items = new object?[args.Length];
         for (int i = 0; i < args.Length; i++)
             items[i] = args[i].ToObject();
@@ -318,6 +317,12 @@ public static class ArrayBuiltIns
 
     private static RuntimeValue UnshiftV2(Interpreter interpreter, SharpTSArray arr, ReadOnlySpan<RuntimeValue> args)
     {
+        if (CanGrowDenseQueue(interpreter, arr, arr.LongLength, args.Length))
+        {
+            for (int i = args.Length - 1; i >= 0; i--) arr.AddFirst(args[i].ToObject());
+            return RuntimeValue.FromNumber(arr.LongLength);
+        }
+
         var items = new object?[args.Length];
         for (int i = 0; i < args.Length; i++)
             items[i] = args[i].ToObject();
@@ -921,10 +926,10 @@ public static class ArrayBuiltIns
     /// </summary>
     internal static object? ShiftArrayLike(Interpreter interpreter, object receiver)
     {
+        if (receiver is SharpTSArray dense && dense.CanUseDenseQueueFastPath(dense.LongLength))
+            return dense.LongLength == 0 ? SharpTSUndefined.Instance : dense.RemoveFirst();
         long length = ToLength(
             interpreter.GetPropertyValue(receiver, "length"), interpreter);
-        if (receiver is SharpTSArray dense && dense.CanUseDenseQueueFastPath(length))
-            return length == 0 ? SharpTSUndefined.Instance : dense.RemoveFirst();
         if (length == 0)
         {
             interpreter.SetProperty(receiver, "length", 0d);
@@ -1184,7 +1189,7 @@ public static class ArrayBuiltIns
 
         long length = ToLength(
             interpreter.GetPropertyValue(receiver, "length"), interpreter);
-        var defined = new List<(object? Element, long Index)>();
+        var defined = new List<object?>();
         long undefinedCount = 0;
         var denseArray = receiver as SharpTSArray;
         bool useDenseFastPath = denseArray is not null
@@ -1200,7 +1205,7 @@ public static class ArrayBuiltIns
                 else if (IsUndefined(value))
                     undefinedCount++;
                 else
-                    defined.Add((value, index));
+                    defined.Add(value);
             }
         }
         else
@@ -1215,7 +1220,7 @@ public static class ArrayBuiltIns
                 if (IsUndefined(value))
                     undefinedCount++;
                 else
-                    defined.Add((value, index));
+                    defined.Add(value);
             }
         }
 
@@ -1263,6 +1268,7 @@ public static class ArrayBuiltIns
         long length,
         bool checkForHoles = true)
         => !array.HasExplicitPrototype
+            && (array.IntrinsicPrototype is null || ReferenceEquals(array.IntrinsicPrototype, interpreter.GetArrayPrototype()))
             && array.CanUseDenseSortFastPath(length, checkForHoles)
             && !interpreter.GetArrayPrototype().HasIndexedExtra(length)
             && !interpreter.GetObjectPrototype().HasIndexedExtra(length);

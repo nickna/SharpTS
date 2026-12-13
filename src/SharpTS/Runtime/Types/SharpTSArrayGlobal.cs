@@ -181,8 +181,8 @@ public sealed class SharpTSArrayPrototype : ISharpTSMutableBuiltIn, ISharpTSSymb
     internal ISharpTSCallable GetIntrinsicValuesMethod()
         => (ISharpTSCallable)GetBuiltInMember("values")!;
 
-    internal BuiltInMethod? GetUnmodifiedJoin()
-        => _overlay.IsUnmodified("join") ? ArrayBuiltIns.GetPrototypeMethod("join") : null;
+    internal BuiltInMethod? GetUnmodifiedMethod(string name)
+        => _overlay.IsUnmodified(name) ? ArrayBuiltIns.GetPrototypeMethod(name) : null;
 
     private bool IsBuiltIn(string name) => GetBuiltInMember(name) != null;
 
