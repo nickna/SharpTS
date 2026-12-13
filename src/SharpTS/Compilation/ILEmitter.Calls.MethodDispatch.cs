@@ -12,6 +12,17 @@ public partial class ILEmitter
 {
     protected override bool TryEmitDiscardedExpression(Expr expression)
     {
+        // A private companion owns its argument slots. Updating one preserves
+        // the value seen by all subsequent flattened reads in this invocation.
+        if (expression is Expr.SetIndex update &&
+            _ctx.FlattenedNumericRestParameter is { Writes: { } writes } rest &&
+            writes.TryGetValue(update, out int slot))
+        {
+            EmitExpressionAsDouble(update.Value);
+            IL.Emit(OpCodes.Starg, rest.FirstArgumentIndex + slot);
+            SetStackUnknown();
+            return true;
+        }
         if (expression is Expr.Call { Arguments: [Expr.ObjectLiteral literal] } && TryEmitProjectedRecordPush(literal))
             return true;
         // The public wrapper has checked all fields read by this numeric-only

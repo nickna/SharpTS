@@ -233,4 +233,7 @@ public sealed record FlattenedNumericRestParameter(
     string Name,
     int FirstArgumentIndex,
     int Length,
-    IReadOnlyDictionary<Expr.GetIndex, int> Reads);
+    IReadOnlyDictionary<Expr.GetIndex, int> Reads)
+{
+    internal IReadOnlyDictionary<Expr.SetIndex, int>? Writes { get; init; }
+}

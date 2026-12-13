@@ -284,7 +284,8 @@ public partial class ILCompiler
                         .Take(flattenedInfo.RegularParameterCount)
                         .Concat(Enumerable.Repeat(_types.Double, restArity))
                         .ToArray();
-                    bool numericBody = StableNumericRestFunctionAnalyzer.ReturnsNumberForArity(funcStmt, restArity);
+                    bool numericBody = variant.Writes != null ||
+                        StableNumericRestFunctionAnalyzer.ReturnsNumberForArity(funcStmt, restArity);
                     var companionReturn = numericBody ? _types.Double : returnType;
                     var companion = _programType.DefineMethod(
                         $"{qualifiedFunctionName}$rest$arity{restArity}$variant{variantIndex}",
@@ -330,7 +331,9 @@ public partial class ILCompiler
                     companions[variantIndex] = companion;
                     foreach (var call in variant.Calls)
                         _functions.NumericRestCallMethods[call] = companion;
-                    if (variant.HasLiteralIndices)
+                    // Updated slots require the four-Number guard. Leave ordinary
+                    // direct calls on their existing rest-packing path.
+                    if (variant.Writes == null && variant.HasLiteralIndices)
                     {
                         if (!_functions.LiteralNumericRestMethods.TryGetValue(qualifiedFunctionName, out var literalMethods))
                             _functions.LiteralNumericRestMethods[qualifiedFunctionName] = literalMethods = [];
@@ -844,7 +847,7 @@ public partial class ILCompiler
                 info.RestName,
                 info.RegularParameterCount,
                 variant.RestArity,
-                variant.Reads);
+                variant.Reads) { Writes = variant.Writes };
 
             var parameters = companion.GetParameters();
             for (int i = 0; i < info.RegularParameterCount; i++)
