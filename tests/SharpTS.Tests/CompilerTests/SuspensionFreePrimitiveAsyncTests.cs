@@ -10,7 +10,8 @@ namespace SharpTS.Tests.CompilerTests;
 
 /// <summary>
 /// Regression coverage for #1451. A deliberately narrow async function with no
-/// suspension points and a primitive result completes through a typed core and fresh Task wrapper.
+/// suspension points and a primitive result completes through a fresh Task wrapper.
+/// A direct parameter return can reuse its existing box, while computed results use a typed core.
 /// Explicit awaits retain the ordinary async state machine and Promise job;
 /// only functions with no await points can join the typed core.
 /// </summary>
@@ -221,11 +222,53 @@ public sealed class SuspensionFreePrimitiveAsyncTests
     }
 
     [Fact]
-    public void EligibleFunction_UsesCompletedAndFaultedTasksWithoutStateMachine()
+    public async Task Identity_ReusesPrimitiveBoxAndCreatesFreshPromises()
     {
         Assembly assembly = Compile(EligibleSource);
-        MethodInfo identity = FindFunction(assembly, "identity");
-        var instructions = ReadInstructions(identity).ToArray();
+        MethodInfo method = FindFunction(assembly, "identity");
+        var identity = method.CreateDelegate<Func<object, Task<object>>>();
+        object argument = 7d;
+        var first = identity(argument);
+        var second = identity(argument);
+
+        Assert.NotSame(first, second);
+        Assert.True(first.IsCompletedSuccessfully);
+        Assert.Same(argument, await first);
+        Assert.Same(argument, await second);
+        Assert.DoesNotContain(assembly.GetTypes(), type =>
+            type.Name.Contains("<identity>d__", StringComparison.Ordinal));
+    }
+
+    [Theory, ModeData]
+    public void Identity_AdoptsAssertedThenableAndPreservesRawString(ExecutionMode mode)
+    {
+        const string source = """
+            async function identity(value: boolean): Promise<boolean> { return value; }
+            const thenable: any = {
+                get then() {
+                    console.log("get");
+                    return function (resolve: any) { console.log("then"); resolve(6); };
+                }
+            };
+            const throwing: any = { get then(): any { throw new Error("rejected"); } };
+            identity(("abc" as any) as boolean).then((v: any) => console.log(v));
+            identity(thenable as boolean).then((v: any) => console.log(v));
+            identity(throwing as boolean).catch((e: any) => console.log(e.message));
+            queueMicrotask(() => console.log("tick"));
+            console.log("start");
+            """;
+        Assert.Equal("get\nstart\nabc\nthen\nrejected\ntick\n6\n", TestHarness.Run(source, mode));
+    }
+
+    [Fact]
+    public void ComputedPrimitive_UsesCompletedAndFaultedTasksWithoutStateMachine()
+    {
+        Assembly assembly = Compile("""
+            async function plusOne(value: number): Promise<number> { return value + 1; }
+            plusOne(7).then((value: number): void => console.log(value));
+            """);
+        MethodInfo plusOne = FindFunction(assembly, "plusOne");
+        var instructions = ReadInstructions(plusOne).ToArray();
 
         Assert.Contains(instructions, instruction =>
             instruction.Operand is MethodBase
@@ -242,9 +285,9 @@ public sealed class SuspensionFreePrimitiveAsyncTests
             }
             && declaringType == typeof(Task));
         Assert.DoesNotContain(assembly.GetTypes(), type =>
-            type.Name.Contains("<identity>d__", StringComparison.Ordinal));
+            type.Name.Contains("<plusOne>d__", StringComparison.Ordinal));
         Assert.DoesNotContain(
-            identity.GetCustomAttributesData(),
+            plusOne.GetCustomAttributesData(),
             attribute => attribute.AttributeType.Name == "AsyncStateMachineAttribute");
     }
 

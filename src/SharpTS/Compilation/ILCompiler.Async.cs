@@ -190,17 +190,8 @@ public partial class ILCompiler
             ?? throw new CompileException(
                 $"Missing type information for async function '{function.Name.Lexeme}'.");
         var promisedType = ((TypeSystem.TypeInfo.Promise)functionType.ReturnType).ValueType;
-        Type[] coreParameterTypes = ParameterTypeResolver.ResolveParameters(
-            function.Parameters, _typeMapper, functionType, _typeMap);
         Type coreReturnType = ParameterTypeResolver.ResolveReturnType(
             promisedType, isAsync: false, _typeMapper);
-
-        var coreMethod = _programType.DefineMethod(
-            $"$asyncCore${qualifiedFunctionName}",
-            MethodAttributes.Assembly | MethodAttributes.Static | MethodAttributes.HideBySig,
-            coreReturnType,
-            coreParameterTypes);
-        MarkCompilerGenerated(coreMethod);
 
         var stubMethod = _programType.DefineMethod(
             qualifiedFunctionName,
@@ -209,16 +200,49 @@ public partial class ILCompiler
             BuildStateMachineStubParamTypes(function));
 
         _functions.Builders[qualifiedFunctionName] = stubMethod;
-        _async.SuspensionFreePrimitiveFunctions[qualifiedFunctionName] = function;
-        _async.SuspensionFreePrimitiveCores[qualifiedFunctionName] = coreMethod;
-        if (_stableSelfCallFunctions.Contains(function))
-            _async.StableSuspensionFreePrimitiveCores[qualifiedFunctionName] = coreMethod;
         _closures.FunctionAstNodes[qualifiedFunctionName] = function;
 
         MarkPadsUndefined(stubMethod);
         MarkFunctionLength(stubMethod, function.Parameters);
         MarkFunctionName(stubMethod, function.RuntimeName ?? function.Name.Lexeme);
         MarkNonConstructible(stubMethod);
+
+        // A bare parameter return can reuse the incoming box. A type assertion
+        // may still supply an object, so retain normal thenable resolution.
+        if (function.Parameters is [{ DestructuredProperties: null, HasBindingExpressions: false } parameter]
+            && function.Body is [Stmt.Return { Value: Expr.Variable value }]
+            && _typeMap?.GetValueBinding(parameter.Name) is { } binding
+            && _typeMap.GetValueBinding(value.Name) == binding)
+        {
+            var il = stubMethod.GetILGenerator();
+            var resolve = il.DefineLabel();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Isinst, coreReturnType);
+            il.Emit(OpCodes.Brfalse, resolve);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Call, EmitGenerics.MakeGenericMethod(
+                typeof(Task).GetMethod(nameof(Task.FromResult))!, _types.Object));
+            il.Emit(OpCodes.Ret);
+            il.MarkLabel(resolve);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Call, _runtime.RequirePromise().ResolveValueMethod);
+            il.Emit(OpCodes.Ret);
+            return;
+        }
+
+        Type[] coreParameterTypes = ParameterTypeResolver.ResolveParameters(
+            function.Parameters, _typeMapper, functionType, _typeMap);
+        var coreMethod = _programType.DefineMethod(
+            $"$asyncCore${qualifiedFunctionName}",
+            MethodAttributes.Assembly | MethodAttributes.Static | MethodAttributes.HideBySig,
+            coreReturnType,
+            coreParameterTypes);
+        MarkCompilerGenerated(coreMethod);
+
+        _async.SuspensionFreePrimitiveFunctions[qualifiedFunctionName] = function;
+        _async.SuspensionFreePrimitiveCores[qualifiedFunctionName] = coreMethod;
+        if (_stableSelfCallFunctions.Contains(function))
+            _async.StableSuspensionFreePrimitiveCores[qualifiedFunctionName] = coreMethod;
     }
 
     /// <summary>
