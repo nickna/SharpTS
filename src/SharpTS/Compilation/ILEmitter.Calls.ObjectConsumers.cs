@@ -43,6 +43,7 @@ public partial class ILEmitter
 
     private bool TryEmitPromotedObjectConsumer(Expr.Call call)
     {
+        if (TryEmitRetainedRecordConsumer(call)) return true;
         if (call is { Callee: Expr.Get { Object: Expr.Variable target } access, Arguments.Count: 0 }
             && _ctx.Locals.GetLocal(target.Name.Lexeme) is { } slot
             && _privateLoopReceivers.TryGetValue(slot, out var copied)
@@ -64,14 +65,19 @@ public partial class ILEmitter
             || _ctx.TryGetPromotedObjectLocal(argument.Name.Lexeme) is not { } receiver)
             return false;
 
+        EmitShapeConsumer(summary, receiver);
+        return true;
+    }
+
+    private void EmitShapeConsumer(ObjectConsumerInfo summary, (LocalBuilder Local, ObjectShapeTypeInfo Shape) receiver)
+    {
         void ReadShapeField(string name)
         {
             IL.Emit(OpCodes.Ldloca, receiver.Local);
             IL.Emit(OpCodes.Ldfld, receiver.Shape.FieldBuilders[name]);
         }
 
-        // The sole argument is an exact local, so its evaluation has no effects. Emit the
-        // summarized writes against the original slot (not a copied struct), in source order.
+        // Each write must be visible to subsequent reads in the same consumer.
         foreach (var write in summary.Writes)
         {
             IL.Emit(OpCodes.Ldloca, receiver.Local);
@@ -80,7 +86,6 @@ public partial class ILEmitter
         }
         EmitConsumerNumber(summary.Result, ReadShapeField);
         SetStackType(StackType.Double);
-        return true;
     }
 
     private void EmitConsumerNumber(Expr expression, Action<string> readField)

@@ -18,6 +18,7 @@ internal sealed class GuardedNumericLoopBounds(TypeMap types) : AstVisitorBase
     private readonly HashSet<Expr.Call> _recordCalls = new(ReferenceEqualityComparer.Instance);
 
     internal bool ReturnsNumber { get; private set; }
+    internal RetainedObjectListPlan? RetainedList { get; private set; }
     internal bool IsNumeric(Token name) => types.GetValueBinding(name) is { } symbol && _numeric.Contains(symbol);
 
     internal bool IsNumeric(Expr value) => value switch
@@ -47,7 +48,8 @@ internal sealed class GuardedNumericLoopBounds(TypeMap types) : AstVisitorBase
         _ => false
     };
 
-    internal static GuardedNumericLoopBounds? Analyze(Stmt.Function function, TypeMap types, Func<int, bool> hasBoxedSlot)
+    internal static GuardedNumericLoopBounds? Analyze(Stmt.Function function, TypeMap types,
+        RuntimeFeatureSet? features, Func<int, bool> hasBoxedSlot)
     {
         if (function.Body is not { Count: > 0 } body || !body.Any(s => s is Stmt.For or Stmt.Block or Stmt.If) ||
             function.TypeParams is { Count: > 0 } || function.HasDynamicThis || function.ThisType is not null ||
@@ -65,6 +67,8 @@ internal sealed class GuardedNumericLoopBounds(TypeMap types) : AstVisitorBase
             if (hasBoxedSlot(i))
                 facts._guardedArguments.Add(symbol);
         }
+        if (features?.IndexedObjectConsumers.Count > 0)
+            facts.RetainedList = RetainedObjectListPlan.Analyze(body, types, features.IndexedObjectConsumers, facts._numeric);
         foreach (var statement in body)
             facts.Visit(statement);
         // For an all-double entry, the existing signature already proves the
@@ -202,6 +206,9 @@ internal sealed class GuardedNumericLoopBounds(TypeMap types) : AstVisitorBase
                 types.TryGetPromotedObjectCall(call, out _) &&
                 types.GetValueBinding(receiver.Name) is { } argument && _localRecords.Contains(argument):
                 _recordCalls.Add(call);
+                break;
+            case Expr.Call indexed when RetainedList?.Consumers.ContainsKey(indexed) == true:
+                _recordCalls.Add(indexed);
                 break;
             case Expr.Call { Callee: Expr.Get, EvalObjectEnvironments: null, PreparedEvalStatements: null,
                 IsCapturedIntrinsicEval: false }:

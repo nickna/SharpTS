@@ -1,8 +1,16 @@
 using System.Reflection;
 using System.Reflection.Emit;
 using SharpTS.Parsing;
+using SharpTS.TypeSystem;
 
 namespace SharpTS.Compilation;
+
+internal sealed class NumericRest4Hint(MethodBuilder method, MethodBuilder companion)
+{
+    public MethodBuilder Method { get; } = method;
+    public MethodBuilder Companion { get; } = companion;
+    public FieldBuilder? CachedMethod { get; set; }
+}
 
 public partial class CompilationContext
 {
@@ -59,6 +67,7 @@ public partial class CompilationContext
     /// </summary>
     public Dictionary<Expr.Call, MethodBuilder>? NumericRestCallMethods { get; set; }
     internal IReadOnlyDictionary<MethodBuilder, (Token Declaration, MethodBuilder Companion)>? NumericRest4Companions { get; set; }
+    internal IReadOnlyDictionary<BindingSymbol, NumericRest4Hint?>? NumericRest4Hints { get; set; }
     internal IReadOnlySet<MethodInfo>? NumberThrowForwarders { get; set; }
     public Dictionary<string, Dictionary<int, MethodBuilder>>? LiteralNumericRestMethods { get; set; }
 

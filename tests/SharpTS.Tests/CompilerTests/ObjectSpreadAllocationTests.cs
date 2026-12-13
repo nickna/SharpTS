@@ -6,11 +6,57 @@ using SharpTS.Parsing;
 using SharpTS.Tests.Infrastructure;
 using SharpTS.TypeSystem;
 using Xunit;
+using static SharpTS.Tests.SharedTests.ObjectSpreadCopyTests;
 
 namespace SharpTS.Tests.CompilerTests;
 
 public class ObjectSpreadAllocationTests
 {
+    [Fact]
+    public void PrivateListStoresIndependentRowsAndCommitsConsumerWrites()
+    {
+        var collect = StableNumericHotPathTests.FindFunction(StableNumericHotPathTests.Compile(RetainedRows), "collect");
+        Assert.Contains(collect.GetMethodBody()!.LocalVariables, local =>
+            local.LocalType.IsGenericType && local.LocalType.GetGenericTypeDefinition() == typeof(List<>) &&
+            local.LocalType.GetGenericArguments()[0].IsValueType);
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(RetainedRows));
+        Assert.Equal(51d, collect.Invoke(null, [2.5d]));
+        Assert.Equal(0d, collect.Invoke(null, [double.NaN]));
+        Assert.Equal(0d, collect.Invoke(null, [-1d]));
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        object? result = collect.Invoke(null, [10_000d]);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(350_065_000d, result);
+        Assert.True(allocated < 200_000, $"Allocated {allocated} bytes for 10,000 two-number rows.");
+    }
+
+    [Fact]
+    public void ComputedPrototypeReadDisablesPrivateRowStorage()
+    {
+        const string source = RetainedRows + "\nconst proto: any = Array['prototype'];";
+        var collect = StableNumericHotPathTests.FindFunction(StableNumericHotPathTests.Compile(source), "collect");
+        Assert.DoesNotContain(collect.GetMethodBody()!.LocalVariables, local =>
+            local.LocalType.IsGenericType && local.LocalType.GetGenericTypeDefinition() == typeof(List<>) &&
+            local.LocalType.GetGenericArguments()[0].IsValueType);
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal(27d, collect.Invoke(null, [2d]));
+    }
+
+    [Fact]
+    public void DynamicBoundsAndObservedRowsEmitValidFallbacks()
+    {
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(DynamicBoundSource));
+        foreach (var (observation, _) in ObservedRows())
+        {
+            var source = WithObservation(observation);
+            var collect = StableNumericHotPathTests.FindFunction(StableNumericHotPathTests.Compile(source), "collect");
+            Assert.DoesNotContain(collect.GetMethodBody()!.LocalVariables, local =>
+                local.LocalType.IsGenericType && local.LocalType.GetGenericTypeDefinition() == typeof(List<>) &&
+                local.LocalType.GetGenericArguments()[0].IsValueType);
+            Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        }
+    }
+
     [Fact]
     public void LastPushMaterializesIndependentRowsAfterTheirLocalUpdates()
     {

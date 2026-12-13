@@ -1606,22 +1606,8 @@ public partial class ILEmitter
 
     private void EmitCancellationCheckWithInt64AccumulatorFlush(
         LocalBuilder target,
-        LocalBuilder accumulator)
-    {
-        if (_ctx.Runtime is null)
-        {
-            return;
-        }
-
-        var notCancelled = IL.DefineLabel();
-        IL.Emit(OpCodes.Volatile);
-        IL.Emit(OpCodes.Ldsfld, _ctx.Runtime.Cancellation.Requested);
-        IL.Emit(OpCodes.Brfalse, notCancelled);
-        EmitInt64AccumulatorStore(target, accumulator);
-        IL.Emit(OpCodes.Call, _ctx.Runtime.Cancellation.BuildException);
-        IL.Emit(OpCodes.Throw);
-        IL.MarkLabel(notCancelled);
-    }
+        LocalBuilder accumulator) =>
+        EmitCancellationCheck(() => EmitInt64AccumulatorStore(target, accumulator));
 
     // A strided fill can use integer indices when the entire range fits the
     // existing span. Keep the original Number initializer (including i * i)
@@ -2900,12 +2886,10 @@ public partial class ILEmitter
     private sealed record IteratorAddition(LocalBuilder Accumulator, LocalBuilder Sum, LocalBuilder Pending,
         TypeBuilder Carrier, FieldBuilder Value, MethodBuilder IsMaterialized);
 
-    // Only an uncaptured local can defer writes across calls to next and done.
-    private IteratorAddition? TryPlanIteratorAddition(Stmt.ForOf loop)
+    private LocalBuilder? GetIteratorSumLocal(Stmt.ForOf loop)
     {
         if (!loop.IsDeclaration || loop.IsVar || loop.IsAsync || _ctx.Locals.SymbolSink != null ||
-            _ctx.RuntimeFeatures is not { UsesWithEnvironment: false, UsesDynamicPropertyDescriptors: false,
-                CompactObjectRecordIteratorResultShapes.Count: 1 } features ||
+            _ctx.RuntimeFeatures is not { UsesWithEnvironment: false, UsesDynamicPropertyDescriptors: false } ||
             _ctx.TypeMap is not { } types || _ctx.ClosureAnalyzer is not { } closures ||
             loop.Body is not Stmt.Expression { Expr: Expr.Assign
                 { IsVarRedeclaration: false, IsLexicalInitialization: false, Name: var target,
@@ -2925,7 +2909,16 @@ public partial class ILEmitter
             _ctx.LexicalInitializerTdzName == target.Lexeme ||
             (InCjsContext && target.Lexeme == "exports") ||
             _ctx.HasLoopBodyBindingAccess(target.Lexeme) || _ctx.CellBindingLocals.ContainsKey(target.Lexeme) ||
-            _ctx.Locals.GetLocal(target.Lexeme) is not { } accumulator || accumulator.LocalType != _ctx.Types.Object)
+            _ctx.Locals.GetLocal(target.Lexeme) is not { } accumulator)
+            return null;
+        return accumulator;
+    }
+
+    // Only an uncaptured local can defer writes across calls to next and done.
+    private IteratorAddition? TryPlanIteratorAddition(Stmt.ForOf loop)
+    {
+        if (_ctx.RuntimeFeatures is not { CompactObjectRecordIteratorResultShapes.Count: 1 } features ||
+            GetIteratorSumLocal(loop) is not { } accumulator || accumulator.LocalType != _ctx.Types.Object)
             return null;
 
         string fingerprint = features.CompactObjectRecordIteratorResultShapes.Single();
@@ -3049,6 +3042,11 @@ public partial class ILEmitter
             IL.Emit(OpCodes.Callvirt, _ctx.Runtime.FunctionValues.GetTarget);
             IL.Emit(OpCodes.Castclass, displayClass!);
             IL.Emit(OpCodes.Stloc, nextTarget);
+            if (TryEmitIteratorRangeSum(loop, info.NextMethod, nextTarget))
+            {
+                _ctx.Locals.ExitScope();
+                return;
+            }
         }
 
         var start = builder.DefineLabel("forof_stable_iterator_start");

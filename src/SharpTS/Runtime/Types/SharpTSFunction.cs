@@ -239,7 +239,10 @@ public class SharpTSFunction : ISharpTSCallable, ITypeCategorized
             [{ IsRest: false, DefaultValue: null, HasBindingExpressions: false,
                 DestructuredProperties: null } parameter]
                 when !_hasReceiverScope && !usesArguments && parameter.Name.Lexeme != "this" =>
-                new RuntimeEnvironment.SingleParameterCall(closure, functionStrict, parameter.Name.Lexeme),
+                new RuntimeEnvironment.ParameterCall(closure, functionStrict, parameter.Name.Lexeme),
+            [var first, var second] when !_hasReceiverScope && !usesArguments
+                && IsPlainParameter(first) && IsPlainParameter(second) && first.Name.Lexeme != second.Name.Lexeme =>
+                new RuntimeEnvironment.TwoParameterCall(closure, functionStrict, first.Name.Lexeme, second.Name.Lexeme),
             _ => new RuntimeEnvironment(closure, functionStrict)
         };
         environment.PrivateClass = PrivateOwner;

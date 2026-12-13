@@ -716,7 +716,12 @@ public partial class ILCompiler
                     foreach (var (call, summary) in StableObjectConsumerAnalyzer.Analyze(module.Statements))
                         consumers.Add(call, summary);
         }
+        consumers ??= StableObjectConsumerAnalyzer.Analyze(statements);
         ObjectLocalPromotionAnalyzer.Analyze(statements, _typeMap, _closures.Analyzer, consumers);
+        if (_features is { UsesArrayPrototypeMutation: false, UsesDynamicPropertyDescriptors: false })
+            foreach (var (call, summary) in consumers)
+                if (call.Arguments is [Expr.GetIndex])
+                    _features.IndexedObjectConsumers[call] = summary;
     }
 
     private void DefineSingleProgramStructure(List<Stmt> statements)

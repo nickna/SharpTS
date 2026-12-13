@@ -51,6 +51,43 @@ public sealed class ReturnValueAllocationTests
     }
 
     [Fact]
+    public void OrdinaryTwoParameterCallsDoNotAllocateABindingDictionary()
+    {
+        using var interpreter = new Interpreter(TextWriter.Null, TextWriter.Null);
+        var statements = TestHarness.ParseOrThrow("""
+            function increment(a: number, b: number) { b = b + a; return b; }
+            increment;
+            """);
+        new VariableResolver(interpreter).Resolve(statements);
+        var function = Assert.IsType<SharpTSFunction>(interpreter.InterpretRepl(statements));
+        RuntimeValue[] arguments = [RuntimeValue.One, RuntimeValue.FromNumber(4)];
+        var samples = AllocationTestHelper.MeasureRunAllocations(() =>
+        {
+            double sum = 0;
+            for (int i = 0; i < 1_000; i++)
+                sum += function.CallV2(interpreter, arguments).AsNumber();
+            return sum;
+        }, 5_000);
+        Assert.True(samples.Min() < 520_000, $"Allocated {samples.Min()} bytes for 1,000 calls");
+    }
+
+    [Fact]
+    public void TwoParameterClosuresKeepSeparateLiveBindingsAndReceivers()
+    {
+        using var interpreter = new Interpreter(TextWriter.Null, TextWriter.Null);
+        var statements = TestHarness.ParseOrThrow("""
+            function make(a: number, b: number) {
+                return () => { b = b + a; return this.offset + b; };
+            }
+            const f = make.call({ offset: 10 }, 1, 2);
+            const g = make.call({ offset: 20 }, 3, 4);
+            [f(), g(), f(), g()].join(",");
+            """);
+        new VariableResolver(interpreter).Resolve(statements);
+        Assert.Equal("13,27,14,30", interpreter.InterpretRepl(statements));
+    }
+
+    [Fact]
     public void TwoNumberReturnsDoNotAllocateActivations()
     {
         using var interpreter = new Interpreter(TextWriter.Null, TextWriter.Null);

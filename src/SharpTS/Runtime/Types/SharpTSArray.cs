@@ -678,6 +678,16 @@ public class SharpTSArray : ITypeCategorized, IReadOnlyList<object?>
         return true;
     }
 
+    // Called after the dense sort guard. Only a non-observable comparison
+    // may run while this view of the live elements is in use.
+    internal bool TryGetDenseSortSpan(out Span<object?> items)
+    {
+        if (_ownsDenseStorage && GetType() == typeof(SharpTSArray))
+            return _dense.TryGetContiguousSpan(out items);
+        items = default;
+        return false;
+    }
+
     /// <summary>
     /// Replaces a guarded dense array's backing contents without routing the
     /// writes through indexed property dispatch.

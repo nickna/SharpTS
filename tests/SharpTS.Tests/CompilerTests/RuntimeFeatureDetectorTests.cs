@@ -41,6 +41,10 @@ public class RuntimeFeatureDetectorTests
     [InlineData("const observed: number = items.push({ key: 2, tag: 'y' });", true)]
     [InlineData("Object.defineProperty([], '0', { value: 1 });", false)]
     [InlineData("const prototype = Array.prototype;", false)]
+    [InlineData("const prototype = Array['prototype'];", false)]
+    [InlineData("const ctor: any = Array; const prototype = ctor.prototype;", false)]
+    [InlineData("const key = 'prototype'; const prototype = (Array as any)[key];", false)]
+    [InlineData("const prototype = globalThis.Array['prototype'];", false)]
     public void StableDiscardedArrayPush_TracksCompactLiteralEligibility(
         string extra,
         bool expectedEligible)

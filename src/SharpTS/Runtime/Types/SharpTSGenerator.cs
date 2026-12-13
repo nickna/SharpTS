@@ -184,6 +184,27 @@ public class SharpTSGenerator : IEnumerable<object?>, IDisposable, ITypeCategori
             : new Step(_interpreter.GetPropertyValue(step.Value, "value"), Done: false);
     }
 
+    // Only the captured intrinsic next on this interpreter can continue an
+    // already suspended numeric loop without guest code. Leave the cursor at
+    // its last yield if the ordinary resume path needs to take over.
+    internal bool TryAdvanceNumericRange(Interpreter consumer, out double value)
+    {
+        value = default;
+        if (_range is null || _state != State.Suspended || _workerThread is not null
+            || !ReferenceEquals(consumer, _interpreter) || _closed || _shutdownToken.IsCancellationRequested
+            || !_interpreter.CanOmitSynchronousScope)
+            return false;
+
+        if (_range.MoveNext(resumed: true))
+        {
+            value = _range.Current;
+            return true;
+        }
+        _range = null;
+        _state = State.Completed;
+        return false;
+    }
+
     private Step NextCore(object? sentValue)
     {
         ThrowIfExecuting();

@@ -230,7 +230,7 @@ public partial class ILEmitter : StatementEmitterBase, IEmitterContext
                 break;
 
             case Stmt.Const c:
-                if (TryEmitProjectedRecordDeclaration(c)) break;
+                if (TryEmitProjectedRecordDeclaration(c) || TryEmitRetainedRecordDeclaration(c)) break;
                 // Const declarations are emitted the same way as var declarations
                 EmitVariableDeclarationWithLexicalTdz(
                     new Stmt.Var(c.Name, c.TypeAnnotation, c.Initializer));

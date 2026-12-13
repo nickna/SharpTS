@@ -65,6 +65,18 @@ public sealed class Deque<T> : IList<T>, IReadOnlyList<T>
     /// </summary>
     public int Count => _count;
 
+    // The view is valid only until the next structural change to the deque.
+    internal bool TryGetContiguousSpan(out Span<T> span)
+    {
+        if (_count <= _buffer.Length - _head)
+        {
+            span = _buffer.AsSpan(_head, _count);
+            return true;
+        }
+        span = default;
+        return false;
+    }
+
     internal void GetReadSegments(int start, out ReadOnlySpan<T> first, out ReadOnlySpan<T> second)
     {
         int offset = ToBufferIndex(start);
