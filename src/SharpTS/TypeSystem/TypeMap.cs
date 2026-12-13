@@ -136,6 +136,7 @@ public class TypeMap
     private readonly HashSet<Expr.Get> _stablePrimitivePromiseThenCalls = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<Expr.Await, IReadOnlyList<Expr.ArrowFunction>> _stablePrimitivePromiseAwaits = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<Expr.ArrowFunction> _linearPromiseHandlers = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<Expr.ArrowFunction> _rawSeedPromiseHandlers = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<Expr.ArrowFunction, HashSet<string>> _stableNumericCaptureFields = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<object, HashSet<string>> _stableNumericFunctionCaptureFields = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<BindingSymbol> _stableNumericCaptureBindings = new(ReferenceEqualityComparer.Instance);
@@ -487,6 +488,9 @@ public class TypeMap
     }
 
     internal bool IsLinearPromiseHandler(Expr.ArrowFunction handler) => _linearPromiseHandlers.Contains(handler);
+
+    internal void MarkRawSeedPromiseHandler(Expr.ArrowFunction handler) => _rawSeedPromiseHandlers.Add(handler);
+    internal bool IsRawSeedPromiseHandler(Expr.ArrowFunction handler) => _rawSeedPromiseHandlers.Contains(handler);
 
     internal IEnumerable<IReadOnlyList<Expr.ArrowFunction>> LinearPromiseChains => _stablePrimitivePromiseAwaits.Values;
 

@@ -13,6 +13,9 @@ public partial class CompilationContext
     // Closure analyzer for detecting captured variables
     public ClosureAnalyzer? ClosureAnalyzer { get; set; }
 
+    // Valid only in the arithmetic expression of a proven numeric Promise handler.
+    internal bool NumericPromiseArithmetic { get; set; }
+
     // Arrow function methods (arrow node -> method info)
     public Dictionary<ArrowFunction, MethodBuilder> ArrowMethods { get; set; } = [];
 

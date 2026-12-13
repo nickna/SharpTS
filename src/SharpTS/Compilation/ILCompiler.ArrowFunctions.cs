@@ -252,6 +252,11 @@ public partial class ILCompiler
                 returnType = _types.Object;
             if (arrow.IsGenerator)
                 returnType = arrow.IsAsync ? _types.IAsyncEnumerableOfObject : _types.IEnumerableOfObject;
+            if (_typeMap?.IsRawSeedPromiseHandler(arrow) == true)
+            {
+                resolvedParamTypes[0] = returnType = _types.Object;
+                _typeMap.MarkRawNumericStorage(arrow.Parameters[0].Name);
+            }
             _closures.ArrowReturnTypes[arrow] = returnType;
         }
 
@@ -259,6 +264,17 @@ public partial class ILCompiler
         {
             foreach (var handlers in _typeMap.LinearPromiseChains)
             {
+                // Unrelated indirect calls conservatively widen every escaped callback.
+                // These inline handlers have no callers outside their proven chain.
+                if (handlers.All(handler => StablePrimitivePromiseThenAnalyzer.HasNumericBody(handler, _typeMap)))
+                {
+                    foreach (var handler in handlers)
+                    {
+                        _closures.ArrowParameterTypes[handler][0] = _types.Double;
+                        _closures.ArrowReturnTypes[handler] = _types.Double;
+                    }
+                    continue;
+                }
                 if (handlers.All(handler => _closures.ArrowReturnTypes.GetValueOrDefault(handler) == _types.Double))
                     continue;
                 // A widened result can carry a string, BigInt or thenable.
@@ -2171,6 +2187,10 @@ public partial class ILCompiler
 
         if (arrow.ExpressionBody != null)
         {
+            ctx.NumericPromiseArithmetic = arrowReturnType == _types.Double
+                && _typeMap?.IsLinearPromiseHandler(arrow) == true
+                && _closures.ArrowParameterTypes[arrow][0] == _types.Double
+                && StablePrimitivePromiseThenAnalyzer.HasNumericBody(arrow, _typeMap);
             if (exactRecordFastBranchParameters is { Count: > 0 })
             {
                 var fallback = il.DefineLabel();
