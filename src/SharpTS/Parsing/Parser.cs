@@ -486,7 +486,7 @@ public partial class Parser(List<Token> tokens, DecoratorMode decoratorMode = De
             }
             if (computedKey is Expr.Literal { Value: double d })
             {
-                return (new Token(TokenType.IDENTIFIER, d.ToString(System.Globalization.CultureInfo.InvariantCulture), null, Previous().Line)
+                return (new Token(TokenType.IDENTIFIER, Compilation.RuntimeTypes.FormatNumber(d), null, Previous().Line)
                     { SourceOrderOffset = Previous().Start }, null);
             }
 

@@ -9,6 +9,17 @@ public sealed class ClassSiblingIndexedFieldTypeTests
 {
     public static IEnumerable<object[]> Cases()
     {
+        yield return ["numeric-sibling", """
+            class Numeric {
+                value: Numeric[1e-7] = 1;
+                1e-7: string = 'other';
+            }
+            """, new[] { "TS2322" }, new[] { 2 }];
+        yield return ["numeric-self-reference", """
+            class Numeric {
+                1e-7: Numeric[1e-7] = 1;
+            }
+            """, new[] { "TS2502" }, new[] { 2 }];
         yield return ["negative-wrong-sibling-initializer", """
             class Wrong {
                 other: string = 'other';

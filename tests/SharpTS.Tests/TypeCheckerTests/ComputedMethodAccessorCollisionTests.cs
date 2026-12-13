@@ -23,6 +23,8 @@ public sealed class ComputedMethodAccessorCollisionTests
             "['read']() {} set [('read')](value: number) {}",
             "static ['read']() {} static get ['read']() { return 2; }",
             "[0]() {} get [0]() { return 2; }",
+            "get 1e-7() { return 1; } get [1e-7]() { return 2; }",
+            "[1e-7]() {} get 1e-7() { return 2; }",
             "['']() {} get ['']() { return 2; }",
             "constructor() {} ['constructor']() {} get ['constructor']() { return 2; }",
             "get ['read']() { return 1; } get ['read']() { return 2; }",
