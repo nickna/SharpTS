@@ -486,6 +486,20 @@ public partial class Interpreter
             if (current is SharpTSProxy proxy)
                 return proxy.TrapGet(name, this, receiver);
 
+            if (current is SharpTSDate date)
+            {
+                if (TryReadDescriptor(date.GetOwnPropertyDescriptor(name), receiver, out var ownValue))
+                    return ownValue;
+                if (date.IsPrototype && !date.IsBuiltInDeleted(name))
+                {
+                    var method = DateBuiltIns.GetNumericMethod(name)
+                        ?? DateBuiltIns.GetMember(receiver as SharpTSDate ?? date, name);
+                    if (method is not null) return method;
+                }
+                current = ObjectBuiltIns.PrototypeOf(this, date);
+                continue;
+            }
+
             if (current is ISharpTSGeneratorFunctionValue generatorFunction)
             {
                 if (TryReadDescriptor(generatorFunction.FunctionProperties.GetProperties(this)
@@ -1135,6 +1149,13 @@ public partial class Interpreter
                 obj = ObjectBuiltIns.PrototypeOf(this, array);
                 continue;
             }
+            if (obj is SharpTSDate date)
+            {
+                if (date.HasExtra(name) || (date.IsPrototype && !date.IsBuiltInDeleted(name)
+                    && DateBuiltIns.GetMember(date, name) is not null)) return true;
+                obj = ObjectBuiltIns.PrototypeOf(this, date);
+                continue;
+            }
             if (obj is SharpTSArrayPrototype arrayPrototype)
             {
                 if (arrayPrototype.HasOwnProperty(name)) return true;
@@ -1465,7 +1486,7 @@ public partial class Interpreter
             return proxy.TrapGetRV(get.Name.Lexeme, this);
         }
 
-        // These two exact ordinary shapes dominate data traversal. Resolve
+        // These exact ordinary shapes dominate data traversal. Resolve
         // them before namespace/category/built-in dispatch while retaining the
         // existing record helper's accessor, prototype, and callable rules.
         string directMemberName = get.Name.Lexeme;
@@ -1476,7 +1497,7 @@ public partial class Interpreter
         {
             return RuntimeValue.FromNumber(directArray.LongLength);
         }
-        if (obj?.GetType() == typeof(SharpTSObject))
+        if (obj?.GetType() == typeof(SharpTSObject) || obj?.GetType() == typeof(SharpTSIteratorResult))
         {
             return EvaluateGetOnRecordRV(
                 (SharpTSObject)obj, directMemberName);
@@ -1523,7 +1544,7 @@ public partial class Interpreter
 
         if (obj is ISharpTSGeneratorFunctionValue or SharpTSGenerator or SharpTSAsyncGenerator
             or SharpTSArrayIterator or SharpTSMap or SharpTSSet or SharpTSSuppressedError or SharpTSArrayBuffer
-            or SharpTSSharedArrayBuffer or SharpTSDomException)
+            or SharpTSSharedArrayBuffer or SharpTSDomException or SharpTSDate)
             return RuntimeValue.FromBoxed(GetPropertyValue(obj, get.Name.Lexeme));
 
         if (NeedsLiveFunctionPrototypeRead(obj, get.Name.Lexeme))
@@ -1735,22 +1756,6 @@ public partial class Interpreter
         // canonical intrinsics, with own properties and accessors still first.
         if (obj is ISharpTSCallable && memberName is "bind" or "call" or "apply")
             return RuntimeValue.FromBoxed(GetPropertyValue(obj, memberName));
-
-        // Date instances are ordinary extensible objects. Their built-in
-        // methods remain registry-backed, while guest-defined own fields live
-        // in the instance overlay.
-        if (obj is SharpTSDate date)
-        {
-            if (TryReadDescriptor(date.GetOwnPropertyDescriptor(memberName), date, out var ownDateValue))
-                return RuntimeValue.FromBoxed(ownDateValue);
-
-            var datePrototype = GetDatePrototype();
-            if (!ReferenceEquals(date, datePrototype)
-                && TryReadDescriptor(datePrototype.GetOwnPropertyDescriptor(memberName), date, out var inheritedDateValue))
-            {
-                return RuntimeValue.FromBoxed(inheritedDateValue);
-            }
-        }
 
         if (obj is SharpTSJSON json)
         {

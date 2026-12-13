@@ -5,12 +5,82 @@ using SharpTS.Parsing;
 using SharpTS.Runtime;
 using SharpTS.Runtime.BuiltIns;
 using SharpTS.Runtime.Types;
+using SharpTS.Tests.Infrastructure;
 using Xunit;
 
 namespace SharpTS.Tests.RuntimeTests;
 
 public class GeneratorLifetimeTests
 {
+    [Fact]
+    public void PublicNextCapturesTheCurrentMethodBeforeEvaluatingArguments()
+    {
+        const string source = """
+            function* range() { for (let i = 0; i < 4; i++) yield i; }
+            const iter: any = range();
+            const prototype: any = Object.getPrototypeOf(iter);
+            const shared: any = Object.getPrototypeOf(prototype);
+            const original: any = shared.next;
+            let reads = 0;
+            function replaceOwn() {
+                iter.next = () => ({ value: 50, done: false });
+                return 22;
+            }
+            console.log(iter.next(replaceOwn()).value, iter.next().value);
+            delete iter.next;
+            Object.defineProperty(prototype, "next", { configurable: true, get() {
+                reads++;
+                if (this !== iter) throw 99;
+                return original;
+            }});
+            console.log(iter.next().value, reads);
+            delete prototype.next;
+            shared.next = () => ({value: 60, done: false});
+            console.log(iter.next().value);
+            shared.next = original;
+            console.log(iter.next().value);
+            """;
+        Assert.Equal("0 50\n1 1\n60\n2\n", TestHarness.RunInterpreted(source));
+    }
+
+    [Fact]
+    public void PublicNextReadsDoNotAllocateAPropertyDictionaryPerResult()
+    {
+        using var interpreter = new Interpreter(TextWriter.Null, TextWriter.Null);
+        using var range = Create(interpreter, "function* g(){ for(let i=0; i<1000000; i++) yield i; } g();");
+        var samples = AllocationTestHelper.MeasureRunAllocations(() =>
+        {
+            double sum = 0;
+            for (int i = 0; i < 1_000; i++)
+            {
+                var step = range.Next();
+                if (!step.TryGetOrdinaryDataProperty("done", out var done) || done is not false
+                    || !step.TryGetOrdinaryDataProperty("value", out var value))
+                    throw new InvalidOperationException("Expected an ordinary iterator result.");
+                sum += (double)value! % 1_000;
+            }
+            return sum;
+        }, 499_500);
+        Assert.True(samples.Min() < 300_000, $"Allocated {samples.Min()} bytes for 1,000 results");
+    }
+
+    [Fact]
+    public void MaterializedResultFieldsKeepHostValuesAndGuestMutationsSeparate()
+    {
+        var result = new SharpTSIteratorResult(null, done: false);
+        Assert.Null(result.GetMember("value"));
+        Assert.Equal(false, result.GetProperty("done"));
+        Assert.Same(SharpTSUndefined.Instance, result.GetProperty("missing"));
+        var fields = result.Fields;
+        result.SetProperty("done", true);
+        Assert.True(result.DeleteProperty("value"));
+        Assert.Same(fields, result.Fields);
+        Assert.Equal(true, fields["done"]);
+        Assert.Same(SharpTSUndefined.Instance, result.GetMember("value"));
+        Assert.Null(result.Value);
+        Assert.False(result.Done);
+    }
+
     [Fact]
     public void PublicGeneratorConstructorObservesHostBoundChangesBetweenYields()
     {

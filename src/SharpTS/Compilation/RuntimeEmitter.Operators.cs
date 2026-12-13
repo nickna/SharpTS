@@ -70,6 +70,7 @@ public partial class RuntimeEmitter
         MethodBuilder ToPascalCase,
         Type UndefinedType,
         TypeBuilder TSFunctionType,
+        Type? DateType,
         MethodInfo? NativeProxyRejection
     );
 
@@ -1313,6 +1314,14 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Isinst, inputs.ArrayStorage.Type);
         il.Emit(OpCodes.Brtrue, ordinaryPrototypeHas);
+        // Date methods live on the mutable prototype. A deleted method
+        // must not reappear through the CLR method lookup below.
+        if (inputs.DateType is { } dateType)
+        {
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Isinst, dateType);
+            il.Emit(OpCodes.Brtrue, ordinaryPrototypeHas);
+        }
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Isinst, _types.ListOfObject);
         il.Emit(OpCodes.Brfalse, defaultFunctionHas);

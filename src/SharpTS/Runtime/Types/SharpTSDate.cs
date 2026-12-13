@@ -17,8 +17,9 @@ public class SharpTSDate : ITypeCategorized, ISharpTSSymbolPropertyBag
 
     private DateTime _utcDateTime;
     private bool _isInvalid;
-    private readonly SharpTSObject _extras = new([]);
-    private readonly HashSet<string> _deletedBuiltIns = new(StringComparer.Ordinal);
+    private SharpTSObject? _extras;
+    private SharpTSObject Extras => _extras ??= new([]);
+    private HashSet<string>? _deletedBuiltIns;
 
     /// <summary>
     /// Distinguishes the intrinsic <c>Date.prototype</c> object from ordinary Date
@@ -28,51 +29,52 @@ public class SharpTSDate : ITypeCategorized, ISharpTSSymbolPropertyBag
     /// </summary>
     internal bool IsPrototype { get; init; }
 
-    internal bool HasExtra(string name) => _extras.HasProperty(name) || _extras.HasSetter(name);
-    internal object? TryGetExtra(string name) => _extras.GetProperty(name);
+    internal bool HasExtra(string name) => _extras?.HasProperty(name) == true;
+    internal object? TryGetExtra(string name) => Extras.GetProperty(name);
     internal void SetExtra(string name, object? value)
     {
-        _deletedBuiltIns.Remove(name);
-        _extras.SetProperty(name, value);
+        _deletedBuiltIns?.Remove(name);
+        Extras.SetProperty(name, value);
     }
     internal bool DefineExtraProperty(string name, SharpTSPropertyDescriptor descriptor)
     {
-        bool defined = _extras.DefineProperty(name, descriptor);
-        if (defined) _deletedBuiltIns.Remove(name);
+        bool defined = Extras.DefineProperty(name, descriptor);
+        if (defined) _deletedBuiltIns?.Remove(name);
         return defined;
     }
     internal SharpTSPropertyDescriptor? GetOwnPropertyDescriptor(string name)
-        => _extras.GetOwnPropertyDescriptor(name);
-    internal bool IsBuiltInDeleted(string name) => _deletedBuiltIns.Contains(name);
+        => _extras?.GetOwnPropertyDescriptor(name);
+    internal bool IsBuiltInDeleted(string name) => _deletedBuiltIns?.Contains(name) == true;
     internal bool DeleteExtra(string name)
     {
-        bool deleted = _extras.DeleteProperty(name);
+        bool deleted = Extras.DeleteProperty(name);
+        if (!deleted) return false;
         bool isPrototypeMethod = IsPrototype
             && SharpTS.Runtime.BuiltIns.DateBuiltIns.GetMember(this, name) is not null;
-        if (isPrototypeMethod) _deletedBuiltIns.Add(name);
-        return deleted || isPrototypeMethod;
+        if (isPrototypeMethod) (_deletedBuiltIns ??= new(StringComparer.Ordinal)).Add(name);
+        return true;
     }
-    internal IEnumerable<string> OwnEnumerableKeys() => _extras.OwnEnumerableKeys();
-    internal IEnumerable<string> OwnStringKeys() => _extras.OwnVisibleStringKeys();
+    internal IEnumerable<string> OwnEnumerableKeys() => _extras?.OwnEnumerableKeys() ?? [];
+    internal IEnumerable<string> OwnStringKeys() => _extras?.OwnVisibleStringKeys() ?? [];
     internal bool DefineProperty(SharpTSSymbol symbol, SharpTSPropertyDescriptor descriptor)
-        => _extras.DefineProperty(symbol, descriptor);
+        => Extras.DefineProperty(symbol, descriptor);
     internal SharpTSPropertyDescriptor? GetOwnPropertyDescriptor(SharpTSSymbol symbol)
-        => _extras.GetOwnPropertyDescriptor(symbol);
-    internal IEnumerable<SharpTSSymbol> GetSymbolPropertyNames() => _extras.GetSymbolPropertyNames();
+        => _extras?.GetOwnPropertyDescriptor(symbol);
+    internal IEnumerable<SharpTSSymbol> GetSymbolPropertyNames() => _extras?.GetSymbolPropertyNames() ?? [];
     internal bool DeleteBySymbolStrict(SharpTSSymbol symbol, bool strictMode)
-        => _extras.DeleteBySymbolStrict(symbol, strictMode);
-    bool ISharpTSSymbolPropertyBag.HasSymbolProperty(SharpTSSymbol symbol) => _extras.HasSymbolProperty(symbol);
-    object? ISharpTSSymbolPropertyBag.GetBySymbol(SharpTSSymbol symbol) => _extras.GetBySymbol(symbol);
+        => Extras.DeleteBySymbolStrict(symbol, strictMode);
+    bool ISharpTSSymbolPropertyBag.HasSymbolProperty(SharpTSSymbol symbol) => _extras?.HasSymbolProperty(symbol) == true;
+    object? ISharpTSSymbolPropertyBag.GetBySymbol(SharpTSSymbol symbol) => Extras.GetBySymbol(symbol);
     bool ISharpTSSymbolPropertyBag.TryGetSymbolAccessor(
         SharpTSSymbol symbol, out ISharpTSCallable? getter, out ISharpTSCallable? setter)
-        => _extras.TryGetSymbolAccessor(symbol, out getter, out setter);
+        => Extras.TryGetSymbolAccessor(symbol, out getter, out setter);
     void ISharpTSSymbolPropertyBag.SetBySymbolStrict(SharpTSSymbol symbol, object? value, bool strictMode)
-        => _extras.SetBySymbolStrict(symbol, value, strictMode);
+        => Extras.SetBySymbolStrict(symbol, value, strictMode);
 
-    internal bool IsExtensible => _extras.IsExtensible;
-    internal void PreventExtensions() => _extras.PreventExtensions();
-    internal void FreezeOwnProperties() => _extras.Freeze();
-    internal void SealOwnProperties() => _extras.Seal();
+    internal bool IsExtensible => _extras?.IsExtensible ?? true;
+    internal void PreventExtensions() => Extras.PreventExtensions();
+    internal void FreezeOwnProperties() => Extras.Freeze();
+    internal void SealOwnProperties() => Extras.Seal();
 
     /// <summary>Unix epoch (January 1, 1970 00:00:00 UTC)</summary>
     private static readonly DateTime UnixEpoch = new(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
@@ -135,7 +137,7 @@ public class SharpTSDate : ITypeCategorized, ISharpTSSymbolPropertyBag
                 return;
             }
 
-            _utcDateTime = UnixEpoch.AddMilliseconds(milliseconds);
+            _utcDateTime = UnixEpoch.AddMilliseconds(Math.Truncate(milliseconds));
             _isInvalid = false;
         }
         catch

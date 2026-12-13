@@ -183,7 +183,7 @@ public static class ArrayBuiltIns
                 object? value = items[i];
                 // Only snapshot ordinary own data. A getter, live namespace
                 // binding or coercion can change the next comparison.
-                if (property.Length != 0 && (value is not SharpTSObject { CanSnapshotSortKey: true } record
+                if (property.Length != 0 && (value is not SharpTSObject { HasOrdinaryDataStorage: true } record
                     || !record.TryGetOrdinaryDataProperty(property, out value)))
                     return null;
                 // Subtraction involving NaN compares equal to *every* value.

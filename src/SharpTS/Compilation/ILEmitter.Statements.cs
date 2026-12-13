@@ -2643,6 +2643,14 @@ public partial class ILEmitter
             var resultLocal = IL.DeclareLocal(_ctx.Types.Object);
             var closeNeeded = IL.DeclareLocal(_ctx.Types.Boolean);
             var throwing = IL.DeclareLocal(_ctx.Types.Boolean);
+            var addition = TryPlanIteratorAddition(f);
+            if (addition is not null)
+            {
+                IL.Emit(OpCodes.Ldc_I4_0);
+                IL.Emit(OpCodes.Stloc, addition.Pending);
+                _ctx.ExceptionBlockDepth++;
+                builder.BeginExceptionBlock();
+            }
 
             builder.MarkLabel(iterStartLabel);
             EmitCancellationCheck();
@@ -2661,9 +2669,19 @@ public partial class ILEmitter
 
             // done=true is natural exhaustion and must not close the iterator.
             builder.MarkLabel(iterEndLabel);
-            builder.Emit_Br(afterLoopLabel);
+            if (addition is null) builder.Emit_Br(afterLoopLabel);
+            else builder.Emit_Leave(afterLoopLabel);
 
             builder.MarkLabel(bodyLabel);
+            if (addition is not null)
+                EmitGuardedIteratorAddition(addition, resultLocal, iterStartLabel);
+
+            // A throwing value getter fails IteratorStepValue before the
+            // binding or body begins, just like an error from next or done.
+            IL.Emit(OpCodes.Ldloc, resultLocal);
+            IL.Emit(OpCodes.Call, _ctx.Runtime!.IteratorProtocol.Value);
+            IL.Emit(OpCodes.Stloc, loopVar);
+
             IL.Emit(OpCodes.Ldc_I4_1);
             IL.Emit(OpCodes.Stloc, closeNeeded);
             IL.Emit(OpCodes.Ldc_I4_0);
@@ -2679,19 +2697,14 @@ public partial class ILEmitter
             _ctx.ExceptionBlockDepth++;
             builder.BeginExceptionBlock();
 
-            // IteratorValue and binding/body evaluation are protected: every
-            // abrupt exit closes, while a continue of this loop clears the flag.
-            var additionComplete = EmitGuardedIteratorAddition(f, resultLocal);
-            IL.Emit(OpCodes.Ldloc, resultLocal);
-            IL.Emit(OpCodes.Call, _ctx.Runtime!.IteratorProtocol.Value);
-            IL.Emit(OpCodes.Stloc, loopVar);
+            // Abrupt binding or body exits close the iterator. A continue
+            // targeting this loop clears the flag.
             InitializeIdentifierLoopHead(f.Variable, f.IsDeclaration && !f.IsVar, loopVar);
 
             _iteratorLoopCompletionScopes.Push(new IteratorLoopCompletionScope(
                 closeNeeded, iterContinueLabel, escapingTargets));
             EmitStatement(f.Body);
             _iteratorLoopCompletionScopes.Pop();
-            if (additionComplete.HasValue) builder.MarkLabel(additionComplete.Value);
 
             IL.Emit(OpCodes.Ldc_I4_0);
             IL.Emit(OpCodes.Stloc, closeNeeded);
@@ -2716,6 +2729,16 @@ public partial class ILEmitter
 
             builder.MarkLabel(iterContinueLabel);
             builder.Emit_Br(iterStartLabel);
+
+            // The sum must also be visible to an enclosing catch/finally if
+            // next(), done or the cancellation check throws between steps.
+            if (addition is not null)
+            {
+                builder.BeginFinallyBlock();
+                EmitFlushIteratorSum(addition);
+                builder.EndExceptionBlock();
+                _ctx.ExceptionBlockDepth--;
+            }
 
             // iterEndLabel was emitted above so natural completion can bypass close.
             _ctx.ExitLoop();
@@ -2874,11 +2897,11 @@ public partial class ILEmitter
         _ctx.Locals.ExitScope();
     }
 
-    // A dynamic iterator can return a fresh compact numeric result on one
-    // step and a getter or a different kind of value on the next. Guard only
-    // this step's value read and addition. Leave both the iterator and its
-    // captured next method alone, and keep the accumulator's object slot.
-    private Label? EmitGuardedIteratorAddition(Stmt.ForOf loop, LocalBuilder result)
+    private sealed record IteratorAddition(LocalBuilder Accumulator, LocalBuilder Sum, LocalBuilder Pending,
+        TypeBuilder Carrier, FieldBuilder Value, MethodBuilder IsMaterialized);
+
+    // Only an uncaptured local can defer writes across calls to next and done.
+    private IteratorAddition? TryPlanIteratorAddition(Stmt.ForOf loop)
     {
         if (!loop.IsDeclaration || loop.IsVar || loop.IsAsync || _ctx.Locals.SymbolSink != null ||
             _ctx.RuntimeFeatures is not { UsesWithEnvironment: false, UsesDynamicPropertyDescriptors: false,
@@ -2895,6 +2918,12 @@ public partial class ILEmitter
             TryResolveExternalReceiverType(sum, out _) || TryResolveExternalReceiverType(item, out _) ||
             _ctx.StaticDirectEvalStatements is { Count: > 0 } ||
             TryGetClassDefinitionCaptureSlot(target.Lexeme, out _) ||
+            _ctx.CapturedFunctionLocals?.Contains(_ctx.ResolveFunctionDCFieldName(target.Lexeme)) == true ||
+            _ctx.CapturedArrowLocals?.Contains(target.Lexeme) == true ||
+            _ctx.ParentArrowCapturedLocals?.Contains(target.Lexeme) == true ||
+            _ctx.ExtraArrowScopeBindings?.ContainsKey(target.Lexeme) == true ||
+            _ctx.LexicalInitializerTdzName == target.Lexeme ||
+            (InCjsContext && target.Lexeme == "exports") ||
             _ctx.HasLoopBodyBindingAccess(target.Lexeme) || _ctx.CellBindingLocals.ContainsKey(target.Lexeme) ||
             _ctx.Locals.GetLocal(target.Lexeme) is not { } accumulator || accumulator.LocalType != _ctx.Types.Object)
             return null;
@@ -2908,30 +2937,57 @@ public partial class ILEmitter
             !records.CompactIsMaterializedGetters.TryGetValue(fingerprint, out var isMaterialized))
             return null;
 
+        return new IteratorAddition(accumulator, IL.DeclareLocal(_ctx.Types.Double),
+            IL.DeclareLocal(_ctx.Types.Boolean), carrier, value, isMaterialized);
+    }
+
+    // No guest code runs on this branch. A materialized result, getter or
+    // nonnumeric accumulator resumes ordinary evaluation on the same step.
+    private void EmitGuardedIteratorAddition(IteratorAddition addition, LocalBuilder result, Label next)
+    {
         var fallback = IL.DefineLabel();
-        var complete = _ctx.ILBuilder.DefineLabel("iterator_add_complete");
-        var record = IL.DeclareLocal(carrier);
+        var add = IL.DefineLabel();
+        var record = IL.DeclareLocal(addition.Carrier);
         IL.Emit(OpCodes.Ldloc, result);
-        IL.Emit(OpCodes.Isinst, carrier);
+        IL.Emit(OpCodes.Isinst, addition.Carrier);
         IL.Emit(OpCodes.Stloc, record);
         IL.Emit(OpCodes.Ldloc, record);
         IL.Emit(OpCodes.Brfalse, fallback);
         IL.Emit(OpCodes.Ldloc, record);
-        IL.Emit(OpCodes.Call, isMaterialized);
+        IL.Emit(OpCodes.Call, addition.IsMaterialized);
         IL.Emit(OpCodes.Brtrue, fallback);
-        IL.Emit(OpCodes.Ldloc, accumulator);
+        IL.Emit(OpCodes.Ldloc, addition.Pending);
+        IL.Emit(OpCodes.Brtrue, add);
+        IL.Emit(OpCodes.Ldloc, addition.Accumulator);
         IL.Emit(OpCodes.Isinst, _ctx.Types.Double);
         IL.Emit(OpCodes.Brfalse, fallback);
-        IL.Emit(OpCodes.Ldloc, accumulator);
+        IL.Emit(OpCodes.Ldloc, addition.Accumulator);
         IL.Emit(OpCodes.Unbox_Any, _ctx.Types.Double);
+        IL.Emit(OpCodes.Stloc, addition.Sum);
+        IL.Emit(OpCodes.Ldc_I4_1);
+        IL.Emit(OpCodes.Stloc, addition.Pending);
+        IL.MarkLabel(add);
+        IL.Emit(OpCodes.Ldloc, addition.Sum);
         IL.Emit(OpCodes.Ldloc, record);
-        IL.Emit(OpCodes.Ldfld, value);
+        IL.Emit(OpCodes.Ldfld, addition.Value);
         IL.Emit(OpCodes.Add);
-        IL.Emit(OpCodes.Box, _ctx.Types.Double);
-        EmitStoreAssignmentBindingValue(target.Lexeme);
-        IL.Emit(OpCodes.Br, complete);
+        IL.Emit(OpCodes.Stloc, addition.Sum);
+        IL.Emit(OpCodes.Br, next);
         IL.MarkLabel(fallback);
-        return complete;
+        EmitFlushIteratorSum(addition);
+    }
+
+    private void EmitFlushIteratorSum(IteratorAddition addition)
+    {
+        var skip = IL.DefineLabel();
+        IL.Emit(OpCodes.Ldloc, addition.Pending);
+        IL.Emit(OpCodes.Brfalse, skip);
+        IL.Emit(OpCodes.Ldloc, addition.Sum);
+        IL.Emit(OpCodes.Box, _ctx.Types.Double);
+        IL.Emit(OpCodes.Stloc, addition.Accumulator);
+        IL.Emit(OpCodes.Ldc_I4_0);
+        IL.Emit(OpCodes.Stloc, addition.Pending);
+        IL.MarkLabel(skip);
     }
 
     private void EmitStableCustomIterator(

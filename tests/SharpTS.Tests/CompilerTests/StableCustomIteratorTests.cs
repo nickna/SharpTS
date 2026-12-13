@@ -54,7 +54,7 @@ public sealed class StableCustomIteratorTests
         Assert.DoesNotContain(instructions, instruction =>
             instruction.Operand is MethodBase
             {
-                Name: "InvokeIteratorNext" or "InvokeCapturedIteratorNext" or
+                Name: "ObjectDefineProperty" or "InvokeIteratorNext" or "InvokeCapturedIteratorNext" or
                     "GetIteratorNextMethod" or "GetIteratorDone" or "GetIteratorValue"
             });
         Assert.Contains(assembly.GetTypes().SelectMany(type => type.GetFields()), field =>
@@ -263,10 +263,73 @@ public sealed class StableCustomIteratorTests
         long largeBytes = GC.GetAllocatedBytesForCurrentThread() - before;
         Assert.Equal(499_500d, small);
         Assert.Equal(4_999_950_000d, large);
-        // A result and boxed sum remain. Boxing the intermediate value as
-        // well would raise the per-step growth from 56 to 80 bytes on x64.
-        Assert.True(largeBytes - smallBytes < 72L * 99_000,
+        // The fresh result costs 32 bytes on x64. Boxing the accumulator on
+        // every step would bring this back to 56 bytes per value.
+        Assert.True(largeBytes - smallBytes < 44L * 99_000,
             $"Generic iterator allocation grew by {largeBytes - smallBytes} bytes.");
+    }
+
+    [Theory, ModeData]
+    public void DynamicIterationExposesLastSumWhenSteppingThrows(ExecutionMode mode)
+    {
+        const string source = """
+            function collect(failure: string) {
+                let step: number = 0;
+                const iterable: any = {
+                    [Symbol.iterator]() { return this; },
+                    next(): any {
+                        step++;
+                        if (step === 1) return { value: 3, done: false };
+                        if (step === 2) return { get value() { return 5; }, done: false };
+                        if (step === 3) return { value: 7, done: false };
+                        if (failure === "next") throw "next";
+                        if (failure === "value") return { done: false, get value() { throw "value"; } };
+                        return { get done() { throw "done"; }, value: 11 };
+                    },
+                    return() { console.log("close"); return { value: 0, done: true }; }
+                };
+                const alias: any = iterable;
+                alias.next = alias.next;
+                let total: any = 2;
+                try {
+                    for (const value of iterable) total = total + value;
+                } catch (e) { console.log(e, total); }
+                finally { console.log(total); }
+            }
+            collect("next");
+            collect("done");
+            collect("value");
+            """;
+        if (mode == ExecutionMode.Compiled)
+            Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("next 17\n17\ndone 17\n17\nvalue 17\n17\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void DynamicIterationRestartsWithTheCurrentSeedEvenWhenEmpty(ExecutionMode mode)
+    {
+        const string source = """
+            function run() {
+                let remaining: number = 0;
+                const iterable: any = {
+                    [Symbol.iterator]() { return this; },
+                    next() {
+                        if (remaining === 0) return { value: 0, done: true };
+                        remaining--;
+                        return { value: 1, done: false };
+                    }
+                };
+                let total: any = 0;
+                for (let pass = 0; pass < 3; pass++) {
+                    remaining = pass === 1 ? 0 : 2;
+                    total = pass === 2 ? "s" : 4;
+                    for (const value of iterable) total = total + value;
+                    console.log(total);
+                }
+            }
+            run();
+            """;
+        Assert.Equal("6\n4\ns11\n", TestHarness.Run(source, mode));
     }
 
     [Fact]

@@ -51,11 +51,67 @@ public sealed class ReturnValueAllocationTests
     }
 
     [Fact]
-    public void TailCallsRespectTheGuestStackLimitEvenWhenTheJitReusesFrames()
+    public void TwoNumberReturnsDoNotAllocateActivations()
     {
         using var interpreter = new Interpreter(TextWriter.Null, TextWriter.Null);
-        var declaration = Assert.IsType<Stmt.Function>(Assert.Single(TestHarness.ParseOrThrow("""
-            function descend(n: number): number { if (n <= 0) return n; return descend(n - 1); }
+        var statements = TestHarness.ParseOrThrow("""
+            function distance(a: number, b: number): number { return (b - a) * (b - a); }
+            distance;
+            """);
+        new VariableResolver(interpreter).Resolve(statements);
+        var function = Assert.IsType<SharpTSFunction>(interpreter.InterpretRepl(statements));
+        RuntimeValue[] arguments = [RuntimeValue.One, RuntimeValue.FromNumber(4)];
+        var samples = AllocationTestHelper.MeasureRunAllocations(() =>
+        {
+            double sum = 0;
+            for (int i = 0; i < 1_000; i++)
+                sum += function.CallV2(interpreter, arguments).AsNumber();
+            return sum;
+        }, 9_000);
+        Assert.True(samples.Min() < 1024, $"Allocated {samples.Min()} bytes during two-argument returns");
+    }
+
+    [Fact]
+    public void TwoParameterReturnsKeepRealBindingsAndCoercionsWhenRequired()
+    {
+        using var interpreter = new Interpreter(TextWriter.Null, TextWriter.Null);
+        var statements = TestHarness.ParseOrThrow("""
+            let calls = 0;
+            const offset = 5;
+            function add(a: any, b: any): any { return a + b; }
+            function increment(a: number, b = ++calls): number { return a + b; }
+            function capture(a: number, b: number): number { return offset + b - a; }
+            function useArgs(a: any, b: any): any { return a + arguments[2]; }
+            const value = add(2, { valueOf() { ++calls; return 4; } });
+            [value, add(2, "3"), increment(3), capture(3, 4), useArgs(1, 2, 9), calls].join(",");
+            """);
+        new VariableResolver(interpreter).Resolve(statements);
+        Assert.Equal("6,23,5,6,10,2", interpreter.InterpretRepl(statements));
+    }
+
+    [Theory]
+    [InlineData("if (n <= 1) return n; return f(n - 1) - f(n - 2);", 4, -1)]
+    [InlineData("if (n >= 3) return 2; return f(n + 1) * f(n + 2);", 0, 32)]
+    [InlineData("if (n < 1) return 1; return f(n - 1) * n;", 5, 120)]
+    [InlineData("if (n > 2) return n; return n - f(n + 0.5);", 1, -1)]
+    public void ShiftedRecursionKeepsOperandOrderAndBaseCase(string body, double input, double expected)
+    {
+        using var interpreter = new Interpreter(TextWriter.Null, TextWriter.Null);
+        var statements = TestHarness.ParseOrThrow($"function f(n: number): number {{ {body} }} f;");
+        new VariableResolver(interpreter).Resolve(statements);
+        var function = Assert.IsType<SharpTSFunction>(interpreter.InterpretRepl(statements));
+        Assert.Equal(expected, function.CallV2(interpreter, [RuntimeValue.FromNumber(input)]).AsNumber());
+    }
+
+    [Theory]
+    [InlineData("descend(n - 1)")]
+    [InlineData("n * descend(n - 1)")]
+    [InlineData("descend(n - 1) + descend(n - 2)")]
+    public void RecursiveCallsRespectTheGuestStackLimitEvenWhenTheJitReusesFrames(string recursiveReturn)
+    {
+        using var interpreter = new Interpreter(TextWriter.Null, TextWriter.Null);
+        var declaration = Assert.IsType<Stmt.Function>(Assert.Single(TestHarness.ParseOrThrow($$"""
+            function descend(n: number): number { if (n <= 0) return n; return {{recursiveReturn}}; }
             """)));
         var closure = interpreter.Environment;
         var function = new SharpTSFunction(declaration, closure);

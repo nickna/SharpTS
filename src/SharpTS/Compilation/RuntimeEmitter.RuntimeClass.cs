@@ -1662,6 +1662,7 @@ public partial class RuntimeEmitter
                 runtime.ReflectedMethods.ToPascalCase,
                 runtime.Sentinels.UndefinedType,
                 runtime.FunctionValues.Type,
+                DateType: runtime.Dates.Implementation?.Type,
                 NativeProxyRejection: runtime.ReflectedMethods.NativeProxyRejection
             )
         );

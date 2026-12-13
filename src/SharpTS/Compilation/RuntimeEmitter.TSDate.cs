@@ -264,67 +264,49 @@ public partial class RuntimeEmitter
         date.MillisecondsConstructor = ctor;
 
         var il = ctor.GetILGenerator();
-        var invalidLabel = il.DefineLabel();
-        var endLabel = il.DefineLabel();
-
-        // Call base constructor
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Call, _types.GetConstructor(_types.Object, Type.EmptyTypes)!);
+        EmitStoreEpochMilliseconds(il, fields);
+        il.Emit(OpCodes.Ret);
+    }
 
-        // Check for NaN or Infinity
+    // Both the numeric constructor and setTime apply TimeClip. The DateTime
+    // storage range is narrower, so check it after truncation. Unordered
+    // comparisons also reject NaN. Conversion back from ticks normalizes -0.
+    private void EmitStoreEpochMilliseconds(ILGenerator il, DateTypeFields fields)
+    {
+        var invalid = il.DefineLabel();
+        var done = il.DefineLabel();
+        var clipped = il.DeclareLocal(_types.Double);
         il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Call, _types.GetMethod(_types.Double, "IsNaN")!);
-        il.Emit(OpCodes.Brtrue, invalidLabel);
-
-        il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Call, _types.GetMethod(_types.Double, "IsInfinity")!);
-        il.Emit(OpCodes.Brtrue, invalidLabel);
-
-        // Check range: -8640000000000000 to 8640000000000000
-        il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Ldc_R8, -8640000000000000.0);
-        il.Emit(OpCodes.Blt, invalidLabel);
-
-        il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Ldc_R8, 8640000000000000.0);
-        il.Emit(OpCodes.Bgt, invalidLabel);
-
-        // System.DateTime has a narrower range than ECMAScript Date. Keep an
-        // otherwise valid but unrepresentable instant as Invalid Date rather
-        // than allowing AddMilliseconds to escape as a CLR exception. Its
-        // numeric getters still return NaN, as required by JavaScript.
-        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Call, _types.GetMethod(_types.Math, "Truncate", _types.Double)!);
+        il.Emit(OpCodes.Stloc, clipped);
+        il.Emit(OpCodes.Ldloc, clipped);
         il.Emit(OpCodes.Ldc_R8, -62135596800000.0);
-        il.Emit(OpCodes.Blt, invalidLabel);
-        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Blt_Un, invalid);
+        il.Emit(OpCodes.Ldloc, clipped);
         il.Emit(OpCodes.Ldc_R8, 253402300799999.0);
-        il.Emit(OpCodes.Bgt, invalidLabel);
+        il.Emit(OpCodes.Bgt, invalid);
 
-        // _utcDateTime = UnixEpoch.AddMilliseconds(milliseconds)
-        // For value type instance methods, we need the address of the struct
-        var epochLocal = il.DeclareLocal(_types.DateTime);
+        // IL verification forbids taking a writable address of an initonly field.
+        var epoch = il.DeclareLocal(_types.DateTime);
         il.Emit(OpCodes.Ldsfld, fields.UnixEpoch);
-        il.Emit(OpCodes.Stloc, epochLocal);
+        il.Emit(OpCodes.Stloc, epoch);
         il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldloca, epochLocal);
-        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Ldloca, epoch);
+        il.Emit(OpCodes.Ldloc, clipped);
         il.Emit(OpCodes.Call, _types.GetMethod(_types.DateTime, "AddMilliseconds")!);
         il.Emit(OpCodes.Stfld, fields.UtcDateTime);
-
-        // _isInvalid = false
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldc_I4_0);
         il.Emit(OpCodes.Stfld, fields.IsInvalid);
-        il.Emit(OpCodes.Br, endLabel);
+        il.Emit(OpCodes.Br, done);
 
-        // invalidLabel: _isInvalid = true
-        il.MarkLabel(invalidLabel);
+        il.MarkLabel(invalid);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldc_I4_1);
         il.Emit(OpCodes.Stfld, fields.IsInvalid);
-
-        il.MarkLabel(endLabel);
-        il.Emit(OpCodes.Ret);
+        il.MarkLabel(done);
     }
 
     private void EmitTSDateCtorString(TypeBuilder typeBuilder, EmittedDateImplementation date, DateTypeFields fields)
@@ -920,48 +902,7 @@ public partial class RuntimeEmitter
         date.DeclareInstanceMethod("SetTime", method);
 
         var il = method.GetILGenerator();
-        var invalidLabel = il.DefineLabel();
-        var validLabel = il.DefineLabel();
-
-        // Check for NaN/Infinity/out of range
-        il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Call, _types.GetMethod(_types.Double, "IsNaN")!);
-        il.Emit(OpCodes.Brtrue, invalidLabel);
-
-        il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Call, _types.GetMethod(_types.Double, "IsInfinity")!);
-        il.Emit(OpCodes.Brtrue, invalidLabel);
-
-        il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Ldc_R8, -8640000000000000.0);
-        il.Emit(OpCodes.Blt, invalidLabel);
-
-        il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Ldc_R8, 8640000000000000.0);
-        il.Emit(OpCodes.Bgt, invalidLabel);
-
-        // Valid - set time
-        // For value type instance methods, we need the address of the struct
-        var epochLocal = il.DeclareLocal(_types.DateTime);
-        il.Emit(OpCodes.Ldsfld, fields.UnixEpoch);
-        il.Emit(OpCodes.Stloc, epochLocal);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldloca, epochLocal);
-        il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Call, _types.GetMethod(_types.DateTime, "AddMilliseconds")!);
-        il.Emit(OpCodes.Stfld, fields.UtcDateTime);
-
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Stfld, fields.IsInvalid);
-        il.Emit(OpCodes.Br, validLabel);
-
-        il.MarkLabel(invalidLabel);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldc_I4_1);
-        il.Emit(OpCodes.Stfld, fields.IsInvalid);
-
-        il.MarkLabel(validLabel);
+        EmitStoreEpochMilliseconds(il, fields);
         // Call GetTime() to return result
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Call, date.GetInstanceMethod("GetTime"));

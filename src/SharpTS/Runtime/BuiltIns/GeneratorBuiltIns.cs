@@ -23,7 +23,7 @@ public static class GeneratorBuiltIns
     {
         return name switch
         {
-            "next" => BuiltInMethod.CreateV2("next", 0, 1, static (_, receiver, args) =>
+            "next" => BuiltInMethod.CreateV2("next", 0, int.MaxValue, static (_, receiver, args) =>
             {
                 if (receiver.ToObject() is SharpTSGenerator gen)
                 {
@@ -34,7 +34,7 @@ public static class GeneratorBuiltIns
                 }
                 throw new ThrowException(new SharpTSTypeError("next() called on non-generator."));
             }),
-            "return" => BuiltInMethod.CreateV2("return", 0, 1, static (_, receiver, args) =>
+            "return" => BuiltInMethod.CreateV2("return", 0, int.MaxValue, static (_, receiver, args) =>
             {
                 if (receiver.ToObject() is SharpTSGenerator gen)
                 {
@@ -44,7 +44,7 @@ public static class GeneratorBuiltIns
                 }
                 throw new ThrowException(new SharpTSTypeError("return() called on non-generator."));
             }),
-            "throw" => BuiltInMethod.CreateV2("throw", 0, 1, static (_, receiver, args) =>
+            "throw" => BuiltInMethod.CreateV2("throw", 0, int.MaxValue, static (_, receiver, args) =>
             {
                 if (receiver.ToObject() is SharpTSGenerator gen)
                 {

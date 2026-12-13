@@ -1794,6 +1794,8 @@ public abstract partial class ExpressionEmitterBase : IEmitterContext
     {
         IL.Emit(OpCodes.Newobj, Types.DictionaryStringObjectCtor);
         var target = _helpers.SpillStoreObject();
+        bool ordinaryData = literal.Properties.All(p => !p.IsSpread && !p.IsPrototypeSetter &&
+            p.Kind is Expr.ObjectPropertyKind.Value or Expr.ObjectPropertyKind.Method);
         foreach (var property in literal.Properties)
         {
             if (property.IsSpread)
@@ -1816,20 +1818,10 @@ public abstract partial class ExpressionEmitterBase : IEmitterContext
             {
                 var key = SpillObjectLiteralKey(property.Key!);
                 var value = SpillBoxed(property.Value);
-                if (Ctx.RuntimeFeatures?.UsesObjectDefinitionRuntime == false)
+                if (ordinaryData || Ctx.RuntimeFeatures?.UsesObjectDefinitionRuntime == false)
                 {
-                    // This actual fresh dictionary has only ordinary data slots.
-                    // Direct insertion creates an own property without consulting
-                    // inherited setters or an omitted descriptor-definition body.
-                    EmitPropertyWriteOperation(() =>
-                    {
-                        IL.Emit(OpCodes.Ldloc, target);
-                        IL.Emit(OpCodes.Castclass, Types.DictionaryStringObject);
-                        IL.Emit(OpCodes.Ldloc, key);
-                        IL.Emit(OpCodes.Castclass, Types.String);
-                        IL.Emit(OpCodes.Ldloc, value);
-                        IL.Emit(OpCodes.Callvirt, Types.DictionaryStringObjectSetItem);
-                    });
+                    EmitPropertyWriteOperation(() => EmitFreshDictionaryData(
+                        target, key, value, property.Key is Expr.ComputedKey));
                 }
                 else
                     EmitLiteralDataDefinition(target, key, value);
@@ -1837,6 +1829,40 @@ public abstract partial class ExpressionEmitterBase : IEmitterContext
         }
         IL.Emit(OpCodes.Ldloc, target);
         SetStackUnknown();
+    }
+
+    // The target is still private. Repeated keys replace only ordinary data
+    // properties and must never invoke inherited setters. ToPropertyKey has
+    // already run, so only computed keys can require separate symbol storage.
+    private void EmitFreshDictionaryData(LocalBuilder target, LocalBuilder key, LocalBuilder value, bool computed)
+    {
+        var done = IL.DefineLabel();
+        if (computed)
+        {
+            var stringKey = IL.DefineLabel();
+            var runtime = Ctx.Runtime!;
+            IL.Emit(OpCodes.Ldloc, key);
+            IL.Emit(OpCodes.Isinst, Types.String);
+            IL.Emit(OpCodes.Brtrue, stringKey);
+            IL.Emit(OpCodes.Ldloc, target);
+            IL.Emit(OpCodes.Call, runtime.Symbols.GetStorage);
+            IL.Emit(OpCodes.Ldloc, key);
+            // A fresh descriptor defaults to writable, enumerable and configurable.
+            IL.Emit(OpCodes.Newobj, runtime.DescriptorStorage.DescriptorConstructor);
+            IL.Emit(OpCodes.Dup);
+            IL.Emit(OpCodes.Ldloc, value);
+            IL.Emit(OpCodes.Callvirt, runtime.DescriptorStorage.DescriptorValue.GetSetMethod()!);
+            IL.Emit(OpCodes.Callvirt, Types.DictionaryObjectObjectSetItem);
+            IL.Emit(OpCodes.Br, done);
+            IL.MarkLabel(stringKey);
+        }
+        IL.Emit(OpCodes.Ldloc, target);
+        IL.Emit(OpCodes.Castclass, Types.DictionaryStringObject);
+        IL.Emit(OpCodes.Ldloc, key);
+        IL.Emit(OpCodes.Castclass, Types.String);
+        IL.Emit(OpCodes.Ldloc, value);
+        IL.Emit(OpCodes.Callvirt, Types.DictionaryStringObjectSetItem);
+        IL.MarkLabel(done);
     }
 
     protected LocalBuilder SpillObjectLiteralKey(Expr.PropertyKey key)
