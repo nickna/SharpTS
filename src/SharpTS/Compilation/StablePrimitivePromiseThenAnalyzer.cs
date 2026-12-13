@@ -245,6 +245,14 @@ internal static class StablePrimitivePromiseThenAnalyzer
             base.VisitForIn(statement);
         }
 
+        protected override void VisitNew(Expr.New expression)
+        {
+            // The constructor expression can replace the seed before any
+            // argument runs. The base visitor only walks the arguments.
+            Visit(expression.Callee);
+            base.VisitNew(expression);
+        }
+
         protected override void VisitExpression(Stmt.Expression statement)
         {
             var saved = _linearAssignmentStatement;

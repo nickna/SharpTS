@@ -4,6 +4,7 @@ using SharpTS.Compilation;
 using SharpTS.Modules;
 using SharpTS.Parsing;
 using SharpTS.Tests.Infrastructure;
+using SharpTS.Tests.SharedTests;
 using SharpTS.TypeSystem;
 using Xunit;
 
@@ -196,100 +197,16 @@ public sealed class StablePrimitivePromiseThenTests
             TestHarness.RunCompiledWithTimeout(() => assembly, TimeSpan.FromSeconds(30)));
     }
 
-    [Fact]
-    public void UnprovenSeed_PreservesRawValuesAcrossNumericLoopCaptures()
+    [Theory]
+    [InlineData(PromiseChainFulfillmentTests.DynamicSeed)]
+    [InlineData(PromiseChainFulfillmentTests.ReplacedBinding)]
+    [InlineData(PromiseChainFulfillmentTests.ShadowedPromise)]
+    [InlineData(PromiseChainFulfillmentTests.LaterThenable)]
+    [InlineData(PromiseChainFulfillmentTests.ConstructorCallee)]
+    public void UnprovenFulfillment_RetainsGeneralCallbackSignature(string source)
     {
-        const string source = """
-            async function add(seed: any): Promise<number> {
-                let chain: Promise<number> = Promise.resolve(seed);
-                for (let i: number = 0; i < 3; i++) {
-                    chain = chain.then((sum: number): number => sum + i);
-                }
-                return await chain;
-            }
-            async function main(): Promise<void> {
-                console.log(await add("s"));
-                console.log(await add(4));
-                console.log(await add({ then: (resolve: any) => resolve("x") }));
-            }
-            main();
-            """;
         Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
         Assert.Empty(FindCallers(Compile(source), "PromiseThenPrimitive"));
-        Assert.Equal("s012\n7\nx012\n", TestHarness.RunCompiledStandalone(source));
-    }
-
-    [Fact]
-    public void ReplacedAndShadowedPromiseSeeds_KeepRawFulfillments()
-    {
-        const string source = """
-            async function shadow(chain: Promise<number>): Promise<number> {
-                { let chain: Promise<number> = Promise.resolve(0); }
-                chain = chain.then((v: number): number => v + 1);
-                return await chain;
-            }
-            async function replace(raw: Promise<number>): Promise<number> {
-                let chain: Promise<number> = Promise.resolve(0);
-                for (chain of [raw]) {}
-                chain = chain.then((v: number): number => v + 1);
-                return await chain;
-            }
-            async function parameter(chain: Promise<number>): Promise<number> {
-                chain = chain.then((v: number): number => v + 1, (_: any): number => 42);
-                return await chain;
-            }
-            async function main(): Promise<void> {
-                const s: any = "s";
-                console.log(await shadow(Promise.resolve(s)));
-                console.log(await replace(Promise.resolve(s)));
-                console.log(await parameter(Promise.resolve(s)));
-                console.log(await parameter(Promise.reject("failure")));
-            }
-            main();
-            """;
-        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
-        Assert.Empty(FindCallers(Compile(source), "PromiseThenPrimitive"));
-        Assert.Equal("s1\ns1\ns1\n42\n", TestHarness.RunCompiledStandalone(source));
-    }
-
-    [Fact]
-    public void ShadowedResolve_LiteralArgumentDoesNotProveNumericFulfillment()
-    {
-        const string source = """
-            async function shadow(Promise: any): Promise<number> {
-                let chain: Promise<number> = Promise.resolve(0);
-                for (let i: number = 0; i < 3; i++) {
-                    chain = chain.then((sum: number): number => sum + i);
-                }
-                return await chain;
-            }
-            shadow({ resolve: (_: number) => Promise.resolve("s") })
-                .then((value: any) => console.log(value));
-            """;
-        Assert.Empty(FindCallers(Compile(source), "PromiseThenPrimitive"));
-        Assert.Equal("s012\n", TestHarness.RunCompiledStandalone(source));
-    }
-
-    [Fact]
-    public void LaterThenableResult_PreventsNarrowingOnLoopBackEdge()
-    {
-        const string source = """
-            const raw: any = 42;
-            console.log(-raw);
-            async function mixed(emit: any): Promise<number> {
-                let chain: Promise<number> = Promise.resolve(0);
-                for (let i: number = 0; i < 3; i++) {
-                    chain = chain.then((sum: number): number => sum + i);
-                    chain = chain.then((sum: number): number => emit(sum));
-                }
-                return await chain;
-            }
-            const wrap = (n: any): any => ({ then: (yes: any) => yes(n + "!") });
-            mixed(wrap).then((value: any) => console.log(value));
-            """;
-        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
-        Assert.Empty(FindCallers(Compile(source), "PromiseThenPrimitive"));
-        Assert.Equal("-42\n0!1!2!\n", TestHarness.RunCompiledStandalone(source));
     }
 
     [Fact]
