@@ -99,7 +99,7 @@ public partial class Parser
         // Handle import alias inside namespace: [export] import X = Namespace.Member
         if (Match(TokenType.IMPORT))
         {
-            if ((Check(TokenType.IDENTIFIER) || IsContextualKeyword(Peek().Type))
+            if (CanBeIdentifier(Peek().Type)
                 && PeekNext().Type == TokenType.EQUAL)
             {
                 return ImportAliasDeclaration(isExported);
@@ -118,7 +118,7 @@ public partial class Parser
         }
         // `module Foo { }` — the older spelling of a nested namespace (identifier name).
         if (Check(TokenType.MODULE) &&
-            (PeekNext().Type == TokenType.IDENTIFIER || IsContextualKeyword(PeekNext().Type)))
+            CanBeIdentifier(PeekNext().Type))
         {
             Advance(); // consume MODULE
             return WrapIfExported(

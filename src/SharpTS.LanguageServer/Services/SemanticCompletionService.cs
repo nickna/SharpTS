@@ -197,9 +197,9 @@ public sealed class SemanticCompletionService(SemanticAnalysisService analysis)
         memberOperator = PreviousToken(tokens, start);
         if (memberOperator?.Type is not (TokenType.DOT or TokenType.QUESTION_DOT)) return false;
         Token? receiver = PreviousToken(tokens, memberOperator.Start);
-        return receiver is not null && (receiver.Type is TokenType.IDENTIFIER or TokenType.THIS or TokenType.SUPER or
-            TokenType.RIGHT_PAREN or TokenType.RIGHT_BRACKET or TokenType.STRING or TokenType.PRIVATE_IDENTIFIER ||
-            EditorTokenFacts.IsContextualIdentifier(receiver.Type));
+        return receiver is not null && (Parser.CanBeIdentifier(receiver.Type) ||
+            receiver.Type is TokenType.THIS or TokenType.SUPER or TokenType.RIGHT_PAREN or
+                TokenType.RIGHT_BRACKET or TokenType.STRING or TokenType.PRIVATE_IDENTIFIER);
     }
 
     private static bool IsCodePosition(string text, IReadOnlyList<Token> tokens, int offset, CancellationToken cancellationToken)

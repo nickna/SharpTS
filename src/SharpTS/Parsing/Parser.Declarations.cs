@@ -75,7 +75,7 @@ public partial class Parser
             Advance(); // consume IMPORT
             // Detect import alias: import X = Namespace.Member
             // Pattern: IDENTIFIER EQUAL (after consuming IMPORT)
-            if ((Check(TokenType.IDENTIFIER) || IsContextualKeyword(Peek().Type))
+            if (CanBeIdentifier(Peek().Type)
                 && PeekNext().Type == TokenType.EQUAL)
             {
                 return ImportAliasDeclaration(isExported: false);
@@ -163,7 +163,7 @@ public partial class Parser
         // name). Otherwise fall through — e.g. `namespace = value` or
         // `typeof namespace` uses it as a plain variable name.
         if (Check(TokenType.NAMESPACE) &&
-            (PeekNext().Type == TokenType.IDENTIFIER || IsContextualKeyword(PeekNext().Type)))
+            CanBeIdentifier(PeekNext().Type))
         {
             Advance(); // consume NAMESPACE
             return NamespaceDeclaration();
@@ -172,7 +172,7 @@ public partial class Parser
         // namespace when followed by an identifier name; `module "path" { }` (string name) is an
         // ambient module declaration handled under `declare`.
         if (Check(TokenType.MODULE) &&
-            (PeekNext().Type == TokenType.IDENTIFIER || IsContextualKeyword(PeekNext().Type)))
+            CanBeIdentifier(PeekNext().Type))
         {
             Advance(); // consume MODULE
             return NamespaceDeclaration();
@@ -268,7 +268,7 @@ public partial class Parser
         }
         // 'namespace' is a contextual keyword — only a namespace when followed by a name.
         if (Check(TokenType.NAMESPACE) &&
-            (PeekNext().Type == TokenType.IDENTIFIER || IsContextualKeyword(PeekNext().Type)))
+            CanBeIdentifier(PeekNext().Type))
         {
             Advance(); // consume NAMESPACE
             return NamespaceDeclaration(isAmbient: true);
@@ -382,9 +382,7 @@ public partial class Parser
             // `get()` and `set()` remain ordinary methods; an accessor keyword
             // must be followed by a property name and then `(`.
             if ((Check(TokenType.GET) || Check(TokenType.SET))
-                && (PeekAt(1).Type is TokenType.IDENTIFIER or TokenType.STRING or TokenType.NUMBER
-                    || IsKeyword(PeekAt(1).Type)
-                    || IsContextualKeyword(PeekAt(1).Type))
+                && (IsIdentifierOrKeyword(PeekAt(1).Type) || PeekAt(1).Type is TokenType.STRING or TokenType.NUMBER)
                 && PeekAt(2).Type == TokenType.LEFT_PAREN)
             {
                 bool isGetter = Advance().Type == TokenType.GET;
@@ -1038,7 +1036,7 @@ public partial class Parser
 
         if (Match(TokenType.IMPORT))
         {
-            if ((Check(TokenType.IDENTIFIER) || IsContextualKeyword(Peek().Type))
+            if (CanBeIdentifier(Peek().Type)
                 && PeekNext().Type == TokenType.EQUAL)
                 return ImportAliasDeclaration(isExported: false);
             return ImportDeclaration();
@@ -1067,7 +1065,7 @@ public partial class Parser
 
             if (Match(TokenType.IMPORT))
             {
-                if ((Check(TokenType.IDENTIFIER) || IsContextualKeyword(Peek().Type))
+                if (CanBeIdentifier(Peek().Type)
                     && PeekNext().Type == TokenType.EQUAL)
                     return ParseImportWithEquals(isExported: true);
                 throw new Exception(
@@ -1257,7 +1255,7 @@ public partial class Parser
     {
         var nextType = PeekNext().Type;
         return Peek().Line == PeekNext().Line &&
-               (nextType == TokenType.IDENTIFIER || IsContextualKeyword(nextType)) &&
+               CanBeIdentifier(nextType) &&
                PeekAt(2).Type is TokenType.EQUAL or TokenType.COLON;
     }
 

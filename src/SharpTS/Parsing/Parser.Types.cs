@@ -202,7 +202,7 @@ public partial class Parser
                     paramType = ParseTypeAnnotation();
                     paramTypeNode = TakeTypeNode();
                 }
-                else if ((Check(TokenType.IDENTIFIER) || IsContextualKeyword(Peek().Type)) &&
+                else if (CanBeIdentifier(Peek().Type) &&
                     (PeekNext().Type == TokenType.COLON || PeekNext().Type == TokenType.QUESTION))
                 {
                     parameterName = Advance(); // name may be a contextual keyword, e.g. `set: Set<T>`
@@ -770,8 +770,7 @@ public partial class Parser
                 }
                 RestoreCursor(saved); // backtrack
             }
-            else if ((Check(TokenType.IDENTIFIER) || Check(TokenType.THIS)
-                      || IsContextualKeyword(Peek().Type)) &&
+            else if ((CanBeIdentifier(Peek().Type) || Check(TokenType.THIS)) &&
                      (PeekNext().Type == TokenType.COLON || PeekNext().Type == TokenType.QUESTION))
             {
                 // (identifier: / (this: / (identifier? - a (possibly optional) function parameter
@@ -863,15 +862,7 @@ public partial class Parser
             typeName = "false";
             typeNode = new LiteralTypeNode(false, Previous().Line);
         }
-        else if (Check(TokenType.TYPE_STRING) || Check(TokenType.TYPE_NUMBER) ||
-                 Check(TokenType.TYPE_BOOLEAN) || Check(TokenType.TYPE_SYMBOL) ||
-                 Check(TokenType.TYPE_BIGINT) ||
-                 Check(TokenType.IDENTIFIER) ||
-                 IsContextualKeyword(Peek().Type) ||
-                 Check(TokenType.SYMBOL) || Check(TokenType.BIGINT) ||  // `Symbol`/`BigInt` as type names (lib.d.ts: `interface Symbol`)
-                 Check(TokenType.THIS) ||  // polymorphic 'this' type (e.g. `): this`, `keyof this`)
-                 Check(TokenType.VOID) ||  // void type
-                 Check(TokenType.NULL) || Check(TokenType.UNDEFINED) || Check(TokenType.UNKNOWN) || Check(TokenType.NEVER))
+        else if (CanBeIdentifier(Peek().Type) || Peek().Type is TokenType.THIS or TokenType.VOID or TokenType.NULL)
         {
             Token nameToken = Advance();
             typeName = nameToken.Lexeme;
@@ -883,7 +874,7 @@ public partial class Parser
             // to the same single-name path the string side uses (and ResolveGenericType for
             // `Foo.Bar<T>`), so namespace lookup is identical.
             while (Check(TokenType.DOT) &&
-                   (PeekNext().Type == TokenType.IDENTIFIER || IsContextualKeyword(PeekNext().Type)))
+                   CanBeIdentifier(PeekNext().Type))
             {
                 Advance(); // consume '.'
                 Token memberName = Advance();
@@ -1040,9 +1031,7 @@ public partial class Parser
             // Check for named tuple element: name: type or name?: type
             // Pattern: identifier followed by colon, OR identifier followed by ? then colon
             bool isNamedElement =
-                (Check(TokenType.IDENTIFIER)
-                 || IsKeyword(Peek().Type)
-                 || IsContextualKeyword(Peek().Type)) &&
+                IsIdentifierOrKeyword(Peek().Type) &&
                 (PeekNext().Type == TokenType.COLON ||
                  (PeekNext().Type == TokenType.QUESTION && _current + 2 < _tokens.Count && _tokens[_current + 2].Type == TokenType.COLON));
 
@@ -1698,11 +1687,11 @@ public partial class Parser
             or TokenType.AS or TokenType.SATISFIES)
             return true;
         // Same-line expression starts belong to the relational alternative, not an instantiation.
-        return !IsContextualKeyword(type) && type is not
-            (TokenType.IDENTIFIER or TokenType.PRIVATE_IDENTIFIER or TokenType.NUMBER or TokenType.BIGINT_LITERAL
+        return !CanBeIdentifier(type) && type is not
+            (TokenType.PRIVATE_IDENTIFIER or TokenType.NUMBER or TokenType.BIGINT_LITERAL
             or TokenType.STRING or TokenType.REGEX or TokenType.TRUE or TokenType.FALSE or TokenType.NULL
-            or TokenType.UNDEFINED or TokenType.THIS or TokenType.SUPER or TokenType.IMPORT or TokenType.NEW
-            or TokenType.FUNCTION or TokenType.CLASS or TokenType.SYMBOL or TokenType.BIGINT
+            or TokenType.THIS or TokenType.SUPER or TokenType.IMPORT or TokenType.NEW
+            or TokenType.FUNCTION or TokenType.CLASS
             or TokenType.LEFT_BRACKET or TokenType.LEFT_BRACE or TokenType.BANG or TokenType.TILDE
             or TokenType.DELETE or TokenType.TYPEOF or TokenType.VOID or TokenType.PLUS_PLUS or TokenType.MINUS_MINUS
             or TokenType.AWAIT or TokenType.YIELD or TokenType.AT);

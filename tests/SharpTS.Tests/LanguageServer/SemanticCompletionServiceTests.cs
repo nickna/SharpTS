@@ -180,10 +180,14 @@ public sealed class SemanticCompletionServiceTests
         Assert.Equal("value", Assert.Single((await project.CompleteAsync()).Items).Label);
     }
 
-    [Fact]
-    public async Task ContextualKeywordReceiverCanUseFreshMemberRecovery()
+    [Theory]
+    [InlineData("type")]
+    [InlineData("as")]
+    [InlineData("using")]
+    public async Task ContextualKeywordReceiverCanUseFreshMemberRecovery(string name)
     {
-        using var project = new CompletionProject("import { Box as from } from './dependency'; const type = new from(); type./*cursor*/");
+        using var project = new CompletionProject(
+            $"import {{ Box as from }} from './dependency'; const {name} = new from(); {name}./*cursor*/");
         project.AddFile("dependency.ts", "export class Box { value: number = 1; }");
         Assert.Equal("value", Assert.Single((await project.CompleteAsync()).Items).Label);
     }

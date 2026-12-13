@@ -156,6 +156,20 @@ public sealed class SemanticSignatureHelpServiceTests
     }
 
     [Theory]
+    [InlineData("as")]
+    [InlineData("using")]
+    [InlineData("from")]
+    public async Task UnfinishedCallsToContextualIdentifiersRecoverTheDeclaredParameter(string name)
+    {
+        using var project = new SignatureProject($"function {name}(value: number): void {{}} {name}(/*cursor*/");
+        var help = Assert.IsType<SignatureHelp>(await project.HelpAsync());
+        var signature = Assert.Single(help.Signatures);
+        Assert.Equal("value: number", Assert.Single(signature.Parameters!).Label.Label);
+        Assert.Equal(0, help.ActiveParameter);
+        Assert.Null(help.ActiveSignature);
+    }
+
+    [Theory]
     [InlineData("outer(inner(/*cursor*/1), 's');", "innerValue", 0)]
     [InlineData("outer(inner(1), /*cursor*/'s');", "outerValue", 1)]
     public async Task InnermostInvocationAndOnlyItsTopLevelCommasDetermineTheParameter(string call, string parameter, int active)
@@ -252,6 +266,7 @@ public sealed class SemanticSignatureHelpServiceTests
     [InlineData("function f(value: number): void {} f('unfinished/*cursor*/")]
     [InlineData("function f(value: number): void {} f((1/*cursor*/")]
     [InlineData("function f(/*cursor*/value: number): void {}")]
+    [InlineData("function as(value: number): void {} const value = 1; value as (/*cursor*/")]
     [InlineData("function f(value: number): void { /*cursor*/ }")]
     [InlineData("function outer(callback: () => void): void {} outer(() => { /*cursor*/ });")]
     [InlineData("function outer(callback: (value: number) => void): void {} outer((/*cursor*/value: number) => {});")]
