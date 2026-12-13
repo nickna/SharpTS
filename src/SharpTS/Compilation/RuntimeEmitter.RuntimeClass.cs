@@ -849,14 +849,10 @@ public partial class RuntimeEmitter
                 _emitHosted || _features.UsesStructuredClone || _features.UsesBroadcastChannel
                     ? runtime.StructuredClone : null)
         );
-        // ToNumber slot is forward-declared in DefineRuntimeClassPhase1 so
-        // $RegExp's Symbol.split limit-coercion (which runs before $Runtime
-        // body emit) can bind to it. Skip the duplicate-define here.
-        DeclareConvertToNumber(typeBuilder, runtime.NumericCoercion);
         // ConvertToNumber's explicit Number(BigInt) branch needs the exact
         // binary64-rounding helper before its body is filled later below.
         EmitBigIntToNumber(typeBuilder, runtime.BigInt);
-        EmitJsToInt32(typeBuilder, runtime.NumericCoercion);
+        EmitJsToInt32(runtime.NumericCoercion);
         EmitJsLessThan(typeBuilder, runtime.Operators, runtime.NumericCoercion);
         EmitJsLessOrEqual(typeBuilder, runtime.Operators, runtime.NumericCoercion);
         DeclareUpdateNumeric(typeBuilder, runtime.Operators);

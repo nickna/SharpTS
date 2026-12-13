@@ -22,6 +22,9 @@ public partial class ILEmitter
         bool hasBacking = TryGetDirectTypedArrayBacking(variable, array.ElementType, out var backing);
         HoistedTypedArrayBacking? direct = numericKey && hasBacking
             ? backing : null;
+        if (direct is { Layout.BytesPerElement: 1 } bytes && TryEmitMaskedByteUpdate(write, variable, bytes))
+            return true;
+
         LocalBuilder? original = null;
         LocalBuilder? receiver = null;
         if (direct is null)
@@ -125,6 +128,61 @@ public partial class ILEmitter
         }
         IL.MarkLabel(done);
         IL.Emit(OpCodes.Ldloc, value);
+        SetStackType(StackType.Double);
+        return true;
+    }
+
+    // a[i] = (a[i] +/- k) & mask on a private byte array. The byte and the
+    // Int32 literal add exactly as Numbers. Wrapping native arithmetic gives
+    // the same low 32 bits, and the two pure accesses share one index check.
+    private bool TryEmitMaskedByteUpdate(Expr.SetIndex write, Expr.Variable receiver,
+        HoistedTypedArrayBacking backing)
+    {
+        if (write.Index is not Expr.Variable index
+            || write.Value is not Expr.Binary { Operator.Type: TokenType.AMPERSAND } masked
+            || !TryGetIntLiteralValue(masked.Right, out var mask) || mask is < int.MinValue or > int.MaxValue)
+            return false;
+
+        Expr operand = masked.Left;
+        while (operand is Expr.Grouping group) operand = group.Expression;
+        if (operand is not Expr.Binary
+            {
+                Operator.Type: TokenType.PLUS or TokenType.MINUS,
+                Left: Expr.GetIndex { Optional: false, Object: Expr.Variable source, Index: Expr.Variable key }
+            } arithmetic
+            || source.Name.Lexeme != receiver.Name.Lexeme || key.Name.Lexeme != index.Name.Lexeme
+            || !TryGetIntLiteralValue(arithmetic.Right, out var delta) || delta is < int.MinValue or > int.MaxValue)
+            return false;
+
+        var physical = IL.DeclareLocal(_ctx.Types.Int32);
+        var invalid = IL.DefineLabel();
+        var done = IL.DefineLabel();
+        if (!TryEmitTypedArrayCounterIndex(index, backing, physical, invalid))
+        {
+            var number = IL.DeclareLocal(_ctx.Types.Double);
+            EmitExpressionAsDouble(index);
+            IL.Emit(OpCodes.Stloc, number);
+            EmitTypedArrayNumericIndexGuard(number, physical, invalid, () => IL.Emit(OpCodes.Ldloc, backing.LengthLocal));
+        }
+
+        EmitDirectTypedArrayArrayAndIndex(backing, physical);
+        IL.Emit(backing.Layout.Signed ? OpCodes.Ldelem_I1 : OpCodes.Ldelem_U1);
+        IL.Emit(OpCodes.Ldc_I4, (int)delta);
+        IL.Emit(arithmetic.Operator.Type == TokenType.PLUS ? OpCodes.Add : OpCodes.Sub);
+        IL.Emit(OpCodes.Ldc_I4, (int)mask);
+        IL.Emit(OpCodes.And);
+        var result = IL.DeclareLocal(_ctx.Types.Int32);
+        IL.Emit(OpCodes.Stloc, result);
+        EmitDirectTypedArrayArrayAndIndex(backing, physical);
+        IL.Emit(OpCodes.Ldloc, result);
+        IL.Emit(OpCodes.Stelem_I1);
+        IL.Emit(OpCodes.Ldloc, result); // Assignment returns the full masked value before narrowing.
+        IL.Emit(OpCodes.Conv_R8);
+        IL.Emit(OpCodes.Br, done);
+        IL.MarkLabel(invalid);
+        // A missing read gives undefined, arithmetic gives NaN and ToInt32(NaN) is zero.
+        IL.Emit(OpCodes.Ldc_R8, 0d);
+        IL.MarkLabel(done);
         SetStackType(StackType.Double);
         return true;
     }

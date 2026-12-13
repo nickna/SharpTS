@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Reflection.Emit;
 using SharpTS.Compilation;
 using SharpTS.Tests.Infrastructure;
 using Xunit;
@@ -141,24 +142,34 @@ public class Issue1486ThrowWrapperTests
         Assert.Same(marker, RuntimeTypes.WrapException(reflectionException));
     }
 
-    [Fact]
-    public void LocalPrimitiveThrow_AllocatesOnlyTheCatchRepresentationBox()
+    [Theory]
+    [InlineData("throw i;", "")]
+    [InlineData("fail(i);", "")]
+    [InlineData("try { throw i; } finally { sum = sum + 0; }", "")]
+    [InlineData("throw i;", "finally { sum = sum + 0; }")]
+    public void StrictNumericCatch_TransfersNumbersWithoutAllocating(string action, string cleanup)
     {
-        Assembly assembly = Compile("""
+        string source = $$"""
+            function fail(value: number): void { throw value; }
             function run(n: number): number {
                 let sum: number = 0;
                 for (let i: number = 0; i < n; i++) {
                     try {
-                        if ((i & 1023) === 0) throw i;
+                        if ((i & 1023) === 0) { {{action}} }
                         sum = sum + 1;
                     } catch (error: any) {
                         sum = sum + (error === i ? i : -1);
-                    }
+                    } {{cleanup}}
                 }
                 return sum;
             }
-            """);
+            """;
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assembly assembly = Compile(source);
         MethodInfo method = FindFunction(assembly.GetType("$Program")!, "run");
+        Assert.DoesNotContain(StableNumericHotPathTests.ReadInstructions(method),
+            i => i.OpCode == OpCodes.Box && i.Operand == typeof(double) ||
+                 i.Operand is MethodBase { Name: "CreateException" });
         var run = method.CreateDelegate<Func<double, double>>();
 
         _ = run(100_000);
@@ -166,10 +177,53 @@ public class Issue1486ThrowWrapperTests
         double result = run(100_000);
         long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
-        Assert.True(result > 0);
-        // 98 local throws require one 24-byte boxed double apiece. The former
-        // `error === i` path boxed both sides and allocated about 4.7 KiB.
-        Assert.InRange(allocated, 2_300, 3_500);
+        Assert.Equal(4_966_974, result);
+        Assert.Equal(0, allocated);
+    }
+
+    [Theory, ModeData]
+    public void StrictNumericCatch_DoesNotCoerceOrDiscardObservableValues(ExecutionMode mode)
+    {
+        const string source = """
+            function fail(value: any): void { throw value; }
+            function check(value: any, acrossCall: boolean): number {
+                try {
+                    if (acrossCall) fail(value);
+                    throw value;
+                } catch (error: any) { return error === 0 ? 1 : (2 !== error ? 3 : 2); }
+            }
+            const marker = { valueOf() { throw "unexpected coercion"; } };
+            for (const value of [-0, 2, NaN, "0", null, undefined, false, 0n, marker]) {
+                console.log(check(value, false), check(value, true));
+            }
+            function observe(value: any): any {
+                try { throw value; } catch (e: any) { return e === 0 ? 1 : e; }
+            }
+            console.log(observe(marker) === marker);
+            function compare(value: any, other: any): boolean {
+                try { throw value; } catch (e: any) { return e === other; }
+            }
+            console.log(compare(marker, marker), compare("0", 0));
+            """;
+        Assert.Equal("1 1\n2 2\n" + string.Concat(Enumerable.Repeat("3 3\n", 7)) +
+            "true\ntrue false\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void LocalCatchInsideFinally_PreservesAbruptCompletionAndCapturedValues(ExecutionMode mode)
+    {
+        const string source = """
+            let trace = "";
+            const marker = {};
+            function run(replace: boolean): any {
+                try { throw marker; }
+                catch (e) { trace += "c"; return () => e; }
+                finally { trace += "f"; if (replace) throw "replaced"; }
+            }
+            console.log(run(false)() === marker);
+            try { run(true); } catch (e) { console.log(e, trace); }
+            """;
+        Assert.Equal("true\nreplaced cfcf\n", TestHarness.Run(source, mode));
     }
 
     private static Assembly Compile(string source)

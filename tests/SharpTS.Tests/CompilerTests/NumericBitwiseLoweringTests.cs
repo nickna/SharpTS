@@ -50,6 +50,29 @@ public sealed class NumericBitwiseLoweringTests
     }
 
     [Fact]
+    public void MaskedByteUpdateInLoop_UsesOneNativeReadAndWrite()
+    {
+        Assembly assembly = Compile("""
+            function update(index: number): number {
+                const tape = new Uint8Array(1);
+                let result: number = 0;
+                for (let i = 0; i < 2; i++) {
+                    result = tape[index] = (tape[index] - 1) & 511;
+                }
+                return result;
+            }
+            """);
+
+        var update = FindFunction(assembly, "update");
+        var instructions = ReadInstructions(update).ToArray();
+        Assert.Single(instructions, i => i.OpCode == OpCodes.Ldelem_U1);
+        Assert.Single(instructions, i => i.OpCode == OpCodes.Stelem_I1);
+        Assert.DoesNotContain(instructions, i => i.Operand is MethodBase { Name: "JsNumberToInt32" });
+        Assert.Equal(254d, update.Invoke(null, [0d]));
+        Assert.Equal(0d, update.Invoke(null, [0.5d]));
+    }
+
+    [Fact]
     public void OneByteTypedArrayAccessors_UseDirectElementOperations()
     {
         Assembly assembly = Compile("""

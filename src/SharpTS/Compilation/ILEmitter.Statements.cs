@@ -1499,7 +1499,7 @@ public partial class ILEmitter
                 EmitCompoundArithmeticDoubleOnStack(op, value);
             }
             else EmitExpressionAsDouble(value);
-            RuntimeEmitter.EmitNarrowDoubleAndWrite(IL, 8, false, true);
+            RuntimeEmitter.EmitNarrowDoubleAndWrite(IL, 8, false, true, _ctx.Runtime!.NumericCoercion.JsNumberToInt32);
         }
         else
         {
@@ -4896,6 +4896,11 @@ public partial class ILEmitter
             return;
         }
 
+        EmitProtectedTryCatch(t);
+    }
+
+    private void EmitProtectedTryCatch(Stmt.TryCatch t)
+    {
         if (t.CatchBlock == null)
             throw new InvalidOperationException("A try statement requires a catch or finally block.");
 
@@ -4905,7 +4910,7 @@ public partial class ILEmitter
         // wrapper metadata; a typed value local preserves the same catch identity
         // without allocating or unwinding.
         var builder = _ctx.ILBuilder;
-        var catchValue = IL.DeclareLocal(_ctx.Types.Object);
+        var catchValue = IL.DeclareLocal(CanUseNumericCatch(t) ? _ctx.Types.Double : _ctx.Types.Object);
         var catchBody = builder.DefineLabel("js_local_catch");
         var afterCatch = builder.DefineLabel("js_local_catch_done");
 
@@ -4919,6 +4924,7 @@ public partial class ILEmitter
         if (t.CatchParam != null)
         {
             IL.Emit(OpCodes.Call, _ctx.Runtime!.Errors.WrapException);
+            if (catchValue.LocalType == _ctx.Types.Double) EmitNumericCatchProjection();
             IL.Emit(OpCodes.Stloc, catchValue);
         }
         else
@@ -4987,7 +4993,7 @@ public partial class ILEmitter
         // Keep each pending value separate: a nested finally can replace its
         // own throw with a break or return while the enclosing throw is pending.
         var rawThrow = enclosingCatch is null ? null :
-            NewLocalThrowScope(IL.DeclareLocal(_ctx.Types.Object), builder.DefineLabel("js_finally_guest_throw"));
+            NewLocalThrowScope(IL.DeclareLocal(enclosingCatch.Value.LocalType), builder.DefineLabel("js_finally_guest_throw"));
 
         // Outer catch converts any exception escaping either the try body or
         // the JavaScript catch clause into a pending throw completion.
@@ -4996,38 +5002,9 @@ public partial class ILEmitter
 
         if (t.CatchBlock != null)
         {
-            _ctx.ExceptionBlockDepth++;
-            builder.BeginExceptionBlock();
-            EmitOrdinaryHandlerStatements(t.TryBlock);
-
-            builder.BeginCatchBlock(_ctx.Types.Exception);
-            _ctx.Locals.EnterScope();
-            try
-            {
-                LocalBuilder? caught = null;
-                if (t.CatchParam != null)
-                {
-                    caught = IL.DeclareLocal(_ctx.Types.Object);
-                    IL.Emit(OpCodes.Call, _ctx.Runtime!.Errors.WrapException);
-                    IL.Emit(OpCodes.Stloc, caught);
-                }
-                else
-                {
-                    IL.Emit(OpCodes.Pop);
-                }
-                WithGeneratorLexicalScope(t.CatchBlock, () =>
-                {
-                    if (t.CatchParam != null && !TryInitializeGeneratorCatchBinding(t.CatchParam, caught!, ordinaryHandler: true))
-                        _ctx.Locals.RegisterLocal(t.CatchParam.Lexeme, caught!);
-                    EmitOrdinaryHandlerBody(t.CatchBlock);
-                }, t, t.CatchParam, ordinaryHandler: true);
-            }
-            finally
-            {
-                _ctx.Locals.ExitScope();
-            }
-            builder.EndExceptionBlock();
-            _ctx.ExceptionBlockDepth--;
+            // Both exits of the inner handler stay inside the outer protected
+            // region, so abrupt completion in either body still runs finally.
+            EmitProtectedTryCatch(t);
         }
         else if (rawThrow is not null)
         {
@@ -5148,7 +5125,7 @@ public partial class ILEmitter
         {
             // Ordinary call dispatch has resolved the live binding, evaluated
             // all arguments and prepared the one double required by this ABI.
-            IL.Emit(OpCodes.Box, _ctx.Types.Double);
+            if (localThrow.Value.LocalType == _ctx.Types.Object) IL.Emit(OpCodes.Box, _ctx.Types.Double);
             EmitLocalThrowTransfer(localThrow);
             EmitUndefinedConstant(); // Unreachable void-call expression result.
             return;
@@ -5159,13 +5136,19 @@ public partial class ILEmitter
     protected override void EmitThrow(Stmt.Throw t)
     {
         EmitExpression(t.Value);
-        EmitBoxIfNeeded(t.Value);
         if (CurrentLocalThrowScope() is { } localThrow)
         {
+            bool numeric = localThrow.Value.LocalType == _ctx.Types.Double;
+            if (!numeric || StackType != StackType.Double)
+            {
+                EmitBoxIfNeeded(t.Value);
+                if (numeric) EmitNumericCatchProjection();
+            }
             EmitLocalThrowTransfer(localThrow);
             return;
         }
 
+        EmitBoxIfNeeded(t.Value);
         IL.Emit(OpCodes.Call, _ctx.Runtime!.Errors.CreateException);
         IL.Emit(OpCodes.Throw);
     }

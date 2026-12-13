@@ -70,7 +70,7 @@ public abstract partial class StatementEmitterBase
         DirectLexicalDeclarations(statements).Any(binding =>
             NeedsLexicalCellBinding(binding.Declaration, binding.Token, ordinaryHandler));
 
-    private bool NeedsLexicalCellBinding(object declaration, Token token, bool ordinaryHandler)
+    private protected bool NeedsLexicalCellBinding(object declaration, Token token, bool ordinaryHandler)
     {
         string name = GetBindingStorageName(declaration, token.Lexeme);
         return Ctx.ClosureAnalyzer?.IsLoopBodyCellDeclaration(token) == true

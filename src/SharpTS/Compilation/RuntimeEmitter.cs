@@ -616,6 +616,11 @@ public partial class RuntimeEmitter
             EmitDirType(moduleBuilder, runtime);
         }
 
+        // Unboxed typed-array stores call the same ToInt32 as numeric operators.
+        // Reserve these two slots in declaration order before emitting the views.
+        DeclareConvertToNumber(runtime.RuntimeClass.Type, runtime.NumericCoercion);
+        DeclareJsNumberToInt32(runtime.RuntimeClass.Type, runtime.NumericCoercion);
+
         // Emit $SharedArrayBuffer, $DataView, and the 11 typed-array
         // variants. Gated on TypedArrays != None — granular per-kind selection
         // (Int8 vs Float32 etc.) is a future refinement; today we emit them as

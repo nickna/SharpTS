@@ -311,7 +311,7 @@ public partial class RuntimeEmitter
 
         // Indexer: public object this[int index] { get; set; }
         EmitTypedArrayIndexer(typeBuilder, arrays, bytesPerElement, signed, clamped, isFloat, isBigInt,
-            runtime.NumericCoercion.ToNumber, isBigInt ? runtime.BigInt.Implementation?.ToBigInt : null);
+            runtime.NumericCoercion, isBigInt ? runtime.BigInt.Implementation?.ToBigInt : null);
 
         // Unboxed numeric element accessors (#3): GetUnboxed/SetUnboxed return/accept a native
         // double, for the compiled fast path (ILEmitter binds them at statically-typed sites).
@@ -319,7 +319,8 @@ public partial class RuntimeEmitter
         if (!isBigInt && !clamped)
         {
             var elementType = name.EndsWith("Array") ? name[..^5] : name;
-            EmitUnboxedNumericAccessors(typeBuilder, arrays, elementType, bytesPerElement, signed, isFloat);
+            EmitUnboxedNumericAccessors(typeBuilder, arrays, elementType, bytesPerElement, signed, isFloat,
+                runtime.NumericCoercion.JsNumberToInt32);
         }
 
         // Buffer-sharing ctor + CreateOfLength/CreateView overrides backing the base
@@ -614,9 +615,10 @@ public partial class RuntimeEmitter
         bool clamped,
         bool isFloat,
         bool isBigInt,
-        MethodInfo toNumber,
+        EmittedNumericCoercionRuntime numeric,
         MethodInfo? toBigInt)
     {
+        var toNumber = numeric.ToNumber;
         // Getter: public object Get(int index)
         var getter = typeBuilder.DefineMethod(
             "Get",
@@ -746,9 +748,9 @@ public partial class RuntimeEmitter
             setIl.Emit(OpCodes.Ldfld, arrays.BufferField);
             setIl.Emit(OpCodes.Ldloc, setIndexLocal);
             setIl.Emit(OpCodes.Ldarg_2);
-            setIl.Emit(OpCodes.Call, toNumber);
             if (clamped)
             {
+                setIl.Emit(OpCodes.Call, toNumber);
                 // ToUint8Clamp compares the original double before narrowing.
                 // Math.Round(double) uses the required midpoint-to-even rule.
                 var positive = setIl.DefineLabel();
@@ -776,21 +778,20 @@ public partial class RuntimeEmitter
             }
             else
             {
-                setIl.Emit(OpCodes.Conv_I4);
+                setIl.Emit(OpCodes.Call, numeric.JsToInt32);
             }
             setIl.Emit(OpCodes.Conv_U1);
             setIl.Emit(OpCodes.Stelem_I1);
         }
         else if (bytesPerElement == 2)
         {
-            // Unsafe.WriteUnaligned(ref _buffer[byteIdx], (short|ushort)(int)ToNumber(value));
+            // Store the low 16 bits of ToInt32(value).
             setIl.Emit(OpCodes.Ldarg_0);
             setIl.Emit(OpCodes.Ldfld, arrays.BufferField);
             setIl.Emit(OpCodes.Ldloc, setIndexLocal);
             setIl.Emit(OpCodes.Ldelema, typeof(byte));
             setIl.Emit(OpCodes.Ldarg_2);
-            setIl.Emit(OpCodes.Call, toNumber);
-            setIl.Emit(OpCodes.Conv_I4);
+            setIl.Emit(OpCodes.Call, numeric.JsToInt32);
             if (signed)
             {
                 setIl.Emit(OpCodes.Conv_I2);
@@ -819,17 +820,8 @@ public partial class RuntimeEmitter
             else
             {
                 setIl.Emit(OpCodes.Ldarg_2);
-                setIl.Emit(OpCodes.Call, toNumber);
-                if (signed)
-                {
-                    setIl.Emit(OpCodes.Conv_I4);
-                    setIl.Emit(OpCodes.Call, UnsafeWriteUnaligned(typeof(int)));
-                }
-                else
-                {
-                    setIl.Emit(OpCodes.Conv_U4);
-                    setIl.Emit(OpCodes.Call, UnsafeWriteUnaligned(typeof(uint)));
-                }
+                setIl.Emit(OpCodes.Call, numeric.JsToInt32);
+                setIl.Emit(OpCodes.Call, UnsafeWriteUnaligned(signed ? typeof(int) : typeof(uint)));
             }
         }
         else if (bytesPerElement == 8)
@@ -883,11 +875,11 @@ public partial class RuntimeEmitter
     // backing store via Unsafe.Read/WriteUnaligned. The IL emitter binds these methods at statically
     // typed index sites, eliminating runtime dispatch and per-element boxing. AggressiveInlining +
     // a non-virtual `call` let the JIT fold them into the caller's loop. Direct ldelem/stelem and
-    // the wider path's ldelema both preserve the current bounds fault. The double→element narrowing
-    // matches the boxed Set's conv opcodes so the fast path and boxed fallback agree.
+    // the wider path's ldelema both preserve the current bounds fault. Integer stores share
+    // the boxed setter's ToInt32 conversion before truncating to the element width.
     private void EmitUnboxedNumericAccessors(
         TypeBuilder typeBuilder, EmittedTypedArrayImplementation arrays, string elementType,
-        int bytesPerElement, bool signed, bool isFloat)
+        int bytesPerElement, bool signed, bool isFloat, MethodInfo numberToInt32)
     {
         var getU = typeBuilder.DefineMethod(
             "GetUnboxed",
@@ -923,7 +915,7 @@ public partial class RuntimeEmitter
         {
             EmitOneByteArrayAndIndex(arrays, sil);
             sil.Emit(OpCodes.Ldarg_2);
-            sil.Emit(OpCodes.Conv_I4);
+            sil.Emit(OpCodes.Call, numberToInt32);
             sil.Emit(signed ? OpCodes.Conv_I1 : OpCodes.Conv_U1);
             sil.Emit(OpCodes.Stelem_I1);
         }
@@ -931,7 +923,7 @@ public partial class RuntimeEmitter
         {
             EmitElementRef(arrays, sil, bytesPerElement);   // ref byte destination
             sil.Emit(OpCodes.Ldarg_2);              // double value
-            EmitNarrowDoubleAndWrite(sil, bytesPerElement, signed, isFloat);
+            EmitNarrowDoubleAndWrite(sil, bytesPerElement, signed, isFloat, numberToInt32);
         }
         sil.Emit(OpCodes.Ret);
         arrays.RegisterSetUnboxed(elementType, setU);
@@ -1013,18 +1005,17 @@ public partial class RuntimeEmitter
     }
 
     // Stack in: [ref byte, double value]. Narrows the double to the element type and stores it.
-    // Conv opcodes mirror the boxed Set so the fast path and boxed fallback agree exactly.
-    internal static void EmitNarrowDoubleAndWrite(ILGenerator il, int bytesPerElement, bool signed, bool isFloat)
+    internal static void EmitNarrowDoubleAndWrite(ILGenerator il, int bytesPerElement, bool signed, bool isFloat,
+        MethodInfo numberToInt32)
     {
+        if (!isFloat) il.Emit(OpCodes.Call, numberToInt32);
         if (bytesPerElement == 1)
         {
-            il.Emit(OpCodes.Conv_I4);
             if (signed) { il.Emit(OpCodes.Conv_I1); il.Emit(OpCodes.Call, UnsafeWriteUnaligned(typeof(sbyte))); }
             else { il.Emit(OpCodes.Conv_U1); il.Emit(OpCodes.Call, UnsafeWriteUnaligned(typeof(byte))); }
         }
         else if (bytesPerElement == 2)
         {
-            il.Emit(OpCodes.Conv_I4);
             if (signed) { il.Emit(OpCodes.Conv_I2); il.Emit(OpCodes.Call, UnsafeWriteUnaligned(typeof(short))); }
             else { il.Emit(OpCodes.Conv_U2); il.Emit(OpCodes.Call, UnsafeWriteUnaligned(typeof(ushort))); }
         }
@@ -1033,15 +1024,9 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Conv_R4);
             il.Emit(OpCodes.Call, UnsafeWriteUnaligned(typeof(float)));
         }
-        else if (bytesPerElement == 4 && signed)
-        {
-            il.Emit(OpCodes.Conv_I4);
-            il.Emit(OpCodes.Call, UnsafeWriteUnaligned(typeof(int)));
-        }
         else if (bytesPerElement == 4)
         {
-            il.Emit(OpCodes.Conv_U4);
-            il.Emit(OpCodes.Call, UnsafeWriteUnaligned(typeof(uint)));
+            il.Emit(OpCodes.Call, UnsafeWriteUnaligned(signed ? typeof(int) : typeof(uint)));
         }
         else // bytesPerElement == 8 && isFloat (Float64)
         {

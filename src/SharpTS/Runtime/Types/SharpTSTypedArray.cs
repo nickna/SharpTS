@@ -265,6 +265,8 @@ public abstract class SharpTSTypedArray : ITypeCategorized
             return RuntimeValue.FromNumber(((SharpTSFloat64Array)this).ReadNumber(index));
         if (GetType() == typeof(SharpTSInt32Array))
             return RuntimeValue.FromNumber(((SharpTSInt32Array)this).ReadNumber(index));
+        if (GetType() == typeof(SharpTSUint8Array))
+            return RuntimeValue.FromNumber(_buffer[GetByteIndex(index)]);
         return RuntimeValue.FromBoxed(this[index]);
     }
 
@@ -278,9 +280,15 @@ public abstract class SharpTSTypedArray : ITypeCategorized
             ((SharpTSFloat64Array)this).WriteNumber(index, value);
         else if (GetType() == typeof(SharpTSInt32Array))
             ((SharpTSInt32Array)this).WriteNumber(index, value);
+        else if (GetType() == typeof(SharpTSUint8Array))
+            _buffer[GetByteIndex(index)] = unchecked((byte)Interpreter.JsToInt32(value));
         else
             this[index] = value;
     }
+
+    // The low bits of ToInt32 represent both signed and unsigned elements.
+    // Casting directly from double instead would saturate out-of-range writes.
+    private protected static int IntegerBits(object? value) => Interpreter.JsToInt32(Convert.ToDouble(value));
 
     internal static ulong ToBigInt64Bits(object? value)
     {
@@ -754,14 +762,14 @@ public class SharpTSInt8Array : SharpTSTypedArray
     public override object? this[int index]
     {
         get => (double)(sbyte)_buffer[GetByteIndex(index)];
-        set => _buffer[GetByteIndex(index)] = (byte)(sbyte)Convert.ToDouble(value);
+        set => _buffer[GetByteIndex(index)] = unchecked((byte)IntegerBits(value));
     }
 
     public override object? GetVolatile(int index) =>
         (double)(sbyte)Volatile.Read(ref _buffer[GetByteIndex(index)]);
 
     public override void SetVolatile(int index, object? value) =>
-        Volatile.Write(ref _buffer[GetByteIndex(index)], (byte)(sbyte)Convert.ToDouble(value));
+        Volatile.Write(ref _buffer[GetByteIndex(index)], unchecked((byte)IntegerBits(value)));
 
     protected override SharpTSTypedArray Allocate(int length) =>
         new SharpTSInt8Array(length);
@@ -795,14 +803,14 @@ public class SharpTSUint8Array : SharpTSTypedArray
     public override object? this[int index]
     {
         get => (double)_buffer[GetByteIndex(index)];
-        set => _buffer[GetByteIndex(index)] = (byte)Convert.ToDouble(value);
+        set => _buffer[GetByteIndex(index)] = unchecked((byte)IntegerBits(value));
     }
 
     public override object? GetVolatile(int index) =>
         (double)Volatile.Read(ref _buffer[GetByteIndex(index)]);
 
     public override void SetVolatile(int index, object? value) =>
-        Volatile.Write(ref _buffer[GetByteIndex(index)], (byte)Convert.ToDouble(value));
+        Volatile.Write(ref _buffer[GetByteIndex(index)], unchecked((byte)IntegerBits(value)));
 
     protected override SharpTSTypedArray Allocate(int length) =>
         new SharpTSUint8Array(length);
@@ -891,7 +899,7 @@ public class SharpTSInt16Array : SharpTSTypedArray
         set
         {
             int byteIdx = GetByteIndex(index);
-            Unsafe.WriteUnaligned(ref _buffer[byteIdx], (short)Convert.ToDouble(value));
+            Unsafe.WriteUnaligned(ref _buffer[byteIdx], unchecked((short)IntegerBits(value)));
         }
     }
 
@@ -906,7 +914,7 @@ public class SharpTSInt16Array : SharpTSTypedArray
     {
         int byteIdx = GetByteIndex(index);
         ref short slot = ref Unsafe.As<byte, short>(ref _buffer[byteIdx]);
-        Volatile.Write(ref slot, (short)Convert.ToDouble(value));
+        Volatile.Write(ref slot, unchecked((short)IntegerBits(value)));
     }
 
     protected override SharpTSTypedArray Allocate(int length) =>
@@ -948,7 +956,7 @@ public class SharpTSUint16Array : SharpTSTypedArray
         set
         {
             int byteIdx = GetByteIndex(index);
-            Unsafe.WriteUnaligned(ref _buffer[byteIdx], (ushort)Convert.ToDouble(value));
+            Unsafe.WriteUnaligned(ref _buffer[byteIdx], unchecked((ushort)IntegerBits(value)));
         }
     }
 
@@ -963,7 +971,7 @@ public class SharpTSUint16Array : SharpTSTypedArray
     {
         int byteIdx = GetByteIndex(index);
         ref ushort slot = ref Unsafe.As<byte, ushort>(ref _buffer[byteIdx]);
-        Volatile.Write(ref slot, (ushort)Convert.ToDouble(value));
+        Volatile.Write(ref slot, unchecked((ushort)IntegerBits(value)));
     }
 
     protected override SharpTSTypedArray Allocate(int length) =>
@@ -998,7 +1006,7 @@ public class SharpTSInt32Array : SharpTSTypedArray
     internal double ReadNumber(int index) => BitConverter.ToInt32(_buffer, GetByteIndex(index));
     internal void WriteNumber(int index, double value) => Store(GetByteIndex(index), value);
     private void Store(int byteIndex, double value) =>
-        Unsafe.WriteUnaligned(ref _buffer[byteIndex], (int)value);
+        Unsafe.WriteUnaligned(ref _buffer[byteIndex], Interpreter.JsToInt32(value));
 
     public override object? this[int index]
     {
@@ -1017,7 +1025,7 @@ public class SharpTSInt32Array : SharpTSTypedArray
     {
         int byteIdx = GetByteIndex(index);
         ref int slot = ref Unsafe.As<byte, int>(ref _buffer[byteIdx]);
-        Volatile.Write(ref slot, (int)Convert.ToDouble(value));
+        Volatile.Write(ref slot, IntegerBits(value));
     }
 
     /// <summary>
@@ -1068,7 +1076,7 @@ public class SharpTSUint32Array : SharpTSTypedArray
         set
         {
             int byteIdx = GetByteIndex(index);
-            Unsafe.WriteUnaligned(ref _buffer[byteIdx], (uint)Convert.ToDouble(value));
+            Unsafe.WriteUnaligned(ref _buffer[byteIdx], unchecked((uint)IntegerBits(value)));
         }
     }
 
@@ -1083,7 +1091,7 @@ public class SharpTSUint32Array : SharpTSTypedArray
     {
         int byteIdx = GetByteIndex(index);
         ref uint slot = ref Unsafe.As<byte, uint>(ref _buffer[byteIdx]);
-        Volatile.Write(ref slot, (uint)Convert.ToDouble(value));
+        Volatile.Write(ref slot, unchecked((uint)IntegerBits(value)));
     }
 
     protected override SharpTSTypedArray Allocate(int length) =>

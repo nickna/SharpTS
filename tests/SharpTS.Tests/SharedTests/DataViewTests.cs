@@ -9,6 +9,27 @@ namespace SharpTS.Tests.SharedTests;
 public class DataViewTests
 {
     [Theory, ModeData]
+    public void DataView_IntegerSettersWrapAndMapNonFiniteNumbersToZero(ExecutionMode mode)
+    {
+        const string source = """
+            const view = new DataView(new ArrayBuffer(16), 1);
+            view.setUint8(0, 4294967297.75);
+            view.setInt8(1, -4294967297.75);
+            view.setInt16(2, 4295000064, true);
+            view.setUint16(4, -4294967298);
+            console.log(view.getUint8(0), view.getInt8(1), view.getInt16(2, true), view.getUint16(4));
+            console.log(view.getUint8(2), view.getUint8(3), view.getUint8(4), view.getUint8(5));
+            view.setInt32(6, Infinity);
+            view.setUint32(10, 1e50, true);
+            console.log(view.getInt32(6), view.getUint32(10, true));
+            view.setInt32(6, 4294967298, true);
+            view.setUint32(10, -1.75);
+            console.log(view.getInt32(6, true), view.getUint32(10));
+            """;
+        Assert.Equal("1 -1 -32768 65534\n0 128 255 254\n0 0\n2 4294967295\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
     public void DataView_CanBeLoggedAfterBufferTransfer(ExecutionMode mode)
     {
         const string source = """

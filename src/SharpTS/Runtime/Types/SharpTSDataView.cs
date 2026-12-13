@@ -274,7 +274,9 @@ public class SharpTSDataView : ITypeCategorized
     {
         CheckBounds(byteOffset, 4);
         var span = _buffer.AsSpan(_byteOffset + byteOffset, 4);
-        uint val = (uint)ToInt64(value);
+        uint val = value is System.Numerics.BigInteger bi
+            ? unchecked((uint)(long)bi)
+            : unchecked((uint)ToInt32(value));
         if (littleEndian)
             BinaryPrimitives.WriteUInt32LittleEndian(span, val);
         else
@@ -403,24 +405,11 @@ public class SharpTSDataView : ITypeCategorized
     {
         return value switch
         {
-            double d => (int)d,
+            double d => Interp.JsToInt32(d),
             int i => i,
             long l => (int)l,
-            float f => (int)f,
+            float f => Interp.JsToInt32(f),
             System.Numerics.BigInteger bi => (int)bi,
-            _ => 0
-        };
-    }
-
-    private static long ToInt64(object? value)
-    {
-        return value switch
-        {
-            double d => (long)d,
-            int i => i,
-            long l => l,
-            float f => (long)f,
-            System.Numerics.BigInteger bi => (long)bi,
             _ => 0
         };
     }
