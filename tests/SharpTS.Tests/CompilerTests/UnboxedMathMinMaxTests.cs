@@ -272,7 +272,7 @@ public sealed class UnboxedMathMinMaxTests
     }
 
     [Fact]
-    public void FixedArityDynamicCallsCoerceWithoutPackingAndSpreadStillUsesAdapter()
+    public void FixedArityDynamicCallsCoerceWithoutPackingAndSpreadKeepsNumericFallback()
     {
         const string source = NumericLoopSource + """
             function dynamicMin(a: any, b: any): number {
@@ -294,7 +294,11 @@ public sealed class UnboxedMathMinMaxTests
             instruction.Operand is MethodBase { Name: "ToNumber" }));
         Assert.DoesNotContain(instructions, instruction =>
             instruction.OpCode == OpCodes.Newarr || instruction.OpCode == OpCodes.Box);
-        Assert.Contains(ReadInstructions(FindFunction(assembly, "spreadMax")), instruction =>
+        var spreadMax = FindFunction(assembly, "spreadMax");
+        Assert.Equal(typeof(double), spreadMax.ReturnType);
+        Assert.Contains(ReadInstructions(spreadMax), instruction =>
+            instruction.Operand is MethodBase { Name: "Max", DeclaringType: var type } && type == typeof(Math));
+        Assert.Contains(ReadInstructions(spreadMax), instruction =>
             instruction.Operand is MethodBase { Name: "MathMaxAdapter" });
 
         var (errors, output) = TestHarness.CompileVerifyAndRun(source);

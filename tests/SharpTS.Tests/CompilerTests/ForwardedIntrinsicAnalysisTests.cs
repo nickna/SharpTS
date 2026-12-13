@@ -16,13 +16,16 @@ public sealed class ForwardedIntrinsicAnalysisTests
     [InlineData("Math.max(position, 2)", false)]
     [InlineData("Math.min(unknown)", false)]
     [InlineData("Math.max(unknown, 7)", false)]
+    [InlineData("Math.min(...values)", false)]
+    [InlineData("Math.max(...values)", false)]
     [InlineData("input.indexOf(needle, position)", false)]
     [InlineData("input.includes(needle)", false)]
     [InlineData("parseInt?.(input, 10)", true)]
     [InlineData("Number?.parseInt(input, 10)", true)]
     [InlineData("parseInt(...values)", true)]
     [InlineData("parseInt(input, 16)", true)]
-    [InlineData("Math.min(...values)", true)]
+    [InlineData("Math.min(7, ...values)", true)]
+    [InlineData("Math.max(...values, ...values)", true)]
     [InlineData("Math?.min(unknown)", true)]
     [InlineData("Math.abs(position)", true)]
     [InlineData("input?.indexOf(needle)", true)]
@@ -38,8 +41,8 @@ public sealed class ForwardedIntrinsicAnalysisTests
     {
         var statements = Parse($"function forward() {{ return {expression}; }}");
         var map = new TypeMap();
-        // Supply checked primitive call results even for optional/spread shapes. The
-        // proof must independently reject them, without relying on checker narrowing.
+        // Supply checked primitive results for every call. Only shapes that
+        // actually emit native values may forward those results unboxed.
         new CheckedPrimitiveTypes(map).Visit(statements[0]);
         var features = new RuntimeFeatureDetector().Detect(statements, map);
         ForwardedReturnValueAnalyzer.Analyze(statements, map, features, null);
