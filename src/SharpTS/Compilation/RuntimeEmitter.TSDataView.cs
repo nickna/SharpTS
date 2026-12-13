@@ -852,14 +852,14 @@ public partial class RuntimeEmitter
         // Convert value to int
         il.Emit(OpCodes.Ldarg_2);
         il.Emit(OpCodes.Call, typeof(Convert).GetMethod("ToDouble", [typeof(object)])!);
-        il.Emit(OpCodes.Conv_I4);
+        il.Emit(OpCodes.Call, runtime.NumericCoercion.JsNumberToInt32);
         il.Emit(OpCodes.Conv_U1);
 
         il.Emit(OpCodes.Stelem_I1);
         il.Emit(OpCodes.Ldsfld, runtime.Sentinels.UndefinedInstance);
         il.Emit(OpCodes.Ret);
 
-        if (methodName == "SetInt8") view.SetInt8 = method;
+        if (signed) view.SetInt8 = method;
         else view.SetUint8 = method;
     }
 
@@ -892,7 +892,7 @@ public partial class RuntimeEmitter
         // Convert value to int
         il.Emit(OpCodes.Ldarg_2);
         il.Emit(OpCodes.Call, typeof(Convert).GetMethod("ToDouble", [typeof(object)])!);
-        il.Emit(OpCodes.Conv_I4);
+        il.Emit(OpCodes.Call, runtime.NumericCoercion.JsNumberToInt32);
         il.Emit(OpCodes.Stloc, valueLocal);
 
         var littleEndianLabel = il.DefineLabel();
@@ -915,7 +915,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldsfld, runtime.Sentinels.UndefinedInstance);
         il.Emit(OpCodes.Ret);
 
-        if (methodName == "SetInt16") view.SetInt16 = method;
+        if (signed) view.SetInt16 = method;
         else view.SetUint16 = method;
     }
 
@@ -979,24 +979,10 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Add);
         il.Emit(OpCodes.Stloc, offsetLocal);
 
-        // Convert value to int
+        // Signed and unsigned setters store the same low 32 bits.
         il.Emit(OpCodes.Ldarg_2);
         il.Emit(OpCodes.Call, typeof(Convert).GetMethod("ToDouble", [typeof(object)])!);
-        if (signed)
-        {
-            // For signed, convert double -> int32 directly
-            il.Emit(OpCodes.Conv_I4);
-        }
-        else
-        {
-            // ToUint32 keeps the low 32 bits for both negative inputs and
-            // positive inputs above Int32.MaxValue.  Convert through signed
-            // 64-bit first (all finite Uint32 source values fit) and then
-            // truncate to the low word. Conv_U8 turns negative values into
-            // zero/unspecified overflow on the CLR and corrupted their bytes.
-            il.Emit(OpCodes.Conv_I8);
-            il.Emit(OpCodes.Conv_I4);
-        }
+        il.Emit(OpCodes.Call, runtime.NumericCoercion.JsNumberToInt32);
         il.Emit(OpCodes.Stloc, valueLocal);
 
         var littleEndianLabel = il.DefineLabel();
@@ -1023,7 +1009,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldsfld, runtime.Sentinels.UndefinedInstance);
         il.Emit(OpCodes.Ret);
 
-        if (methodName == "SetInt32") view.SetInt32 = method;
+        if (signed) view.SetInt32 = method;
         else view.SetUint32 = method;
     }
 

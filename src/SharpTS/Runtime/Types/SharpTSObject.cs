@@ -288,6 +288,13 @@ public class SharpTSObject(Dictionary<string, object?> fields) : ISharpTSPropert
         return false;
     }
 
+    // A host-supplied dictionary comparer or a live module binding can run
+    // code on lookup. Such reads must stay inside the sort comparator.
+    internal bool CanSnapshotSortKey =>
+        GetType() == typeof(SharpTSObject) && !IsPrimitiveWrapper && NamespaceDataReader is null
+        && (ReferenceEquals(_fields.Comparer, EqualityComparer<string>.Default)
+            || ReferenceEquals(_fields.Comparer, StringComparer.Ordinal));
+
     /// <summary>
     /// Reflection-friendly field accessor used by the compiled-mode
     /// <c>GetFieldsProperty</c> helper. Its <c>GetMember(string)</c> reflection

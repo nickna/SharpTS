@@ -983,14 +983,20 @@ public partial class Interpreter
             return false;
         }
 
-        var arguments = new List<object?> { left, right };
+        result = InvokeDotNetOperator(methods, [left, right]);
+        return true;
+    }
+
+    // Keep the reflection callback's captured locals out of the candidate
+    // checks. Even a primitive i++ would otherwise allocate a closure.
+    private RuntimeValue InvokeDotNetOperator(System.Reflection.MethodInfo[] methods, List<object?> arguments)
+    {
         var candidate = DotNetMethodResolver.ResolveMethod(methods, arguments);
         var method = (System.Reflection.MethodInfo)candidate.Method;
         var invokeArgs = DotNetMethod.BuildInvokeArgs(
             method.GetParameters(), arguments, candidate, this);
         object? value = DotNetInstance.InvokeWithMapping(() => method.Invoke(null, invokeArgs));
-        result = RuntimeValue.FromBoxed(DotNetMarshaller.WrapReturn(value, method.ReturnType));
-        return true;
+        return RuntimeValue.FromBoxed(DotNetMarshaller.WrapReturn(value, method.ReturnType));
     }
 
     /// <summary>
@@ -1191,9 +1197,10 @@ public partial class Interpreter
 
     // ECMA-262 ToInt32 / ToUint32 on a double. Unlike C#'s saturating (int) cast,
     // non-finite → 0 and out-of-range doubles wrap modulo 2^32. Mirrors JsToInt32 in
-    // Compilation/RuntimeEmitter.CoreUtilities.cs so interpreted and compiled modes agree.
-    private static int JsToInt32(double n)
+    // Compilation/RuntimeEmitter.Coercion.cs so interpreted and compiled modes agree.
+    internal static int JsToInt32(double n)
     {
+        if (n is >= int.MinValue and <= int.MaxValue) return (int)n;
         if (!double.IsFinite(n)) return 0;
         double t = n >= 0 ? Math.Floor(n) : Math.Ceiling(n);
         double mod = t - Math.Floor(t / 4294967296.0) * 4294967296.0;

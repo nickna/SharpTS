@@ -1572,7 +1572,7 @@ public partial class RuntimeEmitter
         il.MarkLabel(skipLabel);
     }
 
-    private void EmitJsToInt32(TypeBuilder typeBuilder, EmittedNumericCoercionRuntime numeric)
+    private void DeclareJsNumberToInt32(TypeBuilder typeBuilder, EmittedNumericCoercionRuntime numeric)
     {
         var numberMethod = typeBuilder.DefineMethod(
             "JsNumberToInt32",
@@ -1581,7 +1581,11 @@ public partial class RuntimeEmitter
             [_types.Double]);
         numberMethod.SetImplementationFlags(MethodImplAttributes.AggressiveInlining);
         numeric.JsNumberToInt32 = numberMethod;
+    }
 
+    private void EmitJsToInt32(EmittedNumericCoercionRuntime numeric)
+    {
+        var numberMethod = numeric.JsNumberToInt32;
         EmitJsNumberToInt32Body(numberMethod.GetILGenerator());
 
         // Signature forward-declared by DefineRuntimeClassPhase1 so $RegExp

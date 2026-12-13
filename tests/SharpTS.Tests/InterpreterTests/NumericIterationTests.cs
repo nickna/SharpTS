@@ -10,7 +10,7 @@ namespace SharpTS.Tests.InterpreterTests;
 public sealed class NumericIterationTests
 {
     [Fact]
-    public void GeneratorArithmeticAvoidsPerElementEnvironments()
+    public void GeneratorArithmeticAvoidsPerElementEnvironmentsAndNumberBoxes()
     {
         using var interpreter = new Interpreter(TextWriter.Null, TextWriter.Null);
         var statements = TestHarness.ParseOrThrow("""
@@ -29,9 +29,20 @@ public sealed class NumericIterationTests
         RuntimeValue[] arguments = [RuntimeValue.FromNumber(10_000)];
         long[] samples = AllocationTestHelper.MeasureRunAllocations(
             () => sum.CallV2(interpreter, arguments).AsNumber(), 49_995_000);
-        // Allow the boxed iterator values and fixed setup while catching an
-        // environment allocated for every item.
-        Assert.True(samples.Min() < 1_000_000, $"Allocated {samples.Min()} bytes for 10,000 items");
+        // A single boxed double per element costs 240,000 bytes.
+        Assert.True(samples.Min() < 64_000, $"Allocated {samples.Min()} bytes for 10,000 items");
+    }
+
+    [Fact]
+    public void GeneratorArithmeticRechecksTheAccumulatorWithScopeElisionEnabled()
+    {
+        // The shared harness installs a timeout token that disables scope elision.
+        using var interpreter = new Interpreter(TextWriter.Null, TextWriter.Null);
+        var statements = TestHarness.ParseOrThrow(SharedTests.GeneratorTests.GeneratorFactoryArithmetic + "\nsum;");
+        new VariableResolver(interpreter).Resolve(statements);
+        var sum = Assert.IsType<SharpTSFunction>(interpreter.InterpretRepl(statements));
+        Assert.True(interpreter.CanOmitSynchronousScope);
+        Assert.Equal("3x4", sum.CallV2(interpreter, []).ToObject());
     }
 
     [Fact]

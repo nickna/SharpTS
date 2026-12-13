@@ -1717,7 +1717,7 @@ public partial class ILEmitter
         {
             EmitDirectTypedArrayArrayAndIndex(backing, indexLocal);
             IL.Emit(OpCodes.Ldloc, valueLocal);
-            IL.Emit(OpCodes.Conv_I4);
+            IL.Emit(OpCodes.Call, _ctx.Runtime!.NumericCoercion.JsNumberToInt32);
             IL.Emit(backing.Layout.Signed ? OpCodes.Conv_I1 : OpCodes.Conv_U1);
             IL.Emit(OpCodes.Stelem_I1);
             return;
@@ -1729,7 +1729,8 @@ public partial class ILEmitter
             IL,
             backing.Layout.BytesPerElement,
             backing.Layout.Signed,
-            backing.Layout.IsFloat);
+            backing.Layout.IsFloat,
+            _ctx.Runtime!.NumericCoercion.JsNumberToInt32);
     }
 
     private void EmitDirectTypedArrayArrayAndIndex(

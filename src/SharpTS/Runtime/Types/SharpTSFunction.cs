@@ -401,6 +401,7 @@ public class SharpTSFunction : ISharpTSCallable, ITypeCategorized
 
         var argument = arguments.IsEmpty ? RuntimeValue.Undefined : arguments[0];
         Expr? expression;
+        Interpreter.NumericReturnGuard? guard = null;
         if (_declaration.Body is [Stmt.Return direct])
             expression = direct.Value;
         else if (_declaration.Body is [Stmt.If
@@ -413,8 +414,18 @@ public class SharpTSFunction : ISharpTSCallable, ITypeCategorized
                 ThenBranch: Stmt.Return early, ElseBranch: null
             }, Stmt.Return fallback]
             && argument.IsNumber && !variable.Name.IsGeneratedTemporary && variable.Name.Lexeme == parameter.Name.Lexeme)
-            expression = Interpreter.EvaluateComparison(comparison.Operator.Type, argument.AsNumber(), bound)
-                ? early.Value : fallback.Value;
+        {
+            bool taken = Interpreter.EvaluateComparison(comparison.Operator.Type, argument.AsNumber(), bound);
+            expression = taken ? early.Value : fallback.Value;
+            if (!taken)
+            {
+                if (early.Value is Expr.Variable first && !first.Name.IsGeneratedTemporary
+                    && first.Name.Lexeme == parameter.Name.Lexeme)
+                    guard = new(comparison.Operator.Type, bound, null);
+                else if (early.Value is Expr.Literal { Value: double constant })
+                    guard = new(comparison.Operator.Type, bound, constant);
+            }
+        }
         else
             return false;
 
@@ -424,6 +435,9 @@ public class SharpTSFunction : ISharpTSCallable, ITypeCategorized
             value = argument;
         else if (expression is Expr.Literal { Value: double number })
             value = RuntimeValue.FromNumber(number);
+        else if (argument.IsNumber && expression is not null && !_declaration.IsStatic && !_hasReceiverScope)
+            return interpreter.TryEvaluateNumericReturn(expression, parameter.Name.Lexeme,
+                argument.AsNumber(), guard, _closure, this, out value);
         else
             return false;
         return true;
@@ -656,7 +670,7 @@ public class SharpTSArrowFunction : ISharpTSCallable, ITypeCategorized
 
     public int Arity() => _arity;
 
-    internal bool HasSimpleSortComparator => _simpleSortProperty is not null;
+    internal string? SimpleSortProperty => _simpleSortProperty;
 
     /// <summary>
     /// Evaluates the common pure sort-comparator forms <c>a - b</c> and

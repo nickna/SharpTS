@@ -163,28 +163,24 @@ public class SharpTSGenerator : IEnumerable<object?>, IDisposable, ITypeCategori
 
     // Only public calls expose an iterator result. Native consumers read the
     // step directly, except when yield* forwards an observable guest object.
-    private readonly record struct Step(object? Value, bool Done, bool Delegated = false)
+    internal readonly record struct Step(object? Value, bool Done, bool Delegated = false, double? Number = null)
     {
+        internal object? BoxedValue => Number is double number ? number : Value;
+        internal RuntimeValue ToRuntimeValue() => Number is double number
+            ? RuntimeValue.FromNumber(number) : RuntimeValue.FromBoxed(Value);
+
         internal SharpTSIteratorResult ToResult(Interpreter interpreter) => Delegated
             ? new SharpTSIteratorResult(interpreter, Value!)
-            : new SharpTSIteratorResult(Value, Done);
+            : new SharpTSIteratorResult(BoxedValue, Done);
     }
 
-    internal bool TryMoveNext(out object? value)
+    internal Step NextIterationStep()
     {
         var step = NextCore(SharpTSUndefined.Instance);
-        if (step.Delegated)
-        {
-            if (!RuntimeValue.FromBoxed(_interpreter.GetPropertyValue(step.Value, "done")).IsTruthy())
-            {
-                value = _interpreter.GetPropertyValue(step.Value, "value");
-                return true;
-            }
-            value = null;
-            return false;
-        }
-        value = step.Value;
-        return !step.Done;
+        if (!step.Delegated) return step;
+        return RuntimeValue.FromBoxed(_interpreter.GetPropertyValue(step.Value, "done")).IsTruthy()
+            ? new Step(null, Done: true)
+            : new Step(_interpreter.GetPropertyValue(step.Value, "value"), Done: false);
     }
 
     private Step NextCore(object? sentValue)
@@ -208,7 +204,7 @@ public class SharpTSGenerator : IEnumerable<object?>, IDisposable, ITypeCategori
                     if (_range.MoveNext(resumed: _state == State.Suspended))
                     {
                         _state = State.Suspended;
-                        return new Step(_range.Current, Done: false);
+                        return new Step(null, Done: false, Number: _range.Current);
                     }
                     _range = null;
                     _state = State.Completed;
@@ -512,9 +508,10 @@ public class SharpTSGenerator : IEnumerable<object?>, IDisposable, ITypeCategori
             while (true)
             {
                 done = true;
-                if (!TryMoveNext(out var value)) yield break;
+                var step = NextIterationStep();
+                if (step.Done) yield break;
                 done = false;
-                yield return value;
+                yield return step.BoxedValue;
             }
         }
         finally

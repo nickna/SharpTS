@@ -32,6 +32,83 @@ public sealed class ReturnValueAllocationTests
     }
 
     [Fact]
+    public void GuardedArithmeticRecursionKeepsTheParameterOnTheStack()
+    {
+        using var interpreter = new Interpreter(TextWriter.Null, TextWriter.Null);
+        var statements = TestHarness.ParseOrThrow("""
+            function count(n: number): number {
+                if (n <= 1) return n;
+                return count(n - 1) + count(n - 2);
+            }
+            count;
+            """);
+        new VariableResolver(interpreter).Resolve(statements);
+        var function = Assert.IsType<SharpTSFunction>(interpreter.InterpretRepl(statements));
+        RuntimeValue[] arguments = [RuntimeValue.FromNumber(20)];
+        var samples = AllocationTestHelper.MeasureRunAllocations(
+            () => function.CallV2(interpreter, arguments).AsNumber(), 6765);
+        Assert.True(samples.Min() < 1024, $"Allocated {samples.Min()} bytes during recursion");
+    }
+
+    [Fact]
+    public void TailCallsRespectTheGuestStackLimitEvenWhenTheJitReusesFrames()
+    {
+        using var interpreter = new Interpreter(TextWriter.Null, TextWriter.Null);
+        var declaration = Assert.IsType<Stmt.Function>(Assert.Single(TestHarness.ParseOrThrow("""
+            function descend(n: number): number { if (n <= 0) return n; return descend(n - 1); }
+            """)));
+        var closure = interpreter.Environment;
+        var function = new SharpTSFunction(declaration, closure);
+        closure.Define("descend", function);
+        var expression = Assert.IsType<Stmt.Return>(declaration.Body![1]).Value!;
+        var error = Assert.Throws<ThrowException>(() => interpreter.TryEvaluateNumericReturn(
+            expression, "n", 1_000_000, new Interpreter.NumericReturnGuard(SharpTS.Parsing.TokenType.LESS_EQUAL, 0, null),
+            closure, function, out _));
+        Assert.IsType<SharpTSRangeError>(error.Value);
+    }
+
+    [Fact]
+    public void RecursiveCallsObserveReplacementBetweenInvocations()
+    {
+        using var interpreter = new Interpreter(TextWriter.Null, TextWriter.Null);
+        var statements = TestHarness.ParseOrThrow("""
+            function product(n: number): number {
+                if (n < 2) return 1;
+                return n * product(n - 1);
+            }
+            const saved = product;
+            product;
+            """);
+        new VariableResolver(interpreter).Resolve(statements);
+        var function = Assert.IsType<SharpTSFunction>(interpreter.InterpretRepl(statements));
+        Assert.Equal(120, function.CallV2(interpreter, [RuntimeValue.FromNumber(5)]).AsNumber());
+        var replacement = TestHarness.ParseOrThrow("""
+            let calls = 0;
+            product = (n: number) => ++calls + n;
+            saved(5) + calls;
+            """);
+        new VariableResolver(interpreter).Resolve(replacement);
+        Assert.Equal(26d, interpreter.InterpretRepl(replacement));
+    }
+
+    [Fact]
+    public void ArithmeticFallbackDoesNotReplayGuestCodeOrCoerceStrings()
+    {
+        using var interpreter = new Interpreter(TextWriter.Null, TextWriter.Null);
+        var statements = TestHarness.ParseOrThrow("""
+            let calls = 0;
+            function sum(n: any): any {
+                if (n <= 0) return 0;
+                return sum(n - 1) + (++calls);
+            }
+            function append(n: any): any { return n + 2; }
+            append("3") + ":" + sum(3) + ":" + calls;
+            """);
+        new VariableResolver(interpreter).Resolve(statements);
+        Assert.Equal("32:6:3", interpreter.InterpretRepl(statements));
+    }
+
+    [Fact]
     public void DirectParameterReturnStillEvaluatesDefaultForMissingOrUndefinedInput()
     {
         // The shared harness installs a timeout, which disables activation elision.

@@ -9,7 +9,7 @@ public sealed class TypedArrayNumericAccessTests
     public void NumberStorageDoesNotBoxEachReadOrWrite()
     {
         foreach (SharpTSTypedArray array in new SharpTSTypedArray[]
-                 { new SharpTSFloat64Array(1), new SharpTSInt32Array(1) })
+                 { new SharpTSFloat64Array(1), new SharpTSInt32Array(1), new SharpTSUint8Array(1) })
         {
             array.WriteNumericIndex(0, 1);
             Assert.Equal(1, array.ReadNumericIndex(0).AsNumber());
@@ -21,7 +21,7 @@ public sealed class TypedArrayNumericAccessTests
                 sum += array.ReadNumericIndex(0).AsNumber();
             }
             long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-            Assert.Equal(499_500, sum);
+            Assert.Equal(array is SharpTSUint8Array ? 124_716 : 499_500, sum);
             Assert.True(allocated < 1024, $"Allocated {allocated} bytes in the element loop");
         }
     }
