@@ -111,7 +111,8 @@ public class EmittedDeploymentRequirementsTests
                 ? "function use(){ const source: string = '1 + 2'; return eval(source); } function construct(){ return new Worker('worker.ts'); } const proxy: any = new Proxy({}, {});"
                 : "function use(){ return 3; }";
             var compiler = new ILCompiler($"deployment_lifetime_{Guid.NewGuid():N}");
-            if (timed) compiler.SetTimingCollector(new ExecutionTimingCollector());
+            var timings = timed ? new ExecutionTimingCollector() : null;
+            compiler.SetTimingCollector(timings);
             if (hosted) compiler.EnableHostedOutput();
             using var directory = IntegrationTests.CliTestHelper.CreateTempDirectory();
             if (modules)
@@ -126,6 +127,14 @@ public class EmittedDeploymentRequirementsTests
             {
                 var statements = new Parser(new Lexer(definitions + "console.log(use());").ScanTokens()).ParseOrThrow();
                 compiler.Compile(statements, new TypeChecker().Check(statements));
+            }
+            if (timings != null)
+            {
+                var phases = timings.Snapshot();
+                var finalization = Assert.Single(phases, phase => phase.Name == ExecutionPhaseTiming.FinalizeTypes);
+                Assert.Equal(ExecutionPhaseTiming.EmitEntryPoint, phases[^2].Name);
+                Assert.Same(finalization, phases[^1]);
+                Assert.Equal(ExecutionPhaseTiming.CompletedStatus, finalization.Status);
             }
             var runtime = (EmittedRuntime)typeof(ILCompiler).GetField("_runtime", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(compiler)!;
             var owner = runtime.Deployment;
