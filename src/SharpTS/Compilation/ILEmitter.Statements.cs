@@ -5049,7 +5049,7 @@ public partial class ILEmitter
             builder.MarkLabel(notGuestThrow);
         }
 
-        if (_ctx.ReturnValueLocal != null || (_ctx.HasDeferredVoidReturn && _ctx.CapturesClassConstructorReturn))
+        if (HasDeferredReturns)
         {
             var notReturn = builder.DefineLabel("js_finally_not_return");
             IL.Emit(OpCodes.Ldloc, kind);

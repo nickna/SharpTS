@@ -79,6 +79,25 @@ public class Issue1486ThrowWrapperTests
     }
 
     [Theory, ModeData]
+    public void ConditionalVoidReturnResumesAfterAllFinallyClauses(ExecutionMode mode)
+    {
+        const string source = """
+            function run(value: number): void {
+                try {
+                    try { throw value; }
+                    catch (error: any) { if (error === 0) return; }
+                    finally { console.log("inner"); }
+                    console.log("continue");
+                } finally { console.log("outer"); }
+                console.log("end");
+            }
+            run(0);
+            run(1);
+            """;
+        Assert.Equal("inner\nouter\ninner\ncontinue\nouter\nend\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
     public void NestedFinallyOverridesOnlyItsOwnPendingThrow(ExecutionMode mode)
     {
         const string source = """

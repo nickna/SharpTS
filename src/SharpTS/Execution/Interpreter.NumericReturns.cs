@@ -23,7 +23,7 @@ public partial class Interpreter
             return false;
         }
 
-        result = RuntimeValue.FromNumber(Evaluate(expression, argument));
+        result = RuntimeValue.FromNumber(Evaluate(expression, argument, 1));
         return true;
 
         bool IsNumeric(Expr node, int depth)
@@ -58,7 +58,7 @@ public partial class Interpreter
                 && ReferenceEquals(closure.GetAt(0, name).ToObject(), function);
         }
 
-        double Evaluate(Expr node, double input)
+        double Evaluate(Expr node, double input, int callDepth)
         {
             switch (node)
             {
@@ -67,20 +67,23 @@ public partial class Interpreter
                 case Expr.Literal literal:
                     return (double)literal.Value!;
                 case Expr.Grouping group:
-                    return Evaluate(group.Expression, input);
+                    return Evaluate(group.Expression, input, callDepth);
                 case Expr.Binary binary:
-                    double left = Evaluate(binary.Left, input);
-                    double right = Evaluate(binary.Right, input);
+                    double left = Evaluate(binary.Left, input, callDepth);
+                    double right = Evaluate(binary.Right, input, callDepth);
                     return binary.Operator.Type == TokenType.PLUS
                         ? left + right : EvaluateArithmetic(binary.Operator.Type, left, right);
                 case Expr.Call call:
-                    double next = Evaluate(call.Arguments[0], input);
+                    double next = Evaluate(call.Arguments[0], input, callDepth);
+                    // The optimizing JIT can turn a tail call into a jump. Bound
+                    // guest depth even when the native stack stops growing.
+                    const int maxCallDepth = 8192;
+                    if (callDepth >= maxCallDepth || !RuntimeHelpers.TryEnsureSufficientExecutionStack())
+                        throw new ThrowException(new SharpTSRangeError("Maximum call stack size exceeded"));
                     var test = guard!.Value;
                     if (EvaluateComparison(test.Test, next, test.Bound))
                         return test.Constant ?? next;
-                    if (!RuntimeHelpers.TryEnsureSufficientExecutionStack())
-                        throw new ThrowException(new SharpTSRangeError("Maximum call stack size exceeded"));
-                    return Evaluate(expression, next);
+                    return Evaluate(expression, next, callDepth + 1);
                 default:
                     throw new System.Diagnostics.UnreachableException();
             }
