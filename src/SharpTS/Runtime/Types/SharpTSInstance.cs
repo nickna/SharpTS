@@ -38,9 +38,9 @@ public class SharpTSInstance(SharpTSClass klass) : ISharpTSPropertyAccessor, ITy
     private Interpreter? _interpreter;
     internal Interpreter? OwningInterpreter => _interpreter;
 
-    // Property lookup caches to avoid expensive inheritance chain walks
-    private readonly Dictionary<string, PropertyResolution> _lookupCache = [];
-    private readonly Dictionary<string, SharpTSFunction?> _setterCache = [];
+    // Dynamic prototype chains (including Error) don't use the nominal caches.
+    private Dictionary<string, PropertyResolution>? _lookupCache;
+    private Dictionary<string, SharpTSFunction?>? _setterCache;
 
     /// <summary>
     /// Whether this instance is frozen (no property additions, removals, or modifications).
@@ -194,15 +194,27 @@ public class SharpTSInstance(SharpTSClass klass) : ISharpTSPropertyAccessor, ITy
         return new PropertyResolution { Type = ResolutionType.NotFound };
     }
 
+    // Ordinary reads don't need a descriptor snapshot. Accessors take precedence
+    // over raw storage and can be invoked through a different receiver.
+    internal bool TryReadOwnProperty(Interpreter interpreter, string name, object? receiver, out object? value)
+    {
+        // DefineProperty stores a null getter for setter-only properties.
+        if (_getters?.TryGetValue(name, out var getter) == true)
+        {
+            value = getter is null
+                ? SharpTSUndefined.Instance
+                : BuiltIns.FunctionBuiltIns.CallWithThis(interpreter, getter, receiver, []);
+            return true;
+        }
+        return _fields.TryGetValue(name, out value);
+    }
+
     public object? Get(Token name)
     {
         string propName = name.Lexeme;
         if (_interpreter is not null)
         {
-            if (GetOwnPropertyDescriptor(propName) is { } own)
-                return own.HasGet || own.HasSet
-                    ? own.Get is { } getter ? BuiltIns.FunctionBuiltIns.CallWithThis(_interpreter, getter, this, []) : SharpTSUndefined.Instance
-                    : own.Value;
+            if (TryReadOwnProperty(_interpreter, propName, this, out var own)) return own;
             return _interpreter.GetInstancePrototypeProperty(this, propName);
         }
         if (propName == "constructor")
@@ -244,6 +256,7 @@ public class SharpTSInstance(SharpTSClass klass) : ISharpTSPropertyAccessor, ITy
         }
 
         // Check cache first
+        _lookupCache ??= [];
         if (!_lookupCache.TryGetValue(propName, out PropertyResolution? resolution))
         {
             // Cache miss - perform full lookup and cache the resolution
@@ -323,6 +336,7 @@ public class SharpTSInstance(SharpTSClass klass) : ISharpTSPropertyAccessor, ITy
         }
 
         // Check cache for setter resolution
+        _setterCache ??= [];
         if (!_setterCache.TryGetValue(propName, out SharpTSFunction? cachedSetter))
         {
             cachedSetter = _klass.FindSetter(propName);
@@ -338,7 +352,7 @@ public class SharpTSInstance(SharpTSClass klass) : ISharpTSPropertyAccessor, ITy
         StoreField(propName, value);
         // A successful own write can replace a cached miss or inherited method.
         // Re-resolve the name while preserving own accessor precedence.
-        _lookupCache.Remove(propName);
+        _lookupCache?.Remove(propName);
     }
 
     /// <summary>
@@ -397,6 +411,7 @@ public class SharpTSInstance(SharpTSClass klass) : ISharpTSPropertyAccessor, ITy
         }
 
         // Check cache for setter resolution
+        _setterCache ??= [];
         if (!_setterCache.TryGetValue(propName, out SharpTSFunction? cachedSetter))
         {
             cachedSetter = _klass.FindSetter(propName);
@@ -410,7 +425,7 @@ public class SharpTSInstance(SharpTSClass klass) : ISharpTSPropertyAccessor, ITy
         }
 
         StoreField(propName, value);
-        _lookupCache.Remove(propName);
+        _lookupCache?.Remove(propName);
     }
 
     private bool TrySetClassAccessor(string name, object? value, bool strictMode)
@@ -453,6 +468,7 @@ public class SharpTSInstance(SharpTSClass klass) : ISharpTSPropertyAccessor, ITy
         // Get resolves live inherited accessor descriptors before its nominal
         // cache. Presence must agree so callers retain that getter's result.
         if (_klass.HasInstanceAccessorDeclaration(name)) return true;
+        _lookupCache ??= [];
         if (!_lookupCache.TryGetValue(name, out PropertyResolution? resolution))
         {
             resolution = ResolveProperty(name);
@@ -552,7 +568,7 @@ public class SharpTSInstance(SharpTSClass klass) : ISharpTSPropertyAccessor, ITy
         StoreField(name, value);
         // A base constructor can read this name before a derived field exists.
         // Re-resolve after the successful write, preserving own accessor precedence.
-        _lookupCache.Remove(name);
+        _lookupCache?.Remove(name);
     }
 
     /// <summary>
@@ -592,7 +608,7 @@ public class SharpTSInstance(SharpTSClass klass) : ISharpTSPropertyAccessor, ITy
         }
 
         StoreField(name, value);
-        _lookupCache.Remove(name);
+        _lookupCache?.Remove(name);
     }
 
     private void StoreField(string name, object? value)
@@ -634,7 +650,7 @@ public class SharpTSInstance(SharpTSClass klass) : ISharpTSPropertyAccessor, ITy
         _getters?.Remove(name);
         _setters?.Remove(name);
         _descriptors?.Remove(name);
-        _lookupCache.Remove(name);
+        _lookupCache?.Remove(name);
         return removed;
     }
 
@@ -824,13 +840,7 @@ public class SharpTSInstance(SharpTSClass klass) : ISharpTSPropertyAccessor, ITy
                 _fields[name] = SharpTSUndefined.Instance;
         }
 
-        // Update lookup cache
-        _lookupCache[name] = new PropertyResolution
-        {
-            Type = isAccessor
-                ? ResolutionType.OwnAccessor
-                : ResolutionType.Field
-        };
+        _lookupCache?.Remove(name);
 
         return true;
     }

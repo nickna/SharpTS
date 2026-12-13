@@ -668,7 +668,7 @@ public partial class Interpreter
 
             if (current is SharpTSInstance { UsesDynamicPrototypeChain: true } instance)
             {
-                if (TryReadDescriptor(instance.GetOwnPropertyDescriptor(name), receiver, out var instanceValue))
+                if (instance.TryReadOwnProperty(this, name, receiver, out var instanceValue))
                     return instanceValue;
                 current = instance.Prototype;
                 continue;
@@ -2024,9 +2024,10 @@ public partial class Interpreter
     private RuntimeValue EvaluateGetOnInstanceRV(SharpTSInstance instance, Token memberName)
     {
         instance.SetInterpreter(this);
-        if (instance.UsesDynamicPrototypeChain) return instance.GetRV(memberName);
-        if (instance.GetOwnPropertyDescriptor(memberName.Lexeme) is not null)
-            return instance.GetRV(memberName);
+        if (instance.TryReadOwnProperty(this, memberName.Lexeme, instance, out var ownValue))
+            return RuntimeValue.FromBoxed(ownValue);
+        if (instance.UsesDynamicPrototypeChain)
+            return RuntimeValue.FromBoxed(GetInstancePrototypeProperty(instance, memberName.Lexeme));
 
         // The mutable prototype overlay shadows the class's declared method
         // table. This is observable for built-ins such as
