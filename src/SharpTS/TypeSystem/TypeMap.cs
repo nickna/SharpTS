@@ -413,6 +413,7 @@ public class TypeMap
     internal void MarkMaterializedObjectArgument(Expr.Variable argument) => _materializedObjectArguments.Add(argument);
     internal bool IsMaterializedObjectArgument(Expr.Variable argument) => _materializedObjectArguments.Contains(argument);
 
+    internal bool HasPromotedObjectCalls => _promotedObjectCalls.Count != 0;
     public void MarkPromotedObjectCall(Expr.Call call, ObjectConsumerInfo summary) => _promotedObjectCalls[call] = summary;
     public bool TryGetPromotedObjectCall(Expr.Call call, out ObjectConsumerInfo summary) =>
         _promotedObjectCalls.TryGetValue(call, out summary!);

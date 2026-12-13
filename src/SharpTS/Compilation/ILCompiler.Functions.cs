@@ -562,6 +562,7 @@ public partial class ILCompiler
 
         var ordinaryEntry = _functions.Builders[qualifiedFunctionName];
         var methodBuilder = NewTargetBody(ordinaryEntry);
+        GuardedNumericLoopBounds? directBounds = null;
         if (!EmitDebugSymbols && methodBuilder == ordinaryEntry && _typeMap != null &&
             !_closures.FunctionDisplayClasses.ContainsKey(qualifiedFunctionName) &&
             (methodBuilder.ReturnType == _types.Double || methodBuilder.ReturnType == _types.Object))
@@ -583,8 +584,13 @@ public partial class ILCompiler
                 EmitNumericBoundsDispatch(methodBuilder, parameters, numericMethod);
                 EmitSyncFunctionBody(funcStmt, qualifiedFunctionName, ordinaryEntry, numericMethod, bounds);
             }
+            else if (_typeMap.HasPromotedObjectCalls && parameters.Length == funcStmt.Parameters.Count &&
+                parameters.All(p => p.ParameterType == _types.Double))
+            {
+                directBounds = GuardedNumericLoopBounds.Analyze(funcStmt, _typeMap, _ => false);
+            }
         }
-        EmitSyncFunctionBody(funcStmt, qualifiedFunctionName, ordinaryEntry, methodBuilder, null);
+        EmitSyncFunctionBody(funcStmt, qualifiedFunctionName, ordinaryEntry, methodBuilder, directBounds);
         EmitFlattenedNumericRestCompanionBodies(funcStmt, qualifiedFunctionName, methodBuilder);
     }
 
