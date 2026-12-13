@@ -1406,27 +1406,19 @@ public partial class TypeChecker
     public IReadOnlySet<(string Specifier, string ImportingModulePath)>
         DynamicImportReferences => _dynamicImportReferences;
 
-    /// <summary>
-    /// Type-checks the given statements and returns a TypeMap with resolved types for all expressions.
-    /// </summary>
-    /// <param name="statements">The AST statements to check.</param>
-    /// <returns>A TypeMap containing the resolved type for each expression.</returns>
-    public TypeMap Check(List<Stmt> statements) => Check(statements, sourceDocument: null);
-
-    /// <summary>
-    /// Type-checks statements while retaining their source document in the semantic binding index.
-    /// </summary>
-    public TypeMap Check(List<Stmt> statements, SourceDocument? sourceDocument)
+    // The REPL keeps declarations in the root environment. Module discovery can also
+    // revisit a graph with already checked modules, so retain their expression types.
+    private void ResetCheckState(IEnumerable<Stmt> statements)
     {
-        _defaultLibraryObjectType = null;
         IndexNewTargetContexts(statements);
-        _globalDeclarationEnvironment = _environment;
         Bindings.Clear();
         _typeMap.ClearDeclaredValueTypes();
         _optionalChainMemberTargets.Clear();
         _members?.Clear();
         _sourceClassNesting = null;
         ResetEditorMetadata();
+        _synthesizedJsxUses.Clear();
+
         _checkedVarRedeclarationSymbols.Clear();
         _explicitAnyVarSymbols.Clear();
         _uninitializedImplicitAnyVarSymbols.Clear();
@@ -1439,63 +1431,106 @@ public partial class TypeChecker
         _excessivelyRecursiveVariables.Clear();
         _intersectionDeclaredVariables.Clear();
         ResetInterfaceDeclarationTracking();
-        ResetDefaultLibraryPromiseHeritage();
         ResetFunctionDeclarationTracking();
-        _standaloneSourceDocument = sourceDocument;
-        if (sourceDocument is not null) RegisterEditorScope(sourceDocument, _environment, EditorScopeKind.Source);
-
-        // Clear caches for fresh check
-        _compatibilityCache = null;
-        _expandedTypeAliasCache = null;
-        _compatibilityInProgress = null;
         _implicitAnyReported = null;
-        _compatibilityCheckDepth = 0;
-        _narrowingContextStack.Clear();
-        ThrowIfCancellationRequested();
+        _hoistInferredReturnTypes.Clear();
+        _expandedTypeAliasCache = null;
+        ResetCompatibilityState();
 
-        // Module/top-level declarations live in their own declared-type frame so that
-        // GetDeclaredType / IsDeclaredTypeTracked treat them like function locals (#743).
-        // Clear first: the checker is reused across REPL lines and may retain frames from a
-        // prior check (function frames are normally popped, but be defensive on early-exit).
+        // Library bindings and globalThis belong to a single module graph. A subsequent
+        // standalone check must use its own built-ins again.
+        _hasDefaultLibraries = false;
+        _hasEs2023IntlLibrary = false;
+        _defaultLibraryArrayBinding = null;
+        _defaultLibraryObjectType = null;
+        _defaultLibraryErrorBindings.Clear();
+        ResetDefaultLibraryPromiseHeritage();
+        _globalObjectLexicalNames.Clear();
+        _globalObjectVarNames.Clear();
+        _globalObjectMembers = null;
+    }
+
+    private void ResetCompatibilityState()
+    {
+        _compatibilityCache = null;
+        _identityCompatibilityCache = null;
+        _compatibilityInProgress = null;
+        _compatibilityCheckDepth = 0;
+    }
+
+    private void InitializeTopLevelScope()
+    {
+        // Discard frames left by an interrupted check. A base frame shared by all scripts
+        // keeps declared types separate from flow-narrowed values (#743, #1218).
+        _narrowingContextStack.Clear();
         _declaredVariableTypesStack.Clear();
         _definiteAssignmentStack.Clear();
         PushDeclaredVariableScope();
 
-        // Pre-define built-ins
         _environment.Define("console", TypeInfo.Any.Shared);
         _environment.Define("Reflect", TypeInfo.Any.Shared);
         _environment.Define("process", TypeInfo.Any.Shared);
+    }
 
-        // Pre-register type declarations (interfaces, classes, enums, type aliases)
-        // This ensures types are available when parsing function signatures during hoisting
+    private void PrepareStandaloneCheck(List<Stmt> statements, SourceDocument? sourceDocument)
+    {
+        ResetCheckState(statements);
+        _moduleResolver = null;
+        _globalDeclarationEnvironment = _environment;
+        _standaloneSourceDocument = sourceDocument;
+        if (sourceDocument is not null) RegisterEditorScope(sourceDocument, _environment, EditorScopeKind.Source);
+
+        ThrowIfCancellationRequested();
+        InitializeTopLevelScope();
+
+        // Resolve types and classes before signatures, then hoist variables so function
+        // bodies can reference later var, let and const declarations (#533).
         PreRegisterTypeDeclarations(statements);
-
-        // Hoist class declarations (as Any for forward references in function bodies)
+        ThrowIfCancellationRequested();
         HoistClassDeclarations(statements);
-
-        // Hoist function declarations (now type references will resolve correctly)
+        ThrowIfCancellationRequested();
         HoistFunctionDeclarations(statements);
-
-        // Hoist var declarations (pre-define as any for forward reference support)
+        ThrowIfCancellationRequested();
         HoistVarDeclarations(statements);
-
-        // Hoist let/const declarations (pre-define as any so an earlier function body can
-        // forward-reference a later block-scoped binding — #533)
+        ThrowIfCancellationRequested();
         HoistLexicalDeclarations(statements);
 
         // Hoisting may inspect bodies speculatively. Publish source queries only from the
         // following authoritative statement pass, preserving exact callable source maps.
         ClearEditorDocument(sourceDocument);
         if (sourceDocument is not null) RegisterEditorScope(sourceDocument, _environment, EditorScopeKind.Source);
+    }
+
+    private TypeMap CompleteCheck(TypeEnvironment globals)
+    {
+        // A cancellation during the last statement must still prevent publication.
+        ThrowIfCancellationRequested();
+        CaptureEditorGlobals(globals);
+        _typeMap.SetValueBindings(Bindings.CopyValueBindings());
+        return _typeMap;
+    }
+
+    /// <summary>
+    /// Type-checks the given statements and returns a TypeMap with resolved types for all expressions.
+    /// </summary>
+    /// <param name="statements">The AST statements to check.</param>
+    /// <returns>A TypeMap containing the resolved type for each expression.</returns>
+    public TypeMap Check(List<Stmt> statements) => Check(statements, sourceDocument: null);
+
+    /// <summary>
+    /// Type-checks statements while retaining their source document in the semantic binding index.
+    /// </summary>
+    public TypeMap Check(List<Stmt> statements, SourceDocument? sourceDocument)
+    {
+        PrepareStandaloneCheck(statements, sourceDocument);
 
         foreach (Stmt statement in statements)
         {
+            ThrowIfCancellationRequested();
             CheckStmt(statement);
         }
 
-        CaptureEditorGlobals(_environment);
-        _typeMap.SetValueBindings(Bindings.CopyValueBindings());
-        return _typeMap;
+        return CompleteCheck(_environment);
     }
 
     /// <summary>
@@ -1514,31 +1549,6 @@ public partial class TypeChecker
         List<Stmt> statements,
         SourceDocument? sourceDocument)
     {
-        IndexNewTargetContexts(statements);
-        _globalDeclarationEnvironment = _environment;
-        Bindings.Clear();
-        _typeMap.ClearDeclaredValueTypes();
-        _optionalChainMemberTargets.Clear();
-        _members?.Clear();
-        _sourceClassNesting = null;
-        ResetEditorMetadata();
-        _checkedVarRedeclarationSymbols.Clear();
-        _explicitAnyVarSymbols.Clear();
-        _uninitializedImplicitAnyVarSymbols.Clear();
-        _crossSourceVarTypes.Clear();
-        _implicitAnyVarSymbols.Clear();
-        _reportedImplicitAnyVarDeclarations.Clear();
-        _reportedDuplicateTypeAliasDeclarations.Clear();
-        _unresolvedVarTypeAnnotations.Clear();
-        _recursiveGenericIndexedAliases.Clear();
-        _excessivelyRecursiveVariables.Clear();
-        _intersectionDeclaredVariables.Clear();
-        ResetInterfaceDeclarationTracking();
-        ResetDefaultLibraryPromiseHeritage();
-        ResetFunctionDeclarationTracking();
-        _standaloneSourceDocument = sourceDocument;
-        if (sourceDocument is not null) RegisterEditorScope(sourceDocument, _environment, EditorScopeKind.Source);
-
         _diagnostics.Clear();
         bool previousRecoveryMode = _recoveryMode;
         int? previousStatementLine = _currentStatementLine;
@@ -1546,59 +1556,16 @@ public partial class TypeChecker
         _currentStatementLine = null;
         try
         {
-            ThrowIfCancellationRequested();
-            // Clear caches for fresh check
-            _compatibilityCache = null;
-            _expandedTypeAliasCache = null;
-            _compatibilityInProgress = null;
-            _implicitAnyReported = null;
-            _compatibilityCheckDepth = 0;
-            _narrowingContextStack.Clear();
+            PrepareStandaloneCheck(statements, sourceDocument);
 
-            // Module/top-level declarations live in their own declared-type frame so that
-            // GetDeclaredType / IsDeclaredTypeTracked treat them like function locals (#743).
-            // Clear first: the checker is reused across REPL lines and may retain frames from a
-            // prior check (function frames are normally popped, but be defensive on early-exit).
-            _declaredVariableTypesStack.Clear();
-            _definiteAssignmentStack.Clear();
-            PushDeclaredVariableScope();
-
-            // Pre-define built-ins
-            _environment.Define("console", TypeInfo.Any.Shared);
-            _environment.Define("Reflect", TypeInfo.Any.Shared);
-            _environment.Define("process", TypeInfo.Any.Shared);
-
-            // Pre-register type declarations
-            PreRegisterTypeDeclarations(statements);
-            ThrowIfCancellationRequested();
-
-            // Hoist class declarations (as Any for forward references in function bodies)
-            HoistClassDeclarations(statements);
-            ThrowIfCancellationRequested();
-
-            // Hoist function declarations
-            HoistFunctionDeclarations(statements);
-            ThrowIfCancellationRequested();
-
-            // Hoist var declarations (pre-define as any for forward reference support)
-            HoistVarDeclarations(statements);
-            ThrowIfCancellationRequested();
-
-            // Hoist let/const declarations (pre-define as any so an earlier function body can
-            // forward-reference a later block-scoped binding — #533)
-            HoistLexicalDeclarations(statements);
-
-            ClearEditorDocument(sourceDocument);
-            if (sourceDocument is not null) RegisterEditorScope(sourceDocument, _environment, EditorScopeKind.Source);
-
+            bool hitErrorLimit = false;
             foreach (Stmt statement in statements)
             {
                 ThrowIfCancellationRequested();
                 if (_diagnostics.HitErrorLimit)
                 {
-                    CaptureEditorGlobals(_environment);
-                    _typeMap.SetValueBindings(Bindings.CopyValueBindings());
-                    return new TypeCheckDiagnosticResult(_typeMap, _diagnostics.Diagnostics, HitErrorLimit: true);
+                    hitErrorLimit = true;
+                    break;
                 }
 
                 _currentStatementLine = TryGetStmtLine(statement);
@@ -1611,12 +1578,8 @@ public partial class TypeChecker
                     RecordTypeError(ex);
                 }
             }
-            // Cancellation during the final statement must not return a successful analysis.
-            ThrowIfCancellationRequested();
 
-            CaptureEditorGlobals(_environment);
-            _typeMap.SetValueBindings(Bindings.CopyValueBindings());
-            return new TypeCheckDiagnosticResult(_typeMap, _diagnostics.Diagnostics);
+            return new TypeCheckDiagnosticResult(CompleteCheck(_environment), _diagnostics.Diagnostics, hitErrorLimit);
         }
         finally
         {
@@ -1847,68 +1810,41 @@ public partial class TypeChecker
     {
         _diagnostics.Clear();
         _matchedModuleExpectErrors.Clear();
-        IndexNewTargetContexts(modules.SelectMany(module => module.Statements));
-        Bindings.Clear();
-        _typeMap.ClearDeclaredValueTypes();
-        _optionalChainMemberTargets.Clear();
-        _members?.Clear();
-        _sourceClassNesting = null;
-        ResetEditorMetadata();
-        _checkedVarRedeclarationSymbols.Clear();
-        _explicitAnyVarSymbols.Clear();
-        _uninitializedImplicitAnyVarSymbols.Clear();
-        _crossSourceVarTypes.Clear();
-        _implicitAnyVarSymbols.Clear();
-        _reportedImplicitAnyVarDeclarations.Clear();
-        _reportedDuplicateTypeAliasDeclarations.Clear();
-        _unresolvedVarTypeAnnotations.Clear();
-        _recursiveGenericIndexedAliases.Clear();
-        _excessivelyRecursiveVariables.Clear();
-        _intersectionDeclaredVariables.Clear();
-        _synthesizedJsxUses.Clear();
-        ResetInterfaceDeclarationTracking();
-        ResetDefaultLibraryPromiseHeritage();
-        ResetFunctionDeclarationTracking();
+        ResetCheckState(modules.SelectMany(module => module.Statements));
         _standaloneSourceDocument = null;
-
-        // Clear compatibility cache for fresh check
-        _compatibilityCache = null;
-        _expandedTypeAliasCache = null;
-
         _moduleResolver = resolver;
         _hasDefaultLibraries = modules.Any(module => module.IsDefaultLibrary);
-        _defaultLibraryArrayBinding = null;
-        _defaultLibraryObjectType = null;
-        _defaultLibraryErrorBindings.Clear();
         _hasEs2023IntlLibrary = modules.Any(module =>
             module.IsDefaultLibrary &&
             module.Path.Contains("lib.es2023.intl.d.ts", StringComparison.OrdinalIgnoreCase));
-        _globalObjectLexicalNames.Clear();
-        _globalObjectVarNames.Clear();
-        _globalObjectMembers = null;
         foreach (ParsedModule script in modules.Where(module => !module.IsDefaultLibrary && module.IsScript))
             CollectGlobalObjectDeclarationNames(script.Statements);
 
-        // Base declared-type frame for the whole run, mirroring Check()/CheckWithRecovery (#743) —
-        // shared by all script files, which share global scope. With no frame on the stack,
-        // RecordDeclaredType silently drops every binding and GetDeclaredType falls back to the
-        // environment binding — which control-flow narrowing mutates — so an assignment inside a
-        // narrowed branch is checked against the narrowed literal type instead of the declared one
-        // (#1218: `let found = false; if (!found) { found = true; }` rejected in module mode).
-        // Clear first: the checker may retain frames from a prior check's early exit.
-        _declaredVariableTypesStack.Clear();
-        _definiteAssignmentStack.Clear();
-        PushDeclaredVariableScope();
-
-        // Pre-define built-ins in the global environment
-        _environment.Define("console", TypeInfo.Any.Shared);
-        _environment.Define("Reflect", TypeInfo.Any.Shared);
-        _environment.Define("process", TypeInfo.Any.Shared);
+        InitializeTopLevelScope();
 
         // Create a shared script environment for script files (they share global scope)
         var scriptEnv = new TypeEnvironment(_environment);
         _globalDeclarationEnvironment = scriptEnv;
 
+        var previousModule = _currentModule;
+        var previousFilePath = _filePath;
+        var previousStatementLine = _currentStatementLine;
+        try
+        {
+            CheckModuleGraph(modules, scriptEnv);
+        }
+        finally
+        {
+            _currentModule = previousModule;
+            _filePath = previousFilePath;
+            _currentStatementLine = previousStatementLine;
+        }
+
+        return CompleteCheck(scriptEnv);
+    }
+
+    private void CheckModuleGraph(List<ParsedModule> modules, TypeEnvironment scriptEnv)
+    {
         // First pass: collect all exports from each module. Declaration files are trusted
         // compiler inputs: this pass consumes every surface SharpTS understands, then marks
         // them complete so checker-parity gaps inside third-party @types packages are not
@@ -2023,10 +1959,7 @@ public partial class TypeChecker
         // Global augmentation checking can relate partially-built ambient types. Those verdicts
         // are preparatory and must not answer compatibility queries in the authoritative source
         // pass (recursive class shapes are particularly sensitive to the incomplete identities).
-        _compatibilityCache = null;
-        _identityCompatibilityCache = null;
-        _compatibilityInProgress = null;
-        _compatibilityCheckDepth = 0;
+        ResetCompatibilityState();
 
         _globalObjectMembers = new Dictionary<string, TypeInfo>(StringComparer.Ordinal);
         for (TypeEnvironment? environment = scriptEnv; environment is not null; environment = environment.Enclosing)
@@ -2223,13 +2156,6 @@ public partial class TypeChecker
                             "Unused '@ts-expect-error' directive.", new SourceLocation(module.Path, line, 1), TsCode: "TS2578"));
             }
         }
-        _currentModule = null;
-        _filePath = null;
-        _currentStatementLine = null;
-        ThrowIfCancellationRequested();
-        CaptureEditorGlobals(scriptEnv);
-        _typeMap.SetValueBindings(Bindings.CopyValueBindings());
-        return _typeMap;
     }
 
     private void ReportRootDeclarationImplicitAnyDiagnostics(IEnumerable<Stmt> statements)

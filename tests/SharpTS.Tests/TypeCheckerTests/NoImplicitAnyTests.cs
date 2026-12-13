@@ -1,4 +1,5 @@
 using SharpTS.Diagnostics;
+using SharpTS.Modules;
 using SharpTS.Parsing;
 using SharpTS.TypeSystem;
 using Xunit;
@@ -167,6 +168,22 @@ public class NoImplicitAnyTests
     #endregion
 
     #region No duplicates
+
+    [Fact]
+    public void ReusedModuleSyntax_ReportsOncePerCheck()
+    {
+        var checker = new TypeChecker(On);
+        var statements = new Parser(new Lexer("function f(x) { return x; }").ScanTokens()).ParseOrThrow();
+        string path = Path.GetFullPath("main.ts");
+        var resolver = new ModuleResolver(path);
+
+        checker.CheckModules([new ParsedModule(path, statements)], resolver);
+        Assert.Equal("TS7006", Assert.Single(checker.GetDiagnostics()).TsCode);
+
+        // Reuse the parameter nodes in a new, unchecked module.
+        checker.CheckModules([new ParsedModule(path, statements)], resolver);
+        Assert.Equal("TS7006", Assert.Single(checker.GetDiagnostics()).TsCode);
+    }
 
     [Fact]
     public void TopLevelFunction_ReportsExactlyOnce()
