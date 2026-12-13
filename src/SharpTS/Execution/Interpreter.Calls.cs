@@ -983,14 +983,20 @@ public partial class Interpreter
             return false;
         }
 
-        var arguments = new List<object?> { left, right };
+        result = InvokeDotNetOperator(methods, [left, right]);
+        return true;
+    }
+
+    // Keep the reflection callback's captured locals out of the candidate
+    // checks. Even a primitive i++ would otherwise allocate a closure.
+    private RuntimeValue InvokeDotNetOperator(System.Reflection.MethodInfo[] methods, List<object?> arguments)
+    {
         var candidate = DotNetMethodResolver.ResolveMethod(methods, arguments);
         var method = (System.Reflection.MethodInfo)candidate.Method;
         var invokeArgs = DotNetMethod.BuildInvokeArgs(
             method.GetParameters(), arguments, candidate, this);
         object? value = DotNetInstance.InvokeWithMapping(() => method.Invoke(null, invokeArgs));
-        result = RuntimeValue.FromBoxed(DotNetMarshaller.WrapReturn(value, method.ReturnType));
-        return true;
+        return RuntimeValue.FromBoxed(DotNetMarshaller.WrapReturn(value, method.ReturnType));
     }
 
     /// <summary>

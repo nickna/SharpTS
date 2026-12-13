@@ -425,30 +425,20 @@ public partial class Interpreter
         TokenType token,
         out RuntimeValue result)
     {
-        if (!current.IsObject || current.ToObject() is not SharpTS.Runtime.DotNet.DotNetInstance instance)
+        if (!current.IsObject || current.ToObject() is not DotNetInstance instance)
         {
             result = default;
             return false;
         }
 
-        var methods = SharpTS.Runtime.DotNet.DotNetOperatorResolver.GetIncrementCandidates(
-            token, instance.Type);
+        var methods = DotNetOperatorResolver.GetIncrementCandidates(token, instance.Type);
         if (methods.Length == 0)
         {
             result = default;
             return false;
         }
 
-        var arguments = new List<object?> { instance };
-        var candidate = SharpTS.Runtime.DotNet.DotNetMethodResolver.ResolveMethod(
-            methods, arguments);
-        var method = (System.Reflection.MethodInfo)candidate.Method;
-        var invokeArgs = SharpTS.Runtime.DotNet.DotNetMethod.BuildInvokeArgs(
-            method.GetParameters(), arguments, candidate, this);
-        object? value = SharpTS.Runtime.DotNet.DotNetInstance.InvokeWithMapping(
-            () => method.Invoke(null, invokeArgs));
-        result = RuntimeValue.FromBoxed(
-            SharpTS.Runtime.DotNet.DotNetMarshaller.WrapReturn(value, method.ReturnType));
+        result = InvokeDotNetOperator(methods, [instance]);
         return true;
     }
 
