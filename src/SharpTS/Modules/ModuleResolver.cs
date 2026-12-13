@@ -1803,21 +1803,29 @@ public class ModuleResolver
             return null;
 
         var package = LoadPackageJson(Path.Combine(packageDir, "package.json"));
-        string? entry = package?.Types ?? package?.Typings;
+        string? entry = string.IsNullOrWhiteSpace(package?.Types) ? package?.Typings : package.Types;
         string defaultEntry = string.IsNullOrWhiteSpace(entry) ? "index.d.ts" : entry;
-        string? versionedEntry = TryResolveTypesVersionEntry(package, packageDir, defaultEntry);
-        if (versionedEntry is not null)
-            return versionedEntry;
-
-        if (!string.IsNullOrWhiteSpace(entry))
-        {
-            string? resolved = TryAddExtension(Path.Combine(packageDir, entry));
-            if (resolved is not null)
-                return resolved;
-        }
-
         string index = Path.Combine(packageDir, "index.d.ts");
-        return ResolverFileExists(index) ? index : null;
+        return TryResolveTypesVersionEntry(package, packageDir, defaultEntry)
+            ?? TryResolveTypePackageTarget(packageDir, package?.Types)
+            ?? TryResolveTypePackageTarget(packageDir, package?.Typings)
+            ?? (ResolverFileExists(index) ? index : null);
+    }
+
+    private string? TryResolveTypePackageTarget(string packageDir, string? target)
+    {
+        if (string.IsNullOrWhiteSpace(target))
+            return null;
+
+        try
+        {
+            return TryAddExtension(Path.Combine(packageDir, target.Replace('/', Path.DirectorySeparatorChar)));
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            // A malformed package path must not hide later targets or the default declaration.
+            return null;
+        }
     }
 
     private string? TryResolveTypesVersionEntry(
@@ -1855,9 +1863,7 @@ public class ModuleResolver
                         continue;
                     string mapped = target.GetString()!.Replace(
                         "*", wildcard, StringComparison.Ordinal);
-                    string? resolved = TryAddExtension(
-                        Path.GetFullPath(Path.Combine(
-                            packageDir, mapped.Replace('/', Path.DirectorySeparatorChar))));
+                    string? resolved = TryResolveTypePackageTarget(packageDir, mapped);
                     if (resolved is not null)
                         return resolved;
                 }

@@ -456,6 +456,41 @@ public class TsConfigLoaderTests
     }
 
     [Fact]
+    public void TypePackagePrefersTypesAndFallsBackToTypingsWhenMissing()
+    {
+        using var dir = CliTestHelper.CreateTempDirectory();
+        var config = dir.CreateFile("tsconfig.json", """
+            { "files": [], "compilerOptions": { "typeRoots": ["types"], "types": ["example"] } }
+            """);
+        dir.CreateFile("types/example/package.json", """
+            { "types": "current.d.ts", "typings": "globals.d.ts" }
+            """);
+        dir.CreateFile("types/example/index.d.ts", "");
+        var typings = dir.CreateFile("types/example/globals.d.ts", "");
+        Assert.Equal(Path.GetFullPath(typings), Assert.Single(TsConfigLoader.Load(config).DeclarationFiles));
+
+        var types = dir.CreateFile("types/example/current.d.ts", "");
+        Assert.Equal(Path.GetFullPath(types), Assert.Single(TsConfigLoader.Load(config).DeclarationFiles));
+    }
+
+    [Fact]
+    public void AutomaticTypePackagesSkipMalformedVersionTargetsAndKeepTrying()
+    {
+        using var dir = CliTestHelper.CreateTempDirectory();
+        var config = dir.CreateFile("tsconfig.json", """
+            { "files": [], "compilerOptions": { "typeRoots": ["types"] } }
+            """);
+        dir.CreateFile("types/example/package.json", """
+            { "typesVersions": { ">=0.0": { "index.d.ts": ["bad\u0000.d.ts", "mapped.d.ts"] } } }
+            """);
+        var index = dir.CreateFile("types/example/index.d.ts", "");
+        Assert.Equal(Path.GetFullPath(index), Assert.Single(TsConfigLoader.Load(config).DeclarationFiles));
+
+        var mapped = dir.CreateFile("types/example/mapped.d.ts", "");
+        Assert.Equal(Path.GetFullPath(mapped), Assert.Single(TsConfigLoader.Load(config).DeclarationFiles));
+    }
+
+    [Fact]
     public void ProjectReferencesResolveToConfigPaths()
     {
         using var dir = CliTestHelper.CreateTempDirectory();
