@@ -38,7 +38,7 @@ public partial class ILEmitter
         if (TryEmitExternalBinaryOperator(b))
             return;
 
-        if ((HasRawNumericValue(b.Left) || HasRawNumericValue(b.Right)) &&
+        if (!_ctx.NumericPromiseArithmetic && (HasRawNumericValue(b.Left) || HasRawNumericValue(b.Right)) &&
             !(_ctx.NumericLoopBounds is { } bounds && bounds.IsNumeric(b.Left) && bounds.IsNumeric(b.Right)))
         {
             // The guarded body can prove a Number operand even when its ordinary

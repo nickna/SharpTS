@@ -108,7 +108,20 @@ internal sealed partial class RawCallStorageAnalysis
         foreach (var site in _argumentSites)
         {
             if (site.Callee is null) continue;
-            foreach (var producer in Producers(site.Callee).Values)
+            var producers = Producers(site.Callee);
+            // An indirect rest callback can receive raw elements without a
+            // direct call to the declaration. Seed the existing argument flow
+            // so escaping public methods retain their guest values.
+            if (producers.Values.Count == 0 && site.Callee is Expr.Variable &&
+                _map.Get(site.Callee) is TypeInfo.Function
+                    { HasRestParam: true, ParamTypes: [TypeInfo.Array { ElementType: var elementType }] } &&
+                IsNumericDestination(elementType))
+            {
+                foreach (var argument in site.Arguments)
+                    if (!IsProvenNumericArgument(argument))
+                        changed |= MarkDynamicNumericArgument(argument);
+            }
+            foreach (var producer in producers.Values)
             {
                 if (site.Arguments.Any(argument => argument is Expr.Spread))
                 {

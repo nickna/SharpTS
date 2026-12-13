@@ -30,25 +30,29 @@ internal static class StablePrimitivePromiseThenAnalyzer
 
         foreach (var (key, calls) in visitor.Calls)
         {
-            if (!visitor.Candidates.Contains(key)
-                || visitor.Disqualified.Contains(key)
-                || visitor.DeclarationCounts.GetValueOrDefault(key) != 1
-                || visitor.TerminalCounts.GetValueOrDefault(key) != 1
-                || closures?.IsVariableCaptured(key.Name) == true)
+            bool stable = visitor.Seeds.ContainsKey(key)
+                && !visitor.Disqualified.Contains(key)
+                && visitor.DeclarationCounts.GetValueOrDefault(key) == 1
+                && visitor.TerminalCounts.GetValueOrDefault(key) == 1
+                && closures?.IsVariableCaptured(key.Name) != true;
+            if (stable)
             {
-                continue;
+                foreach (var method in calls)
+                    typeMap.MarkStablePrimitivePromiseThen(method);
             }
 
-            foreach (var method in calls)
-                typeMap.MarkStablePrimitivePromiseThen(method);
-
-            // The initial promise also needs a primitive guarantee: the loop may perform no
-            // appends, in which case its seed reaches the terminal await unchanged.
-            if (visitor.NumericLiteralSeeds.Contains(key)
-                && visitor.TerminalAwaits.TryGetValue(key, out var terminalAwaits)
-                && calls.All(method => visitor.SingleHandlers.GetValueOrDefault(method) is not null))
+            // The loop may execute zero times. A parameter, assignment-form
+            // loop or shadowed binding can supply any fulfillment despite its
+            // annotation, even if a rejection handler is also present.
+            if (!stable || !visitor.NumericFulfillmentSeeds.Contains(key))
             {
-                var handlers = calls.Select(method => visitor.SingleHandlers[method]!).ToArray();
+                foreach (var method in calls)
+                    typeMap.MarkRawSeedPromiseHandler(visitor.Fulfillments[method]);
+            }
+            else if (!visitor.HasRejectionHandler.Contains(key)
+                && visitor.TerminalAwaits.TryGetValue(key, out var terminalAwaits))
+            {
+                var handlers = calls.Select(method => visitor.Fulfillments[method]).ToArray();
                 foreach (var expression in terminalAwaits)
                     typeMap.MarkStablePrimitivePromiseAwait(expression, handlers);
             }
@@ -126,6 +130,28 @@ internal static class StablePrimitivePromiseThenAnalyzer
     private static bool IsNumber(TypeInfo type) => type is
         TypeInfo.Primitive { Type: TokenType.TYPE_NUMBER } or TypeInfo.NumberLiteral;
 
+    // Only apply to a numeric-literal-seeded linear chain. By induction each handler
+    // receives a Number if every link uses only its input, literals and numeric snapshots.
+    internal static bool HasNumericBody(Expr.ArrowFunction handler, TypeMap types)
+    {
+        var parameter = handler.Parameters[0];
+        return handler.ExpressionBody is { } body
+            && !parameter.HasBindingExpressions && parameter.DestructuredProperties is null
+            && IsNumeric(body);
+
+        bool IsNumeric(Expr value) => value switch
+        {
+            Expr.Literal { Value: double } => true,
+            Expr.Variable variable => variable.Name.Lexeme == parameter.Name.Lexeme
+                || types.IsStableNumericCaptureField(handler, variable.Name.Lexeme),
+            Expr.Grouping group => IsNumeric(group.Expression),
+            Expr.Binary binary when binary.Operator.Type is TokenType.PLUS or TokenType.MINUS
+                or TokenType.STAR or TokenType.SLASH or TokenType.PERCENT =>
+                IsNumeric(binary.Left) && IsNumeric(binary.Right),
+            _ => false
+        };
+    }
+
     private static bool IsIntrinsicResolveSeed(Expr expression)
     {
         expression = ExpressionUnwrapper.Unwrap(expression);
@@ -141,16 +167,43 @@ internal static class StablePrimitivePromiseThenAnalyzer
         };
     }
 
+    private static bool HasOnlyNumericFulfillments(Expr seed, TypeMap types)
+    {
+        if (ExpressionUnwrapper.Unwrap(seed) is not Expr.Call
+        {
+            Callee: Expr.Get { Object: Expr.Variable promise },
+            Arguments: [var value]
+        } || !IsGlobalPromise(promise, types))
+            return false;
+
+        // Promise.resolve(Promise.reject(reason)) cannot call the fulfillment
+        // handler. The rejection still enters through its normal object slot.
+        return value is Expr.Literal { Value: double }
+            || value is Expr.Call
+            {
+                Optional: false,
+                Callee: Expr.Get { Optional: false, Object: Expr.Variable inner, Name.Lexeme: "reject" }
+            } && IsGlobalPromise(inner, types);
+    }
+
+    private static bool IsGlobalPromise(Expr.Variable promise, TypeMap types) =>
+        // The CLI resolves the built-in constructor from the standard library.
+        // With libraries disabled the same intrinsic has no source binding.
+        promise.Name.Lexeme == "Promise" && (types.GetValueBinding(promise.Name) is null
+            || types.GetValueBinding(promise.Name) is { Declarations.Count: 0 }
+                && types.Get(promise) is TypeInfo.Interface { Name: "PromiseConstructor" });
+
     private sealed class BindingVisitor(TypeMap typeMap) : FunctionScopedBindingVisitor
     {
         private readonly TypeMap _typeMap = typeMap;
         private Expr.Assign? _linearAssignmentStatement;
 
-        public HashSet<FunctionScopedBinding> Candidates { get; } = [];
+        public Dictionary<FunctionScopedBinding, BindingSymbol> Seeds { get; } = [];
         public Dictionary<FunctionScopedBinding, int> TerminalCounts { get; } = [];
         public Dictionary<FunctionScopedBinding, List<Expr.Get>> Calls { get; } = [];
-        public Dictionary<Expr.Get, Expr.ArrowFunction?> SingleHandlers { get; } = [];
-        public HashSet<FunctionScopedBinding> NumericLiteralSeeds { get; } = [];
+        public Dictionary<Expr.Get, Expr.ArrowFunction> Fulfillments { get; } = new(ReferenceEqualityComparer.Instance);
+        public HashSet<FunctionScopedBinding> HasRejectionHandler { get; } = [];
+        public HashSet<FunctionScopedBinding> NumericFulfillmentSeeds { get; } = [];
         public Dictionary<FunctionScopedBinding, List<Expr.Await>> TerminalAwaits { get; } = [];
         public HashSet<Expr.Get> DirectSeedCalls { get; } = new(ReferenceEqualityComparer.Instance);
         private HashSet<FunctionScopedBinding> Terminated { get; } = [];
@@ -163,19 +216,41 @@ internal static class StablePrimitivePromiseThenAnalyzer
             // module cells unless another use below proves that they escape.
             if (key.Scope != 0
                 && initializer is not null
-                && IsIntrinsicResolveSeed(initializer))
+                && IsIntrinsicResolveSeed(initializer)
+                && _typeMap.GetValueBinding(name) is { } seed)
             {
-                Candidates.Add(key);
-                if (ExpressionUnwrapper.Unwrap(initializer) is Expr.Call
-                    {
-                        Optional: false,
-                        Callee: Expr.Get { Optional: false },
-                        Arguments: [Expr.Literal { Value: double }]
-                    })
-                {
-                    NumericLiteralSeeds.Add(key);
-                }
+                Seeds[key] = seed;
+                if (HasOnlyNumericFulfillments(initializer, _typeMap))
+                    NumericFulfillmentSeeds.Add(key);
             }
+        }
+
+        // The traversal key only identifies a function and a name. A block
+        // declaration must never prove facts about an outer parameter.
+        private void CheckSeed(FunctionScopedBinding key, Token token)
+        {
+            if (!Seeds.TryGetValue(key, out var seed) || !ReferenceEquals(seed, _typeMap.GetValueBinding(token)))
+                Disqualified.Add(key);
+        }
+
+        protected override void VisitForOf(Stmt.ForOf statement)
+        {
+            if (!statement.IsDeclaration || statement.IsVar) OnVariableWrite(statement.Variable);
+            base.VisitForOf(statement);
+        }
+
+        protected override void VisitForIn(Stmt.ForIn statement)
+        {
+            if (!statement.IsDeclaration || statement.IsVar) OnVariableWrite(statement.Variable);
+            base.VisitForIn(statement);
+        }
+
+        protected override void VisitNew(Expr.New expression)
+        {
+            // The constructor expression can replace the seed before any
+            // argument runs. The base visitor only walks the arguments.
+            Visit(expression.Callee);
+            base.VisitNew(expression);
         }
 
         protected override void VisitExpression(Stmt.Expression statement)
@@ -204,6 +279,8 @@ internal static class StablePrimitivePromiseThenAnalyzer
                 && method.Object is Expr.Variable receiver
                 && receiver.Name.Lexeme == expression.Name.Lexeme)
             {
+                CheckSeed(key, expression.Name);
+                CheckSeed(key, receiver.Name);
                 if (Terminated.Contains(key))
                     Disqualified.Add(key);
                 RecordCall(key, method, call);
@@ -231,6 +308,8 @@ internal static class StablePrimitivePromiseThenAnalyzer
                 if (IsIntrinsicResolveSeed(method.Object))
                 {
                     DirectSeedCalls.Add(method);
+                    if (!HasOnlyNumericFulfillments(method.Object, _typeMap))
+                        _typeMap.MarkRawSeedPromiseHandler((Expr.ArrowFunction)call.Arguments[0]);
                     Visit(method.Object);
                     VisitEligibleArguments(call);
                     return;
@@ -245,7 +324,8 @@ internal static class StablePrimitivePromiseThenAnalyzer
             if (!Calls.TryGetValue(key, out var calls))
                 Calls[key] = calls = [];
             calls.Add(method);
-            SingleHandlers[method] = call.Arguments is [Expr.ArrowFunction handler] ? handler : null;
+            Fulfillments[method] = (Expr.ArrowFunction)call.Arguments[0];
+            if (call.Arguments.Count == 2) HasRejectionHandler.Add(key);
         }
 
         private void VisitEligibleArguments(Expr.Call call)
@@ -259,6 +339,7 @@ internal static class StablePrimitivePromiseThenAnalyzer
             if (ExpressionUnwrapper.Unwrap(expression.Expression) is Expr.Variable variable)
             {
                 var key = Binding(variable.Name);
+                CheckSeed(key, variable.Name);
                 RecordTerminal(key);
                 if (!TerminalAwaits.TryGetValue(key, out var awaits))
                     TerminalAwaits[key] = awaits = [];
@@ -273,7 +354,9 @@ internal static class StablePrimitivePromiseThenAnalyzer
             if (statement.Value is not null
                 && ExpressionUnwrapper.Unwrap(statement.Value) is Expr.Variable variable)
             {
-                RecordTerminal(Binding(variable.Name));
+                var key = Binding(variable.Name);
+                CheckSeed(key, variable.Name);
+                RecordTerminal(key);
                 return;
             }
             base.VisitReturn(statement);

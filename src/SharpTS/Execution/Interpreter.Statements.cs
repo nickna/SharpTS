@@ -1429,12 +1429,52 @@ public partial class Interpreter
         return loopEnv;
     }
 
+    // Only a single local arithmetic update can omit the iteration scope.
+    // Check both sides of the assignment against their resolved lexical depths.
+    private (Token Target, TokenType Operation)? GetNumericIterationUpdate(Token variable, Stmt body)
+    {
+        if (body is Stmt.Block { Statements: [var only] }) body = only;
+        if (body is not Stmt.Expression { HasEmptyCompletion: false, Expr: Expr.Assign
+            {
+                IsVarRedeclaration: false, IsLexicalInitialization: false,
+                Value: Expr.Binary { Left: Expr.Variable left, Right: Expr.Variable right } binary
+            } assignment }
+            || binary.Operator.Type is not (TokenType.PLUS or TokenType.MINUS or TokenType.STAR or TokenType.SLASH or TokenType.PERCENT)
+            || variable.IsGeneratedTemporary || assignment.Name.IsGeneratedTemporary
+            || left.Name.IsGeneratedTemporary || right.Name.IsGeneratedTemporary
+            || assignment.Name.Lexeme != left.Name.Lexeme || variable.Lexeme != right.Name.Lexeme
+            || _typeMap?.IsConstBinding(assignment.Name) == true
+            || !_locals.TryGetValue(assignment, out int targetDepth) || targetDepth != 1
+            || !_locals.TryGetValue(left, out int leftDepth) || leftDepth != 1
+            || !_locals.TryGetValue(right, out int rightDepth) || rightDepth != 0)
+            return null;
+        return (assignment.Name, binary.Operator.Type);
+    }
+
+    // next() can mutate the accumulator or change the type of either operand.
+    // Recheck each step before skipping the observable scope.
+    private bool TryApplyNumericIterationUpdate(Token target, TokenType op, double right, out RuntimeValue value)
+    {
+        value = default;
+        if (!CanOmitSynchronousScope) return false;
+        var scope = _environment;
+        string name = target.Lexeme;
+        if (scope.VmLexicalBindings is not null || scope.HasObjectBinding(name)
+            || scope.IsUninitializedLocally(name) || scope.GetAt(0, name) is not { IsNumber: true } left)
+            return false;
+        value = RuntimeValue.FromNumber(op == TokenType.PLUS
+            ? left.AsNumber() + right : EvaluateArithmetic(op, left.AsNumber(), right));
+        scope.AssignAt(0, target, value);
+        return true;
+    }
+
     /// <summary>
     /// Iterates over elements with proper break/continue handling.
     /// </summary>
     private ExecutionResult IterateWithBreakContinue(IEnumerable<object?> elements, Token variable, bool isDeclaration, Stmt body, IReadOnlyList<string>? labels = null)
     {
         var completion = ExecutionResult.Success(RuntimeValue.Undefined);
+        var update = isDeclaration ? GetNumericIterationUpdate(variable, body) : null;
         var iterator = elements.GetEnumerator();
         bool preserveThrow = false;
         try
@@ -1442,7 +1482,14 @@ public partial class Interpreter
             while (iterator.MoveNext())
             {
                 ThrowIfExecutionCancelled();
-                var loopEnv = CreateIterationEnvironment(variable, isDeclaration, iterator.Current);
+                var current = iterator.Current;
+                if (update is { } operation && current is double number
+                    && TryApplyNumericIterationUpdate(operation.Target, operation.Operation, number, out var value))
+                {
+                    completion = ExecutionResult.Success(value);
+                    continue;
+                }
+                var loopEnv = CreateIterationEnvironment(variable, isDeclaration, current);
 
                 using (PushScope(loopEnv))
                 {
@@ -1928,7 +1975,7 @@ public partial class Interpreter
         return ExecuteForSync(forStmt, labels);
     }
 
-    internal bool CanRunNumericGeneratorInline => DebugController is null && !HasPendingLoopCallbacks
+    internal bool CanOmitSynchronousScope => !_isDisposed && DebugController is null && !HasPendingLoopCallbacks
         && _vmEvaluation is null && !_vmTimeoutToken.CanBeCanceled && !_workerTerminationToken.CanBeCanceled;
 
     internal ExecutionResult ResumeNumericGeneratorLoop(NumericGeneratorRange cursor)

@@ -16,7 +16,8 @@ internal static class StableNumericRestFunctionAnalyzer
     internal const int MaximumRestArity = 32;
 
     internal sealed record Variant(int RestArity,
-        IReadOnlyDictionary<Expr.GetIndex, int> Reads, List<Expr.Call> Calls)
+        IReadOnlyDictionary<Expr.GetIndex, int> Reads, List<Expr.Call> Calls,
+        IReadOnlyDictionary<Expr.SetIndex, int>? Writes = null)
     {
         public bool HasLiteralIndices => Reads.Keys.All(read =>
             TryEvaluateIndex(read.Index, EmptyConstants, out _));
@@ -40,10 +41,51 @@ internal static class StableNumericRestFunctionAnalyzer
     internal static bool ReturnsNumberForArity(Stmt.Function function, int arity) =>
         function.Parameters is [{ IsRest: true } rest] &&
         function.Body is [Stmt.Return { Value: { } value }] &&
-        IsNumericExpression(value, read => !read.Optional && read.Object is Expr.Variable variable &&
-            variable.Name.Lexeme == rest.Name.Lexeme &&
-            TryEvaluateIndex(read.Index, EmptyConstants, out double index) &&
-            index >= 0 && index < arity && index == Math.Truncate(index));
+        IsNumericExpression(value, read => !read.Optional &&
+            TryRestSlot(read.Object, read.Index, rest.Name.Lexeme, arity, out _));
+
+    private static bool TryRestSlot(Expr receiver, Expr key, string name, int arity, out int slot)
+    {
+        slot = -1;
+        if (receiver is not Expr.Variable variable || variable.Name.Lexeme != name ||
+            !TryEvaluateIndex(key, EmptyConstants, out double index) ||
+            index < 0 || index >= arity || index != Math.Truncate(index))
+            return false;
+        slot = (int)index;
+        return true;
+    }
+
+    // The guarded entry receives four actual Numbers. Every statement before
+    // the return must update an existing element using only those slots and
+    // numeric arithmetic. No reference to the fresh array can escape this body.
+    private static Variant? AnalyzeUpdatedRest4(Stmt.Function function, Stmt.Parameter rest)
+    {
+        if (function.Body is not { Count: >= 2 } body || body[^1] is not Stmt.Return { Value: { } result } ||
+            function.HasDynamicThis || function.ThisType != null || function.Decorators is { Count: > 0 } ||
+            rest.HasBindingExpressions || rest.DestructuredProperties != null || rest.Decorators is { Count: > 0 } ||
+            rest.DefaultValue != null || rest.IsOptional || rest.Name.Lexeme == "arguments")
+            return null;
+
+        var reads = new Dictionary<Expr.GetIndex, int>(ReferenceEqualityComparer.Instance);
+        var writes = new Dictionary<Expr.SetIndex, int>(ReferenceEqualityComparer.Instance);
+        for (int i = 0; i < body.Count - 1; i++)
+        {
+            if (body[i] is not Stmt.Expression { Expr: Expr.SetIndex write } ||
+                !TryRestSlot(write.Object, write.Index, rest.Name.Lexeme, 4, out int slot) ||
+                !IsNumericExpression(write.Value, RecordRead))
+                return null;
+            writes[write] = slot;
+        }
+        return IsNumericExpression(result, RecordRead) ? new Variant(4, reads, [], writes) : null;
+
+        bool RecordRead(Expr.GetIndex read)
+        {
+            if (read.Optional || !TryRestSlot(read.Object, read.Index, rest.Name.Lexeme, 4, out int slot))
+                return false;
+            reads[read] = slot;
+            return true;
+        }
+    }
 
     internal sealed record Info(string RestName, int RegularParameterCount,
         IReadOnlyList<Variant> Variants);
@@ -61,7 +103,7 @@ internal static class StableNumericRestFunctionAnalyzer
 
         var callsByTarget = NumericRestCallBindingAnalyzer.Analyze(statements, functions, stableFunctions);
         int remainingVariants = MaximumVariantsPerCompilation - results.Values.Sum(info => info.Variants.Count);
-        var indirectCandidates = new List<(Stmt.Function Function, string RestName, RestUsageAnalyzer Usage)>();
+        var indirectCandidates = new List<(Stmt.Function Function, string RestName, Variant Candidate)>();
 
         foreach (var function in functions)
         {
@@ -87,11 +129,15 @@ internal static class StableNumericRestFunctionAnalyzer
             // the emitter's ordinary lexical/receiver guards still select them.
             var literalUsage = new RestUsageAnalyzer(rest.Name.Lexeme, EmptyConstants);
             foreach (var statement in function.Body) literalUsage.Visit(statement);
+            if (regularCount == 0 && IsNumeric(typeMap.GetFunctionType(function.Name.Lexeme)?.ReturnType))
+            {
+                if (literalUsage.IsEligible && literalUsage.MaximumReadIndex < 4)
+                    indirectCandidates.Add((function, rest.Name.Lexeme, new Variant(4, literalUsage.Reads, [])));
+                else if (AnalyzeUpdatedRest4(function, rest) is { } updated)
+                    indirectCandidates.Add((function, rest.Name.Lexeme, updated));
+            }
             if (literalUsage.IsEligible)
             {
-                if (regularCount == 0 && literalUsage.MaximumReadIndex < 4
-                    && IsNumeric(typeMap.GetFunctionType(function.Name.Lexeme)?.ReturnType))
-                    indirectCandidates.Add((function, rest.Name.Lexeme, literalUsage));
                 var directCalls = new LiteralArityCollector(function.Name.Lexeme, regularCount,
                     literalUsage.MaximumReadIndex, typeMap);
                 foreach (var statement in statements) directCalls.Visit(statement);
@@ -142,14 +188,14 @@ internal static class StableNumericRestFunctionAnalyzer
         // Function values can arrive through another module or a parameter, so
         // an observed direct call is not required. Give existing direct variants
         // priority, then expose one bounded four-double capability per target.
-        foreach (var (function, restName, usage) in indirectCandidates)
+        foreach (var (function, restName, candidate) in indirectCandidates)
         {
             var variants = results.TryGetValue(function, out var existing)
                 ? existing.Variants.ToList() : [];
             if (variants.Any(v => v.RestArity == 4 && v.HasLiteralIndices)
                 || variants.Count >= MaximumVariantsPerFunction || remainingVariants <= 0)
                 continue;
-            variants.Add(new Variant(4, usage.Reads, []));
+            variants.Add(candidate);
             remainingVariants--;
             results[function] = new Info(restName, 0, variants);
         }

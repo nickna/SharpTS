@@ -1,8 +1,10 @@
 using System.Reflection;
 using System.Reflection.Emit;
 using SharpTS.Compilation;
+using SharpTS.Modules;
 using SharpTS.Parsing;
 using SharpTS.Tests.Infrastructure;
+using SharpTS.Tests.SharedTests;
 using SharpTS.TypeSystem;
 using Xunit;
 
@@ -152,6 +154,59 @@ public sealed class StablePrimitivePromiseThenTests
         };
 
         Assert.Equal("45\n", TestHarness.RunModules(files, "main.ts", mode));
+    }
+
+    [Fact]
+    public void ImportedNumericLoop_RetainsTypedContinuationAlongsideRawIndirectArguments()
+    {
+        // An unrelated raw numeric argument used to widen every inline reaction in
+        // the compilation, including the stock async-promises module (#4038).
+        const string entry = "/promise/main.ts";
+        var files = new Dictionary<string, string>
+        {
+            ["/promise/chain.ts"] = """
+                export async function sumChain(n: number): Promise<number> {
+                    let chain: Promise<number> = Promise.resolve(0);
+                    for (let i: number = 0; i < n; i++) {
+                        chain = chain.then((sum: number): number => sum + i);
+                    }
+                    return await chain;
+                }
+                """,
+            [entry] = """
+                import { sumChain } from './chain';
+                const raw: any = 42;
+                console.log(-raw);
+                sumChain(10).then((v: number): void => console.log(v));
+                queueMicrotask(() => console.log("between"));
+                """
+        };
+        var resolver = new ModuleResolver(entry, files, TypeScriptProgramOptions.Default);
+        var root = resolver.LoadProgram(entry);
+        var types = TestHarness.CheckModulesOrThrow(new TypeChecker(), resolver.GetModulesInOrder(root), resolver);
+        var compiler = new ILCompiler($"promise_{Guid.NewGuid():N}");
+        compiler.CompileModules(resolver.GetRuntimeModulesInOrder(root), resolver, types);
+        Assembly assembly = Assembly.Load(compiler.SaveToBytes());
+        Assert.Single(FindCallers(assembly, "PromiseThenPrimitive"));
+        MethodInfo handler = FindSingleDisplayClassField(assembly, "i").DeclaringType!.GetMethod("Invoke")!;
+        Assert.Equal(typeof(double), Assert.Single(handler.GetParameters()).ParameterType);
+        Assert.Equal(typeof(double), handler.ReturnType);
+        Assert.Contains(ReadInstructions(handler), i => i.OpCode == OpCodes.Add);
+        Assert.DoesNotContain(ReadInstructions(handler), i => i.OpCode == OpCodes.Box);
+        Assert.Equal("-42\nbetween\n45\n",
+            TestHarness.RunCompiledWithTimeout(() => assembly, TimeSpan.FromSeconds(30)));
+    }
+
+    [Theory]
+    [InlineData(PromiseChainFulfillmentTests.DynamicSeed)]
+    [InlineData(PromiseChainFulfillmentTests.ReplacedBinding)]
+    [InlineData(PromiseChainFulfillmentTests.ShadowedPromise)]
+    [InlineData(PromiseChainFulfillmentTests.LaterThenable)]
+    [InlineData(PromiseChainFulfillmentTests.ConstructorCallee)]
+    public void UnprovenFulfillment_RetainsGeneralCallbackSignature(string source)
+    {
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Empty(FindCallers(Compile(source), "PromiseThenPrimitive"));
     }
 
     [Fact]

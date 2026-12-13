@@ -199,7 +199,7 @@ public class SharpTSGenerator : IEnumerable<object?>, IDisposable, ITypeCategori
 
         if (_workerThread is null)
         {
-            if (OwnsParameterEnvironment && _interpreter.CanRunNumericGeneratorInline)
+            if (OwnsParameterEnvironment && _interpreter.CanOmitSynchronousScope)
             {
                 if (_state == State.NotStarted)
                     _range = NumericGeneratorRange.TryCreate(_body, _debugDeclaration, _environment);

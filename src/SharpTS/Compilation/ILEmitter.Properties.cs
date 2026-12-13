@@ -1794,6 +1794,18 @@ public partial class ILEmitter
                 { Kind: ArrayElementsKind.Double })
             return false;
 
+        // Numeric annotations can hide a raw guest value. In particular, '+'
+        // on a public rest element can produce a string. Preserve the actual
+        // result in the ordinary array and in the assignment expression.
+        if (HasRawNumericValue(si.Value) && (si.Object is not Expr.Variable local ||
+            (_ctx.TryGetPromotedArrayLocal(local.Name.Lexeme) == null &&
+             _ctx.TryGetPromotedQueueLocal(local.Name.Lexeme) == null)))
+        {
+            EmitGenericIndexWrite(si);
+            if (discardResult) IL.Emit(OpCodes.Pop);
+            return true;
+        }
+
         // Parameters and captured bindings do not have a local eligible for the
         // loop-preamble hoist. Spill those receivers once per write, preserving
         // receiver-before-index-before-RHS evaluation, then guard the same
@@ -2187,7 +2199,12 @@ public partial class ILEmitter
             return;
         }
 
-        // No static type info: evaluate the complete reference before the RHS.
+        EmitGenericIndexWrite(si);
+    }
+
+    private void EmitGenericIndexWrite(Expr.SetIndex si)
+    {
+        // Evaluate the complete reference before the RHS.
         EmitExpression(si.Object);
         EmitBoxIfNeeded(si.Object);
         var objLocalGeneric = IL.DeclareLocal(_ctx.Types.Object);
