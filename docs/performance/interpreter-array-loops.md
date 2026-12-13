@@ -58,3 +58,15 @@ The initial includes median at 1,000 elements increased while the 10,000-element
 | date-numeric 100 | 0.063748 / 0.064397 / 0.066699 (**0.064397**) | 0.075953 / 0.069097 / 0.069774 (**0.069774**) | 0.0012724 / 0.0012246 / 0.0012134 (**0.0012246**) |
 | date-numeric 10000 | 11.872 / 5.9266 / 5.738 (**5.9266**) | 6.6386 / 6.5024 / 6.5361 (**6.5361**) | 0.1127 / 0.11278 / 0.11015 (**0.1127**) |
 | date-numeric 100000 | 114.43 / 61.344 / 58.644 (**61.344**) | 61.616 / 63.292 / 60.321 (**61.616**) | 1.1586 / 1.2407 / 1.1249 (**1.1586**) |
+
+### Repeat after the local test run
+
+At the same 1,500/800 ms budgets, a fresh set of launches of `623daec84`, the second build and Node did not reproduce the Date slowdown at 10,000. Includes improved at both sizes. The original runs and this set show substantial spread on the base and Node, so the allocation checks above are the more reliable signal.
+
+| Case and input | Base | Candidate | Node |
+| --- | --- | --- | --- |
+| date-numeric 100 | 0.11892 / 0.0635 / 0.065216 (**0.065216**) | 0.070891 / 0.061186 / 0.06716 (**0.06716**) | 0.0011324 / 0.0011584 / 0.0012798 (**0.0011584**) |
+| date-numeric 10000 | 11.461 / 6.6262 / 5.8106 (**6.6262**) | 6.861 / 5.9404 / 6.0151 (**6.0151**) | 0.1049 / 0.12291 / 0.10554 (**0.10554**) |
+| date-numeric 100000 | 112.63 / 58.163 / 60.731 (**60.731**) | 60.697 / 60.116 / 61.547 (**60.697**) | 1.1098 / 2.1249 / 1.1123 (**1.1123**) |
+| array-includes 1000 | 0.41538 / 0.57682 / 0.37467 (**0.41538**) | 0.3567 / 0.39001 / 0.32994 (**0.3567**) | 0.07351 / 0.079621 / 0.07343 (**0.07351**) |
+| array-includes 10000 | 4.1593 / 4.4202 / 4.6056 (**4.4202**) | 3.4496 / 4.0813 / 3.5255 (**3.5255**) | 0.85848 / 0.71055 / 0.7579 (**0.7579**) |

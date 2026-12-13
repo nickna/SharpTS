@@ -32,3 +32,14 @@ Each cell shows three fresh-process means in milliseconds, with a 100 ms warmup 
 | `error-first-stack-read-every-1024` | 87.97 / 78.22 / 40.21 | 84.93 / 86.12 / 75.12 | 1.1785 / 0.9557 / 0.9759 |
 | `error-repeated-stack-read-every-1024` | 71.54 / 70.08 / 88.98 | 40.96 / 80.17 / 93.51 | 0.9002 / 0.9322 / 0.9362 |
 | `throw-branch-control-every-1024` | 67.16 / 67.20 / 51.68 | 55.11 / 55.21 / 75.90 | 0.0651 / 0.0646 / 0.0596 |
+
+## Longer warmup
+
+With the same case and input filters, a 1,500 ms warmup cap and an 800 ms sampling target, the first-read median fell slightly while construction and repeated-read medians increased. The two stack cases again varied widely on both runtimes, including Node. This check used the same base and the later development build described in the [array controls](interpreter-array-loops.md#longer-control-runs), with the same stack changes. Cells include the median in parentheses.
+
+| Case and input | Base | Candidate | Node |
+| --- | --- | --- | --- |
+| throw-branch-control-every-1024 100000 | 48.788 / 45.161 / 46.285 (**46.285**) | 48.251 / 46.569 / 47.62 (**47.62**) | 0.067215 / 0.062503 / 0.060947 (**0.062503**) |
+| error-construct-no-stack-every-1024 100000 | 28.549 / 29.025 / 28.51 (**28.549**) | 30.547 / 28.138 / 32.826 (**30.547**) | 0.34117 / 0.34549 / 0.34265 (**0.34265**) |
+| error-first-stack-read-every-1024 100000 | 30.444 / 83.747 / 83.453 (**83.453**) | 78.687 / 72.152 / 101.21 (**78.687**) | 2.7716 / 2.0987 / 2.2263 (**2.2263**) |
+| error-repeated-stack-read-every-1024 100000 | 80.378 / 37.717 / 32.553 (**37.717**) | 67.542 / 39.453 / 32.302 (**39.453**) | 3.2384 / 0.98793 / 0.93627 (**0.98793**) |

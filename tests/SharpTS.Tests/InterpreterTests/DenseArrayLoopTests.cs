@@ -1,5 +1,6 @@
 using SharpTS.Execution;
 using SharpTS.Runtime;
+using SharpTS.Runtime.BuiltIns;
 using SharpTS.Runtime.Types;
 using SharpTS.Tests.Infrastructure;
 using Xunit;
@@ -79,6 +80,21 @@ public sealed class DenseArrayLoopTests
             console.log(values.length, 2 in values, values[1]);
             """;
         Assert.Equal("7 7 1\n4 false 3\n", TestHarness.RunInterpreted(source));
+    }
+
+    [Fact]
+    public void HostMethodTemplatesResolveToTheSameGuestFunctionAcrossReadsAndSearches()
+    {
+        var values = new SharpTSArray();
+        values.Add(ArrayBuiltIns.GetPrototypeMethod("shift"));
+        using var interpreter = new Interpreter(TextWriter.Null, TextWriter.Null);
+        interpreter.Environment.Define("values", values);
+        var guest = TestHarness.ParseOrThrow("""
+            const fn = Reflect.get(values, "0");
+            values[0] === fn && values["0"] === fn && values.at(0) === fn &&
+                values.includes(fn) && values.indexOf(fn) === 0 && values.lastIndexOf(fn) === 0;
+            """);
+        Assert.Equal(true, interpreter.InterpretRepl(guest));
     }
 
     [Fact]

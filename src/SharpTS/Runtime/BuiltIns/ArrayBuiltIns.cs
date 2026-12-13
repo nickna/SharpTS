@@ -348,6 +348,10 @@ public static class ArrayBuiltIns
         if (from >= length) return false;
         long start = from < 0 ? (long)Math.Max(0, length + from) : (long)from;
 
+        // A host-injected method template resolves to a different guest object
+        // in each realm. Use ordinary Get when comparing method identities.
+        if (search.IsObject && search.ToObject() is BuiltInMethod) array = null;
+
         // Validation follows fromIndex coercion, which may change length or install a getter.
         if (array is not null && array.TryGetPackedReadSegments(length, start, out var first, out var second))
             return Contains(first, search) || Contains(second, search);
@@ -475,6 +479,10 @@ public static class ArrayBuiltIns
                 string key = index.ToString(System.Globalization.CultureInfo.InvariantCulture);
                 if (!interpreter.HasProperty(receiver, key)) continue;
                 item = interpreter.GetPropertyValue(receiver, key);
+            }
+            else if (item is BuiltInMethod)
+            {
+                item = interpreter.LocalizeBuiltInValue(item);
             }
             if (IsStrictlyEqual(item, searchElement)) return index;
         }
@@ -1650,7 +1658,7 @@ public static class ArrayBuiltIns
         double actualIndex = index < 0 ? len + index : index;
         if (actualIndex < 0 || actualIndex >= len)
             return RuntimeValue.Undefined;
-        return RuntimeValue.FromBoxed(arr[(int)actualIndex]);
+        return RuntimeValue.FromBoxed(interpreter.LocalizeBuiltInValue(arr[(int)actualIndex]));
     }
 
     private static RuntimeValue FillV2(Interpreter interpreter, SharpTSArray arr, ReadOnlySpan<RuntimeValue> args)

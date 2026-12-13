@@ -1138,7 +1138,7 @@ public partial class Interpreter
                 && directArray.TryGetPresentDataIndexRV(
                     (long)directNumber, out RuntimeValue directValue))
             {
-                return directValue;
+                return LocalizeBuiltInValue(directValue);
             }
         }
 
@@ -1182,7 +1182,7 @@ public partial class Interpreter
                 && directArray.TryGetPresentDataIndexRV(
                     (long)directNumber, out RuntimeValue directValue))
             {
-                return directValue;
+                return LocalizeBuiltInValue(directValue);
             }
         }
 
