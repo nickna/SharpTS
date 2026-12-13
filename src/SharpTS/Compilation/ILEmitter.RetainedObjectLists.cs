@@ -14,7 +14,7 @@ public partial class ILEmitter
             _ctx.TryGetObjectShapeType(plan.Shape.CanonicalKey) is not { } shape)
             return false;
         var open = _ctx.Types.ListOpen;
-        var list = _ctx.Types.MakeGenericType(open, shape.ClrType);
+        var list = EmitGenerics.MakeGenericType(open, shape.ClrType);
         var rows = IL.DeclareLocal(list);
         _retainedList = new(plan, rows, shape);
 

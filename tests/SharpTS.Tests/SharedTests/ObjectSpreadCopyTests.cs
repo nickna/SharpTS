@@ -5,6 +5,65 @@ namespace SharpTS.Tests.SharedTests;
 
 public class ObjectSpreadCopyTests
 {
+    internal const string RetainedRows = """
+        function consume(value: any): number {
+            value.x = value.x + value.b;
+            return value.x + value.b;
+        }
+        function collect(n: number): number {
+            const rows: any[] = [];
+            for (let i = 0; i < n; i++) {
+                const source = { x: i };
+                const row = { ...source, b: i + 1 };
+                row.b = row.b + 1;
+                rows.push(row);
+            }
+            let total: number = 0;
+            for (let j = 0; j < n; j++) {
+                total = total + consume(rows[j]);
+            }
+            for (let k = 0; k < n; k++) {
+                total = total + consume(rows[k]);
+            }
+            return total;
+        }
+        """;
+
+    internal const string DynamicBoundSource = RetainedRows + """
+
+        let calls = 0;
+        const input: any = { value: { valueOf() { calls++; return 2; } } };
+        console.log(collect(input.value), calls);
+        """;
+
+    [Theory, ModeData]
+    public void DynamicBoundsStillCoerceOnEveryLoopCondition(ExecutionMode mode)
+    {
+        Assert.Equal("27 9\n", TestHarness.Run(DynamicBoundSource, mode));
+    }
+
+    internal static IEnumerable<(string Observation, string Expected)> ObservedRows()
+    {
+        yield return ("rows[0].x = 20;", "67\n");
+        yield return ("const alias = rows; alias[0] = rows[1];", "46\n");
+        yield return ("Object.defineProperty(rows[0], 'b', { get() { return 3; } });", "32\n");
+    }
+
+    internal static string WithObservation(string observation) =>
+        RetainedRows.Replace("let total", observation + " let total", StringComparison.Ordinal) +
+        "\nconsole.log(collect(2));";
+
+    public static IEnumerable<object[]> ObservationsByMode() =>
+        from data in ObservedRows()
+        from mode in ExecutionModes.All
+        select new[] { mode[0], data.Observation, data.Expected };
+
+    [Theory, MemberData(nameof(ObservationsByMode))]
+    public void ObservedRowsKeepOrdinaryProperties(ExecutionMode mode, string observation, string expected)
+    {
+        Assert.Equal(expected, TestHarness.Run(WithObservation(observation), mode));
+    }
+
     [Theory, ModeData]
     public void RetainedCopiesUseOwnDataPropertiesInSourceOrder(ExecutionMode mode)
     {

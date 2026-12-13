@@ -6,35 +6,12 @@ using SharpTS.Parsing;
 using SharpTS.Tests.Infrastructure;
 using SharpTS.TypeSystem;
 using Xunit;
+using static SharpTS.Tests.SharedTests.ObjectSpreadCopyTests;
 
 namespace SharpTS.Tests.CompilerTests;
 
 public class ObjectSpreadAllocationTests
 {
-    private const string RetainedRows = """
-        function consume(value: any): number {
-            value.x = value.x + value.b;
-            return value.x + value.b;
-        }
-        function collect(n: number): number {
-            const rows: any[] = [];
-            for (let i = 0; i < n; i++) {
-                const source = { x: i };
-                const row = { ...source, b: i + 1 };
-                row.b = row.b + 1;
-                rows.push(row);
-            }
-            let total: number = 0;
-            for (let j = 0; j < n; j++) {
-                total = total + consume(rows[j]);
-            }
-            for (let k = 0; k < n; k++) {
-                total = total + consume(rows[k]);
-            }
-            return total;
-        }
-        """;
-
     [Fact]
     public void PrivateListStoresIndependentRowsAndCommitsConsumerWrites()
     {
@@ -66,28 +43,18 @@ public class ObjectSpreadAllocationTests
     }
 
     [Fact]
-    public void DynamicBoundsStillCoerceOnEveryLoopCondition()
+    public void DynamicBoundsAndObservedRowsEmitValidFallbacks()
     {
-        const string source = RetainedRows + """
-
-            let calls = 0;
-            const input: any = { value: { valueOf() { calls++; return 2; } } };
-            console.log(collect(input.value), calls);
-            """;
-        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
-        Assert.Equal("27 9\n", TestHarness.RunCompiled(source));
-    }
-
-    [Theory]
-    [InlineData("rows[0].x = 20;", "67\n")]
-    [InlineData("const alias = rows; alias[0] = rows[1];", "46\n")]
-    [InlineData("Object.defineProperty(rows[0], 'b', { get() { return 3; } });", "32\n")]
-    public void ObservedRowsKeepOrdinaryProperties(string observation, string expected)
-    {
-        var source = RetainedRows.Replace("let total", observation + " let total", StringComparison.Ordinal) +
-            "\nconsole.log(collect(2));";
-        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
-        Assert.Equal(expected, TestHarness.RunCompiled(source));
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(DynamicBoundSource));
+        foreach (var (observation, _) in ObservedRows())
+        {
+            var source = WithObservation(observation);
+            var collect = StableNumericHotPathTests.FindFunction(StableNumericHotPathTests.Compile(source), "collect");
+            Assert.DoesNotContain(collect.GetMethodBody()!.LocalVariables, local =>
+                local.LocalType.IsGenericType && local.LocalType.GetGenericTypeDefinition() == typeof(List<>) &&
+                local.LocalType.GetGenericArguments()[0].IsValueType);
+            Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        }
     }
 
     [Fact]
