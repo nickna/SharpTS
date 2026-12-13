@@ -413,25 +413,6 @@ public partial class Parser(List<Token> tokens, DecoratorMode decoratorMode = De
     };
 
     /// <summary>
-    /// Returns true if the token type opens a class method signature
-    /// (<c>(</c>, <c>&lt;</c>) or a class field declaration
-    /// (<c>:</c>, <c>=</c>, <c>;</c>, <c>?</c>, <c>!</c>). Used to
-    /// disambiguate <c>get</c> / <c>set</c> as regular method/field names
-    /// versus accessor keywords in class bodies.
-    /// </summary>
-    private static bool IsMethodOrFieldOpener(TokenType type) => type switch
-    {
-        TokenType.LEFT_PAREN => true,   // get() { ... }  — method
-        TokenType.LESS => true,          // get<T>() { ... } — generic method
-        TokenType.COLON => true,         // get: T — field
-        TokenType.EQUAL => true,         // get = 1 — field
-        TokenType.SEMICOLON => true,     // get; — field
-        TokenType.QUESTION => true,      // get?: T — optional field
-        TokenType.BANG => true,          // get!: T — definite-assign field
-        _ => false,
-    };
-
-    /// <summary>
     /// Returns true if the token type can begin an object/class property name:
     /// IDENTIFIER, STRING, NUMBER, LEFT_BRACKET (computed), or any keyword usable
     /// as a property name. Used to disambiguate accessor shorthand
@@ -445,21 +426,6 @@ public partial class Parser(List<Token> tokens, DecoratorMode decoratorMode = De
         TokenType.NUMBER => true,
         TokenType.LEFT_BRACKET => true,
         _ => IsKeyword(type) || IsContextualKeyword(type),
-    };
-
-    /// <summary>
-    /// Token types that, following an identifier in a class body, mark
-    /// the declaration as a field (not a method). Includes `;` (bare ES
-    /// class field), `=` (initialized field), `:` (typed field), `?`/`!`
-    /// (optional / definite-assign) and `}` (last field in class body
-    /// with ASI terminating `name`).
-    /// </summary>
-    private static bool IsFieldDeclarationOpener(TokenType type) => type switch
-    {
-        TokenType.COLON or TokenType.QUESTION or TokenType.BANG or
-        TokenType.EQUAL or TokenType.SEMICOLON or
-        TokenType.RIGHT_BRACE => true,
-        _ => false,
     };
 
     /// <summary>
