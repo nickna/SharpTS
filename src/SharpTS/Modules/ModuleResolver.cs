@@ -1777,39 +1777,47 @@ public class ModuleResolver
         return names;
     }
 
-    private string? ResolveTypeReferenceDirective(string typeName, string containingFile)
+    private string? ResolveTypeReferenceDirective(string typeName, string containingFile) =>
+        ResolveTypePackage(typeName, GetEffectiveTypeRoots(containingFile));
+
+    internal string? ResolveTypePackage(string typeName, IEnumerable<string> roots)
     {
         string packageDirectoryName = typeName.StartsWith('@')
             ? typeName[1..].Replace("/", "__", StringComparison.Ordinal)
             : typeName;
 
-        foreach (string root in GetEffectiveTypeRoots(containingFile))
+        foreach (string root in roots)
         {
             ThrowIfCancellationRequested();
-            string packageDir = Path.Combine(root, packageDirectoryName);
-            if (!ResolverDirectoryExists(packageDir))
-                continue;
-
-            var package = LoadPackageJson(Path.Combine(packageDir, "package.json"));
-            string? entry = package?.Types ?? package?.Typings;
-            string defaultEntry = string.IsNullOrWhiteSpace(entry) ? "index.d.ts" : entry;
-            string? versionedEntry = TryResolveTypesVersionEntry(
-                package, packageDir, defaultEntry);
-            if (versionedEntry is not null)
-                return versionedEntry;
-
-            if (!string.IsNullOrWhiteSpace(entry))
-            {
-                string? resolved = TryAddExtension(Path.GetFullPath(Path.Combine(packageDir, entry)));
-                if (resolved is not null)
-                    return resolved;
-            }
-
-            string index = Path.Combine(packageDir, "index.d.ts");
-            if (ResolverFileExists(index))
-                return index;
+            string? entry = ResolveTypePackageEntry(Path.Combine(root, packageDirectoryName));
+            if (entry is not null)
+                return entry;
         }
         return null;
+    }
+
+    // Project preloading and type directives must select the same typesVersions entry.
+    internal string? ResolveTypePackageEntry(string packageDir)
+    {
+        if (!ResolverDirectoryExists(packageDir))
+            return null;
+
+        var package = LoadPackageJson(Path.Combine(packageDir, "package.json"));
+        string? entry = package?.Types ?? package?.Typings;
+        string defaultEntry = string.IsNullOrWhiteSpace(entry) ? "index.d.ts" : entry;
+        string? versionedEntry = TryResolveTypesVersionEntry(package, packageDir, defaultEntry);
+        if (versionedEntry is not null)
+            return versionedEntry;
+
+        if (!string.IsNullOrWhiteSpace(entry))
+        {
+            string? resolved = TryAddExtension(Path.Combine(packageDir, entry));
+            if (resolved is not null)
+                return resolved;
+        }
+
+        string index = Path.Combine(packageDir, "index.d.ts");
+        return ResolverFileExists(index) ? index : null;
     }
 
     private string? TryResolveTypesVersionEntry(

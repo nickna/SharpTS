@@ -303,6 +303,28 @@ public class CliProjectTests
     [Theory]
     [InlineData("-p .")]
     [InlineData("--noEmit main.ts")]
+    public void CliTypeRootsLoadsOnlyTheMatchingTypesVersionsEntry(string target)
+    {
+        using var dir = CliTestHelper.CreateTempDirectory();
+        dir.CreateFile("tsconfig.json", """{ "files": ["main.ts"] }""");
+        dir.CreateFile("main.ts", "const version: number = packageVersion;");
+        dir.CreateFile("types/example/package.json", """
+            {
+              "types": "index.d.ts",
+              "typesVersions": { ">=5.0": { "*": ["versioned/*"] } }
+            }
+            """);
+        dir.CreateFile("types/example/index.d.ts", """/// <reference path="missing.d.ts" />""");
+        dir.CreateFile("types/example/versioned/index.d.ts", "declare const packageVersion: number;");
+
+        var result = CliTestHelper.RunCli($"--typeRoots types {target}", dir.Path);
+
+        Assert.Equal(0, result.ExitCode);
+    }
+
+    [Theory]
+    [InlineData("-p .")]
+    [InlineData("--noEmit main.ts")]
     public void EmptyCliTypesOverridesConfiguredDeclarations(string target)
     {
         using var dir = CliTestHelper.CreateTempDirectory();
