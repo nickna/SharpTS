@@ -802,6 +802,14 @@ public partial class Interpreter
         var labels = TakePendingLoopLabels();
         object? iterable = Evaluate(forOf.Iterable);
 
+        // Preserve range numbers through the loop binding. The factory and
+        // captured next can both be overridden, even on a native generator.
+        if (iterable is SharpTSGenerator && TryGetCustomIteratorProtocol(iterable) is { } record)
+        {
+            return IterateWithBreakContinue(EnumerateIteratorRecord(record), static step => step.ToRuntimeValue(),
+                forOf.Variable, forOf.IsDeclaration && !forOf.IsVar, forOf.Body, labels);
+        }
+
         // First, check for Symbol.iterator protocol on objects/instances
         IEnumerable<object?>? customIterator = TryGetSymbolIterator(iterable);
         if (customIterator != null)
@@ -1112,42 +1120,13 @@ public partial class Interpreter
             }
         }
 
-        // Capture next once on the actual iterator. Only the original intrinsic
-        // can skip creating the public result. IteratorClose always reads return
-        // at the point of abandonment, even if the body installed it (#4084).
         if (iterator is SharpTSGenerator generator)
         {
             if (GetPropertyValue(generator, "next") is not ISharpTSCallable next)
                 throw new ThrowException(new SharpTSTypeError("Iterator.next must be a function."));
-            bool intrinsic = ReferenceEquals(next, _intrinsicGeneratorNext);
-            bool generatorDone = true;
-            try
-            {
-                while (true)
-                {
-                    generatorDone = true;
-                    ThrowIfExecutionCancelled();
-                    object? value;
-                    if (intrinsic)
-                    {
-                        if (!generator.TryMoveNext(out value)) yield break;
-                    }
-                    else
-                    {
-                        var result = FunctionBuiltIns.CallWithThis(this, next, generator, []);
-                        if (!RuntimeValue.FromBoxed(result).IsObject)
-                            throw new ThrowException(new SharpTSTypeError("Iterator.next must return an object."));
-                        if (IsTruthy(GetPropertyValue(result, "done"))) yield break;
-                        value = GetPropertyValue(result, "value");
-                    }
-                    generatorDone = false;
-                    yield return value;
-                }
-            }
-            finally
-            {
-                if (!generatorDone) TryCallIteratorReturn(generator);
-            }
+            foreach (var step in EnumerateIteratorRecord(new(generator, next)))
+                yield return step.BoxedValue;
+            yield break;
         }
 
         if (iterator is IEnumerable<object?> directEnumerable and not SharpTSObject and not SharpTSInstance)
@@ -1262,6 +1241,44 @@ public partial class Interpreter
             // IteratorClose: only when the consumer abandoned us early (see above).
             if (!iteratorDone)
                 TryCallIteratorReturn(iterator);
+        }
+    }
+
+    // Only the captured intrinsic on an actual generator can skip creating the
+    // public result. IteratorClose reads return at the point of abandonment,
+    // even if the body installed it (#4084).
+    private IEnumerable<SharpTSGenerator.Step> EnumerateIteratorRecord(SyncIteratorRecord record)
+    {
+        var intrinsic = ReferenceEquals(record.Next, _intrinsicGeneratorNext)
+            ? record.Iterator as SharpTSGenerator : null;
+        bool done = true;
+        try
+        {
+            while (true)
+            {
+                done = true;
+                ThrowIfExecutionCancelled();
+                SharpTSGenerator.Step step;
+                if (intrinsic is not null)
+                {
+                    step = intrinsic.NextIterationStep();
+                    if (step.Done) yield break;
+                }
+                else
+                {
+                    var result = FunctionBuiltIns.CallWithThis(this, record.Next, record.Iterator, []);
+                    if (!RuntimeValue.FromBoxed(result).IsObject)
+                        throw new ThrowException(new SharpTSTypeError("Iterator.next must return an object."));
+                    if (IsTruthy(GetPropertyValue(result, "done"))) yield break;
+                    step = new SharpTSGenerator.Step(GetPropertyValue(result, "value"), Done: false);
+                }
+                done = false;
+                yield return step;
+            }
+        }
+        finally
+        {
+            if (!done) TryCallIteratorReturn(record.Iterator);
         }
     }
 
@@ -1420,12 +1437,15 @@ public partial class Interpreter
     /// heads update their existing binding instead of declaring a new one.
     /// </summary>
     private RuntimeEnvironment CreateIterationEnvironment(Token variable, bool isDeclaration, object? value)
+        => CreateIterationEnvironment(variable, isDeclaration, RuntimeValue.FromBoxed(value));
+
+    private RuntimeEnvironment CreateIterationEnvironment(Token variable, bool isDeclaration, RuntimeValue value)
     {
         if (isDeclaration)
-            return new RuntimeEnvironment(_environment, variable.Lexeme, RuntimeValue.FromBoxed(value),
+            return new RuntimeEnvironment(_environment, variable.Lexeme, value,
                 isCatchParameter: false);
         RuntimeEnvironment loopEnv = new(_environment);
-        AssignVariableValue(variable, RuntimeValue.FromBoxed(value));
+        AssignVariableValue(variable, value);
         return loopEnv;
     }
 
@@ -1472,6 +1492,10 @@ public partial class Interpreter
     /// Iterates over elements with proper break/continue handling.
     /// </summary>
     private ExecutionResult IterateWithBreakContinue(IEnumerable<object?> elements, Token variable, bool isDeclaration, Stmt body, IReadOnlyList<string>? labels = null)
+        => IterateWithBreakContinue(elements, RuntimeValue.FromBoxed, variable, isDeclaration, body, labels);
+
+    private ExecutionResult IterateWithBreakContinue<T>(IEnumerable<T> elements, Func<T, RuntimeValue> readValue,
+        Token variable, bool isDeclaration, Stmt body, IReadOnlyList<string>? labels)
     {
         var completion = ExecutionResult.Success(RuntimeValue.Undefined);
         var update = isDeclaration ? GetNumericIterationUpdate(variable, body) : null;
@@ -1482,9 +1506,9 @@ public partial class Interpreter
             while (iterator.MoveNext())
             {
                 ThrowIfExecutionCancelled();
-                var current = iterator.Current;
-                if (update is { } operation && current is double number
-                    && TryApplyNumericIterationUpdate(operation.Target, operation.Operation, number, out var value))
+                var current = readValue(iterator.Current);
+                if (update is { } operation && current.IsNumber
+                    && TryApplyNumericIterationUpdate(operation.Target, operation.Operation, current.AsNumber(), out var value))
                 {
                     completion = ExecutionResult.Success(value);
                     continue;

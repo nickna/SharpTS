@@ -10,7 +10,7 @@ namespace SharpTS.Tests.InterpreterTests;
 public sealed class NumericIterationTests
 {
     [Fact]
-    public void GeneratorArithmeticAvoidsPerElementEnvironments()
+    public void GeneratorArithmeticAvoidsPerElementEnvironmentsAndNumberBoxes()
     {
         using var interpreter = new Interpreter(TextWriter.Null, TextWriter.Null);
         var statements = TestHarness.ParseOrThrow("""
@@ -29,9 +29,43 @@ public sealed class NumericIterationTests
         RuntimeValue[] arguments = [RuntimeValue.FromNumber(10_000)];
         long[] samples = AllocationTestHelper.MeasureRunAllocations(
             () => sum.CallV2(interpreter, arguments).AsNumber(), 49_995_000);
-        // Allow the boxed iterator values and fixed setup while catching an
-        // environment allocated for every item.
-        Assert.True(samples.Min() < 1_000_000, $"Allocated {samples.Min()} bytes for 10,000 items");
+        // A single boxed double per element costs 240,000 bytes.
+        Assert.True(samples.Min() < 64_000, $"Allocated {samples.Min()} bytes for 10,000 items");
+    }
+
+    [Fact]
+    public void GeneratorArithmeticUsesTheFactoryResultAndItsCapturedNext()
+    {
+        using var interpreter = new Interpreter(TextWriter.Null, TextWriter.Null);
+        var statements = TestHarness.ParseOrThrow("""
+            function* values() { for (let i = 0; i < 5; i++) yield i; }
+            function sum() {
+                let total: any = 0;
+                const source: any = values();
+                let calls = 0;
+                const actual: any = {
+                    next() {
+                        if (this !== actual) throw "receiver";
+                        this.next = () => { throw "next looked up twice"; };
+                        calls++;
+                        if (calls === 1) return { done: false, value: 3 };
+                        if (calls === 2) return { done: false, value: "x" };
+                        if (calls === 3) return { done: false, value: 4 };
+                        return { done: true };
+                    }
+                };
+                source[Symbol.iterator] = function() {
+                    if (this !== source) throw "factory receiver";
+                    return actual;
+                };
+                for (const item of source) total = total + item;
+                return total;
+            }
+            sum;
+            """);
+        new VariableResolver(interpreter).Resolve(statements);
+        var sum = Assert.IsType<SharpTSFunction>(interpreter.InterpretRepl(statements));
+        Assert.Equal("3x4", sum.CallV2(interpreter, []).ToObject());
     }
 
     [Fact]
