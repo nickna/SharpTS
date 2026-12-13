@@ -138,6 +138,34 @@ We compared `623daec84` with `0e1a33cb7` in three more launches per engine, rota
 
 The first stack read produced two distinct timing ranges on both builds, with more slow launches on the updated build. The generator and assignment controls had similar times across builds. The compiled sort median increased by about 8%, within the range of the base launches. These runs do not establish a throughput gain for these four cases.
 
+## Concurrent generator checks
+
+We ran the generator portion of the [earlier probe](proxy-and-generator-diagnostics.md) against `623daec84` and `0e1a33cb7`, first unchanged and then with `new VariableResolver(interpreter).Resolve(body);` between type checking and interpretation. The second variant supplies the lexical distances used to optimize the sum in the CLI. All 192 processes returned 4,999,950,000 after 100,000 iterations. Each process warmed up with 1,000 items and waited for its group to start. We alternated build order across three rounds. Times are means across concurrent processes in each round, in milliseconds. Bytes are median round means per process from `GC.GetTotalAllocatedBytes(true)`, including the stopwatch and any worker.
+
+### With variable resolution
+
+| Consumer (processes) | Base ms | Updated ms | Base bytes | Updated bytes |
+| --- | ---: | ---: | ---: | ---: |
+| directLoop (1) | 103.48 / 101.22 / 101.19 | 104.33 / 95.31 / 93.61 | 3,201,712 | 1,712 |
+| generatorRange (1) | 36.68 / 35.17 / 37.54 | 35.07 / 35.52 / 37.44 | 2,402,480 | 2,480 |
+| manualNext (1) | 376.43 / 391.93 / 373.12 | 388.83 / 389.03 / 414.59 | 105,629,928 | 105,629,928 |
+| fallbackRange (1) | 1071.22 / 1065.87 / 1016.79 | 1190.80 / 894.64 / 895.49 | 5,628,736 | 2,428,736 |
+| generatorRange (4) | 44.03 / 41.21 / 39.96 | 41.72 / 42.03 / 40.97 | 2,402,480 | 2,480 |
+| generatorRange (8) | 49.70 / 49.33 / 48.57 | 46.74 / 47.36 / 46.30 | 2,402,480 | 2,480 |
+
+### Original probe without variable resolution
+
+| Consumer (processes) | Base ms | Updated ms | Base bytes | Updated bytes |
+| --- | ---: | ---: | ---: | ---: |
+| directLoop (1) | 98.68 / 106.96 / 105.76 | 101.83 / 94.54 / 106.09 | 3,201,712 | 1,712 |
+| generatorRange (1) | 105.20 / 101.33 / 117.39 | 99.57 / 94.81 / 100.12 | 39,204,400 | 36,804,400 |
+| manualNext (1) | 397.96 / 376.37 / 395.18 | 385.67 / 383.87 / 426.53 | 105,629,928 | 105,629,928 |
+| fallbackRange (1) | 1055.36 / 1116.71 / 1144.82 | 883.74 / 1022.65 / 1235.41 | 42,430,416 | 39,230,416 |
+| generatorRange (4) | 119.65 / 124.04 / 115.70 | 121.88 / 119.87 / 122.31 | 39,204,400 | 36,804,400 |
+| generatorRange (8) | 142.38 / 131.87 / 156.46 | 124.37 / 137.77 / 159.08 | 39,204,400 | 36,804,400 |
+
+The intrinsic iterator saved 24 bytes per yield in both hosts. The explicit `.next()` loop still creates observable result objects. The fallback producer still runs on a worker, with the same 32-byte saving per increment as the direct loop. These checks exercise concurrent generators on this host. They do not simulate an entire test suite running alongside them.
+
 ## Other performance trackers
 
 The [historical matrix](binding-matrix-3911.md), [class and retained-spread controls](followup-classes-3911.md), [array studies](followup-arrays-3911.md) and [dispatch measurements](followup-dispatch-3911.md) already show recovery from the reported regressions for numeric class calls and fields (#3899, #3936), scalar and array loops (#3902–#3904, #3937), trees and callbacks (#3908, #3909) and custom iteration (#3934). Retained spread (#3938) still incurs costs for independent mutable records. The original 3.5-second result had already fallen below 100 ms at 100,000 items.
