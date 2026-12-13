@@ -68,27 +68,29 @@ public class DateTests
         Assert.Equal("true true\ntrue\ntrue\n42 123\n54 7 54\n12 54\n", TestHarness.Run(source, mode));
     }
 
-    [Fact]
-    public void InterpreterTracksDatePrototypeDeletionAndReplacementWithoutGettingDuringHas()
+    [Theory, ModeData]
+    public void DatePrototypeDeletionAndReplacementDoNotInvokeGettersDuringHas(ExecutionMode mode)
     {
         const string source = """
             const d: any = new Date(123);
             const p: any = Date.prototype;
             const read = d.getTime;
+            console.log("getTime" in d, Reflect.has(d, "getTime"));
             console.log(delete p.getTime, typeof d.getTime, typeof d["getTime"], "getTime" in d);
+            console.log("getTime" in p, Reflect.has(d, "getTime"));
             console.log(d.getTime?.(), read.call(d));
             let seen = 0;
             Object.defineProperty(p, "getTime", {
                 get() { seen++; return function() { return this === d ? 33 : 0; }; },
                 configurable: true
             });
-            console.log("getTime" in d, seen, d.getTime(), seen);
+            console.log("getTime" in d, Reflect.has(d, "getTime"), seen, d.getTime(), seen);
             delete p.getTime;
             p.getTime = read;
             console.log(d.getTime(), d.getTime === read);
             """;
-        Assert.Equal("true undefined undefined false\nundefined 123\ntrue 0 33 1\n123 true\n",
-            TestHarness.RunInterpreted(source));
+        Assert.Equal("true true\ntrue undefined undefined false\nfalse false\nundefined 123\ntrue true 0 33 1\n123 true\n",
+            TestHarness.Run(source, mode));
     }
 
     [Theory, ModeData]
