@@ -573,7 +573,7 @@ public sealed class HostedInterpreterRuntimeTests
                 export const value = 40 + await Promise.resolve(2);
                 """,
         };
-        SharpTSProgram program = CreateProgramWithDynamicImports(files, "main.ts");
+        SharpTSProgram program = CreateProgram(files, "main.ts", discoverDynamicImports: true);
         Assert.Contains(program.RuntimeModules, module => module.IsDynamicImportOnly);
         var compiler = new ILCompiler($"hosted_dynamic_{Guid.NewGuid():N}");
         compiler.EnableHostedOutput();
@@ -625,7 +625,7 @@ public sealed class HostedInterpreterRuntimeTests
                 export const after = this;
                 """,
         };
-        SharpTSProgram program = CreateProgramWithDynamicImports(files, "main.mjs");
+        SharpTSProgram program = CreateProgram(files, "main.mjs", discoverDynamicImports: true);
         var compiler = new ILCompiler($"hosted_receiver_{Guid.NewGuid():N}");
         compiler.EnableHostedOutput();
         compiler.CompileModules(program.RuntimeModules.ToList(), program.Resolver, program.TypeMap);
@@ -666,7 +666,7 @@ public sealed class HostedInterpreterRuntimeTests
                 export {};
                 """,
         };
-        SharpTSProgram program = CreateProgramWithDynamicImports(files, "main.ts");
+        SharpTSProgram program = CreateProgram(files, "main.ts", discoverDynamicImports: true);
         var compiler = new ILCompiler($"hosted_dynamic_reject_{Guid.NewGuid():N}");
         compiler.EnableHostedOutput();
         compiler.CompileModules(
@@ -1745,7 +1745,8 @@ public sealed class HostedInterpreterRuntimeTests
 
     private static SharpTSProgram CreateProgram(
         IReadOnlyDictionary<string, string> sources,
-        string entryFile)
+        string entryFile,
+        bool discoverDynamicImports = false)
     {
         string root = Path.GetFullPath(Path.Combine(
             Path.GetTempPath(), $"sharpts_hosted_{Guid.NewGuid():N}"));
@@ -1755,87 +1756,25 @@ public sealed class HostedInterpreterRuntimeTests
             pair => pair.Value,
             StringComparer.OrdinalIgnoreCase);
         var resolver = new ModuleResolver(entryPath, files);
-        ParsedModule entry = resolver.LoadProgram(entryPath);
-        List<ParsedModule> runtimeModules = resolver.GetRuntimeModulesInOrder(entry);
-        List<ParsedModule> typeModules = resolver.GetModulesInOrder(entry);
+        var entry = resolver.LoadProgram(entryPath, DecoratorMode.Stage3);
         var checker = new TypeChecker();
         checker.EnableHostedTopLevelAwait();
-        TypeMap typeMap = checker.CheckModules(typeModules, resolver);
-        Diagnostic[] errors = checker.GetDiagnostics()
-            .Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)
-            .ToArray();
-        if (errors.Length != 0)
-            throw new Xunit.Sdk.XunitException(string.Join(Environment.NewLine, errors.Select(e => e.ToString())));
-        return new SharpTSProgram(
-            entryPath,
-            configuration: null,
-            DecoratorMode.Stage3,
-            ReferenceSet.Empty,
-            resolver,
-            runtimeModules,
-            typeModules,
-            typeMap,
-            checker.GetDiagnostics().ToArray());
-    }
+        var graph = new ModuleGraph(resolver, entry, [], DecoratorMode.Stage3);
+        var result = discoverDynamicImports
+            ? graph.CheckWithDynamicImports(checker)
+            : graph.CheckStaticImports(checker);
+        Assert.True(result.IsSuccess, string.Join(Environment.NewLine, result.Errors));
 
-    private static SharpTSProgram CreateProgramWithDynamicImports(
-        IReadOnlyDictionary<string, string> sources,
-        string entryFile)
-    {
-        string root = Path.GetFullPath(Path.Combine(
-            Path.GetTempPath(), $"sharpts_hosted_dynamic_{Guid.NewGuid():N}"));
-        string entryPath = Path.Combine(root, entryFile);
-        var files = sources.ToDictionary(
-            pair => Path.Combine(root, pair.Key),
-            pair => pair.Value,
-            StringComparer.OrdinalIgnoreCase);
-        var resolver = new ModuleResolver(entryPath, files);
-        ParsedModule entry = resolver.LoadProgram(entryPath);
-        var checker = new TypeChecker();
-        checker.EnableHostedTopLevelAwait();
-        List<ParsedModule> initialTypes = resolver.GetModulesInOrder(entry);
-        var dynamicModules = new List<ParsedModule>();
-        var dynamicPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var processed = new HashSet<(string Specifier, string ImportingModulePath)>();
-        TypeMap typeMap = checker.CheckModules(initialTypes, resolver);
-        while (true)
-        {
-            var pending = checker.DynamicImportReferences
-                .Where(reference => processed.Add(reference))
-                .ToArray();
-            if (pending.Length == 0) break;
-            List<ParsedModule> discovered = pending
-                .SelectMany(reference => resolver.LoadDynamicImportModules(
-                    [reference.Specifier],
-                    reference.ImportingModulePath,
-                    DecoratorMode.Stage3))
-                .Where(module => dynamicPaths.Add(module.Path))
-                .ToList();
-            if (discovered.Count == 0) continue;
-            dynamicModules.AddRange(discovered);
-            typeMap = checker.CheckModules(
-                resolver.GetModulesInOrder(dynamicModules.Append(entry)), resolver);
-        }
-        List<ParsedModule> runtimeModules = resolver.GetRuntimeModulesInOrder(
-            dynamicModules.Append(entry));
-        List<ParsedModule> typeModules = resolver.GetModulesInOrder(
-            dynamicModules.Append(entry));
-        typeMap = checker.CheckModules(typeModules, resolver);
-        Diagnostic[] errors = checker.GetDiagnostics()
-            .Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)
-            .ToArray();
-        if (errors.Length != 0)
-            throw new Xunit.Sdk.XunitException(string.Join(Environment.NewLine, errors.Select(e => e.ToString())));
         return new SharpTSProgram(
             entryPath,
             configuration: null,
             DecoratorMode.Stage3,
             ReferenceSet.Empty,
             resolver,
-            runtimeModules,
-            typeModules,
-            typeMap,
-            checker.GetDiagnostics().ToArray());
+            result.RuntimeModules,
+            result.TypeModules,
+            result.TypeMap,
+            result.Diagnostics);
     }
 
     private static string[] Lines(StringWriter output) => output.ToString()

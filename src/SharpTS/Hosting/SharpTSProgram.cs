@@ -89,78 +89,30 @@ public static class SharpTSProgramLoader
             ?? DecoratorMode.Stage3;
 
         var references = DotNetReferences.Load(startDirectory, options.References);
-        var resolver = new ModuleResolver(
+        var graph = ModuleGraph.Load(
             absolutePath,
-            configuration?.ModuleResolution ?? ModuleResolutionOptions.Default,
-            virtualFiles: null,
-            options.TypeScriptProgramOptions ?? CreateProgramOptions(configuration))
-        {
-            JsxOptions = options.JsxOptions ?? CreateJsxOptions(configuration),
-        };
-
-        var declarationModules = (configuration?.DeclarationFiles ?? [])
-            .Select(path => resolver.LoadModule(path, decoratorMode))
-            .ToArray();
-        resolver.RegisterAmbientModuleDeclarations(declarationModules);
-
-        var entryModule = resolver.LoadProgram(absolutePath, decoratorMode);
-        var runtimeModules = resolver.GetRuntimeModulesInOrder(entryModule);
-        var typeModules = resolver.GetModulesInOrder(declarationModules.Append(entryModule));
+            configuration,
+            options.TypeScriptProgramOptions ?? CreateProgramOptions(configuration),
+            options.JsxOptions ?? CreateJsxOptions(configuration),
+            decoratorMode);
         var checker = new TypeChecker(
             options.TypeCheckerOptions ?? StrictnessOptions.Resolve(options.Strictness, configuration?.Strictness));
-        checker.SetDecoratorMode(decoratorMode);
         checker.EnableHostedTopLevelAwait();
-        TypeMap typeMap = checker.CheckModules(typeModules, resolver);
-        Diagnostic[] diagnostics = checker.GetDiagnostics().ToArray();
-        Diagnostic[] errors = diagnostics
-            .Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)
-            .ToArray();
-        if (errors.Length != 0)
-            throw new SharpTSProgramLoadException(errors);
 
-        var dynamicModules = new List<ParsedModule>();
-        var dynamicModulePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var processedImports = new HashSet<(string Specifier, string ImportingModulePath)>();
-        while (true)
-        {
-            var pendingImports = checker.DynamicImportReferences
-                .Where(reference => processedImports.Add(reference))
-                .ToArray();
-            if (pendingImports.Length == 0)
-                break;
-            List<ParsedModule> discovered = pendingImports
-                .SelectMany(reference => resolver.LoadDynamicImportModules(
-                    [reference.Specifier],
-                    reference.ImportingModulePath,
-                    decoratorMode))
-                .Where(module => dynamicModulePaths.Add(module.Path))
-                .ToList();
-            if (discovered.Count == 0)
-                continue;
-            dynamicModules.AddRange(discovered);
-            runtimeModules = resolver.GetRuntimeModulesInOrder(
-                dynamicModules.Append(entryModule));
-            typeModules = resolver.GetModulesInOrder(
-                declarationModules.Concat(dynamicModules).Append(entryModule));
-            typeMap = checker.CheckModules(typeModules, resolver);
-            diagnostics = checker.GetDiagnostics().ToArray();
-            errors = diagnostics
-                .Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)
-                .ToArray();
-            if (errors.Length != 0)
-                throw new SharpTSProgramLoadException(errors);
-        }
+        var result = graph.CheckWithDynamicImports(checker);
+        if (!result.IsSuccess)
+            throw new SharpTSProgramLoadException(result.Errors.ToArray());
 
         return new SharpTSProgram(
             absolutePath,
             configuration,
             decoratorMode,
             references,
-            resolver,
-            runtimeModules,
-            typeModules,
-            typeMap,
-            diagnostics);
+            graph.Resolver,
+            result.RuntimeModules,
+            result.TypeModules,
+            result.TypeMap,
+            result.Diagnostics);
     }
 
     private static TsConfigResult? LoadConfiguration(

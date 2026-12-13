@@ -590,36 +590,15 @@ static void RunModuleFile(
     var decoratorMode = options.DecoratorMode;
     try
     {
-        // Load the entry module and all dependencies
-        var resolver = new ModuleResolver(
-            absolutePath,
-            project?.ModuleResolution ?? ModuleResolutionOptions.Default,
-            virtualFiles: null,
-            options.TypeScriptProgramOptions)
-        {
-            JsxOptions = options.ResolvedJsxOptions,
-        };
-        var declarationModules = (project?.DeclarationFiles ?? [])
-            .Select(path => resolver.LoadModule(path, decoratorMode))
-            .ToArray();
-        resolver.RegisterAmbientModuleDeclarations(declarationModules);
-        var entryModule = resolver.LoadProgram(absolutePath, decoratorMode);
-        var runtimeModules = resolver.GetRuntimeModulesInOrder(entryModule);
-        var allModules = resolver.GetModulesInOrder(declarationModules.Append(entryModule));
+        var graph = ModuleGraph.Load(absolutePath, project, options.TypeScriptProgramOptions,
+            options.ResolvedJsxOptions, decoratorMode);
 
-        // Type checking across all modules (still uses Check-style API for modules)
-        // Module type checking has its own error handling
         var checker = new TypeChecker(options.TypeCheckerOptions)
             .WithSourceDiagnosticPolicy(options.CheckJs);
-        checker.SetDecoratorMode(decoratorMode);
-        var typeMap = checker.CheckModules(allModules, resolver);
-
-        // Check for type errors — warnings (from lenient CJS modules) don't block execution
-        var diagnostics = checker.GetDiagnostics();
-        bool hasErrors = diagnostics.Any(d => d.Severity == SharpTS.Diagnostics.DiagnosticSeverity.Error);
-        if (hasErrors)
+        var result = graph.CheckStaticImports(checker);
+        if (!result.IsSuccess)
         {
-            foreach (var d in diagnostics.Where(d => d.Severity == SharpTS.Diagnostics.DiagnosticSeverity.Error))
+            foreach (var d in result.Errors)
                 Console.WriteLine($"Error: {d}");
             Environment.ExitCode = 1;
             return;
@@ -641,13 +620,13 @@ static void RunModuleFile(
 
         // Variable Resolution Phase (enables O(1) lookups)
         var varResolver = new VariableResolver(interpreter);
-        foreach (var module in runtimeModules)
+        foreach (var module in result.RuntimeModules)
         {
             if (!module.IsBuiltIn)
                 varResolver.Resolve(module.Statements);
         }
 
-        interpreter.InterpretModules(runtimeModules, resolver, typeMap);
+        interpreter.InterpretModules(result.RuntimeModules, graph.Resolver, result.TypeMap);
 
         // Node default: an unhandled promise rejection makes the process
         // exit nonzero. The rejection itself was already reported to stderr
@@ -816,109 +795,21 @@ static int CompileFile(string inputPath, string outputPath, bool preserveConstEn
 
 static void CompileModuleFile(string absolutePath, string outputPath, bool preserveConstEnums, bool useReferenceAssemblies, string? sdkPath, bool verifyIL, DecoratorMode decoratorMode, OutputOptions outputOptions, AssemblyMetadata? metadata, IReadOnlyList<string> references, OutputTarget target, BundlerMode bundlerMode, GcProfile gcProfile, bool hosted, ReferenceSet externalRefs, GlobalOptions globalOptions, ExecutionTimingCollector? timings, TsConfigResult? project = null)
 {
-    var loaded = MeasurePhase(timings, ExecutionPhaseTiming.LoadModules, () =>
-    {
-        var loadedResolver = new ModuleResolver(
-            absolutePath,
-            project?.ModuleResolution ?? ModuleResolutionOptions.Default,
-            virtualFiles: null,
-            globalOptions.TypeScriptProgramOptions)
-        {
-            JsxOptions = globalOptions.ResolvedJsxOptions,
-        };
-        var loadedDeclarations = (project?.DeclarationFiles ?? [])
-            .Select(path => loadedResolver.LoadModule(path, decoratorMode))
-            .ToArray();
-        loadedResolver.RegisterAmbientModuleDeclarations(loadedDeclarations);
-        var loadedEntry = loadedResolver.LoadProgram(absolutePath, decoratorMode);
-        return (
-            Resolver: loadedResolver,
-            Declarations: loadedDeclarations,
-            Entry: loadedEntry,
-            RuntimeModules: loadedResolver.GetRuntimeModulesInOrder(loadedEntry),
-            TypeModules: loadedResolver.GetModulesInOrder(loadedDeclarations.Append(loadedEntry)));
-    });
-    var resolver = loaded.Resolver;
-    var declarationModules = loaded.Declarations;
-    var entryModule = loaded.Entry;
-    var allModules = loaded.RuntimeModules;
-    var typeModules = loaded.TypeModules;
-
+    var graph = MeasurePhase(timings, ExecutionPhaseTiming.LoadModules, () =>
+        ModuleGraph.Load(absolutePath, project, globalOptions.TypeScriptProgramOptions,
+            globalOptions.ResolvedJsxOptions, decoratorMode));
     var checker = new TypeChecker(globalOptions.TypeCheckerOptions)
         .WithSourceDiagnosticPolicy(globalOptions.CheckJs);
-    checker.SetDecoratorMode(decoratorMode);
     if (hosted)
         checker.EnableHostedTopLevelAwait();
-    TypeMap typeMap;
-    var typeCheckStartedAt = timings?.Start() ?? 0;
-    try
-    {
-        typeMap = checker.CheckModules(typeModules, resolver);
-    }
-    catch
-    {
-        timings?.Fail(ExecutionPhaseTiming.TypeCheck, typeCheckStartedAt);
-        throw;
-    }
 
-    var reporter = new DiagnosticReporter
-        { MsBuildFormat = outputOptions.MsBuildErrors, QuietMode = outputOptions.QuietMode };
-    var diagnostics = checker.GetDiagnostics();
-    if (diagnostics.Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error))
+    var result = graph.CheckWithDynamicImports(checker, timings);
+    if (!result.IsSuccess)
     {
-        timings?.Fail(ExecutionPhaseTiming.TypeCheck, typeCheckStartedAt);
-        reporter.ReportAll(diagnostics);
+        var reporter = new DiagnosticReporter
+            { MsBuildFormat = outputOptions.MsBuildErrors, QuietMode = outputOptions.QuietMode };
+        reporter.ReportAll(result.Diagnostics);
         throw new CompilationAbortedException();
-    }
-    timings?.Complete(ExecutionPhaseTiming.TypeCheck, typeCheckStartedAt);
-
-    var dynamicModules = new List<ParsedModule>();
-    var dynamicModulePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-    var processedDynamicImports = new HashSet<(string Specifier, string ImportingModulePath)>();
-    while (true)
-    {
-        var pendingImports = checker.DynamicImportReferences
-            .Where(reference => processedDynamicImports.Add(reference))
-            .ToArray();
-        if (pendingImports.Length == 0)
-            break;
-        var newModules = MeasurePhase(timings,
-            ExecutionPhaseTiming.LoadDynamicImports,
-            () => pendingImports
-                .SelectMany(reference => resolver.LoadDynamicImportModules(
-                    [reference.Specifier],
-                    reference.ImportingModulePath,
-                    decoratorMode))
-                .Where(module => dynamicModulePaths.Add(module.Path))
-                .ToList());
-        if (newModules.Count > 0)
-        {
-            dynamicModules.AddRange(newModules);
-            allModules = resolver.GetRuntimeModulesInOrder(
-                dynamicModules.Append(entryModule));
-            typeModules = resolver.GetModulesInOrder(
-                declarationModules.Concat(dynamicModules).Append(entryModule));
-
-            typeCheckStartedAt = timings?.Start() ?? 0;
-            try
-            {
-                typeMap = checker.CheckModules(typeModules, resolver);
-            }
-            catch
-            {
-                timings?.Fail(ExecutionPhaseTiming.TypeCheckDynamicImports, typeCheckStartedAt);
-                throw;
-            }
-
-            diagnostics = checker.GetDiagnostics();
-            if (diagnostics.Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error))
-            {
-                timings?.Fail(ExecutionPhaseTiming.TypeCheckDynamicImports, typeCheckStartedAt);
-                reporter.ReportAll(diagnostics);
-                throw new CompilationAbortedException();
-            }
-            timings?.Complete(ExecutionPhaseTiming.TypeCheckDynamicImports, typeCheckStartedAt);
-        }
     }
 
     // --noEmit: type-check only, never produce an assembly.
@@ -928,7 +819,7 @@ static void CompileModuleFile(string absolutePath, string outputPath, bool prese
     if (globalOptions.Declaration)
     {
         IReadOnlyList<string> sources = project is null
-            ? allModules
+            ? result.RuntimeModules
                 .Select(module => module.Path)
                 .Where(path => IsDeclarationSource(path) && !IsNodeModulesPath(path))
                 .ToArray()
@@ -936,8 +827,8 @@ static void CompileModuleFile(string absolutePath, string outputPath, bool prese
         var declarations = MeasurePhase(timings, ExecutionPhaseTiming.EmitDeclarations, () =>
         {
             var emitted = SourceDeclarationEmitter.EmitModules(
-                typeModules,
-                typeMap,
+                result.TypeModules,
+                result.TypeMap,
                 sources,
                 project?.RootDir,
                 globalOptions.DeclarationDir,
@@ -954,15 +845,15 @@ static void CompileModuleFile(string absolutePath, string outputPath, bool prese
         return;
 
     // Dead Code Analysis
-    var emittedModules = allModules.Where(module => !module.IsDeclarationFile).ToList();
+    var emittedModules = result.RuntimeModules;
     var allStatements = emittedModules.SelectMany(m => m.Statements).ToList();
     DeadCodeInfo deadCodeInfo = MeasurePhase(timings,
         ExecutionPhaseTiming.AnalyzeDeadCode,
-        () => new DeadCodeAnalyzer(typeMap).Analyze(allStatements));
+        () => new DeadCodeAnalyzer(result.TypeMap).Analyze(allStatements));
 
     // Compilation
     EmitCompiledAssembly(outputPath, preserveConstEnums, useReferenceAssemblies, sdkPath, verifyIL, decoratorMode, outputOptions, metadata, references, target, bundlerMode, gcProfile, hosted, externalRefs, timings,
-        compiler => compiler.CompileModules(emittedModules, resolver, typeMap, deadCodeInfo));
+        compiler => compiler.CompileModules(emittedModules, graph.Resolver, result.TypeMap, deadCodeInfo));
 }
 
 /// <summary>
