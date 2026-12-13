@@ -61,7 +61,7 @@ public static class DnsModuleInterpreter
     /// </summary>
     public static Dictionary<string, object?> GetExports()
     {
-        return new Dictionary<string, object?>
+        var exports = new Dictionary<string, object?>
         {
             // Sync/callback methods
             ["lookup"] = BuiltInMethod.CreateV2("lookup", 1, 3, Lookup),
@@ -90,37 +90,12 @@ public static class DnsModuleInterpreter
 
             // Default lookup result order (#1072)
             ["setDefaultResultOrder"] = BuiltInMethod.CreateV2("setDefaultResultOrder", 1, SetDefaultResultOrder),
-            ["getDefaultResultOrder"] = BuiltInMethod.CreateV2("getDefaultResultOrder", 0, GetDefaultResultOrder),
-
-            // Constants
-            ["ADDRCONFIG"] = (double)1,
-            ["V4MAPPED"] = (double)2,
-            ["ALL"] = (double)4,
-            ["NODATA"] = "ENODATA",
-            ["FORMERR"] = "EFORMERR",
-            ["SERVFAIL"] = "ESERVFAIL",
-            ["NOTFOUND"] = "ENOTFOUND",
-            ["NOTIMP"] = "ENOTIMP",
-            ["REFUSED"] = "EREFUSED",
-            ["BADQUERY"] = "EBADQUERY",
-            ["BADNAME"] = "EBADNAME",
-            ["BADFAMILY"] = "EBADFAMILY",
-            ["BADRESP"] = "EBADRESP",
-            ["CONNREFUSED"] = "ECONNREFUSED",
-            ["TIMEOUT"] = "ETIMEOUT",
-            ["EOF"] = "EEOF",
-            ["FILE"] = "EFILE",
-            ["NOMEM"] = "ENOMEM",
-            ["DESTRUCTION"] = "EDESTRUCTION",
-            ["BADSTR"] = "EBADSTR",
-            ["BADFLAGS"] = "EBADFLAGS",
-            ["NONAME"] = "ENONAME",
-            ["BADHINTS"] = "EBADHINTS",
-            ["NOTINITIALIZED"] = "ENOTINITIALIZED",
-            ["LOADIPHLPAPI"] = "ELOADIPHLPAPI",
-            ["ADDRGETNETWORKPARAMS"] = "EADDRGETNETWORKPARAMS",
-            ["CANCELLED"] = "ECANCELLED"
+            ["getDefaultResultOrder"] = BuiltInMethod.CreateV2("getDefaultResultOrder", 0, GetDefaultResultOrder)
         };
+
+        foreach (var (name, value) in DnsConstants.Values)
+            exports.Add(name, value);
+        return exports;
     }
 
     /// <summary>

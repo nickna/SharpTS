@@ -1,6 +1,6 @@
-using System.Collections.Immutable;
 using System.Reflection.Emit;
 using SharpTS.Parsing;
+using static SharpTS.Compilation.Emitters.Modules.ModuleExport;
 
 namespace SharpTS.Compilation.Emitters.Modules;
 
@@ -13,8 +13,7 @@ public sealed class StreamModuleEmitter : IBuiltInModuleEmitter
 {
     public string ModuleName => "stream";
 
-    private static readonly IReadOnlyList<string> _exportedMembers = (ImmutableArray<string>)
-    [
+    private static readonly ModuleExportCatalog _exports = new(
         "Readable",
         "Writable",
         "Duplex",
@@ -27,10 +26,10 @@ public sealed class StreamModuleEmitter : IBuiltInModuleEmitter
         "isErrored",
         "getDefaultHighWaterMark",
         "setDefaultHighWaterMark",
-        "promises"
-    ];
+        Property("promises"));
 
-    public IReadOnlyList<string> GetExportedMembers() => _exportedMembers;
+    public IReadOnlyList<string> GetExportedMembers() => _exports.Names;
+    public bool IsExportedProperty(string memberName) => _exports.IsProperty(memberName);
 
     public bool TryEmitMethodCall(IEmitterContext emitter, string methodName, List<Expr> arguments)
     {
@@ -90,9 +89,7 @@ public sealed class StreamModuleEmitter : IBuiltInModuleEmitter
             return true;
         }
 
-        // Constructor names and function names return false so that
-        // EmitBuiltInModuleMethodWrapper creates proper TSFunction wrappers.
-        // This makes typeof Readable === "function" work correctly.
+        // Namespace construction wraps constructors and functions as TSFunctions.
         return false;
     }
 

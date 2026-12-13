@@ -1,6 +1,6 @@
-using System.Collections.Immutable;
 using System.Reflection.Emit;
 using SharpTS.Parsing;
+using static SharpTS.Compilation.Emitters.Modules.ModuleExport;
 
 namespace SharpTS.Compilation.Emitters.Modules;
 
@@ -18,8 +18,7 @@ public sealed class TlsModuleEmitter : IBuiltInModuleEmitter
 {
     public string ModuleName => "tls";
 
-    private static readonly IReadOnlyList<string> _exportedMembers = (ImmutableArray<string>)
-    [
+    private static readonly ModuleExportCatalog _exports = new(
         "createServer",
         "connect",
         "createSecureContext",
@@ -27,12 +26,12 @@ public sealed class TlsModuleEmitter : IBuiltInModuleEmitter
         "getCiphers",
         "Server",
         "TLSSocket",
-        "DEFAULT_MIN_VERSION",
-        "DEFAULT_MAX_VERSION",
-        "rootCertificates"
-    ];
+        Property("DEFAULT_MIN_VERSION"),
+        Property("DEFAULT_MAX_VERSION"),
+        Property("rootCertificates"));
 
-    public IReadOnlyList<string> GetExportedMembers() => _exportedMembers;
+    public IReadOnlyList<string> GetExportedMembers() => _exports.Names;
+    public bool IsExportedProperty(string memberName) => _exports.IsProperty(memberName);
 
     public bool TryEmitMethodCall(IEmitterContext emitter, string methodName, List<Expr> arguments)
     {
@@ -185,7 +184,4 @@ public sealed class TlsModuleEmitter : IBuiltInModuleEmitter
         emitter.SetStackUnknown();
         return true;
     }
-
-    public bool IsExportedProperty(string memberName) =>
-        memberName is "DEFAULT_MIN_VERSION" or "DEFAULT_MAX_VERSION" or "rootCertificates";
 }

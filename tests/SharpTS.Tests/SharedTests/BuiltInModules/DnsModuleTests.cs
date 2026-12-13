@@ -1,3 +1,4 @@
+using SharpTS.Runtime.BuiltIns.Modules;
 using SharpTS.Tests.Infrastructure;
 using Xunit;
 
@@ -46,6 +47,25 @@ public class DnsModuleTests
     #endregion
 
     #region Constants Tests
+
+    [Theory, ModeData]
+    public void Dns_Constants_MatchPrimitiveExports(ExecutionMode mode)
+    {
+        var files = new Dictionary<string, string>
+        {
+            ["main.ts"] = """
+                import * as dns from 'dns';
+                const values: any = dns;
+                for (const key of Object.keys(values).sort()) {
+                    if (key === key.toUpperCase()) console.log(key, values[key]);
+                }
+                """
+        };
+
+        var expected = DnsConstants.Values.OrderBy(pair => pair.Key, StringComparer.Ordinal)
+            .Select(pair => $"{pair.Key} {pair.Value}\n");
+        Assert.Equal(string.Concat(expected), TestHarness.RunModules(files, "main.ts", mode));
+    }
 
     [Theory, ModeData]
     public void Dns_Constants_Defined(ExecutionMode mode)

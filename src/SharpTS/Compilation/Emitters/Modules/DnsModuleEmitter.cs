@@ -1,6 +1,7 @@
-using System.Collections.Immutable;
 using System.Reflection.Emit;
 using SharpTS.Parsing;
+using SharpTS.Runtime.BuiltIns.Modules;
+using static SharpTS.Compilation.Emitters.Modules.ModuleExport;
 
 namespace SharpTS.Compilation.Emitters.Modules;
 
@@ -15,23 +16,21 @@ public sealed class DnsModuleEmitter : IBuiltInModuleEmitter
 {
     public string ModuleName => "primitive:dns";
 
-    private static readonly IReadOnlyList<string> _exportedMembers = (ImmutableArray<string>)
+    private static readonly ModuleExportCatalog _exports = new(
     [
         "lookup", "lookupService",
         "resolve", "resolve4", "resolve6", "reverse",
         "resolveMx", "resolveTxt", "resolveSrv", "resolveCname", "resolveNs",
         "resolveSoa", "resolvePtr", "resolveCaa", "resolveNaptr",
-        "promises", "Resolver", "createResolver",
-        "resolverSetServers", "resolverGetServers", "resolverCancel", "resolverGetGeneration", "resolverSetLocalAddress",
+        Property("promises"), "Resolver", "createResolver",
+        "resolverSetServers", "resolverGetServers", "resolverCancel", "resolverGetGeneration",
+        "resolverSetLocalAddress",
         "setDefaultResultOrder", "getDefaultResultOrder",
-        "ADDRCONFIG", "V4MAPPED", "ALL",
-        "NODATA", "FORMERR", "SERVFAIL", "NOTFOUND", "NOTIMP", "REFUSED",
-        "BADQUERY", "BADNAME", "BADFAMILY", "BADRESP", "CONNREFUSED", "TIMEOUT",
-        "EOF", "FILE", "NOMEM", "DESTRUCTION", "BADSTR", "BADFLAGS",
-        "NONAME", "BADHINTS", "NOTINITIALIZED", "LOADIPHLPAPI", "ADDRGETNETWORKPARAMS", "CANCELLED"
-    ];
+        .. DnsConstants.Values.Keys.Select(Property)
+    ]);
 
-    public IReadOnlyList<string> GetExportedMembers() => _exportedMembers;
+    public IReadOnlyList<string> GetExportedMembers() => _exports.Names;
+    public bool IsExportedProperty(string memberName) => _exports.IsProperty(memberName);
 
     public bool TryEmitMethodCall(IEmitterContext emitter, string methodName, List<Expr> arguments)
     {
@@ -116,35 +115,13 @@ public sealed class DnsModuleEmitter : IBuiltInModuleEmitter
             "lookup" => EmitLookupProperty(emitter),
             "lookupService" => EmitLookupServiceProperty(emitter),
             "promises" => EmitPromisesProperty(emitter),
-            "ADDRCONFIG" => EmitConstant(il, 1.0),
-            "V4MAPPED" => EmitConstant(il, 2.0),
-            "ALL" => EmitConstant(il, 4.0),
-            "NODATA" => EmitStringConstant(il, "ENODATA"),
-            "FORMERR" => EmitStringConstant(il, "EFORMERR"),
-            "SERVFAIL" => EmitStringConstant(il, "ESERVFAIL"),
-            "NOTFOUND" => EmitStringConstant(il, "ENOTFOUND"),
-            "NOTIMP" => EmitStringConstant(il, "ENOTIMP"),
-            "REFUSED" => EmitStringConstant(il, "EREFUSED"),
-            "BADQUERY" => EmitStringConstant(il, "EBADQUERY"),
-            "BADNAME" => EmitStringConstant(il, "EBADNAME"),
-            "BADFAMILY" => EmitStringConstant(il, "EBADFAMILY"),
-            "BADRESP" => EmitStringConstant(il, "EBADRESP"),
-            "CONNREFUSED" => EmitStringConstant(il, "ECONNREFUSED"),
-            "TIMEOUT" => EmitStringConstant(il, "ETIMEOUT"),
-            "EOF" => EmitStringConstant(il, "EEOF"),
-            "FILE" => EmitStringConstant(il, "EFILE"),
-            "NOMEM" => EmitStringConstant(il, "ENOMEM"),
-            "DESTRUCTION" => EmitStringConstant(il, "EDESTRUCTION"),
-            "BADSTR" => EmitStringConstant(il, "EBADSTR"),
-            "BADFLAGS" => EmitStringConstant(il, "EBADFLAGS"),
-            "NONAME" => EmitStringConstant(il, "ENONAME"),
-            "BADHINTS" => EmitStringConstant(il, "EBADHINTS"),
-            "NOTINITIALIZED" => EmitStringConstant(il, "ENOTINITIALIZED"),
-            "LOADIPHLPAPI" => EmitStringConstant(il, "ELOADIPHLPAPI"),
-            "ADDRGETNETWORKPARAMS" => EmitStringConstant(il, "EADDRGETNETWORKPARAMS"),
-            "CANCELLED" => EmitStringConstant(il, "ECANCELLED"),
             "Resolver" => EmitResolverProperty(il),
-            _ => false
+            _ => DnsConstants.Values.GetValueOrDefault(propertyName) switch
+            {
+                double number => EmitConstant(il, number),
+                string code => EmitStringConstant(il, code),
+                _ => false
+            }
         };
     }
 

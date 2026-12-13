@@ -1,6 +1,6 @@
-using System.Collections.Immutable;
 using System.Reflection.Emit;
 using SharpTS.Parsing;
+using static SharpTS.Compilation.Emitters.Modules.ModuleExport;
 
 namespace SharpTS.Compilation.Emitters.Modules;
 
@@ -23,47 +23,28 @@ public sealed class ClusterModuleEmitter : IBuiltInModuleEmitter
 {
     public string ModuleName => "cluster";
 
-    private static readonly IReadOnlyList<string> _exportedMembers = (ImmutableArray<string>)
-    [
-        "isPrimary", "isWorker", "isMaster",
+    private static readonly ModuleExportCatalog _exports = new(
+        Property("isPrimary"), Property("isWorker"), Property("isMaster"),
         "fork", "disconnect", "setupPrimary", "setupMaster",
-        "workers", "worker", "settings",
-        "schedulingPolicy", "SCHED_NONE", "SCHED_RR",
+        Property("workers"), Property("worker"), Property("settings"),
+        LiveProperty("schedulingPolicy"), Property("SCHED_NONE"), Property("SCHED_RR"),
         "on", "once", "off", "emit", "removeAllListeners",
         "addListener", "removeListener",
-        "listeners", "listenerCount", "eventNames"
-    ];
+        "listeners", "listenerCount", "eventNames");
 
-    private static readonly ImmutableHashSet<string> _properties = ImmutableHashSet.CreateRange(StringComparer.Ordinal,
-    [
-        "isPrimary", "isWorker", "isMaster",
-        "workers", "worker", "settings",
-        "schedulingPolicy", "SCHED_NONE", "SCHED_RR"
-    ]);
-
-    public IReadOnlyList<string> GetExportedMembers() => _exportedMembers;
-
-    public bool IsExportedProperty(string memberName) => _properties.Contains(memberName);
-
-    // schedulingPolicy is mutable runtime state — reads must hit the singleton at each
-    // access site, not the import-time namespace-dict snapshot.
-    public bool HasLivePropertyGet(string memberName) => memberName == "schedulingPolicy";
+    public IReadOnlyList<string> GetExportedMembers() => _exports.Names;
+    public bool IsExportedProperty(string memberName) => _exports.IsProperty(memberName);
+    public bool HasLivePropertyGet(string memberName) => _exports.IsLiveProperty(memberName);
 
     public bool TryEmitMethodCall(IEmitterContext emitter, string methodName, List<Expr> arguments)
     {
         return methodName switch
         {
             "fork" => EmitFork(emitter, arguments),
-            "disconnect" => EmitInvoke(emitter, "disconnect", arguments),
-            "setupPrimary" or "setupMaster" => EmitInvoke(emitter, "setupPrimary", arguments),
-            "on" or "addListener" => EmitInvoke(emitter, "on", arguments),
-            "once" => EmitInvoke(emitter, "once", arguments),
-            "off" or "removeListener" => EmitInvoke(emitter, "off", arguments),
-            "emit" => EmitInvoke(emitter, "emit", arguments),
-            "removeAllListeners" => EmitInvoke(emitter, "removeAllListeners", arguments),
-            "listeners" => EmitInvoke(emitter, "listeners", arguments),
-            "listenerCount" => EmitInvoke(emitter, "listenerCount", arguments),
-            "eventNames" => EmitInvoke(emitter, "eventNames", arguments),
+            "setupMaster" => EmitInvoke(emitter, "setupPrimary", arguments),
+            "addListener" => EmitInvoke(emitter, "on", arguments),
+            "removeListener" => EmitInvoke(emitter, "off", arguments),
+            _ when _exports.IsFunction(methodName) => EmitInvoke(emitter, methodName, arguments),
             _ => false
         };
     }
@@ -81,10 +62,7 @@ public sealed class ClusterModuleEmitter : IBuiltInModuleEmitter
             "settings" => EmitInvoke(emitter, "settings", []),
             "schedulingPolicy" => EmitInvoke(emitter, "getSchedulingPolicy", []),
             // Methods emitted as null for the namespace dict — actual calls go through TryEmitMethodCall
-            "fork" or "disconnect" or "setupPrimary" or "setupMaster"
-                or "on" or "once" or "off" or "emit" or "removeAllListeners"
-                or "addListener" or "removeListener"
-                or "listeners" or "listenerCount" or "eventNames" => EmitNull(emitter),
+            _ when _exports.IsFunction(propertyName) => EmitNull(emitter),
             _ => false
         };
     }

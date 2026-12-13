@@ -4073,16 +4073,11 @@ public partial class ILEmitter
 
         var memberName = g.Name.Lexeme;
 
-        // Check module namespace methods (util.format, readline.questionSync, etc.)
-        // Exclude non-method exports (e.g., http.globalAgent, perf.performance)
-        if (_ctx.BuiltInModuleNamespaces != null &&
-            _ctx.BuiltInModuleNamespaces.TryGetValue(varName, out var moduleName) &&
-            _ctx.BuiltInModuleEmitterRegistry?.GetEmitter(moduleName) is { } moduleEmitter)
-        {
-            var members = moduleEmitter.GetExportedMembers();
-            if (members.Contains(memberName) && !moduleEmitter.IsExportedProperty(memberName))
-                return true;
-        }
+        // Only known function exports can bypass the runtime typeof check.
+        if (ResolveBuiltInModuleEmitter(v) is { } moduleEmitter &&
+            moduleEmitter.GetExportedMembers().Contains(memberName) &&
+            !moduleEmitter.IsExportedProperty(memberName))
+            return true;
 
         // Check static type methods (Math.floor, JSON.parse, etc.)
         // Exclude known static properties (Math.PI, Symbol.iterator, Number.MAX_VALUE, etc.)

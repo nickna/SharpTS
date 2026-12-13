@@ -37,8 +37,8 @@ public interface IBuiltInModuleEmitter
     IReadOnlyList<string> GetExportedMembers();
 
     /// <summary>
-    /// Checks whether the given member name is an exported property (not a method).
-    /// Used by typeof to distinguish properties from methods without emitting IL.
+    /// Returns true when typeof must inspect the exported value at runtime.
+    /// A property can hold a callable, and TryEmitPropertyGet can also emit functions.
     /// </summary>
     bool IsExportedProperty(string memberName) => false;
 
