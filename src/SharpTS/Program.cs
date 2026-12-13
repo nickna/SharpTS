@@ -107,12 +107,10 @@ switch (command)
         try
         {
             string projectPath = TsConfigLoader.ResolveProjectPath(project.Options.ProjectPath!);
-            var projectConfig = TsConfigLoader.Load(projectPath);
             if (project.Options.ShowConfig)
             {
-                var (resolvedOptions, _) = ApplyTsConfig(
-                    project.Options, Path.GetDirectoryName(projectPath) ?? ".");
-                PrintResolvedConfig(resolvedOptions, project.Options.Strictness, projectConfig);
+                var (resolved, config) = project.Options.ResolveProject(TsConfigLoader.Load(projectPath));
+                PrintResolvedConfig(resolved, project.Options.Strictness, config);
                 return Environment.ExitCode;
             }
 
@@ -377,12 +375,6 @@ internal static string FormatManagedBuildRequiredError(string feature) =>
 /// <remarks>
 /// Config errors are user-facing configuration problems, so they follow the same seam as
 /// <see cref="LoadDotNetReferences"/>: print and exit 1.
-/// <para>Only strictness merges with full tri-state fidelity. <c>checkJs</c>,
-/// <c>preserveConstEnums</c> and <c>emitDecoratorMetadata</c> are plain bools on
-/// <see cref="GlobalOptions"/>, so an absent flag is indistinguishable from an explicit
-/// <c>false</c> and tsconfig can only turn them ON — the same one-way merge
-/// src/SharpTS.Sdk/Sdk/Sdk.targets already performs. Decorator mode applies from tsconfig only when
-/// the command line left it at its default.</para>
 /// </remarks>
 static (GlobalOptions Options, TsConfigResult? Config) ApplyTsConfig(
     GlobalOptions cli,
@@ -411,43 +403,7 @@ static (GlobalOptions Options, TsConfigResult? Config) ApplyTsConfig(
                 Console.WriteLine(warning);
         }
 
-        var merged = cli with
-        {
-            Strictness = new StrictnessOptions
-            {
-                Strict = cli.Strictness.Strict ?? config.Strictness.Strict,
-                StrictNullChecks = cli.Strictness.StrictNullChecks ?? config.Strictness.StrictNullChecks,
-                StrictFunctionTypes = cli.Strictness.StrictFunctionTypes ?? config.Strictness.StrictFunctionTypes,
-                NoImplicitAny = cli.Strictness.NoImplicitAny ?? config.Strictness.NoImplicitAny,
-                NoImplicitThis = cli.Strictness.NoImplicitThis ?? config.Strictness.NoImplicitThis,
-                UseUnknownInCatchVariables = cli.Strictness.UseUnknownInCatchVariables
-                    ?? config.Strictness.UseUnknownInCatchVariables,
-                StrictPropertyInitialization = cli.Strictness.StrictPropertyInitialization ?? config.Strictness.StrictPropertyInitialization,
-                ExactOptionalPropertyTypes = cli.Strictness.ExactOptionalPropertyTypes ?? config.Strictness.ExactOptionalPropertyTypes,
-                NoUncheckedIndexedAccess = cli.Strictness.NoUncheckedIndexedAccess ?? config.Strictness.NoUncheckedIndexedAccess,
-            },
-            CheckJs = cli.CheckJs || (config.CheckJs ?? false),
-            EmitDecoratorMetadata = cli.EmitDecoratorMetadata || (config.EmitDecoratorMetadata ?? false),
-            Declaration = cli.Declaration || config.Declaration == true ||
-                config.EmitDeclarationOnly == true || config.Composite == true,
-            EmitDeclarationOnly = cli.EmitDeclarationOnly || config.EmitDeclarationOnly == true,
-            DeclarationDir = cli.DeclarationDir is not null
-                ? Path.GetFullPath(cli.DeclarationDir)
-                : config.DeclarationDir,
-            DecoratorMode = cli.DecoratorMode == DecoratorMode.Stage3 && config.DecoratorMode is { } m
-                ? m
-                : cli.DecoratorMode,
-            Lib = cli.Lib ?? config.Lib,
-            NoLib = cli.NoLib ?? config.NoLib,
-            Types = cli.Types ?? config.Types,
-            TypeRoots = cli.TypeRoots ?? config.TypeRoots,
-            Jsx = cli.Jsx ?? config.Jsx,
-            JsxFactory = cli.JsxFactory ?? config.JsxFactory,
-            JsxFragmentFactory = cli.JsxFragmentFactory ?? config.JsxFragmentFactory,
-            JsxImportSource = cli.JsxImportSource ?? config.JsxImportSource,
-        };
-
-        return (merged, config);
+        return cli.ResolveProject(config);
     }
     catch (Exception ex)
     {

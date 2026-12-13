@@ -212,20 +212,7 @@ public static class TsConfigLoader
             var opts = json.CompilerOptions;
             if (opts is not null)
             {
-                var layer = opts.ToStrictnessOptions();
-                strictness = new StrictnessOptions
-                {
-                    Strict = layer.Strict ?? strictness.Strict,
-                    StrictNullChecks = layer.StrictNullChecks ?? strictness.StrictNullChecks,
-                    StrictFunctionTypes = layer.StrictFunctionTypes ?? strictness.StrictFunctionTypes,
-                    NoImplicitAny = layer.NoImplicitAny ?? strictness.NoImplicitAny,
-                    NoImplicitThis = layer.NoImplicitThis ?? strictness.NoImplicitThis,
-                    UseUnknownInCatchVariables = layer.UseUnknownInCatchVariables
-                        ?? strictness.UseUnknownInCatchVariables,
-                    StrictPropertyInitialization = layer.StrictPropertyInitialization ?? strictness.StrictPropertyInitialization,
-                    ExactOptionalPropertyTypes = layer.ExactOptionalPropertyTypes ?? strictness.ExactOptionalPropertyTypes,
-                    NoUncheckedIndexedAccess = layer.NoUncheckedIndexedAccess ?? strictness.NoUncheckedIndexedAccess,
-                };
+                strictness = opts.ToStrictnessOptions().WithFallback(strictness);
 
                 checkJs = opts.CheckJs ?? checkJs;
                 allowJs = opts.AllowJs ?? allowJs;
@@ -301,8 +288,7 @@ public static class TsConfigLoader
         bool effectiveAllowJs = allowJs == true || checkJs == true;
         var rootFiles = TsConfigFileMatcher.Resolve(
             files, includes, excludes, configDirectory, outDir, effectiveAllowJs);
-        var declarationFiles = TsConfigDeclarationResolver.Resolve(
-            configDirectory, libs, types, typeRoots);
+        var declarationFiles = TsConfigDeclarationResolver.Resolve(configDirectory, types, typeRoots);
         var references = ResolveProjectReferences(leaf.Json.References, configDirectory, leaf.Path);
 
         return new TsConfigResult(

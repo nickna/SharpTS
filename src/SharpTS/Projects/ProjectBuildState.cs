@@ -8,7 +8,7 @@ namespace SharpTS.Projects;
 /// <summary>SharpTS-owned incremental project state. The format is intentionally not tsc's.</summary>
 internal static class ProjectBuildState
 {
-    private const int FormatVersion = 2;
+    private const int FormatVersion = 3;
 
     private static readonly string ToolVersion =
         typeof(ProjectBuildState).Assembly.GetName().Version?.ToString() ?? "unknown";
@@ -21,6 +21,23 @@ internal static class ProjectBuildState
         string OptionsKey,
         Dictionary<string, string> Inputs,
         Dictionary<string, string> Outputs);
+
+    public static string GetOptionsKey(ProjectCheckOptions options)
+    {
+        // Resolve CLI paths against the current directory, retaining their original spelling
+        // for diagnostics. Search order matters, as does an omitted vs. empty package list.
+        var normalized = options with
+        {
+            References = options.References.Select(Path.GetFullPath).ToArray(),
+            Program = options.Program with
+            {
+                TypeRoots = options.Program.TypeRoots?.Select(Path.GetFullPath).ToArray(),
+            },
+        };
+        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(
+            normalized, ProjectBuildStateContext.Default.ProjectCheckOptions);
+        return Convert.ToHexString(SHA256.HashData(bytes));
+    }
 
     public static bool IsUpToDate(TsConfigResult project, string optionsKey)
     {
@@ -114,4 +131,5 @@ internal static class ProjectBuildState
 /// </summary>
 [JsonSourceGenerationOptions(WriteIndented = true)]
 [JsonSerializable(typeof(ProjectBuildState.State))]
+[JsonSerializable(typeof(ProjectCheckOptions), GenerationMode = JsonSourceGenerationMode.Serialization)]
 internal sealed partial class ProjectBuildStateContext : JsonSerializerContext;

@@ -659,19 +659,12 @@ public class StrictnessResolutionTests
     [Fact]
     public void MergingLayersFirst_IsEquivalentToResolvingBoth()
     {
-        // Program.cs folds the tsconfig layer INTO the CLI layer and later resolves with a null
-        // second layer. That shortcut must be indistinguishable from resolving both at once.
-        var cli = new StrictnessOptions { StrictFunctionTypes = true };
+        var cli = new StrictnessOptions { StrictFunctionTypes = false };
         var config = new StrictnessOptions { Strict = true, StrictNullChecks = false };
 
-        var merged = new StrictnessOptions
-        {
-            Strict = cli.Strict ?? config.Strict,
-            StrictNullChecks = cli.StrictNullChecks ?? config.StrictNullChecks,
-            StrictFunctionTypes = cli.StrictFunctionTypes ?? config.StrictFunctionTypes,
-            NoImplicitAny = cli.NoImplicitAny ?? config.NoImplicitAny,
-        };
+        var merged = cli.WithFallback(config);
 
+        Assert.Equal(config with { StrictFunctionTypes = false }, merged);
         Assert.Equal(StrictnessOptions.Resolve(cli, config), StrictnessOptions.Resolve(merged, null));
     }
 

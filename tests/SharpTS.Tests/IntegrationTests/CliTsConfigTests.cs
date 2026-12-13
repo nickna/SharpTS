@@ -199,14 +199,16 @@ public class CliTsConfigTests
 
     #region --showConfig
 
-    [Fact]
-    public void ShowConfig_EmitsParseableJsonWithProvenance()
+    [Theory]
+    [InlineData("main.ts")]
+    [InlineData("-p .")]
+    public void ShowConfig_EmitsParseableJsonWithProvenance(string target)
     {
         using var dir = CliTestHelper.CreateTempDirectory();
         dir.CreateFile("tsconfig.json", """{ "compilerOptions": { "strictNullChecks": false } }""");
         dir.CreateFile("main.ts", "console.log(\"ran\");");
 
-        var result = CliTestHelper.RunCli("--showConfig main.ts", dir.Path);
+        var result = CliTestHelper.RunCli($"--showConfig {target}", dir.Path);
 
         Assert.Equal(0, result.ExitCode);
         using var doc = JsonDocument.Parse(result.StandardOutput);

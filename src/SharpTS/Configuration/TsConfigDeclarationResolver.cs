@@ -3,12 +3,11 @@ using System.Text.Json;
 
 namespace SharpTS.Configuration;
 
-/// <summary>Resolves explicitly selected TypeScript libs and visible <c>@types</c> packages.</summary>
+/// <summary>Resolves visible <c>@types</c> packages and explicit library references.</summary>
 internal static class TsConfigDeclarationResolver
 {
     public static IReadOnlyList<string> Resolve(
         string configDirectory,
-        IReadOnlyList<string>? libs,
         IReadOnlyList<string>? types,
         IReadOnlyList<string>? typeRoots)
     {
@@ -21,7 +20,7 @@ internal static class TsConfigDeclarationResolver
         // library graph. Keeping them out of this physical-file list means a
         // project does not need an npm-installed copy of TypeScript.
 
-        var roots = typeRoots?.ToArray() ?? FindVisibleTypeRoots(configDirectory).ToArray();
+        var roots = typeRoots?.Select(Path.GetFullPath).ToArray() ?? FindVisibleTypeRoots(configDirectory).ToArray();
         if (types is not null)
         {
             foreach (string type in types)
@@ -35,6 +34,8 @@ internal static class TsConfigDeclarationResolver
         }
         else
         {
+            // Match the module resolver's first successful lookup in type-root order.
+            var resolvedPackages = new HashSet<string>(comparer);
             foreach (string root in roots)
             {
                 if (!CompilerFileSystem.DirectoryExists(root))
@@ -42,11 +43,14 @@ internal static class TsConfigDeclarationResolver
                 foreach (string directory in CompilerFileSystem.EnumerateDirectories(root))
                 {
                     string name = Path.GetFileName(directory);
-                    if (name.StartsWith('.'))
+                    if (name.StartsWith('.') || resolvedPackages.Contains(name))
                         continue;
                     string? entry = TryFindDeclarationEntry(directory);
                     if (entry is not null)
+                    {
+                        resolvedPackages.Add(name);
                         result.Add(entry);
+                    }
                 }
             }
         }
