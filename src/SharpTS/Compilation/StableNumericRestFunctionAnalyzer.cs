@@ -95,7 +95,7 @@ internal static class StableNumericRestFunctionAnalyzer
         TypeMap typeMap,
         IReadOnlySet<Stmt.Function> stableFunctions,
         ClosureAnalyzer closureAnalyzer,
-        IDictionary<Stmt.Function, Info> results)
+        IDictionary<Stmt.Function, Info> results, RuntimeFeatureSet? features = null)
     {
         var functions = new List<Stmt.Function>();
         foreach (var statement in statements)
@@ -151,15 +151,18 @@ internal static class StableNumericRestFunctionAnalyzer
             var calls = callsByTarget.GetValueOrDefault(function) ?? [];
             foreach (var call in calls)
             {
-                int arity = call.Arguments.Count - regularCount;
+                var arguments = features?.NumericRestSpreadArguments.GetValueOrDefault(call) ?? call.Arguments;
+                int arity = arguments.Count - regularCount;
                 if (call.Optional || arity < 0 || arity > MaximumRestArity
-                    || call.Arguments.Any(arg => arg is Expr.Spread)
-                    || !call.Arguments.All(arg => IsNumeric(typeMap.Get(arg)) && !typeMap.IsUndefinedReachableReturn(arg)))
+                    || arguments.Any(arg => arg is Expr.Spread)
+                    || !arguments.All(arg => IsNumeric(typeMap.Get(arg)) && !typeMap.IsUndefinedReachableReturn(arg))
+                    || (arguments != call.Arguments && arguments.Any(arg => arg is Expr.Variable variable
+                        && typeMap.IsRawNumericStorage(variable.Name))))
                     continue;
 
                 var constants = new Dictionary<string, double>(StringComparer.Ordinal);
                 for (int i = 0; i < regularCount; i++)
-                    if (TryEvaluateIndex(call.Arguments[i], EmptyConstants, out double value))
+                    if (TryEvaluateIndex(arguments[i], EmptyConstants, out double value))
                         constants[function.Parameters[i].Name.Lexeme] = value;
 
                 var usage = new RestUsageAnalyzer(rest.Name.Lexeme, constants);

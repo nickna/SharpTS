@@ -16,7 +16,8 @@ internal sealed partial class ForwardedReturnValueAnalyzer
 
         foreach (var call in source.Calls)
         {
-            if (call.Optional || call.Arguments.Any(argument => argument is Expr.Spread)) continue;
+            if (call.Optional || (call.Arguments.Any(argument => argument is Expr.Spread)
+                && call.Callee is not Expr.Get { Object: Expr.Variable { Name.Lexeme: "Math" } })) continue;
             if (call.Callee is Expr.Get { Optional: false, Object: Expr.Variable { Name.Lexeme: "Object" } owner,
                     Name.Lexeme: "keys" } && !source.Bindings.Contains("Object"))
                 storage?.RecordKeyOwner(owner);
@@ -32,7 +33,7 @@ internal sealed partial class ForwardedReturnValueAnalyzer
                         && NumberStaticEmitter.IsDecimalStringParseInt(map, call.Arguments) => TokenType.TYPE_NUMBER,
                 Expr.Get { Optional: false, Object: Expr.Variable { Name.Lexeme: "Math" } } method
                     when !source.Bindings.Contains("Math")
-                        && MathStaticEmitter.EmitsUnboxedFixedArityMinMax(features, method.Name.Lexeme, call.Arguments)
+                        && MathStaticEmitter.EmitsUnboxedMinMax(features, method.Name.Lexeme, call.Arguments)
                     => TokenType.TYPE_NUMBER,
                 Expr.Get { Optional: false, Object: Expr.Variable { Name.Lexeme: "Date" }, Name.Lexeme: "now" }
                     when !source.Bindings.Contains("Date") && features?.UsesDateConstructorMutation == false

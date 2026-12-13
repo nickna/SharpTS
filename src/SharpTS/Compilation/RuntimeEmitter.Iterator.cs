@@ -1537,6 +1537,25 @@ public partial class RuntimeEmitter
         // result below so an observable iterator getter is evaluated only once.
         if (inputs.UsesArrayPrototypeMutation)
         {
+            if (appendToExisting)
+            {
+                // Argument spread observes the actual array prototype chain.
+                // A replaced or deleted @@iterator must not silently fall back
+                // to walking the guest array's underlying CLR list.
+                var otherSource = il.DefineLabel();
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Isinst, inputs.ArrayStorage.Type);
+                il.Emit(OpCodes.Brfalse, otherSource);
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Ldarg_1);
+                il.Emit(OpCodes.Call, inputs.ObjectRead.Index);
+                il.Emit(OpCodes.Stloc, iterFnLocal);
+                il.Emit(OpCodes.Ldloc, iterFnLocal);
+                il.Emit(OpCodes.Isinst, inputs.UndefinedType);
+                il.Emit(OpCodes.Brtrue, throwLabel);
+                il.Emit(OpCodes.Br, customArrayIteratorLabel);
+                il.MarkLabel(otherSource);
+            }
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Ldarg_1);
             il.Emit(OpCodes.Call, inputs.IteratorProtocol.Function);

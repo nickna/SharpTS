@@ -78,7 +78,7 @@ internal sealed partial class ForwardedReturnValueAnalyzer(TypeMap map, RuntimeF
         foreach (var statement in statements) hazards.Visit(statement);
         if (hazards.DynamicBindings) return;
         stable.RemoveWhere(function => hazards.ImportedNames.Contains(function.Name.Lexeme));
-        foreach (var (function, calls) in NumericRestCallBindingAnalyzer.Analyze(statements, stable.ToList(), stable))
+        foreach (var (function, calls) in NumericRestCallBindingAnalyzer.Analyze(statements, stable.ToList(), stable, map, features))
             foreach (var call in calls) _targets[call] = function;
         ResolveIntrinsicCalls(statements);
     }
@@ -226,10 +226,12 @@ internal sealed partial class ForwardedReturnValueAnalyzer(TypeMap map, RuntimeF
         }
         if (_targets.TryGetValue(call, out var function))
         {
+            var arguments = features?.NumericRestSpreadArguments.GetValueOrDefault(call) ?? call.Arguments;
             if (!function.IsAsync && !function.IsGenerator &&
-                StableNumericRestFunctionAnalyzer.ReturnsNumberForArity(function, call.Arguments.Count) &&
-                call.Arguments.All(argument => PrimitiveKind(map.Get(ExpressionUnwrapper.Unwrap(argument))) == TokenType.TYPE_NUMBER &&
+                StableNumericRestFunctionAnalyzer.ReturnsNumberForArity(function, arguments.Count) &&
+                arguments.All(argument => PrimitiveKind(map.Get(ExpressionUnwrapper.Unwrap(argument))) == TokenType.TYPE_NUMBER &&
                     !PassesRawCall(argument, RawCallStorageAnalysis.Evidence.Any) &&
+                    (argument is not Expr.Variable variable || !map.IsRawNumericStorage(variable.Name)) &&
                     !map.IsRawNumericResult(argument))) return true;
             return !FunctionReturnsRaw(function) && _returnKinds[function] == PrimitiveKind(map.Get(call));
         }

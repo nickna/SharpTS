@@ -13,7 +13,6 @@ public partial class ILEmitter
         Expr.Variable Bound,
         string Accumulator,
         Expr Addition,
-        IReadOnlyList<string> Bindings,
         NumericRecordReadPlan Reads,
         RecordCounterStore? Store);
 
@@ -21,7 +20,8 @@ public partial class ILEmitter
 
     /// <summary>
     /// Versions a side-effect-free stable-record reduction such as
-    /// <c>const { x, y } = point; sum = sum + x + y</c>. V8 speculates this
+    /// <c>const { x, y } = point; sum = sum + x + y</c> or the equivalent
+    /// <c>sum = sum + point.x + point.y</c>. V8 speculates this
     /// common integer case; retaining two dependent floating-point additions
     /// otherwise leaves the object-destructure benchmark behind Node even after
     /// its property loads are fully typed.
@@ -76,7 +76,7 @@ public partial class ILEmitter
         var counter = _ctx.Locals.GetLocal(counterName)!;
         var boundDouble = IL.DeclareLocal(_ctx.Types.Double);
         var boundInteger = IL.DeclareLocal(_ctx.Types.Int64);
-        var values = reduction.Bindings.Select(_ => IL.DeclareLocal(_ctx.Types.Double)).ToArray();
+        var values = reduction.Reads.Properties.Select(_ => IL.DeclareLocal(_ctx.Types.Double)).ToArray();
 
         var slowStart = IL.DefineLabel();
         var fastContinue = IL.DefineLabel();
@@ -269,17 +269,22 @@ public partial class ILEmitter
 
         void EmitSnapshotAddition(Expr expression)
         {
-            if (expression is Expr.Binary binary)
+            // Both analyses put the reads in leaf order after the accumulator.
+            // Replay the original tree so fractional additions keep their grouping.
+            int leaf = 0;
+            EmitTerm(expression);
+
+            void EmitTerm(Expr term)
             {
-                EmitSnapshotAddition(binary.Left);
-                EmitSnapshotAddition(binary.Right);
-                IL.Emit(OpCodes.Add);
-            }
-            else
-            {
-                string name = ((Expr.Variable)expression).Name.Lexeme;
-                IL.Emit(OpCodes.Ldloc, name == reduction.Accumulator
-                    ? accumulatorDouble : values[reduction.Bindings.ToList().IndexOf(name)]);
+                if (term is Expr.Binary binary)
+                {
+                    EmitTerm(binary.Left);
+                    EmitTerm(binary.Right);
+                    IL.Emit(OpCodes.Add);
+                    return;
+                }
+                IL.Emit(OpCodes.Ldloc, leaf == 0 ? accumulatorDouble : values[leaf - 1]);
+                leaf++;
             }
         }
 
@@ -289,20 +294,62 @@ public partial class ILEmitter
             out StableObjectDestructureReduction result)
         {
             result = null!;
-            if (body is not Stmt.Block { Statements: var statements }
-                || statements.Count is not (2 or 3)
-                || statements[^2] is not Stmt.Sequence { Statements: var destructure }
+            List<Stmt> statements = body is Stmt.Block block ? block.Statements : [body];
+            if (statements.Count is < 1 or > 3
                 || statements[^1] is not Stmt.Expression
                     { Expr: Expr.Assign { Name: var accumulator, Value: var addition } }
-                || destructure.Count < 2
+                || !TryFlattenAddition(addition, out var terms)
+                || terms.Count < 2 || terms[0] is not Expr.Variable previous
+                || previous.Name.Lexeme != accumulator.Lexeme)
+                return false;
+
+            if (statements.Count == 1)
+            {
+                // A single assignment cannot mutate the receiver once all reads
+                // are proven own numeric data. Reject captured or shadowed slots
+                // and leave observable reads to the original loop on a guard miss.
+                if (features.UsesWithEnvironment || _ctx.Locals.SymbolSink != null ||
+                    _staticEvalCompletionCapture is not null ||
+                    _ctx.TypeMap is not { } map || _ctx.ClosureAnalyzer is not { } analyzer ||
+                    counterDeclaration.IsVar || !IsPlainParameter(loopBound, _ctx.Types.Double, out _) ||
+                    map.GetValueBinding(counterDeclaration.Name) is not { } induction ||
+                    map.GetValueBinding(conditionCounter.Name) != induction ||
+                    map.GetValueBinding(incrementCounter.Name) != induction ||
+                    map.GetValueBinding(accumulator) is not { } sum ||
+                    map.GetValueBinding(previous.Name) != sum || map.IsConstBinding(accumulator) ||
+                    !analyzer.IsUncapturedFunctionBinding(previous, sum, map) ||
+                    _ctx.HasLoopBodyBindingAccess(accumulator.Lexeme) ||
+                    terms[1] is not Expr.Get { Object: Expr.Variable record } ||
+                    map.GetConstInitializer(record.Name) is not Expr.ObjectLiteral ||
+                    map.GetValueBinding(record.Name) is not { } local ||
+                    !analyzer.IsUncapturedFunctionBinding(record, local, map) ||
+                    _ctx.HasLoopBodyBindingAccess(record.Name.Lexeme) ||
+                    _ctx.Locals.GetLocal(record.Name.Lexeme)?.LocalType != _ctx.Types.Object)
+                    return false;
+
+                var names = new List<string>(terms.Count - 1);
+                foreach (var term in terms.Skip(1))
+                {
+                    if (term is not Expr.Get
+                        { Object: Expr.Variable target, Optional: false, Defaulted: false } get ||
+                        map.GetValueBinding(target.Name) != local)
+                        return false;
+                    names.Add(get.Name.Lexeme);
+                }
+                if (!TryCreateNumericRecordReadPlan(record, names, out var directReads))
+                    return false;
+
+                result = new(record, loopBound, accumulator.Lexeme, addition, directReads, null);
+                return true;
+            }
+
+            if (statements[^2] is not Stmt.Sequence { Statements: var destructure }
+                || terms.Count != destructure.Count
                 || destructure[0] is not Stmt.Var
                 {
                     Initializer: Expr.Variable source,
                     DestructuringSource: DestructuringSourceKind.Object
-                } sourceDeclaration
-                || !TryFlattenAddition(addition, out var terms)
-                || terms.Count != destructure.Count
-                || terms[0].Name.Lexeme != accumulator.Lexeme)
+                } sourceDeclaration)
             {
                 return false;
             }
@@ -335,19 +382,17 @@ public partial class ILEmitter
             }
 
             var keys = new List<string>(terms.Count - 1);
-            var bindings = new List<string>(terms.Count - 1);
             var usedBindings = new HashSet<string>(StringComparer.Ordinal);
             for (int termIndex = 1; termIndex < terms.Count; termIndex++)
             {
-                string binding = terms[termIndex].Name.Lexeme;
-                if (!properties.TryGetValue(binding, out string? property)
-                    || !usedBindings.Add(binding))
+                if (terms[termIndex] is not Expr.Variable variable
+                    || !properties.TryGetValue(variable.Name.Lexeme, out string? property)
+                    || !usedBindings.Add(variable.Name.Lexeme))
                 {
                     return false;
                 }
 
                 keys.Add(property);
-                bindings.Add(binding);
             }
 
             if (usedBindings.Count != properties.Count ||
@@ -369,8 +414,8 @@ public partial class ILEmitter
                     return false;
 
                 if (types.GetValueBinding(accumulator) is not { } sumBinding ||
-                    types.GetValueBinding(terms[0].Name) != sumBinding || types.IsConstBinding(accumulator) ||
-                    !closures.IsUncapturedFunctionBinding(terms[0], sumBinding, types) ||
+                    types.GetValueBinding(previous.Name) != sumBinding || types.IsConstBinding(accumulator) ||
+                    !closures.IsUncapturedFunctionBinding(previous, sumBinding, types) ||
                     destructure.Skip(1).Any(s => s is not Stmt.Var { IsSourceConst: true }) ||
                     properties.ContainsKey(alias.Name.Lexeme) ||
                     keys.Distinct(StringComparer.Ordinal).Count() != keys.Count ||
@@ -399,7 +444,6 @@ public partial class ILEmitter
                 loopBound,
                 accumulator.Lexeme,
                 addition,
-                bindings,
                 reads,
                 store);
             return true;
@@ -408,9 +452,9 @@ public partial class ILEmitter
 
     private static bool TryFlattenAddition(
         Expr expression,
-        out List<Expr.Variable> terms)
+        out List<Expr> terms)
     {
-        var flattened = new List<Expr.Variable>();
+        var flattened = new List<Expr>();
         bool success = Visit(expression);
         terms = flattened;
         return success;
@@ -427,9 +471,9 @@ public partial class ILEmitter
                 return Visit(left) && Visit(right);
             }
 
-            if (current is not Expr.Variable variable)
+            if (current is not (Expr.Variable or Expr.Get))
                 return false;
-            flattened.Add(variable);
+            flattened.Add(current);
             return true;
         }
     }

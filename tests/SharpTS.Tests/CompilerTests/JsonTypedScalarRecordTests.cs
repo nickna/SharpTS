@@ -300,6 +300,69 @@ public sealed class JsonTypedScalarRecordTests
     }
 
     [Fact]
+    public void AssociatedArrayCapacityBelongsToTheExactString()
+    {
+        const string source = """
+            type Item = { id: number; name: string };
+            function serialize(n: number): string {
+                const items: Item[] = [];
+                for (let i = 0; i < n; i++) items.push({ id: i, name: "a" });
+                const text = JSON.stringify({ items: items });
+                items.pop();
+                return text;
+            }
+            function readItems(text: string): any { return JSON.parse(text).items; }
+            """;
+        var assembly = Compile(source);
+        var serialize = FindFunction(assembly, "serialize");
+        var readItems = FindFunction(assembly, "readItems");
+        List<object> Read(string text) =>
+            Assert.IsAssignableFrom<List<object>>(readItems.Invoke(null, [text]));
+
+        var large = Assert.IsType<string>(serialize.Invoke(null, [8193d]));
+        var small = Assert.IsType<string>(serialize.Invoke(null, [17d]));
+        var first = Read(large);
+        Assert.Equal(8193, first.Count);
+        Assert.Equal(8193, first.Capacity);
+        Assert.Equal(17, Read(small).Capacity);
+        first.RemoveAt(0);
+        var second = Read(large);
+        Assert.Equal(8193, second.Count);
+        Assert.NotSame(first[0], second[1]);
+        Assert.StartsWith("$JsonTypedScalarRecord", second[0].GetType().Name);
+        var copy = Read(new string(large.AsSpan()));
+        Assert.Equal(second.Count, copy.Count);
+        Assert.IsType<Dictionary<string, object>>(copy[0]);
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+    }
+
+    [Fact]
+    public void AssociatedArrayHintDoesNotChangeNestedOrSiblingArrays()
+    {
+        const string source = """
+            type Item = { id: number };
+            type Group = { rows: Item[] };
+            function nested(): any {
+                const rows: Item[] = [];
+                for (let i = 0; i < 9; i++) rows.push({ id: i });
+                const group: Group = { rows: [{ id: 14 }] };
+                const empty: Item[] = [];
+                const groups: Group[] = [{ rows: empty }, { rows: [{ id: 20 }] }];
+                const text = JSON.stringify({ rows: rows, group: group, groups: groups });
+                const parsed = JSON.parse(text);
+                return [parsed.rows, parsed.group.rows, parsed.groups, parsed.groups[0].rows,
+                    parsed.groups[1].rows[0].id, JSON.stringify(parsed) === text];
+            }
+            """;
+        var result = Assert.IsAssignableFrom<List<object>>(FindFunction(Compile(source), "nested").Invoke(null, null));
+        Assert.Equal([9, 1, 2, 0], result.Take(4).Select(v => Assert.IsAssignableFrom<List<object>>(v).Count));
+        Assert.Equal([9, 4, 4, 0], result.Take(4).Select(v => Assert.IsAssignableFrom<List<object>>(v).Capacity));
+        Assert.Equal(20d, result[4]);
+        Assert.Equal(true, result[5]);
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+    }
+
+    [Fact]
     public void ClosedRecordWithNumericArrayPassesIlVerification()
     {
         const string source = """

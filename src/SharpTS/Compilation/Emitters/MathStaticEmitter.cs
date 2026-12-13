@@ -54,9 +54,12 @@ public sealed class MathStaticEmitter : IStaticTypeEmitterStrategy
             if (ctx.RuntimeFeatures?.UsesMathMutation != false)
                 return false;
 
-            if (EmitsUnboxedFixedArityMinMax(emitter, methodName, arguments))
+            if (EmitsUnboxedMinMax(emitter, methodName, arguments))
             {
-                EmitUnboxedFixedArityMinMax(emitter, methodName, arguments);
+                if (arguments is [Expr.Spread spread])
+                    EmitSpreadMinMax(emitter, methodName, spread);
+                else
+                    EmitUnboxedFixedArityMinMax(emitter, methodName, arguments);
                 return true;
             }
 
@@ -407,17 +410,119 @@ public sealed class MathStaticEmitter : IStaticTypeEmitterStrategy
         il.MarkLabel(done);
     }
 
-    internal static bool EmitsUnboxedFixedArityMinMax(
+    internal static bool EmitsUnboxedMinMax(
         IEmitterContext emitter, string methodName, IReadOnlyList<Expr> arguments)
-        => EmitsUnboxedFixedArityMinMax(emitter.Context.RuntimeFeatures, methodName, arguments);
+        => EmitsUnboxedMinMax(emitter.Context.RuntimeFeatures, methodName, arguments);
 
     // Even a dynamic argument must pass ToNumber before the intrinsic returns.
-    // Only the identity of the callee and the absence of spread matter here.
-    internal static bool EmitsUnboxedFixedArityMinMax(
+    // The one-spread path also unboxes the adapter's result on a guard miss.
+    internal static bool EmitsUnboxedMinMax(
         RuntimeFeatureSet? features, string methodName, IReadOnlyList<Expr> arguments)
         => methodName is "min" or "max"
             && features?.UsesMathMutation == false
-            && !arguments.Any(argument => argument is Expr.Spread);
+            && (!arguments.Any(argument => argument is Expr.Spread)
+                || (!features.UsesArrayPrototypeMutation
+                    && arguments is [Expr.Spread { IsMaterializedArguments: false }]));
+
+    // Inspect only dense storage and actual Numbers. No iterator, getter or
+    // coercion can have run on a miss, so the ordinary path can consume the
+    // original operand exactly once, before performing any conversions.
+    private static void EmitSpreadMinMax(IEmitterContext emitter, string methodName, Expr.Spread spread)
+    {
+        var ctx = emitter.Context;
+        var il = ctx.IL;
+        var runtime = ctx.Runtime!;
+        var arrays = runtime.ArrayStorage;
+        var types = ctx.Types;
+        var source = emitter.SpillBoxedArg(spread.Expression);
+        var array = il.DeclareLocal(arrays.Type);
+        var count = il.DeclareLocal(types.Int32);
+        var index = il.DeclareLocal(types.Int32);
+        var result = il.DeclareLocal(types.Double);
+        var boxed = il.DefineLabel();
+        var fallback = il.DefineLabel();
+        var done = il.DefineLabel();
+        var fold = types.GetMethod(types.Math, methodName == "min" ? "Min" : "Max", types.Double, types.Double);
+
+        il.Emit(OpCodes.Ldloc, source);
+        il.Emit(OpCodes.Isinst, arrays.Type);
+        il.Emit(OpCodes.Stloc, array);
+        il.Emit(OpCodes.Ldloc, array);
+        il.Emit(OpCodes.Brfalse, fallback);
+        il.Emit(OpCodes.Ldloc, array);
+        il.Emit(OpCodes.Call, runtime.DescriptorStorage.HasPropertyDescriptors);
+        il.Emit(OpCodes.Brtrue, fallback);
+        il.Emit(OpCodes.Ldc_R8, methodName == "min" ? double.PositiveInfinity : double.NegativeInfinity);
+        il.Emit(OpCodes.Stloc, result);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Stloc, index);
+        il.Emit(OpCodes.Ldloc, array);
+        il.Emit(OpCodes.Call, arrays.IsNumericGetter);
+        il.Emit(OpCodes.Brfalse, boxed);
+        il.Emit(OpCodes.Ldloc, array);
+        il.Emit(OpCodes.Call, arrays.NumericCountGetter);
+        il.Emit(OpCodes.Stloc, count);
+        EmitLoop(numeric: true);
+
+        il.MarkLabel(boxed);
+        il.Emit(OpCodes.Ldloc, array);
+        il.Emit(OpCodes.Callvirt, types.GetPropertyGetter(types.ListOfObject, "Count"));
+        il.Emit(OpCodes.Stloc, count);
+        il.Emit(OpCodes.Ldloc, count);
+        il.Emit(OpCodes.Conv_I8);
+        il.Emit(OpCodes.Ldloc, array);
+        il.Emit(OpCodes.Call, arrays.LongLengthGetter);
+        il.Emit(OpCodes.Bne_Un, fallback);
+        EmitLoop(numeric: false);
+
+        il.MarkLabel(fallback);
+        il.Emit(OpCodes.Ldloc, source);
+        il.Emit(OpCodes.Ldsfld, runtime.Symbols.Iterator);
+        il.Emit(OpCodes.Ldtoken, runtime.RuntimeClass.Type);
+        il.Emit(OpCodes.Call, types.TypeGetTypeFromHandle);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Newobj, arrays.RestCtor);
+        il.Emit(OpCodes.Call, runtime.IteratorCollection.IntoList);
+        il.Emit(OpCodes.Callvirt, types.GetMethod(types.ListOfObject, "ToArray", types.EmptyTypes));
+        il.Emit(OpCodes.Call, methodName == "min" ? runtime.Math.MinAdapter : runtime.Math.MaxAdapter);
+        il.Emit(OpCodes.Unbox_Any, types.Double);
+        il.Emit(OpCodes.Stloc, result);
+        il.MarkLabel(done);
+        il.Emit(OpCodes.Ldloc, result);
+        emitter.SetStackType(StackType.Double);
+
+        void EmitLoop(bool numeric)
+        {
+            var test = il.DefineLabel();
+            il.MarkLabel(test);
+            il.Emit(OpCodes.Ldloc, index);
+            il.Emit(OpCodes.Ldloc, count);
+            il.Emit(OpCodes.Bge, done);
+            il.Emit(OpCodes.Ldloc, array);
+            il.Emit(OpCodes.Ldloc, index);
+            if (numeric)
+                il.Emit(OpCodes.Call, arrays.GetDouble);
+            else
+            {
+                var element = il.DeclareLocal(types.Object);
+                il.Emit(OpCodes.Callvirt, types.GetMethod(types.ListOfObject, "get_Item", types.Int32));
+                il.Emit(OpCodes.Stloc, element);
+                il.Emit(OpCodes.Ldloc, element);
+                il.Emit(OpCodes.Isinst, types.Double);
+                il.Emit(OpCodes.Brfalse, fallback);
+                il.Emit(OpCodes.Ldloc, element);
+                il.Emit(OpCodes.Unbox_Any, types.Double);
+            }
+            il.Emit(OpCodes.Ldloc, result);
+            il.Emit(OpCodes.Call, fold);
+            il.Emit(OpCodes.Stloc, result);
+            il.Emit(OpCodes.Ldloc, index);
+            il.Emit(OpCodes.Ldc_I4_1);
+            il.Emit(OpCodes.Add);
+            il.Emit(OpCodes.Stloc, index);
+            il.Emit(OpCodes.Br, test);
+        }
+    }
 
     private static void EmitUnboxedFixedArityMinMax(
         IEmitterContext emitter, string methodName, IReadOnlyList<Expr> arguments)

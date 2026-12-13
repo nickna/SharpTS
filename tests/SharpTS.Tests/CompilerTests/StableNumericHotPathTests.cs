@@ -108,6 +108,60 @@ public sealed class StableNumericHotPathTests
     }
 
     [Theory, ModeData]
+    public void NumericSpread_MutationCaptureAndDynamicArgumentsRetainTheirValues(ExecutionMode mode)
+    {
+        const string source = """
+            function add4(...v: number[]): number { return v[0] + v[1] + v[2] + v[3]; }
+            function changed(): number {
+                const tail: number[] = [1, 2, 3];
+                const alias: any = tail;
+                alias[1] = 20;
+                return add4(0, ...tail);
+            }
+            function captured(): number {
+                const tail: number[] = [1, 2, 3];
+                const mutate = () => { tail[0] = 10; };
+                mutate();
+                return add4(0, ...tail);
+            }
+            function dynamic(x: number): number {
+                const tail: number[] = [1, 2, 3];
+                return add4(x, ...tail);
+            }
+            console.log(changed(), captured(), dynamic("a" as any));
+            """;
+        Assert.Equal("24 15 a123\n", TestHarness.Run(source, mode));
+    }
+
+    [Fact]
+    public void NumericLiteralSpread_UsesScalarCompanionWithoutPerCallPacking()
+    {
+        const string source = """
+            function add4(...v: number[]): number { return v[0] + v[1] + v[2] + v[3]; }
+            function run(n: number): number {
+                const tail: number[] = [1, 2, 3];
+                let sum: number = 0.5;
+                for (let i = 0; i < n; i++) sum = sum + add4(i, ...tail);
+                return sum;
+            }
+            console.log(run(3));
+            """;
+        var (errors, output) = TestHarness.CompileVerifyAndRun(source);
+        Assert.Empty(errors);
+        Assert.Equal("21.5\n", output);
+        var caller = FindFunction(Compile(source), "run");
+        var instructions = ReadInstructions(caller).ToArray();
+        Assert.Contains(instructions, i => i.Operand is MethodBase method
+            && method.Name.Contains("add4$rest$arity4", StringComparison.Ordinal));
+        Assert.DoesNotContain(instructions, i =>
+            i.Operand is MethodBase { Name: "CreateNumericRest" or "IterateIntoList" or "FinishRest" or "Add" });
+        var run = caller.CreateDelegate<Func<double, double>>();
+        long small = AllocationTestHelper.MeasureRunAllocations(() => run(100), 5550.5).Min();
+        long large = AllocationTestHelper.MeasureRunAllocations(() => run(100_000), 5000550000.5).Min();
+        Assert.True(large <= small + 1024, $"Rest spread allocated {small} vs {large} bytes.");
+    }
+
+    [Theory, ModeData]
     public void DynamicRestUses_RetainOrdinaryArraySemantics(ExecutionMode mode)
     {
         const string source = """

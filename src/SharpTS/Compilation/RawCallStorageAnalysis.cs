@@ -290,6 +290,8 @@ internal sealed partial class RawCallStorageAnalysis
         protected override void VisitGet(Expr.Get expression)
         {
             if (collect && expression.Name.Lexeme == "length") Analysis._arrayReadReceivers.Add(expression.Object);
+            if (collect && expression.Object is Expr.Variable && IsNumericDestination(Analysis._map.Get(expression)))
+                Analysis._recordReads.Add(expression);
             if (collect && _emittedSourceBody && PrimitiveFieldValueAnalysis.IsErasedGenericField(expression, Analysis._map))
                 Analysis._erasedGenericFieldReads.Add(expression);
             base.VisitGet(expression);
@@ -405,11 +407,12 @@ internal sealed partial class RawCallStorageAnalysis
                 _ => null
             };
             if (collect && _emittedSourceBody && setterValue is not null)
-            {
                 Analysis._argumentSites.Add(new(null, Array.AsReadOnly(new[] { setterValue })));
-                if (expression is Expr.Set or Expr.SetIndex)
-                    Analysis._recordWrites.Add(expression);
-            }
+            if (collect && _emittedSourceBody && expression is
+                Expr.Set or Expr.SetIndex or Expr.LogicalSet or Expr.LogicalSetIndex or
+                Expr.CompoundSet { Operator.Type: TokenType.PLUS_EQUAL } or
+                Expr.CompoundSetIndex { Operator.Type: TokenType.PLUS_EQUAL })
+                Analysis._recordWrites.Add(expression);
             base.Visit(expression);
         }
         protected virtual void Slot(object declaration, Token name, Expr? initializer, Stmt.Parameter? parameter = null) =>

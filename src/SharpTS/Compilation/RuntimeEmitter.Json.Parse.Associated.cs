@@ -33,7 +33,7 @@ public partial class RuntimeEmitter
         var supportedShapes = inputs.JsonScalarRecordShapes
             .OrderBy(pair => pair.Key, StringComparer.Ordinal)
             .Where(pair => inputs.JsonTypedScalarRecordCtors.ContainsKey(pair.Key))
-            .Where(pair => IsDirectlyParseable(pair.Value))
+            .Where(pair => IsDirectlyParseableJsonShape(pair.Value))
             .Select((pair, ordinal) => (
                 Fingerprint: pair.Key,
                 Shape: pair.Value,
@@ -41,7 +41,9 @@ public partial class RuntimeEmitter
                     $"ParseJsonAssociatedRecord{ordinal}",
                     MethodAttributes.Private | MethodAttributes.Static,
                     _types.Object,
-                    [_types.String, _types.Int32.MakeByRefType(), _types.Object])))
+                    JsonArrayHintField(pair.Value) >= 0
+                        ? [_types.String, _types.Int32.MakeByRefType(), _types.Object, _types.Int32]
+                        : [_types.String, _types.Int32.MakeByRefType(), _types.Object])))
             .ToArray();
 
         foreach (var parser in supportedShapes)
@@ -67,7 +69,7 @@ public partial class RuntimeEmitter
             "TryParseJsonAssociated",
             MethodAttributes.Private | MethodAttributes.Static,
             _types.Boolean,
-            [_types.String, _types.Object, _types.Object.MakeByRefType()]);
+            [_types.String, _types.Object, _types.Object.MakeByRefType(), _types.Int32]);
         method.SetImplementationFlags(MethodImplAttributes.AggressiveOptimization);
 
         var il = method.GetILGenerator();
@@ -94,6 +96,8 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Ldloca, indexLocal);
             il.Emit(OpCodes.Ldarg_1);
+            if (JsonArrayHintField(parser.Shape) >= 0)
+                il.Emit(OpCodes.Ldarg_3);
             il.Emit(OpCodes.Call, parser.Method);
             il.Emit(OpCodes.Stloc, resultLocal);
 
@@ -119,18 +123,6 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldc_I4_0);
         il.Emit(OpCodes.Ret);
         return method;
-
-        bool IsDirectlyParseable(JsonSerializationShape shape) => shape switch
-        {
-            JsonSerializationShape.Number => true,
-            JsonSerializationShape.String => true,
-            JsonSerializationShape.Boolean => true,
-            JsonSerializationShape.Record record =>
-                record.Fields.All(field => IsDirectlyParseable(field.Value)),
-            JsonSerializationShape.Array { Element: JsonSerializationShape.Record record } =>
-                IsDirectlyParseable(record),
-            _ => false
-        };
 
         void EmitRecordParser(
             string fingerprint,
@@ -230,6 +222,8 @@ public partial class RuntimeEmitter
                         parserIl.Emit(OpCodes.Ldarg_0);
                         parserIl.Emit(OpCodes.Ldarg_1);
                         EmitLoadFieldDescriptor(parserIl, fieldIndex);
+                        if (JsonArrayHintField(record) >= 0)
+                            parserIl.Emit(OpCodes.Ldc_I4_0);
                         parserIl.Emit(OpCodes.Call,
                             parsersByFingerprint[childFingerprint]);
                         parserIl.Emit(OpCodes.Stloc, destination);
@@ -275,6 +269,16 @@ public partial class RuntimeEmitter
                 parserIl.Emit(OpCodes.Stloc, elementDescriptor);
                 EmitNewJsonArray(parserIl, inputs.ArrayCtor);
                 parserIl.Emit(OpCodes.Stloc, elements);
+                if (fieldIndex == JsonArrayHintField(shape))
+                {
+                    // Only reserve storage. The parser still consumes and
+                    // constructs every element, including on repeated parses.
+                    parserIl.Emit(OpCodes.Ldloc, elements);
+                    parserIl.Emit(OpCodes.Ldarg_3);
+                    parserIl.Emit(OpCodes.Callvirt, _types.GetMethod(
+                        _types.ListOfObject, "EnsureCapacity", _types.Int32));
+                    parserIl.Emit(OpCodes.Pop);
+                }
 
                 EmitLoadCurrentChar(parserIl);
                 parserIl.Emit(OpCodes.Ldc_I4, (int)']');
@@ -288,6 +292,8 @@ public partial class RuntimeEmitter
                 parserIl.Emit(OpCodes.Ldarg_0);
                 parserIl.Emit(OpCodes.Ldarg_1);
                 parserIl.Emit(OpCodes.Ldloc, elementDescriptor);
+                if (JsonArrayHintField(elementRecord) >= 0)
+                    parserIl.Emit(OpCodes.Ldc_I4_0);
                 parserIl.Emit(OpCodes.Call, elementParser);
                 parserIl.Emit(OpCodes.Callvirt,
                     _types.GetMethod(_types.ListOfObject, "Add", [_types.Object]));
@@ -340,6 +346,16 @@ public partial class RuntimeEmitter
             }
         }
     }
+
+    private static bool IsDirectlyParseableJsonShape(JsonSerializationShape shape) => shape switch
+    {
+        JsonSerializationShape.Number or JsonSerializationShape.String or JsonSerializationShape.Boolean => true,
+        JsonSerializationShape.Record record =>
+            record.Fields.All(field => IsDirectlyParseableJsonShape(field.Value)),
+        JsonSerializationShape.Array { Element: JsonSerializationShape.Record record } =>
+            IsDirectlyParseableJsonShape(record),
+        _ => false
+    };
 
     private MethodBuilder EmitJsonAssociatedConsumeLiteral(TypeBuilder typeBuilder)
     {

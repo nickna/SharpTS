@@ -24,11 +24,12 @@ public sealed partial class StableDestructuringLoadTests
         """;
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void MaterializedNumericLoops_HoistReadsAndRetainFixedAllocations(bool carrier)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void MaterializedNumericLoops_HoistReadsAndRetainFixedAllocations(bool carrier, bool direct)
     {
-        string source = MaterializedLoopSource(carrier);
+        string source = direct ? DirectLoopSource : MaterializedLoopSource(carrier);
         Assembly assembly = Compile(source);
         MethodInfo method = FindFunction(assembly, "reduce");
         var instructions = ReadInstructions(method).ToArray();
@@ -70,6 +71,56 @@ public sealed partial class StableDestructuringLoadTests
         Assert.ThrowsAny<Exception>(() => reduce(100));
         cancel.SetValue(null, false);
         Assert.Equal(300, reduce(100));
+    }
+
+    private const string DirectLoopSource = """
+        type Point = { x: number; y: number };
+        function reduce(n: number): number {
+            const point: Point = { x: 1, y: 2 };
+            const alias: any = point;
+            alias.extra = true;
+            let total: number = 0;
+            for (let i = 0; i < n; i++) total = total + point.x + point.y;
+            return total;
+        }
+        """;
+
+    [Theory, ModeData]
+    public void DirectReads_RespectRoundingOrderAndNegativeZero(ExecutionMode mode)
+    {
+        var source = DirectLoopSource.Replace("x: 1, y: 2", "x: -1e16, y: 0.5")
+            .Replace("total: number = 0", "total: number = 1e16") + "\nconsole.log(reduce(1));";
+        Assert.Equal("0.5\n", TestHarness.Run(source, mode));
+        var negative = DirectLoopSource.Replace("x: 1, y: 2", "x: -0, y: -0")
+            .Replace("total: number = 0", "total: number = -0") + "\nconsole.log(Object.is(reduce(2), -0));";
+        Assert.Equal("true\n", TestHarness.Run(negative, mode));
+    }
+
+    [Theory, ModeData]
+    public void DirectReads_KeepLiveEffectsAndZeroTripBehavior(ExecutionMode mode)
+    {
+        var source = DirectLoopSource.Replace("alias.extra = true;", """
+            delete alias.x;
+            Object.setPrototypeOf(alias, {
+                get x(): number { console.log("read"); alias.y++; return 1; }
+            });
+            """) + "\nconsole.log(reduce(0)); console.log(reduce(2));";
+        Assert.Equal("0\nread\nread\n9\n", TestHarness.Run(source, mode));
+        var writes = DirectLoopSource.Replace("total = total + point.x + point.y;",
+            "{ alias.y = i; total = total + point.x + point.y; }") + "\nconsole.log(reduce(3));";
+        Assert.Equal("6\n", TestHarness.Run(writes, mode));
+    }
+
+    [Theory]
+    [InlineData("alias.y = '2';")]
+    [InlineData("alias.y &&= '2';")]
+    [InlineData("alias['y'] += '';")]
+    [InlineData("Object.defineProperty(alias, 'y', { get() { return '2'; } });")]
+    public void DirectReads_DynamicStringStillConcatenates(string write)
+    {
+        var source = DirectLoopSource.Replace("alias.extra = true;", write)
+            + "\nconsole.log(reduce(2), typeof reduce(2));";
+        Assert.Equal("1212 string\n", TestHarness.RunCompiled(source));
     }
 
     [Fact]

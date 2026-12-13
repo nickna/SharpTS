@@ -941,11 +941,12 @@ public abstract partial class ExpressionEmitterBase
         // immutable aliases. Evaluating the arguments still occurs exactly once,
         // in source order; only unobservable rest materialization is removed.
         var parameters = companion.GetParameters();
-        var arguments = new LocalBuilder[call.Arguments.Count];
+        var inputs = Ctx.RuntimeFeatures?.NumericRestSpreadArguments.GetValueOrDefault(call) ?? call.Arguments;
+        var arguments = new LocalBuilder[inputs.Count];
         for (int i = 0; i < arguments.Length; i++)
         {
-            EmitExpression(call.Arguments[i]);
-            EmitConversionForParameter(call.Arguments[i], parameters[i].ParameterType);
+            EmitExpression(inputs[i]);
+            EmitConversionForParameter(inputs[i], parameters[i].ParameterType);
             arguments[i] = IL.DeclareLocal(parameters[i].ParameterType);
             IL.Emit(OpCodes.Stloc, arguments[i]);
         }

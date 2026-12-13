@@ -8,20 +8,20 @@ internal sealed partial class RawCallStorageAnalysis
     internal bool HasDynamicNumericArgumentProducer { get; private set; }
 
     private readonly List<Expr> _recordWrites = [];
+    private readonly List<Expr.Get> _recordReads = [];
     private readonly List<(Expr.Get Read, List<Expr> Values)> _recordReadSources = [];
 
-    // A checked numeric destructuring binding can receive a string or object
+    // A checked numeric field (direct or destructured) can receive a string or object
     // through an any alias. Follow const aliases to the same source binding,
     // then use the existing raw-value flow for the affected property only.
     private void CollectRecordReadSources()
     {
-        if (_recordWrites.Count == 0 && Calls.Count == 0) return;
+        if (_recordReads.Count == 0 || (_recordWrites.Count == 0 && Calls.Count == 0)) return;
         var sources = new Dictionary<Token, BindingSymbol>(ReferenceEqualityComparer.Instance);
         foreach (var slot in _slots)
             if (slot.Declaration is Stmt.Var { DestructuringSource: DestructuringSourceKind.Object } &&
                 slot.Initializer != null && ResolveRecord(slot.Initializer) is { } source)
                 sources[slot.Name] = source;
-        if (sources.Count == 0) return;
 
         var writes = new Dictionary<(BindingSymbol, string?), List<Expr>>();
         // A dynamic key can reach any property on the same record.
@@ -41,10 +41,20 @@ internal sealed partial class RawCallStorageAnalysis
         }
         foreach (var write in _recordWrites)
         {
-            if (write is Expr.Set set && ResolveRecord(set.Object) is { } target)
-                AddWrite(target, set.Name.Lexeme, set.Value);
-            if (write is Expr.SetIndex index && ResolveRecord(index.Object) is { } indexed)
-                AddWrite(indexed, KnownKey(index.Index), index.Value);
+            // A logical assignment can store its RHS verbatim. For += it is
+            // the result of addition that may have become a string.
+            var (receiver, key, value) = write switch
+            {
+                Expr.Set set => (set.Object, set.Name.Lexeme, set.Value),
+                Expr.SetIndex set => (set.Object, KnownKey(set.Index), set.Value),
+                Expr.LogicalSet set => (set.Object, set.Name.Lexeme, set.Value),
+                Expr.LogicalSetIndex set => (set.Object, KnownKey(set.Index), set.Value),
+                Expr.CompoundSet set => (set.Object, set.Name.Lexeme, write),
+                Expr.CompoundSetIndex set => (set.Object, KnownKey(set.Index), write),
+                _ => throw new InvalidOperationException("Unexpected record write.")
+            };
+            if (ResolveRecord(receiver) is { } target)
+                AddWrite(target, key, value);
         }
 
         // A descriptor may install an arbitrary value or an observable getter.
@@ -59,20 +69,22 @@ internal sealed partial class RawCallStorageAnalysis
             definitions.Add((target, method.Name.Lexeme == "defineProperty" ? KnownKey(call.Arguments[1]) : null));
         }
 
-        foreach (var slot in _slots)
-            if (slot.Initializer is Expr.Get { Object: Expr.Variable temp } get &&
-                sources.TryGetValue(temp.Name, out var source) && IsNumericDestination(_map.Get(get)))
+        if (writes.Count == 0 && definitions.Count == 0) return;
+        foreach (var get in _recordReads)
+        {
+            if (get.Object is not Expr.Variable receiver) continue;
+            var source = sources.GetValueOrDefault(receiver.Name) ?? ResolveRecord(receiver);
+            if (source is null) continue;
+            if (definitions.Contains((source, get.Name.Lexeme)) || definitions.Contains((source, null)))
             {
-                if (definitions.Contains((source, get.Name.Lexeme)) || definitions.Contains((source, null)))
-                {
-                    MarkDynamicNumericArgument(get);
-                    continue;
-                }
-                if (writes.TryGetValue((source, get.Name.Lexeme), out var direct))
-                    _recordReadSources.Add((get, direct));
-                if (writes.TryGetValue((source, null), out var unknown))
-                    _recordReadSources.Add((get, unknown));
+                MarkDynamicNumericArgument(get);
+                continue;
             }
+            if (writes.TryGetValue((source, get.Name.Lexeme), out var direct))
+                _recordReadSources.Add((get, direct));
+            if (writes.TryGetValue((source, null), out var unknown))
+                _recordReadSources.Add((get, unknown));
+        }
 
         BindingSymbol? ResolveRecord(Expr expression)
         {

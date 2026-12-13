@@ -1052,6 +1052,7 @@ public partial class ILEmitter
             var ascending = GetAscendingIntegerLoop(f, activeIntCounter);
             var packedLoopComplete = EmitGuardedNumericRestReduction(f, activeIntCounter)
                 ?? EmitGuardedModularSum(f, ascending)
+                ?? EmitGuardedAtomicIncrementLoop(f, ascending)
                 ?? EmitGuardedRemainderReduction(f, ascending?.TripCount)
                 ?? EmitCountedIndexWriteReservation(f, activeIntCounter)
                 ?? EmitPackedPrefixSum(f, activeIntCounter);
@@ -2632,6 +2633,7 @@ public partial class ILEmitter
             var addition = TryPlanIteratorAddition(f);
             if (addition is not null)
             {
+                EmitGuardedIteratorRangeSum(f, iterableLocal, iteratorObjLocal, nextMethodLocal, addition, afterLoopLabel);
                 IL.Emit(OpCodes.Ldc_I4_0);
                 IL.Emit(OpCodes.Stloc, addition.Pending);
                 _ctx.ExceptionBlockDepth++;
