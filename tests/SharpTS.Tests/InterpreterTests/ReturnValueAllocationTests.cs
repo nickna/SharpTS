@@ -32,6 +32,40 @@ public sealed class ReturnValueAllocationTests
     }
 
     [Fact]
+    public void DirectParameterReturnStillEvaluatesDefaultForMissingOrUndefinedInput()
+    {
+        // The shared harness installs a timeout, which disables activation elision.
+        using var interpreter = new Interpreter(TextWriter.Null, TextWriter.Null);
+        var statements = TestHarness.ParseOrThrow("""
+            let calls = 0;
+            function identity(n = ++calls) { return n; }
+            identity;
+            """);
+        new VariableResolver(interpreter).Resolve(statements);
+        var function = Assert.IsType<SharpTSFunction>(interpreter.InterpretRepl(statements));
+        Assert.True(interpreter.CanOmitSynchronousScope);
+        Assert.Equal(1, function.CallV2(interpreter, []).AsNumber());
+        Assert.Equal(7, function.CallV2(interpreter, [RuntimeValue.FromNumber(7)]).AsNumber());
+        Assert.Equal(2, function.CallV2(interpreter, [RuntimeValue.Undefined]).AsNumber());
+    }
+
+    [Fact]
+    public void DirectNumericGuardKeepsSignedZeroAndFallsBackForCoercion()
+    {
+        using var interpreter = new Interpreter(TextWriter.Null, TextWriter.Null);
+        var declaration = Assert.IsType<Stmt.Function>(Assert.Single(TestHarness.ParseOrThrow("""
+            function select(n: any): any { if (n <= 1) return n; return 7; }
+            """)));
+        var function = new SharpTSFunction(declaration, interpreter.Environment);
+        Assert.True(interpreter.CanOmitSynchronousScope);
+        var zero = function.CallV2(interpreter, [RuntimeValue.FromNumber(-0d)]);
+        Assert.Equal(double.NegativeInfinity, 1 / zero.AsNumber());
+        Assert.Equal(7, function.CallV2(interpreter, [RuntimeValue.FromNumber(double.NaN)]).AsNumber());
+        Assert.Equal("1", function.CallV2(interpreter, [RuntimeValue.FromString("1")]).ToObject());
+        Assert.Equal(7, function.CallV2(interpreter, [RuntimeValue.FromString("2")]).AsNumber());
+    }
+
+    [Fact]
     public void ParameterReturnsKeepHostNormalizationAndCancellationChecks()
     {
         using var interpreter = new Interpreter(TextWriter.Null, TextWriter.Null);

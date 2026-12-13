@@ -35,6 +35,24 @@ public sealed class NumericIterationTests
     }
 
     [Fact]
+    public void ScopeElisionRechecksTheAccumulatorAfterANonnumericElement()
+    {
+        using var interpreter = new Interpreter(TextWriter.Null, TextWriter.Null);
+        var statements = TestHarness.ParseOrThrow("""
+            function sum() {
+                let total: any = 0;
+                for (const item of [1, 2, "x", 4]) total = total + item;
+                return total;
+            }
+            sum;
+            """);
+        new VariableResolver(interpreter).Resolve(statements);
+        var sum = Assert.IsType<SharpTSFunction>(interpreter.InterpretRepl(statements));
+        Assert.True(interpreter.CanOmitSynchronousScope);
+        Assert.Equal("3x4", sum.CallV2(interpreter, []).ToObject());
+    }
+
+    [Fact]
     public void PendingTimerSeesTheIterationBinding()
     {
         using var interpreter = new Interpreter(TextWriter.Null, TextWriter.Null);
