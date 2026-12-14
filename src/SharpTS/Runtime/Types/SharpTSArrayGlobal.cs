@@ -123,6 +123,7 @@ public sealed class SharpTSArrayPrototype : ISharpTSMutableBuiltIn, ISharpTSSymb
 {
     internal SharpTSArrayGlobal? RealmConstructor { get; set; }
     private readonly PrototypePropertyOverlay _overlay;
+    private readonly ISharpTSCallable _intrinsicValues;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, ArrayPrototypeMethodWrapper>
         _methodCache = new(StringComparer.Ordinal);
 
@@ -131,6 +132,10 @@ public sealed class SharpTSArrayPrototype : ISharpTSMutableBuiltIn, ISharpTSSymb
         _overlay = new(IsBuiltIn);
         _overlay.DefineProperty("length", new SharpTSPropertyDescriptor(
             0d, writable: true, enumerable: false, configurable: false));
+        // The two properties initially share one function, but either can later
+        // be redefined or deleted independently.
+        _intrinsicValues = (ISharpTSCallable)GetBuiltInMember("values")!;
+        _overlay.DefineProperty(SharpTSSymbol.Iterator, SharpTSPropertyDescriptor.ForMethod(_intrinsicValues));
     }
 
     public bool HasExtra(string name) => _overlay.HasExtra(name);
@@ -155,6 +160,12 @@ public sealed class SharpTSArrayPrototype : ISharpTSMutableBuiltIn, ISharpTSSymb
         => _overlay.GetOwnPropertyDescriptor(name, GetMember, configurable: name != "length");
     public ISharpTSCallable? GetExtraGetter(string name) => _overlay.GetGetter(name);
     public ISharpTSCallable? GetExtraSetter(string name) => _overlay.GetSetter(name);
+    internal bool DefineProperty(SharpTSSymbol symbol, SharpTSPropertyDescriptor descriptor)
+        => _overlay.DefineProperty(symbol, descriptor);
+    internal SharpTSPropertyDescriptor? GetOwnPropertyDescriptor(SharpTSSymbol symbol)
+        => _overlay.GetOwnPropertyDescriptor(symbol);
+    internal bool DeleteBySymbolStrict(SharpTSSymbol symbol, bool strictMode)
+        => _overlay.DeleteBySymbolStrict(symbol, strictMode);
     bool ISharpTSSymbolPropertyBag.HasSymbolProperty(SharpTSSymbol symbol)
         => _overlay.HasSymbolProperty(symbol);
     object? ISharpTSSymbolPropertyBag.GetBySymbol(SharpTSSymbol symbol)
@@ -178,8 +189,12 @@ public sealed class SharpTSArrayPrototype : ISharpTSMutableBuiltIn, ISharpTSSymb
                 static (key, implementation) => new ArrayPrototypeMethodWrapper(key, implementation), method);
     }
 
-    internal ISharpTSCallable GetIntrinsicValuesMethod()
-        => (ISharpTSCallable)GetBuiltInMember("values")!;
+    internal ISharpTSCallable GetIntrinsicValuesMethod() => _intrinsicValues;
+
+    // Reading backing storage cannot invoke an accessor. Missing properties
+    // and accessors must go through ordinary protocol acquisition.
+    internal bool HasIntrinsicIterator =>
+        ReferenceEquals(_overlay.GetBySymbol(SharpTSSymbol.Iterator), _intrinsicValues);
 
     internal BuiltInMethod? GetUnmodifiedMethod(string name)
         => _overlay.IsUnmodified(name) ? ArrayBuiltIns.GetPrototypeMethod(name) : null;

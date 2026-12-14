@@ -1447,6 +1447,7 @@ public partial class Interpreter
             SharpTSClass klass => klass.DeleteStaticSymbolProperty(symbol, strictMode),
             SharpTSClassPrototype prototype => prototype.DeleteBySymbolStrict(symbol, strictMode),
             SharpTSArray array => array.DeleteBySymbolStrict(symbol, strictMode),
+            SharpTSArrayPrototype prototype => prototype.DeleteBySymbolStrict(symbol, strictMode),
             SharpTSTypedArray typedArray => typedArray.DeleteBySymbolStrict(symbol, strictMode),
             SharpTSDate date => date.DeleteBySymbolStrict(symbol, strictMode),
             SharpTSMath math => math.DeleteBySymbolStrict(symbol, strictMode),

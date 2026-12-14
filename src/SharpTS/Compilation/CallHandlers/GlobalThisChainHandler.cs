@@ -66,7 +66,7 @@ public class GlobalThisChainHandler : ICallHandler
                 emitter.SetStackType(StackType.Double);
             }
             else if (namespaceName == "Math"
-                && MathStaticEmitter.EmitsUnboxedFixedArityMinMax(
+                && MathStaticEmitter.EmitsUnboxedMinMax(
                     emitter, methodName, call.Arguments))
             {
                 emitter.SetStackType(StackType.Double);

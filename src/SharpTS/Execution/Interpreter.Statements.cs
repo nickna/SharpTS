@@ -1004,17 +1004,10 @@ public partial class Interpreter
             return EnumerateWithIteratorProtocol(iteratorFn);
         }
 
-        // Subclass and explicit prototypes can replace the iterator without an
-        // own slot. Acquire it once before considering indexed enumeration.
+        // A for-of loop requires an iterator even if the prototype hides it.
         if (iterable is SharpTSArray array && RequiresArrayIteratorProtocol(array))
-        {
-            var iteratorFn = GetSymbolPropertyValue(array, SharpTSSymbol.Iterator);
-            if (iteratorFn is not ISharpTSCallable)
-                throw new ThrowException(new SharpTSTypeError(
-                    "[Symbol.iterator] must be a function"));
-            iteratorFn = BindMemberCallReceiver(iteratorFn, array)!;
-            return EnumerateWithIteratorProtocol(iteratorFn);
-        }
+            return GetArrayIteratorElements(array) ??
+                throw new ThrowException(new SharpTSTypeError("[Symbol.iterator] must be a function"));
 
         // Check for Symbol.iterator on SharpTSObject
         if (iterable is SharpTSObject obj)
@@ -1069,10 +1062,21 @@ public partial class Interpreter
         return null;
     }
 
-    private static bool RequiresArrayIteratorProtocol(SharpTSArray array)
+    private IEnumerable<object?>? GetArrayIteratorElements(SharpTSArray array)
+    {
+        var iteratorFn = GetSymbolPropertyValue(array, SharpTSSymbol.Iterator);
+        if (iteratorFn is null or SharpTSUndefined)
+            return null;
+        if (iteratorFn is not ISharpTSCallable)
+            throw new ThrowException(new SharpTSTypeError("[Symbol.iterator] must be a function"));
+        return EnumerateWithIteratorProtocol(BindMemberCallReceiver(iteratorFn, array)!);
+    }
+
+    private bool RequiresArrayIteratorProtocol(SharpTSArray array)
         => array.HasSymbolProperty(SharpTSSymbol.Iterator)
             || array.HasExplicitPrototype
-            || array is SharpTSArraySubclassInstance;
+            || array is SharpTSArraySubclassInstance
+            || (array.IntrinsicPrototype ?? _arrayPrototype) is { HasIntrinsicIterator: false };
 
     /// <summary>
     /// Iterates using the JavaScript iterator protocol: calls next() until done is true.
@@ -1095,10 +1099,17 @@ public partial class Interpreter
                 "[Symbol.iterator] must be a function"));
         }
 
-        // An overridden array @@iterator can delegate to the intrinsic
-        // values() function, which returns the native iterator wrapper. Consume
-        // that wrapper's current state just as guest iterator objects are
-        // consumed below, including closing it when the consumer stops early.
+        // A guest factory can return an array iterator with its own next or
+        // return method. Capture next once and look up return only on close.
+        if (iterator is SharpTSArrayIterator or SharpTSGenerator)
+        {
+            if (GetPropertyValue(iterator, "next") is not ISharpTSCallable next)
+                throw new ThrowException(new SharpTSTypeError("Iterator.next must be a function."));
+            foreach (var step in EnumerateIteratorRecord(new(iterator, next)))
+                yield return step.BoxedValue;
+            yield break;
+        }
+
         if (iterator is SharpTSIterator nativeIterator)
         {
             bool nativeDone = true;
@@ -1120,15 +1131,6 @@ public partial class Interpreter
                 if (!nativeDone)
                     nativeIterator.Return(SharpTSUndefined.Instance);
             }
-        }
-
-        if (iterator is SharpTSGenerator generator)
-        {
-            if (GetPropertyValue(generator, "next") is not ISharpTSCallable next)
-                throw new ThrowException(new SharpTSTypeError("Iterator.next must be a function."));
-            foreach (var step in EnumerateIteratorRecord(new(generator, next)))
-                yield return step.BoxedValue;
-            yield break;
         }
 
         if (iterator is IEnumerable<object?> directEnumerable and not SharpTSObject and not SharpTSInstance)
@@ -1341,6 +1343,14 @@ public partial class Interpreter
     /// </summary>
     internal bool TryGetIterableElements(object? value, [NotNullWhen(true)] out IEnumerable<object?>? elements)
     {
+        // Array.from reads indices if GetMethod returns undefined. A spread
+        // must reject the same source. Do not fall back to native enumeration.
+        if (value is SharpTSArray array)
+        {
+            elements = RequiresArrayIteratorProtocol(array) ? GetArrayIteratorElements(array) : array;
+            return elements != null;
+        }
+
         // Prefer the guest protocol before falling back to known native carriers.
         elements = TryGetSymbolIterator(value);
         if (elements != null)
@@ -1353,7 +1363,6 @@ public partial class Interpreter
         // Fall back to known iterable types
         elements = value switch
         {
-            SharpTSArray array => array,
             SharpTSMap map => map.Entries().Elements,      // yields [key, value] arrays
             SharpTSSet set => set.Values().Elements,       // yields values
             SharpTSIterator iter => iter.Elements,

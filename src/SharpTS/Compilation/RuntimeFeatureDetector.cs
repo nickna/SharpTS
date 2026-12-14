@@ -48,6 +48,7 @@ public sealed partial class RuntimeFeatureDetector
     };
     private readonly HashSet<string> _stringPrototypeAliases = new(StringComparer.Ordinal);
     private readonly HashSet<string> _arrayConstructorAliases = new(StringComparer.Ordinal) { "Array" };
+    private readonly HashSet<string> _iteratorSymbolAliases = new(StringComparer.Ordinal);
     private readonly HashSet<string> _mathAliases = new(StringComparer.Ordinal)
     {
         "Math"
@@ -833,7 +834,7 @@ public sealed partial class RuntimeFeatureDetector
                     TrackGlobalObjectAlias(var.Name.Lexeme, var.Initializer);
                     TrackNumberAlias(var.Name.Lexeme, var.Initializer);
                     TrackStringAlias(var.Name.Lexeme, var.Initializer);
-                    TrackArrayConstructorAlias(var.Name.Lexeme, var.Initializer);
+                    TrackArrayAliases(var.Name.Lexeme, var.Initializer);
                     TrackMathAlias(var.Name.Lexeme, var.Initializer);
                     TrackDateAlias(var.Name.Lexeme, var.Initializer);
                     TrackRegExpAlias(var.Name.Lexeme, var.Initializer);
@@ -848,7 +849,7 @@ public sealed partial class RuntimeFeatureDetector
                 TrackGlobalObjectAlias(cst.Name.Lexeme, cst.Initializer);
                 TrackNumberAlias(cst.Name.Lexeme, cst.Initializer);
                 TrackStringAlias(cst.Name.Lexeme, cst.Initializer);
-                TrackArrayConstructorAlias(cst.Name.Lexeme, cst.Initializer);
+                TrackArrayAliases(cst.Name.Lexeme, cst.Initializer);
                 TrackMathAlias(cst.Name.Lexeme, cst.Initializer);
                 TrackDateAlias(cst.Name.Lexeme, cst.Initializer);
                 TrackRegExpAlias(cst.Name.Lexeme, cst.Initializer);
@@ -1360,7 +1361,7 @@ public sealed partial class RuntimeFeatureDetector
                     && si.Index is Expr.Literal { Value: "parseInt" })
                     _set.UsesGlobalParseIntMutation = true;
                 if (IsArrayPrototype(si.Object)
-                    || (CouldTargetArray(si.Object) && IsSymbolIterator(si.Index))
+                    || CouldWriteArrayIterator(si.Object, si.Index)
                     || si.Index is Expr.Literal { Value: "__proto__" }
                     || (si.Index is Expr.Literal { Value: string arrayMethod }
                         && IsArrayMutatorName(arrayMethod)
@@ -1531,7 +1532,7 @@ public sealed partial class RuntimeFeatureDetector
                 TrackGlobalObjectAlias(asg.Name.Lexeme, asg.Value);
                 TrackNumberAlias(asg.Name.Lexeme, asg.Value);
                 TrackStringAlias(asg.Name.Lexeme, asg.Value);
-                TrackArrayConstructorAlias(asg.Name.Lexeme, asg.Value);
+                TrackArrayAliases(asg.Name.Lexeme, asg.Value);
                 TrackMathAlias(asg.Name.Lexeme, asg.Value);
                 TrackDateAlias(asg.Name.Lexeme, asg.Value);
                 TrackRegExpAlias(asg.Name.Lexeme, asg.Value);
@@ -1638,7 +1639,7 @@ public sealed partial class RuntimeFeatureDetector
                 if (IsGlobalObject(csi.Object)
                     && csi.Index is Expr.Literal { Value: "parseInt" })
                     _set.UsesGlobalParseIntMutation = true;
-                if ((CouldTargetArray(csi.Object) && IsSymbolIterator(csi.Index))
+                if (CouldWriteArrayIterator(csi.Object, csi.Index)
                     || csi.Index is Expr.Literal { Value: string compoundArrayMethod }
                     && IsArrayMutatorName(compoundArrayMethod)
                     && CouldTargetArray(csi.Object))
@@ -1733,7 +1734,7 @@ public sealed partial class RuntimeFeatureDetector
                 if (IsGlobalObject(lsi.Object)
                     && lsi.Index is Expr.Literal { Value: "parseInt" })
                     _set.UsesGlobalParseIntMutation = true;
-                if ((CouldTargetArray(lsi.Object) && IsSymbolIterator(lsi.Index))
+                if (CouldWriteArrayIterator(lsi.Object, lsi.Index)
                     || lsi.Index is Expr.Literal { Value: string logicalArrayMethod }
                     && IsArrayMutatorName(logicalArrayMethod)
                     && CouldTargetArray(lsi.Object))
@@ -2450,10 +2451,12 @@ public sealed partial class RuntimeFeatureDetector
             || _typeMap?.Get(expr) is TypeInfo.Promise;
     }
 
-    private void TrackArrayConstructorAlias(string name, Expr initializer)
+    private void TrackArrayAliases(string name, Expr initializer)
     {
         if (IsArrayConstructor(initializer))
             _arrayConstructorAliases.Add(name);
+        if (IsSymbolIterator(initializer))
+            _iteratorSymbolAliases.Add(name);
     }
 
     private bool IsArrayConstructor(Expr expr) => ExpressionUnwrapper.Unwrap(expr) switch
@@ -2480,6 +2483,8 @@ public sealed partial class RuntimeFeatureDetector
             return true;
         return expr switch
         {
+            Expr.Variable variable => _iteratorSymbolAliases.Contains(variable.Name.Lexeme),
+            Expr.GetIndex { Object: Expr.Variable { Name.Lexeme: "Symbol" }, Index: Expr.Literal { Value: "iterator" } } => true,
             Expr.Get
             {
                 Object: Expr.Variable { Name.Lexeme: "Symbol" },
@@ -2495,6 +2500,24 @@ public sealed partial class RuntimeFeatureDetector
 
     private static bool IsArrayMutatorName(string name) =>
         name is "push" or "shift" or "unshift";
+
+    // An alias or parameter can erase the unique symbol type. The generic
+    // spread collector must still probe the live iterator before reading
+    // backing storage when a computed write could install an own method.
+    private bool CouldWriteArrayIterator(Expr receiver, Expr key)
+    {
+        if (!CouldTargetArray(receiver)) return false;
+        if (IsSymbolIterator(key)) return true;
+        return _typeMap?.Get(ExpressionUnwrapper.Unwrap(key)) is { } type && CouldBeIterator(type);
+
+        static bool CouldBeIterator(TypeInfo type) => type switch
+        {
+            TypeInfo.Symbol or TypeInfo.Any or TypeInfo.Unknown => true,
+            TypeInfo.UniqueSymbol { DeclarationId: "Symbol.iterator" } => true,
+            TypeInfo.Union union => union.Types.Any(CouldBeIterator),
+            _ => false
+        };
+    }
 
     private bool CouldTargetArray(Expr expr)
     {

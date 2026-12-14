@@ -1,5 +1,6 @@
 using SharpTS.Parsing;
 using SharpTS.Parsing.Visitors;
+using SharpTS.TypeSystem;
 
 namespace SharpTS.Compilation;
 
@@ -13,7 +14,7 @@ internal static class NumericRestCallBindingAnalyzer
 {
     public static Dictionary<Stmt.Function, List<Expr.Call>> Analyze(
         IReadOnlyList<Stmt> statements, IReadOnlyList<Stmt.Function> functions,
-        IReadOnlySet<Stmt.Function> stableFunctions)
+        IReadOnlySet<Stmt.Function> stableFunctions, TypeMap? types = null, RuntimeFeatureSet? features = null)
     {
         var globals = functions.Where(stableFunctions.Contains)
             .GroupBy(f => f.Name.Lexeme).Where(g => g.Count() == 1)
@@ -27,6 +28,10 @@ internal static class NumericRestCallBindingAnalyzer
         foreach (string name in globals.Keys.ToArray())
             if (moduleNames.Counts.GetValueOrDefault(name) != 1) globals.Remove(name);
 
+        var spreads = types != null && features is
+            { UsesArrayPrototypeMutation: false, UsesDynamicPropertyDescriptors: false,
+              UsesWithEnvironment: false, UsesAliasedGlobalEvaluator: false }
+            ? new LiteralSpreads(types) : null;
         new Calls(globals, moduleNames, result, allowAliases: false).VisitStatements(statements);
         foreach (var function in functions)
         {
@@ -35,9 +40,58 @@ internal static class NumericRestCallBindingAnalyzer
             foreach (var parameter in function.Parameters) names.Add(parameter.Name.Lexeme);
             foreach (var statement in function.Body) names.Visit(statement);
             if (names.HasUnresolvedBindingPattern) continue;
-            new Calls(globals, names, result, allowAliases: true).VisitStatements(function.Body);
+            new Calls(globals, names, result, allowAliases: true, spreads).VisitStatements(function.Body);
         }
+        spreads?.Publish(features!);
         return result;
+    }
+
+    // A const alone does not protect array contents. Require every source use of
+    // the binding to be a trailing spread after initialization, in the same
+    // function. This also excludes writes through aliases and captured uses.
+    private sealed class LiteralSpreads(TypeMap types)
+    {
+        private sealed record Tail(List<Expr> Elements)
+        {
+            public HashSet<Token> Uses { get; } = new(ReferenceEqualityComparer.Instance);
+            public List<Expr.Call> Calls { get; } = [];
+        }
+        private readonly Dictionary<BindingSymbol, Tail> _tails = new(ReferenceEqualityComparer.Instance);
+
+        public void Declare(Stmt.Const declaration)
+        {
+            if (declaration.Initializer is Expr.ArrayLiteral { Elements: var elements, HoleIndices: null or { Count: 0 } }
+                && elements.Count <= StableNumericRestFunctionAnalyzer.MaximumRestArity
+                && elements.All(value => value is Expr.Literal { Value: double })
+                && types.GetValueBinding(declaration.Name) is { } binding)
+            {
+                var tail = new Tail(elements);
+                tail.Uses.Add(declaration.Name);
+                _tails[binding] = tail;
+            }
+        }
+
+        public void Record(Expr.Call call, Stmt.Function target)
+        {
+            if (call.Arguments is not [.., Expr.Spread { IsMaterializedArguments: false, Expression: Expr.Variable source }]
+                || types.GetValueBinding(source.Name) is not { } binding
+                || !_tails.TryGetValue(binding, out var tail)
+                || call.Arguments.Take(call.Arguments.Count - 1).Any(arg => arg is not (Expr.Literal { Value: double } or Expr.Variable)))
+                return;
+            int arity = call.Arguments.Count - 1 + tail.Elements.Count;
+            if (arity > StableNumericRestFunctionAnalyzer.MaximumRestArity
+                || !StableNumericRestFunctionAnalyzer.ReturnsNumberForArity(target, arity)) return;
+            tail.Uses.Add(source.Name);
+            tail.Calls.Add(call);
+        }
+
+        public void Publish(RuntimeFeatureSet features)
+        {
+            types.RemoveBindingsWithUntrackedUses(_tails, tail => tail.Uses);
+            foreach (var tail in _tails.Values)
+                foreach (var call in tail.Calls)
+                    features.NumericRestSpreadArguments[call] = [.. call.Arguments.Take(call.Arguments.Count - 1), .. tail.Elements];
+        }
     }
 
     private sealed class Declarations : AstVisitorBase
@@ -72,7 +126,7 @@ internal static class NumericRestCallBindingAnalyzer
     }
 
     private sealed class Calls(Dictionary<string, Stmt.Function> globals, Declarations names,
-        Dictionary<Stmt.Function, List<Expr.Call>> result, bool allowAliases) : AstVisitorBase
+        Dictionary<Stmt.Function, List<Expr.Call>> result, bool allowAliases, LiteralSpreads? spreads = null) : AstVisitorBase
     {
         // The declaration node is retained to make the binding identity explicit.
         private readonly Dictionary<string, (Stmt.Const Binding, Stmt.Function Target)> _aliases = [];
@@ -90,6 +144,8 @@ internal static class NumericRestCallBindingAnalyzer
                         _aliases[declaration.Name.Lexeme] = (declaration, target);
                 }
                 else Visit(statement);
+                if (statement is Stmt.Const local && names.Counts.GetValueOrDefault(local.Name.Lexeme) == 1)
+                    spreads?.Declare(local);
             }
         }
 
@@ -108,6 +164,7 @@ internal static class NumericRestCallBindingAnalyzer
             {
                 if (!result.TryGetValue(target, out var calls)) result[target] = calls = [];
                 calls.Add(call);
+                spreads?.Record(call, target);
             }
             base.VisitCall(call);
         }

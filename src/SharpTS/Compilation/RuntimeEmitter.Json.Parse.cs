@@ -232,9 +232,28 @@ public partial class RuntimeEmitter
         // standards-complete Utf8JsonReader path below.
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Brfalse, genericParseLabel);
+        // Unwrap the per-string hint separately from the shared descriptor.
+        // The generic reader still needs the original descriptor on a miss.
+        var hintType = typeof(Tuple<object, int>);
+        var hint = il.DeclareLocal(hintType);
+        var capacity = il.DeclareLocal(_types.Int32);
+        var descriptorReady = il.DefineLabel();
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Isinst, hintType);
+        il.Emit(OpCodes.Stloc, hint);
+        il.Emit(OpCodes.Ldloc, hint);
+        il.Emit(OpCodes.Brfalse, descriptorReady);
+        il.Emit(OpCodes.Ldloc, hint);
+        il.Emit(OpCodes.Callvirt, hintType.GetProperty("Item1")!.GetMethod!);
+        il.Emit(OpCodes.Starg, (short)1);
+        il.Emit(OpCodes.Ldloc, hint);
+        il.Emit(OpCodes.Callvirt, hintType.GetProperty("Item2")!.GetMethod!);
+        il.Emit(OpCodes.Stloc, capacity);
+        il.MarkLabel(descriptorReady);
         il.Emit(OpCodes.Ldloc, strLocal);
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Ldloca, resultLocal);
+        il.Emit(OpCodes.Ldloc, capacity);
         il.Emit(OpCodes.Call, tryParseAssociated);
         il.Emit(OpCodes.Brfalse, genericParseLabel);
         il.Emit(OpCodes.Ldloc, resultLocal);

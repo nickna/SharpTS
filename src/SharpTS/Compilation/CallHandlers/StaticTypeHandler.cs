@@ -27,6 +27,10 @@ public class StaticTypeHandler : ICallHandler
             emitter.HasVariable("Array") || ctx.HasVisibleValueBinding("Array")))
             return false;
 
+        if (staticVar.Name.Lexeme == "Atomics" &&
+            (emitter.HasVariable("Atomics") || ctx.HasVisibleValueBinding("Atomics") || ctx.HasLoopBodyBindingAccess("Atomics")))
+            return false;
+
         if (staticVar.Name.Lexeme == "Number"
             && (emitter.HasVariable("Number")
                 || ctx.HasVisibleValueBinding("Number")
@@ -90,7 +94,7 @@ public class StaticTypeHandler : ICallHandler
             emitter.SetStackType(StackType.Double);
         }
         else if (staticVar.Name.Lexeme == "Math"
-            && MathStaticEmitter.EmitsUnboxedFixedArityMinMax(
+            && MathStaticEmitter.EmitsUnboxedMinMax(
                 emitter, staticGet.Name.Lexeme, call.Arguments))
         {
             emitter.SetStackType(StackType.Double);

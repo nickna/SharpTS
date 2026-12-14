@@ -28,6 +28,7 @@ public partial class RuntimeEmitter
 
     private readonly record struct ArrayIteratorInputs(
         EmittedArgumentsRuntime Arguments,
+        EmittedArrayStorageRuntime ArrayStorage,
         MethodInfo GetProperty,
         MethodInfo GetIndex,
         EmittedNumericCoercionRuntime NumericCoercion
@@ -76,7 +77,7 @@ public partial class RuntimeEmitter
 
     /// <summary>
     /// Emits the live iterator shared by Array.prototype entries/keys/values.
-    /// Its MoveNext reads Count and the current indexed value on every call,
+    /// Its MoveNext reads the logical length and current indexed value on every call,
     /// so mutations after iterator creation remain observable.
     /// </summary>
     private TypeBuilder DefineArrayIteratorType(ModuleBuilder moduleBuilder) =>
@@ -161,6 +162,7 @@ public partial class RuntimeEmitter
         var emitValue = il.DefineLabel();
         var emitEntry = il.DefineLabel();
         var storeCurrent = il.DefineLabel();
+        var checkArray = il.DefineLabel();
         var useListCount = il.DefineLabel();
         var haveLiveLength = il.DefineLabel();
         var liveLength = il.DeclareLocal(_types.Double);
@@ -183,7 +185,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldfld, arrayField);
         il.Emit(OpCodes.Isinst, inputs.Arguments.Type);
         il.Emit(OpCodes.Dup);
-        il.Emit(OpCodes.Brfalse, useListCount);
+        il.Emit(OpCodes.Brfalse, checkArray);
         il.Emit(OpCodes.Ldstr, "length");
         il.Emit(OpCodes.Call, inputs.GetProperty);
         il.Emit(OpCodes.Call, inputs.NumericCoercion.ToNumber);
@@ -192,6 +194,18 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldc_R8, 9007199254740991.0);
         il.Emit(OpCodes.Call, _types.GetMethod(_types.Math, "Clamp", _types.Double, _types.Double, _types.Double));
         il.Emit(OpCodes.Call, _types.GetMethod(_types.Math, "Truncate", _types.Double));
+        il.Emit(OpCodes.Stloc, liveLength);
+        il.Emit(OpCodes.Br, haveLiveLength);
+        // Sparse elements can extend past the dense list, even after iterator creation.
+        il.MarkLabel(checkArray);
+        il.Emit(OpCodes.Pop);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, arrayField);
+        il.Emit(OpCodes.Isinst, inputs.ArrayStorage.Type);
+        il.Emit(OpCodes.Dup);
+        il.Emit(OpCodes.Brfalse, useListCount);
+        il.Emit(OpCodes.Callvirt, inputs.ArrayStorage.LongLengthGetter);
+        il.Emit(OpCodes.Conv_R8);
         il.Emit(OpCodes.Stloc, liveLength);
         il.Emit(OpCodes.Br, haveLiveLength);
         il.MarkLabel(useListCount);
@@ -1537,6 +1551,25 @@ public partial class RuntimeEmitter
         // result below so an observable iterator getter is evaluated only once.
         if (inputs.UsesArrayPrototypeMutation)
         {
+            if (appendToExisting)
+            {
+                // Argument spread observes the actual array prototype chain.
+                // A replaced or deleted @@iterator must not silently fall back
+                // to walking the guest array's underlying CLR list.
+                var otherSource = il.DefineLabel();
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Isinst, inputs.ArrayStorage.Type);
+                il.Emit(OpCodes.Brfalse, otherSource);
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Ldarg_1);
+                il.Emit(OpCodes.Call, inputs.ObjectRead.Index);
+                il.Emit(OpCodes.Stloc, iterFnLocal);
+                il.Emit(OpCodes.Ldloc, iterFnLocal);
+                il.Emit(OpCodes.Isinst, inputs.UndefinedType);
+                il.Emit(OpCodes.Brtrue, throwLabel);
+                il.Emit(OpCodes.Br, customArrayIteratorLabel);
+                il.MarkLabel(otherSource);
+            }
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Ldarg_1);
             il.Emit(OpCodes.Call, inputs.IteratorProtocol.Function);

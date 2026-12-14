@@ -533,6 +533,24 @@ public static partial class ObjectBuiltIns
                 continue;
             }
 
+            if (args[i] is SharpTSArrayPrototype arrayPrototype)
+            {
+                // Snapshot all keys before any getter runs. Earlier reads can
+                // still remove a later property or change its enumerability.
+                foreach (var key in GetArrayPrototypeOwnKeys(arrayPrototype))
+                {
+                    if (key is SharpTSSymbol symbol)
+                    {
+                        if (arrayPrototype.GetOwnPropertyDescriptor(symbol)?.Enumerable == true)
+                            SetAssignedSymbol(interpreter, target, symbol,
+                                interpreter.GetSymbolPropertyValue(arrayPrototype, symbol));
+                    }
+                    else if (key is string name && arrayPrototype.GetOwnPropertyDescriptor(name)?.Enumerable == true)
+                        SetAssignedProperty(interpreter, target, name, interpreter.GetPropertyValue(arrayPrototype, name));
+                }
+                continue;
+            }
+
             if (args[i] is SharpTSTypedArray typedArraySource)
             {
                 var keys = typedArraySource.OwnStringKeys().Cast<object>()
@@ -977,6 +995,10 @@ public static partial class ObjectBuiltIns
                             "Cannot redefine symbol property"));
                     }
                     return target;
+                case SharpTSArrayPrototype arrayPrototype:
+                    if (!arrayPrototype.DefineProperty(symKey, descriptor))
+                        throw new ThrowException(new SharpTSTypeError("Cannot redefine symbol property"));
+                    return target;
                 case SharpTSNumberPrototype numberPrototype:
                     if (!numberPrototype.DefineOwnSymbolProperty(symKey, descriptor))
                         throw new ThrowException(new SharpTSTypeError("Cannot redefine symbol property"));
@@ -1245,6 +1267,8 @@ public static partial class ObjectBuiltIns
         if (target is SharpTSObjectPrototype symbolPrototype && propertyKey is SharpTSSymbol prototypeSymbol)
             return symbolPrototype.DefineOwnSymbolProperty(
                 prototypeSymbol, ToPropertyDescriptor(interpreter, descriptor));
+        if (target is SharpTSArrayPrototype arrayPrototype && propertyKey is SharpTSSymbol arraySymbol)
+            return arrayPrototype.DefineProperty(arraySymbol, ToPropertyDescriptor(interpreter, descriptor));
         if (target is SharpTSNumberPrototype numberPrototype
             && propertyKey is SharpTSSymbol numberSymbol)
             return numberPrototype.DefineOwnSymbolProperty(
@@ -1699,6 +1723,8 @@ public static partial class ObjectBuiltIns
                 return descriptor.ToObject();
             case SharpTSArray array when array.GetOwnPropertyDescriptor(key) is { } descriptor:
                 return descriptor.ToObject();
+            case SharpTSArrayPrototype arrayPrototype when arrayPrototype.GetOwnPropertyDescriptor(key) is { } descriptor:
+                return descriptor.ToObject();
             case SharpTSTypedArray typedArray when typedArray.GetOwnPropertyDescriptor(key) is { } descriptor:
                 return descriptor.ToObject();
             case SharpTSDate date when date.GetOwnPropertyDescriptor(key) is { } descriptor:
@@ -2007,6 +2033,7 @@ public static partial class ObjectBuiltIns
             SharpTSObjectNamespace objectNamespace => objectNamespace.OwnPropertyKeys().Cast<object?>().ToList(),
             SharpTSObjectPrototype objectPrototype => objectPrototype.OwnStringKeys().Cast<object?>()
                 .Concat(objectPrototype.GetSymbolPropertyNames()).ToList(),
+            SharpTSArrayPrototype arrayPrototype => GetArrayPrototypeOwnKeys(arrayPrototype),
             SharpTSObject obj => GetAllOwnPropertyNames(obj).Cast<object?>()
                 .Concat(obj.GetSymbolPropertyNames().Cast<object?>()).ToList(),
             SharpTSArrayGlobal arrayGlobal => arrayGlobal.OwnStringKeys().Cast<object?>().ToList(),
@@ -2060,6 +2087,9 @@ public static partial class ObjectBuiltIns
         return result;
     }
 
+    private static List<object?> GetArrayPrototypeOwnKeys(SharpTSArrayPrototype prototype)
+        => prototype.OwnStringKeys().Cast<object?>().Concat(prototype.GetSymbolPropertyNames()).ToList();
+
     /// <summary>
     /// Gets all own property names from a SharpTSObject, including accessor-only properties.
     /// </summary>
@@ -2088,6 +2118,7 @@ public static partial class ObjectBuiltIns
             ISharpTSOwnPropertyObject carrier => carrier.OwnProperties.OwnVisibleStringKeys().Cast<object?>().ToList(),
             SharpTSObjectNamespace objectNamespace => objectNamespace.OwnStringKeys().Cast<object?>().ToList(),
             SharpTSObjectPrototype objectPrototype => objectPrototype.OwnStringKeys().Cast<object?>().ToList(),
+            SharpTSArrayPrototype arrayPrototype => arrayPrototype.OwnStringKeys().Cast<object?>().ToList(),
             SharpTSArrayGlobal arrayGlobal => arrayGlobal.OwnStringKeys().Cast<object?>().ToList(),
             SharpTSObject obj => GetOwnPropertyNamesFromObject(obj),
             SharpTSGlobalThis globalObject => globalObject.OwnStringKeys().Cast<object?>().ToList(),
@@ -2673,6 +2704,7 @@ public static partial class ObjectBuiltIns
                 .OfType<SharpTSSymbol>().Cast<object?>().ToList(),
             SharpTSInstance inst => inst.GetSymbolPropertyNames().Select(s => (object?)s).ToList(),
             SharpTSArray array => array.GetSymbolPropertyNames().Select(s => (object?)s).ToList(),
+            SharpTSArrayPrototype prototype => prototype.GetSymbolPropertyNames().Cast<object?>().ToList(),
             SharpTSTypedArray typedArray => typedArray.GetSymbolPropertyNames().Cast<object?>().ToList(),
             SharpTSDate date => date.GetSymbolPropertyNames().Cast<object?>().ToList(),
             SharpTSMath math => math.GetSymbolPropertyNames().Select(s => (object?)s).ToList(),

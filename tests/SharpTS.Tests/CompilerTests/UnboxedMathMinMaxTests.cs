@@ -132,6 +132,41 @@ public sealed class UnboxedMathMinMaxTests
             TestHarness.Run(source, mode));
     }
 
+    [Fact]
+    public void NumericSpread_InheritedIteratorFallbackPassesIlVerification()
+    {
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(SharedTests.MathSpreadArgumentTests.InheritedIteratorSource));
+    }
+
+    [Fact]
+    public void NumericSpread_FoldsBothArrayRepresentationsWithoutPerCallAllocations()
+    {
+        const string source = """
+            function run(n: number): number {
+                const boxed: number[] = [1, 4, 2];
+                const packed: number[] = [];
+                packed.push(3); packed.push(7); packed.push(5);
+                let result: number = 0;
+                for (let i = 0; i < n; i++)
+                    result = result + Math.max(...boxed) + Math.min(...packed);
+                return result;
+            }
+            console.log(run(3));
+            """;
+        var (errors, output) = TestHarness.CompileVerifyAndRun(source);
+        Assert.Empty(errors);
+        Assert.Equal("21\n", output);
+        var method = FindFunction(Compile(source), "run");
+        var instructions = ReadInstructions(method).ToArray();
+        Assert.Contains(instructions, i => i.Operand is MethodBase { Name: "Min" });
+        Assert.Contains(instructions, i => i.Operand is MethodBase { Name: "Max" });
+        Assert.DoesNotContain(instructions, i => i.Operand is MethodBase { Name: "Add" });
+        var run = method.CreateDelegate<Func<double, double>>();
+        long small = AllocationTestHelper.MeasureRunAllocations(() => run(100), 700).Min();
+        long large = AllocationTestHelper.MeasureRunAllocations(() => run(100_000), 700_000).Min();
+        Assert.True(large <= small + 1024, $"Math spread allocated {small} vs {large} bytes.");
+    }
+
     [Theory, ModeData]
     public void DynamicSpreadAndStoredCalls_KeepGenericSemantics(ExecutionMode mode)
     {
@@ -195,7 +230,7 @@ public sealed class UnboxedMathMinMaxTests
     }
 
     [Fact]
-    public void FixedArityDynamicCallsCoerceWithoutPackingAndSpreadStillUsesAdapter()
+    public void FixedArityDynamicCallsCoerceWithoutPackingAndSpreadKeepsNumericFallback()
     {
         const string source = NumericLoopSource + """
             function dynamicMin(a: any, b: any): number {
@@ -217,7 +252,11 @@ public sealed class UnboxedMathMinMaxTests
             instruction.Operand is MethodBase { Name: "ToNumber" }));
         Assert.DoesNotContain(instructions, instruction =>
             instruction.OpCode == OpCodes.Newarr || instruction.OpCode == OpCodes.Box);
-        Assert.Contains(ReadInstructions(FindFunction(assembly, "spreadMax")), instruction =>
+        var spreadMax = FindFunction(assembly, "spreadMax");
+        Assert.Equal(typeof(double), spreadMax.ReturnType);
+        Assert.Contains(ReadInstructions(spreadMax), instruction =>
+            instruction.Operand is MethodBase { Name: "Max", DeclaringType: var type } && type == typeof(Math));
+        Assert.Contains(ReadInstructions(spreadMax), instruction =>
             instruction.Operand is MethodBase { Name: "MathMaxAdapter" });
 
         var (errors, output) = TestHarness.CompileVerifyAndRun(source);

@@ -24,11 +24,12 @@ public sealed partial class StableDestructuringLoadTests
         """;
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void MaterializedNumericLoops_HoistReadsAndRetainFixedAllocations(bool carrier)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void MaterializedNumericLoops_HoistReadsAndRetainFixedAllocations(bool carrier, bool direct)
     {
-        string source = MaterializedLoopSource(carrier);
+        string source = direct ? SharedTests.DirectRecordReadTests.DirectLoopSource : MaterializedLoopSource(carrier);
         Assembly assembly = Compile(source);
         MethodInfo method = FindFunction(assembly, "reduce");
         var instructions = ReadInstructions(method).ToArray();

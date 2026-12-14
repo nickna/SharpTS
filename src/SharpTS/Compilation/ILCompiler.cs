@@ -737,7 +737,7 @@ public partial class ILCompiler
         StableFunctionBindingAnalyzer.Analyze(statements, _stableSelfCallFunctions);
         StableNumericRestFunctionAnalyzer.Analyze(
             statements, _typeMap, _stableSelfCallFunctions, _closures.Analyzer,
-            _stableNumericRestFunctions);
+            _stableNumericRestFunctions, _features);
         ExactCompactRecordFunctionAnalyzer.Analyze(
             statements, _typeMap, _features, _stableSelfCallFunctions,
             _exactCompactRecordParameters, _exactCompactRecordReturns);
@@ -1409,7 +1409,7 @@ public partial class ILCompiler
             StableFunctionBindingAnalyzer.Analyze(m.Statements, _stableSelfCallFunctions);
             StableNumericRestFunctionAnalyzer.Analyze(
                 m.Statements, _typeMap, _stableSelfCallFunctions, _closures.Analyzer,
-                _stableNumericRestFunctions);
+                _stableNumericRestFunctions, _features);
             ExactCompactRecordFunctionAnalyzer.Analyze(
                 m.Statements, _typeMap, _features, _stableSelfCallFunctions,
                 _exactCompactRecordParameters, _exactCompactRecordReturns);

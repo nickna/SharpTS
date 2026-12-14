@@ -362,7 +362,26 @@ internal static class StableCustomIteratorAnalyzer
         return valueIndex == 0 && doneIndex == 1;
     }
 
-    private static bool IsDataField(Expr.Property property, string name) =>
+    // A candidate for a guarded call only. The literal can escape and either
+    // protocol method can be replaced before the loop captures its next method.
+    internal static Expr.ArrowFunction? GetNextCandidate(Stmt.ForOf loop, TypeMap types)
+    {
+        if (loop.Iterable is not Expr.Variable receiver ||
+            types.GetConstInitializer(receiver.Name) is not Expr.ObjectLiteral literal)
+            return null;
+
+        foreach (var property in literal.Properties)
+        {
+            if (HasStaticName(property.Key, "next") &&
+                property.Kind is Expr.ObjectPropertyKind.Value or Expr.ObjectPropertyKind.Method &&
+                property.Value is Expr.ArrowFunction
+                    { IsAsync: false, IsGenerator: false, HasOwnThis: true, Parameters.Count: 0 } method)
+                return method;
+        }
+        return null;
+    }
+
+    internal static bool IsDataField(Expr.Property property, string name) =>
         property.Kind == Expr.ObjectPropertyKind.Value && HasStaticName(property.Key, name);
 
     private static bool HasStaticName(Expr.PropertyKey? key, string name) =>

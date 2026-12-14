@@ -1228,6 +1228,62 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Pop);
     }
 
+    // Only the first direct record-array field of the root gets a count.
+    // Descriptor identity selects the same field in the parser, without
+    // walking the graph again or retaining any of the serialized objects.
+    private static int JsonArrayHintField(JsonSerializationShape.Record shape)
+    {
+        for (int i = 0; i < shape.Fields.Count; i++)
+            if (shape.Fields[i].Value is JsonSerializationShape.Array { Element: JsonSerializationShape.Record })
+                return i;
+        return -1;
+    }
+
+    private void EmitJsonShapeAssociation(ILGenerator il, JsonStringifyShapedMethodInputs inputs)
+    {
+        var done = il.DefineLabel();
+        var descriptorOnly = il.DefineLabel();
+        foreach (var (fingerprint, shape) in inputs.JsonScalarRecordShapes.OrderBy(p => p.Key, StringComparer.Ordinal))
+        {
+            int field = JsonArrayHintField(shape);
+            if (field < 0 || !inputs.JsonTypedScalarRecordTypes.TryGetValue(fingerprint, out var carrier) ||
+                !IsDirectlyParseableJsonShape(shape))
+                continue;
+
+            var next = il.DefineLabel();
+            var root = il.DeclareLocal(carrier);
+            var count = il.DeclareLocal(_types.Int32);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Isinst, carrier);
+            il.Emit(OpCodes.Stloc, root);
+            il.Emit(OpCodes.Ldloc, root);
+            il.Emit(OpCodes.Brfalse, next);
+            // The successful closed writer already verified this field's
+            // representation and synchronized the dense backing list.
+            il.Emit(OpCodes.Ldloc, root);
+            il.Emit(OpCodes.Ldfld, inputs.JsonTypedScalarRecordValueFields[(fingerprint, field)]);
+            il.Emit(OpCodes.Castclass, _types.ListOfObject);
+            il.Emit(OpCodes.Callvirt, _types.GetProperty(_types.ListOfObject, "Count").GetGetMethod()!);
+            il.Emit(OpCodes.Stloc, count);
+            // A list's first allocation already accommodates four items.
+            // Use the same eager reservation ceiling as counted push loops.
+            il.Emit(OpCodes.Ldloc, count);
+            il.Emit(OpCodes.Ldc_I4_4);
+            il.Emit(OpCodes.Ble, descriptorOnly);
+            il.Emit(OpCodes.Ldloc, count);
+            il.Emit(OpCodes.Ldc_I4, 1_000_000);
+            il.Emit(OpCodes.Bgt, descriptorOnly);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Ldloc, count);
+            il.Emit(OpCodes.Newobj, typeof(Tuple<object, int>).GetConstructor([typeof(object), typeof(int)])!);
+            il.Emit(OpCodes.Br, done);
+            il.MarkLabel(next);
+        }
+        il.MarkLabel(descriptorOnly);
+        il.Emit(OpCodes.Ldarg_1);
+        il.MarkLabel(done);
+    }
+
     private void EmitJsonStringifyShapedMethod(
         TypeBuilder typeBuilder,
         EmittedJsonImplementation json, JsonStringifyShapedMethodInputs inputs,
@@ -1322,7 +1378,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Brfalse, resultRegistered);
         il.Emit(OpCodes.Ldloc, resultLocal);
         il.Emit(OpCodes.Castclass, _types.String);
-        il.Emit(OpCodes.Ldarg_1);
+        EmitJsonShapeAssociation(il, inputs);
         il.Emit(OpCodes.Call, registerShape);
         il.MarkLabel(resultRegistered);
         il.Emit(OpCodes.Leave, cleanupDone);

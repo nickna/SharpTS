@@ -10,25 +10,7 @@ namespace SharpTS.Tests.CompilerTests;
 
 public sealed class StableCustomIteratorTests
 {
-    private const string StableSource = """
-        function iterate(n: number): number {
-            let current: number = 0;
-            const iterable = {
-                [Symbol.iterator]() { return this; },
-                next() {
-                    if (current < n) {
-                        const value: number = current;
-                        current = current + 1;
-                        return { value, done: false };
-                    }
-                    return { value: 0, done: true };
-                }
-            };
-            let total: number = 0;
-            for (const value of iterable) total = total + value;
-            return total;
-        }
-        """;
+    private const string StableSource = SharedTests.CapturedIteratorTests.StableSource;
 
     [Theory, ModeData]
     public void StableCustomIterator_ReturnsExpectedValues(ExecutionMode mode)
@@ -308,6 +290,8 @@ public sealed class StableCustomIteratorTests
         Assembly assembly = Compile(source);
         MethodInfo iterate = FindFunction(assembly, "iterate");
         Assert.Contains(ReadInstructions(iterate), instruction =>
+            instruction.Operand is MethodBase { Name: "GetMethodInfo" });
+        Assert.Contains(ReadInstructions(iterate), instruction =>
             instruction.Operand is MethodBase { Name: "InvokeCapturedIteratorNext" });
         Assert.Contains(ReadInstructions(iterate), instruction =>
             instruction.Operand is MethodBase { Name: "GetIteratorDone" });
@@ -335,10 +319,13 @@ public sealed class StableCustomIteratorTests
         long largeBytes = GC.GetAllocatedBytesForCurrentThread() - before;
         Assert.Equal(499_500d, small);
         Assert.Equal(4_999_950_000d, large);
-        // The fresh result costs 32 bytes on x64. Boxing the accumulator on
-        // every step would bring this back to 56 bytes per value.
-        Assert.True(largeBytes - smallBytes < 44L * 99_000,
-            $"Generic iterator allocation grew by {largeBytes - smallBytes} bytes.");
+        Assert.True(largeBytes <= smallBytes + 2_048,
+            $"Guarded iterator allocations scaled: {smallBytes} vs {largeBytes} bytes.");
+
+        var cancelled = assembly.GetType("$Runtime")!.GetField("_cancelRequested")!;
+        cancelled.SetValue(null, true);
+        try { Assert.Throws<OperationCanceledException>(() => invoke(10)); }
+        finally { cancelled.SetValue(null, false); }
     }
 
     [Theory, ModeData]

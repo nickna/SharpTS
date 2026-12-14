@@ -71,33 +71,20 @@ public partial class ILEmitter
         // receiver is statically Int32/Uint32, keep all three operands unboxed and call the
         // Interlocked-backed helper directly; manufacturing a boxed double solely to pop it was
         // a dominant per-increment cost in compiled worker contention benchmarks.
-        if (expression is Expr.Call
-            {
-                Optional: false,
-                Callee: Expr.Get
-                {
-                    Optional: false,
-                    Object: Expr.Variable { Name.Lexeme: "Atomics" },
-                    Name.Lexeme: "add"
-                },
-                Arguments: [var atomicReceiver, var atomicIndex, var atomicValue]
-            }
-            && !Resolver.HasVariable("Atomics")
-            && _ctx.TypeMap?.Get(atomicReceiver) is SharpTS.TypeSystem.TypeInfo.TypedArray
-                { ElementType: "Int32" or "Uint32" } atomicArray)
+        if (GetDiscardedAtomicAdd(expression) is { } atomic)
         {
-            EmitExpression(atomicReceiver);
+            EmitExpression(atomic.Receiver);
             IL.Emit(OpCodes.Castclass, _ctx.Runtime!.TypedArrays.RequireImplementation().BaseType);
-            EmitExpressionAsDouble(atomicIndex);
+            EmitExpressionAsDouble(atomic.Index);
             IL.Emit(OpCodes.Conv_I4);
-            if (atomicValue is Expr.Literal { Value: 1.0 })
+            if (atomic.Value is Expr.Literal { Value: 1.0 })
             {
                 IL.Emit(OpCodes.Call, _ctx.Runtime.RequireAtomics().IncrementInt32Discarded);
             }
             else
             {
-                EmitExpressionAsDouble(atomicValue);
-                IL.Emit(atomicArray.ElementType == "Uint32" ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0);
+                EmitExpressionAsDouble(atomic.Value);
+                IL.Emit(atomic.Unsigned ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0);
                 IL.Emit(OpCodes.Call, _ctx.Runtime.RequireAtomics().AddInt32);
                 IL.Emit(OpCodes.Pop);
             }
