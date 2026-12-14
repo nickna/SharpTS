@@ -16,7 +16,9 @@ internal sealed partial class RawCallStorageAnalysis
     // then use the existing raw-value flow for the affected property only.
     private void CollectRecordReadSources()
     {
-        if (_recordReads.Count == 0 || (_recordWrites.Count == 0 && Calls.Count == 0)) return;
+        if (_recordReads.Count == 0) return;
+        PreserveParameterPairReads();
+        if (_recordWrites.Count == 0 && Calls.Count == 0) return;
         var sources = new Dictionary<Token, BindingSymbol[]>(ReferenceEqualityComparer.Instance);
         var pairSources = new HashSet<BindingSymbol>(ReferenceEqualityComparer.Instance);
         foreach (var slot in _slots)
@@ -148,6 +150,36 @@ internal sealed partial class RawCallStorageAnalysis
                     return binding;
             }
         }
+    }
+
+    // An array parameter can carry arbitrary guest values, even when the
+    // declared element type is a numeric record. In the ordinary loop a guard
+    // miss must still let '+' concatenate strings or run observable coercions.
+    private void PreserveParameterPairReads()
+    {
+        HashSet<BindingSymbol>? elements = null;
+        foreach (var slot in _slots)
+        {
+            if (slot.Declaration is not (Stmt.Const or Stmt.Var { DestructuringSource: DestructuringSourceKind.Object }) ||
+                slot.Initializer is not Expr.GetIndex
+                {
+                    Object: Expr.Variable array, Optional: false,
+                    Index: Expr.Binary { Operator.Type: TokenType.PERCENT, Left: Expr.Variable,
+                        Right: Expr.Literal { Value: 2d } }
+                } read ||
+                _map.Get(array) is not TypeInfo.Array ||
+                _map.Get(read) is not { } type || !ILCompiler.TryGetCompactRecordShape(type, out _) ||
+                _map.GetValueBinding(array.Name) is not { } binding ||
+                !_sourceParameters.Any(p => _map.GetValueBinding(p.Name) == binding) ||
+                _map.GetValueBinding(slot.Name) is not { } element)
+                continue;
+            (elements ??= new(ReferenceEqualityComparer.Instance)).Add(element);
+        }
+        if (elements == null) return;
+        foreach (var get in _recordReads)
+            if (get.Object is Expr.Variable receiver && _map.GetValueBinding(receiver.Name) is { } binding &&
+                elements.Contains(binding))
+                MarkDynamicNumericArgument(get);
     }
 
     private bool SeedDynamicNumericArguments()

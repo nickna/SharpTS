@@ -356,6 +356,15 @@ public partial class ILEmitter
     /// </summary>
     private void EmitEqualityBinary(Expr.Binary b, bool isStrict, bool isNegated)
     {
+        if (_counterMask != null && b.Right is Expr.Literal { Value: 0d } &&
+            TryEmitCounterMask(ExpressionUnwrapper.Unwrap(b.Left)))
+        {
+            IL.Emit(OpCodes.Ldc_I4_0);
+            IL.Emit(isNegated ? OpCodes.Cgt_Un : OpCodes.Ceq);
+            SetStackType(StackType.Boolean);
+            return;
+        }
+
         // Fast path: comparison against the `null` or `undefined` literal. In compiled
         // output JS null is CLR null and JS undefined is the $Undefined singleton, so
         // the test is a direct reference check (ceq) rather than boxing the operand and
@@ -485,6 +494,13 @@ public partial class ILEmitter
     /// </summary>
     private void EmitNumericBitwiseBinary(Expr.Binary b)
     {
+        if (TryEmitCounterMask(b))
+        {
+            IL.Emit(OpCodes.Conv_R8);
+            SetStackType(StackType.Double);
+            return;
+        }
+
         // Spill the converted left value before evaluating the right operand to
         // preserve JavaScript's left-to-right evaluation order.
         EmitExpressionAsDouble(b.Left);

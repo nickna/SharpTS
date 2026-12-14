@@ -126,16 +126,30 @@ public sealed class RegExpEmitter : ITypeEmitterStrategy
         var ctx = emitter.Context;
         var il = ctx.IL;
 
-        if (arguments.Count > 0)
-        {
-            emitter.EmitExpression(arguments[0]);
-            emitter.EmitBoxIfNeeded(arguments[0]);
-            il.Emit(OpCodes.Call, ctx.Runtime!.StringCoercion.Stringify);
-        }
-        else
+        if (arguments.Count == 0)
         {
             il.Emit(OpCodes.Ldstr, "undefined");
+            return;
         }
+
+        var argument = arguments[0];
+        emitter.EmitExpression(argument);
+        if (argument is Expr.Literal { Value: string }) return;
+
+        // A string annotation can hide CLR null or an arbitrary guest value.
+        // Keep the actual string on the stack and use the prototype's ToString
+        // protocol only on a miss, without evaluating the argument twice.
+        emitter.EmitBoxIfNeeded(argument);
+        var value = emitter.SpillStackToObjectLocal();
+        var ready = il.DefineLabel();
+        il.Emit(OpCodes.Ldloc, value);
+        il.Emit(OpCodes.Isinst, ctx.Types.String);
+        il.Emit(OpCodes.Dup);
+        il.Emit(OpCodes.Brtrue, ready);
+        il.Emit(OpCodes.Pop);
+        il.Emit(OpCodes.Ldloc, value);
+        il.Emit(OpCodes.Call, ctx.Runtime!.StringCoercion.ToJsString);
+        il.MarkLabel(ready);
     }
 
     private static void EmitDynamicMethodCall(

@@ -1044,25 +1044,23 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Call, peers.InvokeMethodValue);
         il.Emit(OpCodes.Stloc, toPrimResultLocal);
 
-        // If primitive (null/undefined/string/number/bool/BigInt) → ToJsString and return.
+        // Symbol is a valid primitive result. Re-enter ToJsString so its
+        // Symbol guard throws before OrdinaryToPrimitive could try valueOf.
+        void BranchIfPrimitive(LocalBuilder result, Label target)
+        {
+            il.Emit(OpCodes.Ldloc, result);
+            il.Emit(OpCodes.Brfalse, target); // null
+            foreach (var type in new[] { peers.UndefinedType, _types.String, _types.Double,
+                                         _types.Boolean, _types.BigInteger, peers.SymbolType })
+            {
+                il.Emit(OpCodes.Ldloc, result);
+                il.Emit(OpCodes.Isinst, type);
+                il.Emit(OpCodes.Brtrue, target);
+            }
+        }
+
         var resIsPrimitiveLabel = il.DefineLabel();
-        il.Emit(OpCodes.Ldloc, toPrimResultLocal);
-        il.Emit(OpCodes.Brfalse, resIsPrimitiveLabel);
-        il.Emit(OpCodes.Ldloc, toPrimResultLocal);
-        il.Emit(OpCodes.Isinst, peers.UndefinedType);
-        il.Emit(OpCodes.Brtrue, resIsPrimitiveLabel);
-        il.Emit(OpCodes.Ldloc, toPrimResultLocal);
-        il.Emit(OpCodes.Isinst, _types.String);
-        il.Emit(OpCodes.Brtrue, resIsPrimitiveLabel);
-        il.Emit(OpCodes.Ldloc, toPrimResultLocal);
-        il.Emit(OpCodes.Isinst, _types.Double);
-        il.Emit(OpCodes.Brtrue, resIsPrimitiveLabel);
-        il.Emit(OpCodes.Ldloc, toPrimResultLocal);
-        il.Emit(OpCodes.Isinst, _types.Boolean);
-        il.Emit(OpCodes.Brtrue, resIsPrimitiveLabel);
-        il.Emit(OpCodes.Ldloc, toPrimResultLocal);
-        il.Emit(OpCodes.Isinst, _types.BigInteger);
-        il.Emit(OpCodes.Brtrue, resIsPrimitiveLabel);
+        BranchIfPrimitive(toPrimResultLocal, resIsPrimitiveLabel);
         // Object result → TypeError per ECMA-262 7.1.1 step 1.b.iii.
         GuestErrorEmitter.ThrowError(il, peers.CreateException, peers.TypeErrorCtor, "Cannot convert object to primitive value");
         il.MarkLabel(resIsPrimitiveLabel);
@@ -1161,33 +1159,14 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Call, peers.InvokeMethodValue);
             il.Emit(OpCodes.Stloc, resultLocal);
 
-            // If primitive (string / number / bool / null / undefined / BigInt),
-            // ToJsString and return. Per ECMA-262 ToPrimitive, all primitive types
-            // — including undefined and null — are valid OrdinaryToPrimitive results.
-            var resultIsString = il.DefineLabel();
-            il.Emit(OpCodes.Ldloc, resultLocal);
-            il.Emit(OpCodes.Brfalse, resultIsString); // null primitive
-            il.Emit(OpCodes.Ldloc, resultLocal);
-            il.Emit(OpCodes.Isinst, peers.UndefinedType);
-            il.Emit(OpCodes.Brtrue, resultIsString); // undefined primitive
-            il.Emit(OpCodes.Ldloc, resultLocal);
-            il.Emit(OpCodes.Isinst, _types.String);
-            il.Emit(OpCodes.Brtrue, resultIsString);
-            il.Emit(OpCodes.Ldloc, resultLocal);
-            il.Emit(OpCodes.Isinst, _types.Double);
-            il.Emit(OpCodes.Brtrue, resultIsString);
-            il.Emit(OpCodes.Ldloc, resultLocal);
-            il.Emit(OpCodes.Isinst, _types.Boolean);
-            il.Emit(OpCodes.Brtrue, resultIsString);
-            il.Emit(OpCodes.Ldloc, resultLocal);
-            il.Emit(OpCodes.Isinst, _types.BigInteger);
-            il.Emit(OpCodes.Brtrue, resultIsString);
+            var resultIsPrimitive = il.DefineLabel();
+            BranchIfPrimitive(resultLocal, resultIsPrimitive);
             // Not primitive — set the flag and continue to next attempt.
             il.Emit(OpCodes.Ldc_I4_1);
             il.Emit(OpCodes.Stloc, sawNonPrimitiveLocal);
             il.Emit(OpCodes.Br, afterLabel);
 
-            il.MarkLabel(resultIsString);
+            il.MarkLabel(resultIsPrimitive);
             il.Emit(OpCodes.Ldloc, resultLocal);
             il.Emit(OpCodes.Call, coercion.ToJsString);
             il.Emit(OpCodes.Ret);

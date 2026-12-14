@@ -52,7 +52,13 @@ public static class ForLoopAnalyzer
         Stmt.For forLoop,
         ClosureAnalyzer? closureAnalyzer,
         IReadOnlySet<string>? activeIntegerCounters = null)
+        => AnalyzeCounterAndMask(forLoop, closureAnalyzer, activeIntegerCounters, out _);
+
+    internal static string? AnalyzeCounterAndMask(
+        Stmt.For forLoop, ClosureAnalyzer? closureAnalyzer,
+        IReadOnlySet<string>? activeIntegerCounters, out Expr.Binary? mask)
     {
+        mask = null;
         if (forLoop.Initializer is not Stmt.Var varDecl)
             return null;
 
@@ -85,10 +91,13 @@ public static class ForLoopAnalyzer
         // The counter must change ONLY via the validated increment clause: bail if the body or
         // condition reassigns, compound-assigns, ++/-- s, or re-declares it (a shadowing nested
         // counter). The increment clause itself was checked above, so it is not scanned.
-        if (CounterMutatedInBody(forLoop.Body, varName)
+        var body = new CounterMutationVisitor(varName);
+        body.Visit(forLoop.Body);
+        if (body.Mutated
             || (forLoop.Condition != null && CounterMutatedInExpr(forLoop.Condition, varName)))
             return null;
 
+        mask = body.HasDirectEval ? null : body.Mask;
         return varName;
     }
 
@@ -115,7 +124,7 @@ public static class ForLoopAnalyzer
         return true;
     }
 
-    private static bool CounterMutatedInBody(Stmt body, string varName)
+    internal static bool CounterMutatedInBody(Stmt body, string varName)
     {
         var v = new CounterMutationVisitor(varName);
         v.Visit(body);
@@ -471,10 +480,30 @@ public static class ForLoopAnalyzer
     {
         private readonly string _varName;
         public bool Mutated { get; private set; }
+        public Expr.Binary? Mask { get; private set; }
+        public bool HasDirectEval { get; private set; }
 
         public CounterMutationVisitor(string varName) => _varName = varName;
 
         public void VisitExpr(Expr expr) => Visit(expr);
+
+        // An eval program can change the mask without a visible assignment.
+        protected override void VisitCall(Expr.Call expr)
+        {
+            if (ExpressionUnwrapper.Unwrap(expr.Callee) is Expr.Variable { Name.Lexeme: "eval" })
+                HasDirectEval = true;
+            base.VisitCall(expr);
+        }
+
+        // Retain one candidate from the existing scan. Binding identity and
+        // operand storage are checked at emission after declaring the counter.
+        protected override void VisitBinary(Expr.Binary expr)
+        {
+            if (Mask == null && expr.Operator.Type == TokenType.AMPERSAND &&
+                expr.Left is Expr.Variable index && index.Name.Lexeme == _varName)
+                Mask = expr;
+            base.VisitBinary(expr);
+        }
 
         protected override void VisitAssign(Expr.Assign expr)
         {

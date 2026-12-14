@@ -14,7 +14,7 @@ public partial class ILEmitter
             _ctx.TryGetParameter(variable.Name.Lexeme, out slot) &&
             _ctx.TryGetParameterType(variable.Name.Lexeme, out var actual) && actual == parameterType &&
             _ctx.TypeMap?.GetValueBinding(variable.Name) is { } symbol &&
-            _ctx.ClosureAnalyzer?.IsUncapturedFunctionBinding(variable, symbol, _ctx.TypeMap) == true;
+            _ctx.ClosureAnalyzer?.IsUncapturedFunctionBinding(variable, symbol, _ctx.TypeMap, requireParameter: true) == true;
     }
 
     // Version a counted scalar reduction only when every selected callback has

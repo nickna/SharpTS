@@ -553,14 +553,83 @@ public sealed class MathStaticEmitter : IStaticTypeEmitterStrategy
         MethodInfo fold = methodName == "min"
             ? ctx.Types.GetMethod(ctx.Types.Math, "Min", ctx.Types.Double, ctx.Types.Double)
             : ctx.Types.GetMethod(ctx.Types.Math, "Max", ctx.Types.Double, ctx.Types.Double);
+        // Bound the extra locals and IL to short calls in ordinary loops.
+        bool cacheStrings = values.Length <= 4 && !suspends && emitter is ILEmitter &&
+            ctx.CurrentLoop != null && ctx.CurrentMethod is MethodBuilder { InitLocals: true };
         for (int i = 0; i < values.Length; i++)
         {
-            il.Emit(OpCodes.Ldloc, values[i]);
-            if (values[i].LocalType != ctx.Types.Double)
-                il.Emit(OpCodes.Call, ctx.Runtime!.NumericCoercion.ToNumber);
+            if (cacheStrings && values[i].LocalType == ctx.Types.Object)
+                EmitLoopNumber(ctx, values[i]);
+            else
+            {
+                il.Emit(OpCodes.Ldloc, values[i]);
+                if (values[i].LocalType != ctx.Types.Double)
+                    il.Emit(OpCodes.Call, ctx.Runtime!.NumericCoercion.ToNumber);
+            }
             if (i > 0) il.Emit(OpCodes.Call, fold);
         }
         emitter.SetStackType(StackType.Double);
+    }
+
+    // Cache two primitive strings per argument site and invocation. A miss
+    // evicts the older entry. Reference equality guards the actual spilled value,
+    // including after reassignment or calls that change a captured binding.
+    // Only an immutable string can hit. In particular null never matches an
+    // empty slot and object coercion still runs on every visit.
+    private static void EmitLoopNumber(CompilationContext ctx, LocalBuilder value)
+    {
+        var il = ctx.IL;
+        var text = il.DeclareLocal(ctx.Types.String);
+        var first = il.DeclareLocal(ctx.Types.String);
+        var second = il.DeclareLocal(ctx.Types.String);
+        var firstNumber = il.DeclareLocal(ctx.Types.Double);
+        var secondNumber = il.DeclareLocal(ctx.Types.Double);
+        var number = il.DefineLabel();
+        var convert = il.DefineLabel();
+        var useFirst = il.DefineLabel();
+        var useSecond = il.DefineLabel();
+        var done = il.DefineLabel();
+
+        il.Emit(OpCodes.Ldloc, value);
+        il.Emit(OpCodes.Isinst, ctx.Types.Double);
+        il.Emit(OpCodes.Brtrue, number);
+        il.Emit(OpCodes.Ldloc, value);
+        il.Emit(OpCodes.Isinst, ctx.Types.String);
+        il.Emit(OpCodes.Stloc, text);
+        il.Emit(OpCodes.Ldloc, text);
+        il.Emit(OpCodes.Brfalse, convert);
+        il.Emit(OpCodes.Ldloc, text);
+        il.Emit(OpCodes.Ldloc, first);
+        il.Emit(OpCodes.Beq, useFirst);
+        il.Emit(OpCodes.Ldloc, text);
+        il.Emit(OpCodes.Ldloc, second);
+        il.Emit(OpCodes.Beq, useSecond);
+
+        il.MarkLabel(convert);
+        il.Emit(OpCodes.Ldloc, value);
+        il.Emit(OpCodes.Call, ctx.Runtime!.NumericCoercion.ToNumber);
+        il.Emit(OpCodes.Ldloc, text);
+        il.Emit(OpCodes.Brfalse, done);
+        il.Emit(OpCodes.Ldloc, first);
+        il.Emit(OpCodes.Stloc, second);
+        il.Emit(OpCodes.Ldloc, firstNumber);
+        il.Emit(OpCodes.Stloc, secondNumber);
+        il.Emit(OpCodes.Ldloc, text);
+        il.Emit(OpCodes.Stloc, first);
+        il.Emit(OpCodes.Dup);
+        il.Emit(OpCodes.Stloc, firstNumber);
+        il.Emit(OpCodes.Br, done);
+
+        il.MarkLabel(number);
+        il.Emit(OpCodes.Ldloc, value);
+        il.Emit(OpCodes.Unbox_Any, ctx.Types.Double);
+        il.Emit(OpCodes.Br, done);
+        il.MarkLabel(useFirst);
+        il.Emit(OpCodes.Ldloc, firstNumber);
+        il.Emit(OpCodes.Br, done);
+        il.MarkLabel(useSecond);
+        il.Emit(OpCodes.Ldloc, secondNumber);
+        il.MarkLabel(done);
     }
 
     /// <summary>

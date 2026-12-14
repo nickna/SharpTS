@@ -15,7 +15,8 @@ public partial class ILEmitter
         Expr Addition,
         NumericRecordReadPlan Reads,
         RecordCounterStore? Store,
-        AlternatingRecordPair? Pair = null);
+        AlternatingRecordPair? Pair = null,
+        int? ArrayParameter = null);
 
     private sealed record RecordCounterStore(LocalBuilder Alias, int Index);
     private sealed record AlternatingRecordPair(LocalBuilder First, LocalBuilder Second);
@@ -66,13 +67,18 @@ public partial class ILEmitter
             || reduction.Accumulator == counterName
             || reduction.Accumulator == bound.Name.Lexeme
             || reduction.Accumulator == reduction.Source.Name.Lexeme
-            || _ctx.Locals.GetLocal(reduction.Source.Name.Lexeme) is not { } sourceLocal
-            || _ctx.Locals.GetLocal(reduction.Accumulator) is not { } accumulatorDouble
-            || accumulatorDouble.LocalType != _ctx.Types.Double)
+            || _ctx.Locals.GetLocal(reduction.Accumulator) is not { } accumulator
+            || (accumulator.LocalType != _ctx.Types.Double &&
+                (reduction.ArrayParameter == null || accumulator.LocalType != _ctx.Types.Object)))
         {
             return false;
         }
 
+        var sourceLocal = _ctx.Locals.GetLocal(reduction.Source.Name.Lexeme);
+        if (sourceLocal == null && !reduction.ArrayParameter.HasValue) return false;
+        sourceLocal ??= IL.DeclareLocal(_ctx.Types.Object);
+        bool boxed = accumulator.LocalType == _ctx.Types.Object;
+        var accumulatorDouble = boxed ? IL.DeclareLocal(_ctx.Types.Double) : accumulator;
         _ctx.Locals.EnterScope();
         EmitStatement(loop.Initializer);
         var counter = _ctx.Locals.GetLocal(counterName)!;
@@ -95,6 +101,25 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Stloc, boundInteger);
         IL.Emit(OpCodes.Ldloc, boundInteger);
         IL.Emit(OpCodes.Brfalse, end);
+        if (reduction.ArrayParameter is { } slot)
+        {
+            // A one-trip loop must not probe the second element. Leave it to
+            // the original body and use the current argument on every call.
+            IL.Emit(OpCodes.Ldloc, boundInteger);
+            IL.Emit(OpCodes.Ldc_I8, 1L);
+            IL.Emit(OpCodes.Beq, slowStart);
+            IL.Emit(OpCodes.Ldarg, slot);
+            IL.Emit(OpCodes.Stloc, sourceLocal);
+            if (boxed)
+            {
+                IL.Emit(OpCodes.Ldloc, accumulator);
+                IL.Emit(OpCodes.Isinst, _ctx.Types.Double);
+                IL.Emit(OpCodes.Brfalse, slowStart);
+                IL.Emit(OpCodes.Ldloc, accumulator);
+                IL.Emit(OpCodes.Unbox_Any, _ctx.Types.Double);
+                IL.Emit(OpCodes.Stloc, accumulatorDouble);
+            }
+        }
         if (reduction.Store is { } store)
         {
             EmitRecordCounterReduction(store);
@@ -107,7 +132,7 @@ public partial class ILEmitter
         var fastEnd = IL.DefineLabel();
         var doubleStart = IL.DefineLabel();
         LocalBuilder[][] snapshots = [values];
-        if (reduction.Pair is { } pair)
+        if (reduction.Pair != null || reduction.ArrayParameter.HasValue)
         {
             // Probe storage only. A hole, replacement or indexed descriptor must
             // fall back before either element can invoke guest code.
@@ -123,13 +148,23 @@ public partial class ILEmitter
             snapshots = [values, reduction.Reads.Properties.Select(_ => IL.DeclareLocal(_ctx.Types.Double)).ToArray()];
             for (int i = 0; i < snapshots.Length; i++)
             {
-                var element = i == 0 ? pair.First : pair.Second;
                 IL.Emit(OpCodes.Ldloc, array);
                 IL.Emit(OpCodes.Ldc_I8, (long)i);
                 IL.Emit(OpCodes.Callvirt, runtime.ArrayStorage.GetLong);
-                IL.Emit(OpCodes.Ldloc, element);
-                IL.Emit(OpCodes.Bne_Un, slowStart);
-                EmitNumericRecordSnapshot(element, reduction.Reads, snapshots[i], slowStart);
+                LocalBuilder element;
+                if (reduction.Pair is { } pair)
+                {
+                    element = i == 0 ? pair.First : pair.Second;
+                    IL.Emit(OpCodes.Ldloc, element);
+                    IL.Emit(OpCodes.Bne_Un, slowStart);
+                }
+                else
+                {
+                    element = IL.DeclareLocal(_ctx.Types.Object);
+                    IL.Emit(OpCodes.Stloc, element);
+                }
+                EmitNumericRecordSnapshot(element, reduction.Reads, snapshots[i], slowStart,
+                    checkParameterElement: reduction.ArrayParameter.HasValue);
             }
         }
         else
@@ -151,11 +186,20 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Stloc, accumulatorInteger);
 
         var increments = snapshots.Select(EmitGuardedIncrement).ToArray();
+        var publish = boxed ? IL.DefineLabel() : end;
         EmitIterations(fastStart, fastEnd, integer: true);
         IL.MarkLabel(fastEnd);
         EmitInt64AccumulatorStore(accumulatorDouble, accumulatorInteger);
-        IL.Emit(OpCodes.Br, end);
-        EmitIterations(doubleStart, end, integer: false);
+        IL.Emit(OpCodes.Br, publish);
+        EmitIterations(doubleStart, publish, integer: false);
+        if (boxed)
+        {
+            IL.MarkLabel(publish);
+            IL.Emit(OpCodes.Ldloc, accumulatorDouble);
+            IL.Emit(OpCodes.Box, _ctx.Types.Double);
+            IL.Emit(OpCodes.Stloc, accumulator);
+            IL.Emit(OpCodes.Br, end);
+        }
 
         EmitSlowLoopAndExit();
         return true;
@@ -356,6 +400,47 @@ public partial class ILEmitter
                 GetPrivateLoopLocal(variable) is { } local && local.LocalType == _ctx.Types.Object
                     ? local : null;
 
+            bool TryAlternatingSource(Expr expression, out Expr.Variable array, out int? parameter)
+            {
+                array = null!;
+                parameter = null;
+                if (statements.Count != 2 || features.UsesArrayPrototypeMutation ||
+                    expression is not Expr.GetIndex
+                    {
+                        Object: Expr.Variable receiver, Optional: false,
+                        Index: Expr.Binary { Operator.Type: TokenType.PERCENT, Left: Expr.Variable index,
+                            Right: Expr.Literal { Value: 2d } }
+                    } || !HasPlainBindings(index) || _ctx.TypeMap?.Get(receiver) is not TypeInfo.Array)
+                    return false;
+
+                array = receiver;
+                if (IsPlainParameter(array, _ctx.Types.Object, out int slot))
+                {
+                    // Mapped arguments can replace the parameter through its cell.
+                    if (_ctx.ParameterCaptureCells.ContainsKey(array.Name.Lexeme) ||
+                        _ctx.ParameterCaptureCells.ContainsKey(loopBound.Name.Lexeme) ||
+                        _ctx.HasLoopBodyBindingAccess(array.Name.Lexeme) ||
+                        _evalVarBindings.ContainsKey(array.Name.Lexeme))
+                        return false;
+                    parameter = slot;
+                }
+                return true;
+            }
+
+            bool TryGetDirectReads(Expr record, BindingSymbol binding, out NumericRecordReadPlan directReads)
+            {
+                directReads = null!;
+                var names = new List<string>(terms.Count - 1);
+                foreach (var term in terms.Skip(1))
+                {
+                    if (term is not Expr.Get { Object: Expr.Variable target, Optional: false, Defaulted: false } get ||
+                        _ctx.TypeMap!.GetValueBinding(target.Name) != binding)
+                        return false;
+                    names.Add(get.Name.Lexeme);
+                }
+                return TryCreateNumericRecordReadPlan(record, names, out directReads);
+            }
+
             if (statements.Count == 1)
             {
                 // A single assignment cannot mutate the receiver once all reads
@@ -364,22 +449,22 @@ public partial class ILEmitter
                 if (_ctx.TypeMap is not { } map || !HasPlainBindings() ||
                     terms[1] is not Expr.Get { Object: Expr.Variable record } ||
                     map.GetConstInitializer(record.Name) is not Expr.ObjectLiteral ||
-                    map.GetValueBinding(record.Name) is not { } local || GetPlainLocal(record) is null)
-                    return false;
-
-                var names = new List<string>(terms.Count - 1);
-                foreach (var term in terms.Skip(1))
-                {
-                    if (term is not Expr.Get
-                        { Object: Expr.Variable target, Optional: false, Defaulted: false } get ||
-                        map.GetValueBinding(target.Name) != local)
-                        return false;
-                    names.Add(get.Name.Lexeme);
-                }
-                if (!TryCreateNumericRecordReadPlan(record, names, out var directReads))
+                    map.GetValueBinding(record.Name) is not { } local || GetPlainLocal(record) is null ||
+                    !TryGetDirectReads(record, local, out var directReads))
                     return false;
 
                 result = new(record, loopBound, accumulator.Lexeme, addition, directReads, null);
+                return true;
+            }
+
+            if (statements[0] is Stmt.Const { Initializer: Expr.GetIndex read } point)
+            {
+                if (_ctx.TypeMap is not { } map || !TryAlternatingSource(read, out var array, out var argument) ||
+                    argument == null || map.GetValueBinding(point.Name) is not { } binding ||
+                    !TryGetDirectReads(read, binding, out var directReads))
+                    return false;
+
+                result = new(array, loopBound, accumulator.Lexeme, addition, directReads, null, ArrayParameter: argument);
                 return true;
             }
 
@@ -395,27 +480,26 @@ public partial class ILEmitter
             }
 
             AlternatingRecordPair? pair = null;
+            int? parameter = null;
             if (initializer is not Expr.Variable source)
             {
-                if (statements.Count != 2 || features.UsesArrayPrototypeMutation || _ctx.TypeMap is not { } map ||
-                    initializer is not Expr.GetIndex
-                    {
-                        Object: Expr.Variable array, Optional: false,
-                        Index: Expr.Binary { Operator.Type: TokenType.PERCENT, Left: Expr.Variable index,
-                            Right: Expr.Literal { Value: 2d } }
-                    } ||
-                    !HasPlainBindings(index) ||
-                    destructure.Skip(1).Any(s => s is not Stmt.Var { IsSourceConst: true }) ||
-                    map.GetConstInitializer(array.Name) is not Expr.ArrayLiteral
-                        { Elements: [Expr.Variable first, Expr.Variable second] } ||
-                    GetPlainLocal(array) is null ||
-                    map.GetConstInitializer(first.Name) is not Expr.ObjectLiteral ||
-                    map.GetConstInitializer(second.Name) is not Expr.ObjectLiteral ||
-                    GetPlainLocal(first) is not { } firstLocal || GetPlainLocal(second) is not { } secondLocal)
+                if (_ctx.TypeMap is not { } map ||
+                    !TryAlternatingSource(initializer, out var array, out parameter) ||
+                    destructure.Skip(1).Any(s => s is not Stmt.Var { IsSourceConst: true }))
                     return false;
 
                 source = array;
-                pair = new(firstLocal, secondLocal);
+                if (parameter == null)
+                {
+                    if (map.GetConstInitializer(array.Name) is not Expr.ArrayLiteral
+                            { Elements: [Expr.Variable first, Expr.Variable second] } ||
+                        GetPlainLocal(array) is null ||
+                        map.GetConstInitializer(first.Name) is not Expr.ObjectLiteral ||
+                        map.GetConstInitializer(second.Name) is not Expr.ObjectLiteral ||
+                        GetPlainLocal(first) is not { } firstLocal || GetPlainLocal(second) is not { } secondLocal)
+                        return false;
+                    pair = new(firstLocal, secondLocal);
+                }
             }
 
             var reserved = new HashSet<string>(StringComparer.Ordinal)
@@ -510,7 +594,8 @@ public partial class ILEmitter
                 addition,
                 reads,
                 store,
-                pair);
+                pair,
+                parameter);
             return true;
         }
     }

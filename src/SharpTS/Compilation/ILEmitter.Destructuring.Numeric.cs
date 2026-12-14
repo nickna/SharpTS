@@ -51,7 +51,8 @@ public partial class ILEmitter
         var ready = IL.DefineLabel();
         IL.Emit(OpCodes.Ldc_I4_0);
         IL.Emit(OpCodes.Stloc, valid);
-        EmitNumericRecordSnapshot(receiverLocal, plan, values, ready);
+        EmitNumericRecordSnapshot(receiverLocal, plan, values, ready,
+            checkParameterElement: gets.Any(get => _ctx.TypeMap?.IsRawNumericResult(get) == true));
         IL.Emit(OpCodes.Ldc_I4_1);
         IL.Emit(OpCodes.Stloc, valid);
         IL.MarkLabel(ready);
@@ -87,10 +88,9 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Br, end);
         IL.MarkLabel(fallback);
         IL.Emit(OpCodes.Ldloc, load.Receiver);
-        IL.Emit(OpCodes.Ldstr, expression.Name.Lexeme);
-        IL.Emit(OpCodes.Call, _ctx.Runtime!.ObjectRead.Property);
+        EmitRequiredPropertyGet(expression.Name.Lexeme);
         if (!boxed)
-            IL.Emit(OpCodes.Call, _ctx.Runtime.NumericCoercion.ConvertToNumber);
+            IL.Emit(OpCodes.Call, _ctx.Runtime!.NumericCoercion.ConvertToNumber);
         IL.MarkLabel(end);
         if (boxed)
             SetStackUnknown();
@@ -144,7 +144,7 @@ public partial class ILEmitter
     /// </summary>
     private void EmitNumericRecordSnapshot(
         LocalBuilder receiver, NumericRecordReadPlan plan,
-        IReadOnlyList<LocalBuilder> values, Label fallback)
+        IReadOnlyList<LocalBuilder> values, Label fallback, bool checkParameterElement = false)
     {
         var runtime = _ctx.Runtime!;
         var dictionary = IL.DeclareLocal(_ctx.Types.DictionaryStringObject);
@@ -159,8 +159,8 @@ public partial class ILEmitter
             IL.Emit(OpCodes.Stloc, exact);
             IL.Emit(OpCodes.Ldloc, exact);
             IL.Emit(OpCodes.Brfalse, tryDictionary);
-            if (!_stableCompactRecordLocals.Contains(receiver) &&
-                !_ctx.RuntimeFeatures!.CanAssumeCompactObjectRecordIsUnmaterialized(plan.Fingerprint))
+            if (checkParameterElement || (!_stableCompactRecordLocals.Contains(receiver) &&
+                !_ctx.RuntimeFeatures!.CanAssumeCompactObjectRecordIsUnmaterialized(plan.Fingerprint)))
             {
                 IL.Emit(OpCodes.Ldloc, exact);
                 IL.Emit(OpCodes.Ldloca, dictionary);
@@ -183,6 +183,16 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Stloc, dictionary);
         IL.Emit(OpCodes.Ldloc, dictionary);
         IL.Emit(OpCodes.Brfalse, fallback);
+        if (checkParameterElement)
+        {
+            // Unlike a local literal, a parameter may carry a dictionary
+            // subclass with a custom guest property protocol.
+            IL.Emit(OpCodes.Ldloc, dictionary);
+            IL.Emit(OpCodes.Callvirt, _ctx.Types.GetMethod(_ctx.Types.Object, "GetType"));
+            IL.Emit(OpCodes.Ldtoken, dictionary.LocalType);
+            IL.Emit(OpCodes.Call, _ctx.Types.TypeGetTypeFromHandle);
+            IL.Emit(OpCodes.Bne_Un, fallback);
+        }
         IL.MarkLabel(dictionaryReady);
         IL.Emit(OpCodes.Ldloc, receiver);
         IL.Emit(OpCodes.Call, runtime.DescriptorStorage.HasPropertyDescriptors);

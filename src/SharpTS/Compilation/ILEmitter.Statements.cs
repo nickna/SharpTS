@@ -989,9 +989,12 @@ public partial class ILEmitter
         // Integer loop-counter prototype (#928): when gated on, back a provably-integer monotonic
         // counter with a native Int64 slot. Save/restore the field so nested loops don't clobber it.
         var savedIntegerLoop = _integerCounterLoop;
+        var savedMask = _counterMask;
+        _counterMask = null;
+        Expr.Binary? mask = null;
         string? activeIntCounter = !needsHeaderScope && ForLoopAnalyzer.IntegerCounterEnabled
-            ? ForLoopAnalyzer.AnalyzeIntegerCounter(
-                f, _ctx.ClosureAnalyzer, _ctx.IntegerCounterLocals)
+            ? ForLoopAnalyzer.AnalyzeCounterAndMask(
+                f, _ctx.ClosureAnalyzer, _ctx.IntegerCounterLocals, out mask)
             : null;
         _integerCounterLoop = activeIntCounter != null ? f : null;
 
@@ -1060,6 +1063,8 @@ public partial class ILEmitter
             // Array hoist preamble: emit isinst checks for loop-invariant arrays
             var hoisted = EmitArrayHoistPreamble(f.Body, f.Condition, f.Increment);
             var ascending = GetAscendingIntegerLoop(f, activeIntCounter);
+            if (mask != null && ascending is { } range)
+                _counterMask = EmitCounterMaskPreamble(f, range, mask);
             var packedLoopComplete = EmitGuardedNumericRestReduction(f, activeIntCounter)
                 ?? EmitGuardedJsonRecordSum(f, ascending)
                 ?? EmitGuardedModularSum(f, ascending)
@@ -1154,6 +1159,7 @@ public partial class ILEmitter
             if (activeIntCounter != null)
                 _ctx.IntegerCounterLocals.Remove(activeIntCounter);
             _integerCounterLoop = savedIntegerLoop;
+            _counterMask = savedMask;
             _stringScanSnapshots = savedStringSnapshots;
         }
     }
