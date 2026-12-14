@@ -27,11 +27,10 @@ public partial class ILEmitter
         var body = loop.Body is Stmt.Block { Statements: [var single] } ? single : loop.Body;
         if (ascending is not { Bound: Expr.Variable bound } range || _ctx.Locals.SymbolSink != null ||
             _ctx.ExceptionBlockDepth != 0 || _staticEvalCompletionCapture is not null || _ctx.Runtime is not { } runtime ||
-            _ctx.TypeMap is not { } types || _ctx.ClosureAnalyzer is not { } closures ||
             body is not Stmt.Expression { Expr: Expr.Call { EvalObjectEnvironments: null } call } ||
             GetDiscardedAtomicAdd(call) is not
                 { Receiver: Expr.Variable receiver, Value: Expr.Literal { Value: 1d } } atomic ||
-            Local(receiver) is not { } view || view.LocalType != _ctx.Types.Object ||
+            GetPrivateLoopLocal(receiver) is not { } view || view.LocalType != _ctx.Types.Object ||
             NumericLocal(bound) is not { } limit)
             return null;
 
@@ -73,17 +72,8 @@ public partial class ILEmitter
         SetStackUnknown();
         return complete;
 
-        LocalBuilder? Local(Expr.Variable variable)
-        {
-            string name = variable.Name.Lexeme;
-            return !_ctx.HasLoopBodyBindingAccess(name) && !_ctx.CellBindingLocals.ContainsKey(name) &&
-                !_ctx.TryGetParameter(name, out _) && !_evalVarBindings.ContainsKey(name) &&
-                types.GetValueBinding(variable.Name) is { } symbol &&
-                closures.IsUncapturedFunctionBinding(variable, symbol, types) ? _ctx.Locals.GetLocal(name) : null;
-        }
-
         LocalBuilder? NumericLocal(Expr.Variable variable) =>
-            Local(variable) is { } local && (local.LocalType == _ctx.Types.Object || local.LocalType == _ctx.Types.Double)
+            GetPrivateLoopLocal(variable) is { } local && (local.LocalType == _ctx.Types.Object || local.LocalType == _ctx.Types.Double)
                 ? local : null;
 
         LocalBuilder GuardInt32(LocalBuilder source)

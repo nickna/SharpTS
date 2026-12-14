@@ -936,6 +936,16 @@ public partial class ILEmitter
         public long? TripCount => (long?)FixedLimit - From;
     }
 
+    private LocalBuilder? GetPrivateLoopLocal(Expr.Variable variable)
+    {
+        string name = variable.Name.Lexeme;
+        return !_ctx.HasLoopBodyBindingAccess(name) && !_ctx.CellBindingLocals.ContainsKey(name) &&
+            !_ctx.TryGetParameter(name, out _) && !_evalVarBindings.ContainsKey(name) &&
+            _ctx.TypeMap is { } types && types.GetValueBinding(variable.Name) is { } symbol &&
+            _ctx.ClosureAnalyzer?.IsUncapturedFunctionBinding(variable, symbol, types) == true
+                ? _ctx.Locals.GetLocal(name) : null;
+    }
+
     // A literal upper bound also permits a direct Int64 comparison. A dynamic
     // bound needs a separate proof before a reduction can read it just once.
     private AscendingIntegerLoop? GetAscendingIntegerLoop(Stmt.For loop, string? name)
@@ -1051,6 +1061,7 @@ public partial class ILEmitter
             var hoisted = EmitArrayHoistPreamble(f.Body, f.Condition, f.Increment);
             var ascending = GetAscendingIntegerLoop(f, activeIntCounter);
             var packedLoopComplete = EmitGuardedNumericRestReduction(f, activeIntCounter)
+                ?? EmitGuardedJsonRecordSum(f, ascending)
                 ?? EmitGuardedModularSum(f, ascending)
                 ?? EmitGuardedAtomicIncrementLoop(f, ascending)
                 ?? EmitGuardedRemainderReduction(f, ascending?.TripCount)

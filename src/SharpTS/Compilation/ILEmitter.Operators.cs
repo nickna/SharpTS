@@ -1062,6 +1062,10 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Dup);
         if (local != null)
         {
+            // The expression result stays boxed on both arms. A numeric local
+            // takes only the unboxed copy, including a reassigned loop counter.
+            if (local.LocalType == _ctx.Types.Double)
+                IL.Emit(OpCodes.Unbox_Any, _ctx.Types.Double);
             IL.Emit(OpCodes.Stloc, local);
         }
         else if (topLevelField != null)

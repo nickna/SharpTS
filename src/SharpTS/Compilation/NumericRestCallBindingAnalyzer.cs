@@ -14,7 +14,8 @@ internal static class NumericRestCallBindingAnalyzer
 {
     public static Dictionary<Stmt.Function, List<Expr.Call>> Analyze(
         IReadOnlyList<Stmt> statements, IReadOnlyList<Stmt.Function> functions,
-        IReadOnlySet<Stmt.Function> stableFunctions, TypeMap? types = null, RuntimeFeatureSet? features = null)
+        IReadOnlySet<Stmt.Function> stableFunctions, TypeMap? types = null, RuntimeFeatureSet? features = null,
+        Dictionary<Expr.Call, Stmt.For>? offsetLoops = null)
     {
         var globals = functions.Where(stableFunctions.Contains)
             .GroupBy(f => f.Name.Lexeme).Where(g => g.Count() == 1)
@@ -32,7 +33,7 @@ internal static class NumericRestCallBindingAnalyzer
             { UsesArrayPrototypeMutation: false, UsesDynamicPropertyDescriptors: false,
               UsesWithEnvironment: false, UsesAliasedGlobalEvaluator: false }
             ? new LiteralSpreads(types) : null;
-        new Calls(globals, moduleNames, result, allowAliases: false).VisitStatements(statements);
+        new Calls(globals, moduleNames, result, allowAliases: false, offsetLoops: offsetLoops).VisitStatements(statements);
         foreach (var function in functions)
         {
             if (function.Body == null) continue;
@@ -40,7 +41,7 @@ internal static class NumericRestCallBindingAnalyzer
             foreach (var parameter in function.Parameters) names.Add(parameter.Name.Lexeme);
             foreach (var statement in function.Body) names.Visit(statement);
             if (names.HasUnresolvedBindingPattern) continue;
-            new Calls(globals, names, result, allowAliases: true, spreads).VisitStatements(function.Body);
+            new Calls(globals, names, result, allowAliases: true, spreads, offsetLoops).VisitStatements(function.Body);
         }
         spreads?.Publish(features!);
         return result;
@@ -126,10 +127,20 @@ internal static class NumericRestCallBindingAnalyzer
     }
 
     private sealed class Calls(Dictionary<string, Stmt.Function> globals, Declarations names,
-        Dictionary<Stmt.Function, List<Expr.Call>> result, bool allowAliases, LiteralSpreads? spreads = null) : AstVisitorBase
+        Dictionary<Stmt.Function, List<Expr.Call>> result, bool allowAliases, LiteralSpreads? spreads = null,
+        Dictionary<Expr.Call, Stmt.For>? offsetLoops = null) : AstVisitorBase
     {
         // The declaration node is retained to make the binding identity explicit.
         private readonly Dictionary<string, (Stmt.Const Binding, Stmt.Function Target)> _aliases = [];
+        private Stmt.For? _loop;
+
+        protected override void VisitFor(Stmt.For stmt)
+        {
+            var outer = _loop;
+            _loop = stmt;
+            base.VisitFor(stmt);
+            _loop = outer;
+        }
 
         public void VisitStatements(IEnumerable<Stmt> statements)
         {
@@ -164,6 +175,9 @@ internal static class NumericRestCallBindingAnalyzer
             {
                 if (!result.TryGetValue(target, out var calls)) result[target] = calls = [];
                 calls.Add(call);
+                if (offsetLoops != null && _loop != null &&
+                    call.Arguments is [Expr.Binary { Operator.Type: TokenType.PERCENT }, ..])
+                    offsetLoops[call] = _loop;
                 spreads?.Record(call, target);
             }
             base.VisitCall(call);

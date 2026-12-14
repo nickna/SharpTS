@@ -247,7 +247,9 @@ public abstract partial class ExpressionEmitterBase
 
                 if (hasRestParam)
                 {
-                    EmitRestParameterCall(c.Arguments, restInfo.RegularParamCount, targetMethod.GetParameters(), allowNumericStorage: this is ILEmitter);
+                    if (EmitRestParameterCall(c.Arguments, restInfo.RegularParamCount,
+                            targetMethod.GetParameters(), direct: (c, targetMethod)))
+                        return;
                 }
                 else
                 {
@@ -956,11 +958,14 @@ public abstract partial class ExpressionEmitterBase
         return true;
     }
 
-    private void EmitRestParameterCall(List<Expr> arguments, int regularCount, ParameterInfo[] targetParams, bool allowNumericStorage = false)
+    // Returns true when a scalar dispatch consumed the arguments and emitted
+    // the call. Otherwise the ordinary arguments are ready on the stack.
+    private bool EmitRestParameterCall(List<Expr> arguments, int regularCount, ParameterInfo[] targetParams,
+        (Expr.Call Call, MethodInfo Target)? direct = null)
     {
         // Spread elements enter the adaptive builder individually. A raw spread
         // wrapper does not require boxed storage when its actual elements are numeric.
-        allowNumericStorage &= !arguments.Any(argument => argument is not Expr.Spread
+        bool allowNumericStorage = direct != null && this is ILEmitter && !arguments.Any(argument => argument is not Expr.Spread
             && Ctx.TypeMap?.IsUndefinedReachableReturn(argument) == true);
         bool hasSpreads = arguments.Any(a => a is Expr.Spread);
         if (hasSpreads)
@@ -992,7 +997,7 @@ public abstract partial class ExpressionEmitterBase
             IL.Emit(OpCodes.Dup);
             IL.Emit(OpCodes.Ldc_I4, regularCount);
             IL.Emit(OpCodes.Call, Ctx.Runtime.ArrayStorage.FinishRest);
-            return;
+            return false;
         }
 
         bool hasSuspension = AnyContainsSuspension(arguments);
@@ -1019,6 +1024,10 @@ public abstract partial class ExpressionEmitterBase
             else
                 argLocals[i] = SpillBoxed(arguments[i] is Expr.Spread spread ? spread.Expression : arguments[i]);
         }
+
+        if (direct is { } site && this is ILEmitter emitter &&
+            emitter.TryEmitNumericRestOffsetCall(site.Call, site.Target, argLocals))
+            return true;
 
         // Load regular arguments (before rest param) from their locals, coercing each boxed
         // object back to the parameter's declared CLR type — free-function params are emitted
@@ -1053,6 +1062,7 @@ public abstract partial class ExpressionEmitterBase
                 IL.Emit(OpCodes.Box, Types.Double);
             IL.Emit(OpCodes.Call, numericRest ? Ctx.Runtime.ArrayStorage.PushDouble : Ctx.Runtime.ArrayStorage.AppendRest);
         }
+        return false;
     }
 
     // Preserve native doubles without coercing a foreign value just because

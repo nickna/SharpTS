@@ -59,8 +59,8 @@ function leftAssociatedAccumulation(n: number): number {
     return sum;
 }
 
-// Stable alias and constant-index specialization targets. The parameter-bound
-// and varying-index cases below retain coverage for the ordinary rest ABI.
+// Compare stable aliases, spreads, and constant or bounded rest indices.
+// Parameter-bound callees also exercise the runtime fallback.
 function indirectNumericRest(n: number): number {
     const indirectAdd4: (...values: number[]) => number = add4;
     let sum: number = REST_ACCUMULATOR_SEED;

@@ -3,6 +3,7 @@ using System.Reflection.Emit;
 using SharpTS.Compilation;
 using SharpTS.Parsing;
 using SharpTS.Tests.Infrastructure;
+using SharpTS.Tests.SharedTests;
 using SharpTS.TypeSystem;
 using Xunit;
 
@@ -297,6 +298,43 @@ public sealed class JsonTypedScalarRecordTests
         Assert.Equal("$Array", associatedArray.GetType().Name);
         Assert.StartsWith("$JsonTypedScalarRecord",
             Assert.Single(Assert.IsAssignableFrom<List<object>>(associatedArray)).GetType().Name);
+    }
+
+    [Fact]
+    public void NativeRecordSumPollsAndTraversesWithoutPerRowAllocation()
+    {
+        const string source = JsonRecordSumTests.Kernel + """
+            function prepare(n: number): any { return JSON.parse(encode(n)); }
+            """;
+        var assembly = Compile(source);
+        var method = FindFunction(assembly, "total");
+        var code = ReadMembers(method).ToArray();
+        int read = Array.FindIndex(code, i => i.OpCode == OpCodes.Ldfld &&
+            i.Member is FieldInfo { Name: "_v1", DeclaringType: { } type } &&
+            type.Name.StartsWith("$JsonTypedScalarRecord", StringComparison.Ordinal));
+        Assert.True(read > 0);
+        Assert.Equal(OpCodes.Add, code[read + 1].OpCode);
+        int index = Array.FindLastIndex(code, read, i => i.Member is MethodBase { Name: "get_Item" });
+        Assert.True(index > 0);
+        Assert.Contains(code[..index], i => i.OpCode == OpCodes.Volatile);
+        Assert.Contains(code[index..read], i => i.Member is MethodBase { Name: "get_IsMaterialized" });
+        Assert.DoesNotContain(code[index..read], i => i.OpCode == OpCodes.Box);
+        Assert.Contains(code[read..], i => i.Member is MethodBase { Name: "GetProperty" });
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+
+        var prepare = FindFunction(assembly, "prepare");
+        var total = method.CreateDelegate<Func<object, object, object>>();
+        object seed = 0.5;
+        object small = prepare.Invoke(null, [100d])!;
+        object large = prepare.Invoke(null, [10_000d])!;
+        long before = AllocationTestHelper.MeasureRunAllocations(() => (double)total(small, seed), 5050.5).Min();
+        long after = AllocationTestHelper.MeasureRunAllocations(() => (double)total(large, seed), 50_005_000.5).Min();
+        Assert.True(after <= before + 1024, $"Traversal allocations grew from {before} to {after} bytes.");
+
+        var cancel = assembly.GetType("$Runtime")!.GetField("_cancelRequested")!;
+        cancel.SetValue(null, true);
+        try { Assert.Throws<OperationCanceledException>(() => total(large, seed)); }
+        finally { cancel.SetValue(null, false); }
     }
 
     [Fact]

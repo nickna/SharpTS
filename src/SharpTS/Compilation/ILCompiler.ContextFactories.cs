@@ -60,6 +60,7 @@ public partial class ILCompiler
             // Function metadata
             FunctionRestParams = _functions.RestParams,
             NumericRestCallMethods = _functions.NumericRestCallMethods,
+            NumericRestOffsetMethods = _functions.NumericRestOffsetMethods,
             NumericRest4Companions = _functions.NumericRest4Companions,
             NumberThrowForwarders = _functions.NumberThrowForwarders,
             LiteralNumericRestMethods = _functions.LiteralNumericRestMethods,
@@ -320,6 +321,7 @@ public partial class ILCompiler
             TopLevelNumericConstantValues = parentCtx.TopLevelNumericConstantValues,
             FunctionRestParams = parentCtx.FunctionRestParams,
             NumericRestCallMethods = parentCtx.NumericRestCallMethods,
+            NumericRestOffsetMethods = parentCtx.NumericRestOffsetMethods,
             NumericRest4Companions = parentCtx.NumericRest4Companions,
             NumberThrowForwarders = parentCtx.NumberThrowForwarders,
             LiteralNumericRestMethods = parentCtx.LiteralNumericRestMethods,

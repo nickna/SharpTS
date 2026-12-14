@@ -207,6 +207,11 @@ public static class ForLoopAnalyzer
         if (varDecl.TypeAnnotation == "number")
             return AnalysisResult.NotOptimizable; // Let existing path handle it
 
+        // A wider annotation can admit a string (for example, a for-in key)
+        // even when initialization and the loop increment are numeric.
+        if (varDecl.TypeAnnotation != null && CounterMutatedInBody(forLoop.Body, varName))
+            return AnalysisResult.NotOptimizable;
+
         // Initializer must be a numeric literal
         if (!TryGetNumericLiteral(varDecl.Initializer, out double initialValue))
             return AnalysisResult.NotOptimizable;
@@ -481,6 +486,24 @@ public static class ForLoopAnalyzer
         {
             if (expr.Name.Lexeme == _varName) Mutated = true;
             base.VisitCompoundAssign(expr);
+        }
+
+        protected override void VisitLogicalAssign(Expr.LogicalAssign expr)
+        {
+            if (expr.Name.Lexeme == _varName) Mutated = true;
+            base.VisitLogicalAssign(expr);
+        }
+
+        protected override void VisitForOf(Stmt.ForOf stmt)
+        {
+            if (stmt.Variable.Lexeme == _varName) Mutated = true;
+            base.VisitForOf(stmt);
+        }
+
+        protected override void VisitForIn(Stmt.ForIn stmt)
+        {
+            if (stmt.Variable.Lexeme == _varName) Mutated = true;
+            base.VisitForIn(stmt);
         }
 
         protected override void VisitPrefixIncrement(Expr.PrefixIncrement expr)
