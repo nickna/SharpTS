@@ -977,6 +977,10 @@ public static partial class ObjectBuiltIns
                             "Cannot redefine symbol property"));
                     }
                     return target;
+                case SharpTSArrayPrototype arrayPrototype:
+                    if (!arrayPrototype.DefineProperty(symKey, descriptor))
+                        throw new ThrowException(new SharpTSTypeError("Cannot redefine symbol property"));
+                    return target;
                 case SharpTSNumberPrototype numberPrototype:
                     if (!numberPrototype.DefineOwnSymbolProperty(symKey, descriptor))
                         throw new ThrowException(new SharpTSTypeError("Cannot redefine symbol property"));

@@ -5,6 +5,31 @@ namespace SharpTS.Tests.SharedTests;
 
 public sealed class ArrayFromIteratorAcquisitionTests
 {
+    [Theory, ModeData]
+    public void InheritedNullishIteratorAllowsArrayLikeReadsButNotSpread(ExecutionMode mode)
+    {
+        const string source = """
+            const v: number[] = [7, 8];
+            const proto: any = Array.prototype;
+            const saved = proto[Symbol.iterator];
+            let text = "";
+            let reads = 0;
+            try {
+                proto[Symbol.iterator] = undefined;
+                text += Array.from(v).join(",");
+                try { Math.min(...v); } catch (e) { text += ":" + (e instanceof TypeError); }
+                Object.defineProperty(proto, Symbol.iterator, { configurable: true, get() { reads++; return null; } });
+                text += ":" + Array.from(v, (a: number) => a + 1).join(",");
+                Object.defineProperty(proto, Symbol.iterator, { configurable: true, value: 42 });
+                try { Array.from(v); } catch (e) { text += ":" + (e instanceof TypeError); }
+            } finally {
+                Object.defineProperty(proto, Symbol.iterator, { configurable: true, writable: true, value: saved });
+            }
+            console.log(text, reads);
+            """;
+        Assert.Equal("7,8:true:8,9:true 1\n", TestHarness.Run(source, mode));
+    }
+
     public const string ClassSource = """
         const marker = {}, state: any = { reads: 0, gets: 0, calls: 0, valid: true };
         function* values(owner: any) { yield owner; }
