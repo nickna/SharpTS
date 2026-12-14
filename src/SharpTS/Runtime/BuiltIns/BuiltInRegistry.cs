@@ -1208,65 +1208,65 @@ public sealed class BuiltInRegistry
                     RuntimeValue.FromBigInt(dv.GetBigUint64(
                         args.Length > 0 && args[0].IsNumber ? (int)args[0].AsNumberUnsafe() : 0,
                         args.Length > 1 && args[1].IsBoolean && args[1].AsBooleanUnsafe()))),
-                "setInt8" => BuiltInMethod.CreateV2("setInt8", 2, (_, _, args) =>
+                "setInt8" => BuiltInMethod.CreateV2("setInt8", 2, (interp, _, args) =>
                 {
                     dv.SetInt8(
                         args.Length > 0 && args[0].IsNumber ? (int)args[0].AsNumberUnsafe() : 0,
-                        args.Length > 1 ? args[1].ToObject() : null);
+                        args.Length > 1 ? interp.ToNumberWithPrimitive(args[1].ToObject()) : double.NaN);
                     return RuntimeValue.Undefined;
                 }),
-                "setUint8" => BuiltInMethod.CreateV2("setUint8", 2, (_, _, args) =>
+                "setUint8" => BuiltInMethod.CreateV2("setUint8", 2, (interp, _, args) =>
                 {
                     dv.SetUint8(
                         args.Length > 0 && args[0].IsNumber ? (int)args[0].AsNumberUnsafe() : 0,
-                        args.Length > 1 ? args[1].ToObject() : null);
+                        args.Length > 1 ? interp.ToNumberWithPrimitive(args[1].ToObject()) : double.NaN);
                     return RuntimeValue.Undefined;
                 }),
-                "setInt16" => BuiltInMethod.CreateV2("setInt16", 2, 3, (_, _, args) =>
+                "setInt16" => BuiltInMethod.CreateV2("setInt16", 2, 3, (interp, _, args) =>
                 {
                     dv.SetInt16(
                         args.Length > 0 && args[0].IsNumber ? (int)args[0].AsNumberUnsafe() : 0,
-                        args.Length > 1 ? args[1].ToObject() : null,
+                        args.Length > 1 ? interp.ToNumberWithPrimitive(args[1].ToObject()) : double.NaN,
                         args.Length > 2 && args[2].IsBoolean && args[2].AsBooleanUnsafe());
                     return RuntimeValue.Undefined;
                 }),
-                "setUint16" => BuiltInMethod.CreateV2("setUint16", 2, 3, (_, _, args) =>
+                "setUint16" => BuiltInMethod.CreateV2("setUint16", 2, 3, (interp, _, args) =>
                 {
                     dv.SetUint16(
                         args.Length > 0 && args[0].IsNumber ? (int)args[0].AsNumberUnsafe() : 0,
-                        args.Length > 1 ? args[1].ToObject() : null,
+                        args.Length > 1 ? interp.ToNumberWithPrimitive(args[1].ToObject()) : double.NaN,
                         args.Length > 2 && args[2].IsBoolean && args[2].AsBooleanUnsafe());
                     return RuntimeValue.Undefined;
                 }),
-                "setInt32" => BuiltInMethod.CreateV2("setInt32", 2, 3, (_, _, args) =>
+                "setInt32" => BuiltInMethod.CreateV2("setInt32", 2, 3, (interp, _, args) =>
                 {
                     dv.SetInt32(
                         args.Length > 0 && args[0].IsNumber ? (int)args[0].AsNumberUnsafe() : 0,
-                        args.Length > 1 ? args[1].ToObject() : null,
+                        args.Length > 1 ? interp.ToNumberWithPrimitive(args[1].ToObject()) : double.NaN,
                         args.Length > 2 && args[2].IsBoolean && args[2].AsBooleanUnsafe());
                     return RuntimeValue.Undefined;
                 }),
-                "setUint32" => BuiltInMethod.CreateV2("setUint32", 2, 3, (_, _, args) =>
+                "setUint32" => BuiltInMethod.CreateV2("setUint32", 2, 3, (interp, _, args) =>
                 {
                     dv.SetUint32(
                         args.Length > 0 && args[0].IsNumber ? (int)args[0].AsNumberUnsafe() : 0,
-                        args.Length > 1 ? args[1].ToObject() : null,
+                        args.Length > 1 ? interp.ToNumberWithPrimitive(args[1].ToObject()) : double.NaN,
                         args.Length > 2 && args[2].IsBoolean && args[2].AsBooleanUnsafe());
                     return RuntimeValue.Undefined;
                 }),
-                "setFloat32" => BuiltInMethod.CreateV2("setFloat32", 2, 3, (_, _, args) =>
+                "setFloat32" => BuiltInMethod.CreateV2("setFloat32", 2, 3, (interp, _, args) =>
                 {
                     dv.SetFloat32(
                         args.Length > 0 && args[0].IsNumber ? (int)args[0].AsNumberUnsafe() : 0,
-                        args.Length > 1 ? args[1].ToObject() : null,
+                        args.Length > 1 ? interp.ToNumberWithPrimitive(args[1].ToObject()) : double.NaN,
                         args.Length > 2 && args[2].IsBoolean && args[2].AsBooleanUnsafe());
                     return RuntimeValue.Undefined;
                 }),
-                "setFloat64" => BuiltInMethod.CreateV2("setFloat64", 2, 3, (_, _, args) =>
+                "setFloat64" => BuiltInMethod.CreateV2("setFloat64", 2, 3, (interp, _, args) =>
                 {
                     dv.SetFloat64(
                         args.Length > 0 && args[0].IsNumber ? (int)args[0].AsNumberUnsafe() : 0,
-                        args.Length > 1 ? args[1].ToObject() : null,
+                        args.Length > 1 ? interp.ToNumberWithPrimitive(args[1].ToObject()) : double.NaN,
                         args.Length > 2 && args[2].IsBoolean && args[2].AsBooleanUnsafe());
                     return RuntimeValue.Undefined;
                 }),
