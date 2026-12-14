@@ -32,6 +32,26 @@ public class RegExpLiteralHoistingTests
     }
 
     [Theory, ModeData]
+    public void SymbolFromToStringThrowsBeforeValueOf(ExecutionMode mode)
+    {
+        const string source = """
+            function check(value: any): boolean {
+                const input: string = value;
+                return /^ok$/.test(input);
+            }
+            let calls = 0;
+            try {
+                check({
+                    toString() { return Symbol("s"); },
+                    valueOf() { calls++; return "ok"; }
+                });
+            } catch (e) { console.log(e instanceof TypeError); }
+            console.log(calls);
+            """;
+        Assert.Equal("true\n0\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
     public void ReplacedTestReceivesOriginalArgument(ExecutionMode mode)
     {
         const string source = """
