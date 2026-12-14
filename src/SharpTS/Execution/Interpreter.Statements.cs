@@ -1099,10 +1099,17 @@ public partial class Interpreter
                 "[Symbol.iterator] must be a function"));
         }
 
-        // An overridden array @@iterator can delegate to the intrinsic
-        // values() function, which returns the native iterator wrapper. Consume
-        // that wrapper's current state just as guest iterator objects are
-        // consumed below, including closing it when the consumer stops early.
+        // A guest factory can return an array iterator with its own next or
+        // return method. Capture next once and look up return only on close.
+        if (iterator is SharpTSArrayIterator or SharpTSGenerator)
+        {
+            if (GetPropertyValue(iterator, "next") is not ISharpTSCallable next)
+                throw new ThrowException(new SharpTSTypeError("Iterator.next must be a function."));
+            foreach (var step in EnumerateIteratorRecord(new(iterator, next)))
+                yield return step.BoxedValue;
+            yield break;
+        }
+
         if (iterator is SharpTSIterator nativeIterator)
         {
             bool nativeDone = true;
@@ -1124,15 +1131,6 @@ public partial class Interpreter
                 if (!nativeDone)
                     nativeIterator.Return(SharpTSUndefined.Instance);
             }
-        }
-
-        if (iterator is SharpTSGenerator generator)
-        {
-            if (GetPropertyValue(generator, "next") is not ISharpTSCallable next)
-                throw new ThrowException(new SharpTSTypeError("Iterator.next must be a function."));
-            foreach (var step in EnumerateIteratorRecord(new(generator, next)))
-                yield return step.BoxedValue;
-            yield break;
         }
 
         if (iterator is IEnumerable<object?> directEnumerable and not SharpTSObject and not SharpTSInstance)

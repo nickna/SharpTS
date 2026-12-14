@@ -533,6 +533,24 @@ public static partial class ObjectBuiltIns
                 continue;
             }
 
+            if (args[i] is SharpTSArrayPrototype arrayPrototype)
+            {
+                // Snapshot all keys before any getter runs. Earlier reads can
+                // still remove a later property or change its enumerability.
+                foreach (var key in GetArrayPrototypeOwnKeys(arrayPrototype))
+                {
+                    if (key is SharpTSSymbol symbol)
+                    {
+                        if (arrayPrototype.GetOwnPropertyDescriptor(symbol)?.Enumerable == true)
+                            SetAssignedSymbol(interpreter, target, symbol,
+                                interpreter.GetSymbolPropertyValue(arrayPrototype, symbol));
+                    }
+                    else if (key is string name && arrayPrototype.GetOwnPropertyDescriptor(name)?.Enumerable == true)
+                        SetAssignedProperty(interpreter, target, name, interpreter.GetPropertyValue(arrayPrototype, name));
+                }
+                continue;
+            }
+
             if (args[i] is SharpTSTypedArray typedArraySource)
             {
                 var keys = typedArraySource.OwnStringKeys().Cast<object>()
@@ -2015,6 +2033,7 @@ public static partial class ObjectBuiltIns
             SharpTSObjectNamespace objectNamespace => objectNamespace.OwnPropertyKeys().Cast<object?>().ToList(),
             SharpTSObjectPrototype objectPrototype => objectPrototype.OwnStringKeys().Cast<object?>()
                 .Concat(objectPrototype.GetSymbolPropertyNames()).ToList(),
+            SharpTSArrayPrototype arrayPrototype => GetArrayPrototypeOwnKeys(arrayPrototype),
             SharpTSObject obj => GetAllOwnPropertyNames(obj).Cast<object?>()
                 .Concat(obj.GetSymbolPropertyNames().Cast<object?>()).ToList(),
             SharpTSArrayGlobal arrayGlobal => arrayGlobal.OwnStringKeys().Cast<object?>().ToList(),
@@ -2068,6 +2087,9 @@ public static partial class ObjectBuiltIns
         return result;
     }
 
+    private static List<object?> GetArrayPrototypeOwnKeys(SharpTSArrayPrototype prototype)
+        => prototype.OwnStringKeys().Cast<object?>().Concat(prototype.GetSymbolPropertyNames()).ToList();
+
     /// <summary>
     /// Gets all own property names from a SharpTSObject, including accessor-only properties.
     /// </summary>
@@ -2096,6 +2118,7 @@ public static partial class ObjectBuiltIns
             ISharpTSOwnPropertyObject carrier => carrier.OwnProperties.OwnVisibleStringKeys().Cast<object?>().ToList(),
             SharpTSObjectNamespace objectNamespace => objectNamespace.OwnStringKeys().Cast<object?>().ToList(),
             SharpTSObjectPrototype objectPrototype => objectPrototype.OwnStringKeys().Cast<object?>().ToList(),
+            SharpTSArrayPrototype arrayPrototype => arrayPrototype.OwnStringKeys().Cast<object?>().ToList(),
             SharpTSArrayGlobal arrayGlobal => arrayGlobal.OwnStringKeys().Cast<object?>().ToList(),
             SharpTSObject obj => GetOwnPropertyNamesFromObject(obj),
             SharpTSGlobalThis globalObject => globalObject.OwnStringKeys().Cast<object?>().ToList(),
