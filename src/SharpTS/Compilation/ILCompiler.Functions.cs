@@ -341,6 +341,10 @@ public partial class ILCompiler
                     }
                 }
 
+                if (flattenedInfo.OffsetVariants is { } offsetVariants)
+                    foreach (var (call, indices) in offsetVariants)
+                        _functions.NumericRestOffsetMethods[call] =
+                            (methodBuilder, indices.Select(index => companions[index]).ToArray());
                 _functions.FlattenedNumericRestMethods[qualifiedFunctionName] = companions;
             }
         }

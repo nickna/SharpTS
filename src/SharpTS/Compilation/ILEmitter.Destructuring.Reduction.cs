@@ -14,9 +14,11 @@ public partial class ILEmitter
         string Accumulator,
         Expr Addition,
         NumericRecordReadPlan Reads,
-        RecordCounterStore? Store);
+        RecordCounterStore? Store,
+        AlternatingRecordPair? Pair = null);
 
     private sealed record RecordCounterStore(LocalBuilder Alias, int Index);
+    private sealed record AlternatingRecordPair(LocalBuilder First, LocalBuilder Second);
 
     /// <summary>
     /// Versions a side-effect-free stable-record reduction such as
@@ -101,12 +103,37 @@ public partial class ILEmitter
         }
 
         var accumulatorInteger = IL.DeclareLocal(_ctx.Types.Int64);
-        var incrementInteger = IL.DeclareLocal(_ctx.Types.Int64);
         var fastStart = IL.DefineLabel();
         var fastEnd = IL.DefineLabel();
         var doubleStart = IL.DefineLabel();
-        var incrementReady = IL.DefineLabel();
-        EmitNumericRecordSnapshot(sourceLocal, reduction.Reads, values, slowStart);
+        LocalBuilder[][] snapshots = [values];
+        if (reduction.Pair is { } pair)
+        {
+            // Probe storage only. A hole, replacement or indexed descriptor must
+            // fall back before either element can invoke guest code.
+            var array = IL.DeclareLocal(runtime.ArrayStorage.Type);
+            IL.Emit(OpCodes.Ldloc, sourceLocal);
+            IL.Emit(OpCodes.Isinst, array.LocalType);
+            IL.Emit(OpCodes.Stloc, array);
+            IL.Emit(OpCodes.Ldloc, array);
+            IL.Emit(OpCodes.Brfalse, slowStart);
+            IL.Emit(OpCodes.Ldloc, array);
+            IL.Emit(OpCodes.Call, runtime.DescriptorStorage.HasPropertyDescriptors);
+            IL.Emit(OpCodes.Brtrue, slowStart);
+            snapshots = [values, reduction.Reads.Properties.Select(_ => IL.DeclareLocal(_ctx.Types.Double)).ToArray()];
+            for (int i = 0; i < snapshots.Length; i++)
+            {
+                var element = i == 0 ? pair.First : pair.Second;
+                IL.Emit(OpCodes.Ldloc, array);
+                IL.Emit(OpCodes.Ldc_I8, (long)i);
+                IL.Emit(OpCodes.Callvirt, runtime.ArrayStorage.GetLong);
+                IL.Emit(OpCodes.Ldloc, element);
+                IL.Emit(OpCodes.Bne_Un, slowStart);
+                EmitNumericRecordSnapshot(element, reduction.Reads, snapshots[i], slowStart);
+            }
+        }
+        else
+            EmitNumericRecordSnapshot(sourceLocal, reduction.Reads, values, slowStart);
 
         EmitExactIntegerGuard(accumulatorDouble, 0d, MaxSafeInteger, doubleStart);
         var accumulatorNotZero = IL.DefineLabel();
@@ -123,75 +150,85 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Conv_I8);
         IL.Emit(OpCodes.Stloc, accumulatorInteger);
 
-        IL.Emit(OpCodes.Ldc_I4_0);
-        IL.Emit(OpCodes.Conv_I8);
-        IL.Emit(OpCodes.Stloc, incrementInteger);
-        foreach (var termDouble in values)
-        {
-            EmitExactIntegerGuard(termDouble, 0d, MaxSafeInteger, doubleStart);
-            IL.Emit(OpCodes.Ldloc, incrementInteger);
-            IL.Emit(OpCodes.Ldloc, termDouble);
-            IL.Emit(OpCodes.Conv_I8);
-            IL.Emit(OpCodes.Add);
-            IL.Emit(OpCodes.Stloc, incrementInteger);
-            IL.Emit(OpCodes.Ldloc, incrementInteger);
-            IL.Emit(OpCodes.Ldc_I8, MaxSafeInteger);
-            IL.Emit(OpCodes.Bgt, doubleStart);
-        }
-
-        // Prove every integer addition in the loop remains exactly representable.
-        // A zero increment needs no division and leaves the accumulator unchanged.
-        IL.Emit(OpCodes.Ldloc, incrementInteger);
-        IL.Emit(OpCodes.Brfalse, incrementReady);
-        IL.Emit(OpCodes.Ldc_I8, MaxSafeInteger);
-        IL.Emit(OpCodes.Ldloc, accumulatorInteger);
-        IL.Emit(OpCodes.Sub);
-        IL.Emit(OpCodes.Ldloc, incrementInteger);
-        IL.Emit(OpCodes.Div);
-        IL.Emit(OpCodes.Ldloc, boundInteger);
-        IL.Emit(OpCodes.Blt, doubleStart);
-        IL.MarkLabel(incrementReady);
-
-        IL.Emit(OpCodes.Br, fastStart);
-        IL.MarkLabel(fastStart);
-        EmitCancellationCheckWithInt64AccumulatorFlush(
-            accumulatorDouble, accumulatorInteger);
-        IL.Emit(OpCodes.Ldloc, counter);
-        IL.Emit(OpCodes.Ldloc, boundInteger);
-        IL.Emit(OpCodes.Bge, fastEnd);
-        IL.Emit(OpCodes.Ldloc, accumulatorInteger);
-        IL.Emit(OpCodes.Ldloc, incrementInteger);
-        IL.Emit(OpCodes.Add);
-        IL.Emit(OpCodes.Stloc, accumulatorInteger);
-
-        IL.MarkLabel(fastContinue);
-        IL.Emit(OpCodes.Ldloc, counter);
-        IL.Emit(OpCodes.Ldc_I4_1);
-        IL.Emit(OpCodes.Conv_I8);
-        IL.Emit(OpCodes.Add);
-        IL.Emit(OpCodes.Stloc, counter);
-        IL.Emit(OpCodes.Br, fastStart);
-
+        var increments = snapshots.Select(EmitGuardedIncrement).ToArray();
+        EmitIterations(fastStart, fastEnd, integer: true);
         IL.MarkLabel(fastEnd);
         EmitInt64AccumulatorStore(accumulatorDouble, accumulatorInteger);
         IL.Emit(OpCodes.Br, end);
-
-        IL.MarkLabel(doubleStart);
-        EmitCancellationCheck();
-        IL.Emit(OpCodes.Ldloc, counter);
-        IL.Emit(OpCodes.Ldloc, boundInteger);
-        IL.Emit(OpCodes.Bge, end);
-        EmitSnapshotAddition(reduction.Addition);
-        IL.Emit(OpCodes.Stloc, accumulatorDouble);
-        IL.Emit(OpCodes.Ldloc, counter);
-        IL.Emit(OpCodes.Ldc_I4_1);
-        IL.Emit(OpCodes.Conv_I8);
-        IL.Emit(OpCodes.Add);
-        IL.Emit(OpCodes.Stloc, counter);
-        IL.Emit(OpCodes.Br, doubleStart);
+        EmitIterations(doubleStart, end, integer: false);
 
         EmitSlowLoopAndExit();
         return true;
+
+        LocalBuilder EmitGuardedIncrement(LocalBuilder[] snapshot)
+        {
+            var incrementInteger = IL.DeclareLocal(_ctx.Types.Int64);
+            var incrementReady = IL.DefineLabel();
+            IL.Emit(OpCodes.Ldc_I4_0);
+            IL.Emit(OpCodes.Conv_I8);
+            IL.Emit(OpCodes.Stloc, incrementInteger);
+            foreach (var termDouble in snapshot)
+            {
+                EmitExactIntegerGuard(termDouble, 0d, MaxSafeInteger, doubleStart);
+                IL.Emit(OpCodes.Ldloc, incrementInteger);
+                IL.Emit(OpCodes.Ldloc, termDouble);
+                IL.Emit(OpCodes.Conv_I8);
+                IL.Emit(OpCodes.Add);
+                IL.Emit(OpCodes.Stloc, incrementInteger);
+                IL.Emit(OpCodes.Ldloc, incrementInteger);
+                IL.Emit(OpCodes.Ldc_I8, MaxSafeInteger);
+                IL.Emit(OpCodes.Bgt, doubleStart);
+            }
+
+            // Bound each possible increment as if used on every iteration.
+            // All are nonnegative, so this also bounds any alternating sum.
+            IL.Emit(OpCodes.Ldloc, incrementInteger);
+            IL.Emit(OpCodes.Brfalse, incrementReady);
+            IL.Emit(OpCodes.Ldc_I8, MaxSafeInteger);
+            IL.Emit(OpCodes.Ldloc, accumulatorInteger);
+            IL.Emit(OpCodes.Sub);
+            IL.Emit(OpCodes.Ldloc, incrementInteger);
+            IL.Emit(OpCodes.Div);
+            IL.Emit(OpCodes.Ldloc, boundInteger);
+            IL.Emit(OpCodes.Blt, doubleStart);
+            IL.MarkLabel(incrementReady);
+            return incrementInteger;
+        }
+
+        void EmitIterations(Label start, Label finish, bool integer)
+        {
+            IL.MarkLabel(start);
+            // Starting at zero with unit stride, i % 2 always visits 0 then 1.
+            // Test the bound and cancellation separately even for the odd tail.
+            for (int i = 0; i < snapshots.Length; i++)
+            {
+                if (integer)
+                    EmitCancellationCheckWithInt64AccumulatorFlush(accumulatorDouble, accumulatorInteger);
+                else
+                    EmitCancellationCheck();
+                IL.Emit(OpCodes.Ldloc, counter);
+                IL.Emit(OpCodes.Ldloc, boundInteger);
+                IL.Emit(OpCodes.Bge, finish);
+                if (integer)
+                {
+                    IL.Emit(OpCodes.Ldloc, accumulatorInteger);
+                    IL.Emit(OpCodes.Ldloc, increments[i]);
+                    IL.Emit(OpCodes.Add);
+                    IL.Emit(OpCodes.Stloc, accumulatorInteger);
+                    if (i == 0) IL.MarkLabel(fastContinue);
+                }
+                else
+                {
+                    EmitSnapshotAddition(reduction.Addition, snapshots[i]);
+                    IL.Emit(OpCodes.Stloc, accumulatorDouble);
+                }
+                IL.Emit(OpCodes.Ldloc, counter);
+                IL.Emit(OpCodes.Ldc_I8, 1L);
+                IL.Emit(OpCodes.Add);
+                IL.Emit(OpCodes.Stloc, counter);
+            }
+            IL.Emit(OpCodes.Br, start);
+        }
 
         // A plain own field assigned the induction variable is live, unlike the
         // other fields in the snapshot. Keep that store in a local until the loop
@@ -222,7 +259,7 @@ public partial class ILEmitter
             IL.Emit(OpCodes.Ldloc, counter);
             IL.Emit(OpCodes.Conv_R8);
             IL.Emit(OpCodes.Stloc, values[store.Index]);
-            EmitSnapshotAddition(reduction.Addition);
+            EmitSnapshotAddition(reduction.Addition, values);
             IL.Emit(OpCodes.Stloc, accumulatorDouble);
             IL.Emit(OpCodes.Ldloc, counter);
             IL.Emit(OpCodes.Ldc_I8, 1L);
@@ -267,7 +304,7 @@ public partial class ILEmitter
             SetStackUnknown();
         }
 
-        void EmitSnapshotAddition(Expr expression)
+        void EmitSnapshotAddition(Expr expression, LocalBuilder[] snapshot)
         {
             // Both analyses put the reads in leaf order after the accumulator.
             // Replay the original tree so fractional additions keep their grouping.
@@ -283,7 +320,7 @@ public partial class ILEmitter
                     IL.Emit(OpCodes.Add);
                     return;
                 }
-                IL.Emit(OpCodes.Ldloc, leaf == 0 ? accumulatorDouble : values[leaf - 1]);
+                IL.Emit(OpCodes.Ldloc, leaf == 0 ? accumulatorDouble : snapshot[leaf - 1]);
                 leaf++;
             }
         }
@@ -303,28 +340,31 @@ public partial class ILEmitter
                 || previous.Name.Lexeme != accumulator.Lexeme)
                 return false;
 
+            bool HasPlainBindings(Expr.Variable? index = null) =>
+                !features.UsesWithEnvironment && _ctx.Locals.SymbolSink == null &&
+                _staticEvalCompletionCapture is null && _ctx.TypeMap is { } map &&
+                !counterDeclaration.IsVar && IsPlainParameter(loopBound, _ctx.Types.Double, out _) &&
+                map.GetValueBinding(counterDeclaration.Name) is { } induction &&
+                map.GetValueBinding(conditionCounter.Name) == induction &&
+                map.GetValueBinding(incrementCounter.Name) == induction &&
+                (index is null || map.GetValueBinding(index.Name) == induction) &&
+                map.GetValueBinding(accumulator) is { } sum &&
+                map.GetValueBinding(previous.Name) == sum && !map.IsConstBinding(accumulator) &&
+                GetPrivateLoopLocal(previous) is not null;
+
+            LocalBuilder? GetPlainLocal(Expr.Variable variable) =>
+                GetPrivateLoopLocal(variable) is { } local && local.LocalType == _ctx.Types.Object
+                    ? local : null;
+
             if (statements.Count == 1)
             {
                 // A single assignment cannot mutate the receiver once all reads
                 // are proven own numeric data. Reject captured or shadowed slots
                 // and leave observable reads to the original loop on a guard miss.
-                if (features.UsesWithEnvironment || _ctx.Locals.SymbolSink != null ||
-                    _staticEvalCompletionCapture is not null ||
-                    _ctx.TypeMap is not { } map || _ctx.ClosureAnalyzer is not { } analyzer ||
-                    counterDeclaration.IsVar || !IsPlainParameter(loopBound, _ctx.Types.Double, out _) ||
-                    map.GetValueBinding(counterDeclaration.Name) is not { } induction ||
-                    map.GetValueBinding(conditionCounter.Name) != induction ||
-                    map.GetValueBinding(incrementCounter.Name) != induction ||
-                    map.GetValueBinding(accumulator) is not { } sum ||
-                    map.GetValueBinding(previous.Name) != sum || map.IsConstBinding(accumulator) ||
-                    !analyzer.IsUncapturedFunctionBinding(previous, sum, map) ||
-                    _ctx.HasLoopBodyBindingAccess(accumulator.Lexeme) ||
+                if (_ctx.TypeMap is not { } map || !HasPlainBindings() ||
                     terms[1] is not Expr.Get { Object: Expr.Variable record } ||
                     map.GetConstInitializer(record.Name) is not Expr.ObjectLiteral ||
-                    map.GetValueBinding(record.Name) is not { } local ||
-                    !analyzer.IsUncapturedFunctionBinding(record, local, map) ||
-                    _ctx.HasLoopBodyBindingAccess(record.Name.Lexeme) ||
-                    _ctx.Locals.GetLocal(record.Name.Lexeme)?.LocalType != _ctx.Types.Object)
+                    map.GetValueBinding(record.Name) is not { } local || GetPlainLocal(record) is null)
                     return false;
 
                 var names = new List<string>(terms.Count - 1);
@@ -347,11 +387,35 @@ public partial class ILEmitter
                 || terms.Count != destructure.Count
                 || destructure[0] is not Stmt.Var
                 {
-                    Initializer: Expr.Variable source,
+                    Initializer: { } initializer,
                     DestructuringSource: DestructuringSourceKind.Object
                 } sourceDeclaration)
             {
                 return false;
+            }
+
+            AlternatingRecordPair? pair = null;
+            if (initializer is not Expr.Variable source)
+            {
+                if (statements.Count != 2 || features.UsesArrayPrototypeMutation || _ctx.TypeMap is not { } map ||
+                    initializer is not Expr.GetIndex
+                    {
+                        Object: Expr.Variable array, Optional: false,
+                        Index: Expr.Binary { Operator.Type: TokenType.PERCENT, Left: Expr.Variable index,
+                            Right: Expr.Literal { Value: 2d } }
+                    } ||
+                    !HasPlainBindings(index) ||
+                    destructure.Skip(1).Any(s => s is not Stmt.Var { IsSourceConst: true }) ||
+                    map.GetConstInitializer(array.Name) is not Expr.ArrayLiteral
+                        { Elements: [Expr.Variable first, Expr.Variable second] } ||
+                    GetPlainLocal(array) is null ||
+                    map.GetConstInitializer(first.Name) is not Expr.ObjectLiteral ||
+                    map.GetConstInitializer(second.Name) is not Expr.ObjectLiteral ||
+                    GetPlainLocal(first) is not { } firstLocal || GetPlainLocal(second) is not { } secondLocal)
+                    return false;
+
+                source = array;
+                pair = new(firstLocal, secondLocal);
             }
 
             var reserved = new HashSet<string>(StringComparer.Ordinal)
@@ -396,7 +460,7 @@ public partial class ILEmitter
             }
 
             if (usedBindings.Count != properties.Count ||
-                !TryCreateNumericRecordReadPlan(sourceDeclaration.Initializer!, keys, out var reads))
+                !TryCreateNumericRecordReadPlan(initializer, keys, out var reads))
                 return false;
 
             RecordCounterStore? store = null;
@@ -445,7 +509,8 @@ public partial class ILEmitter
                 accumulator.Lexeme,
                 addition,
                 reads,
-                store);
+                store,
+                pair);
             return true;
         }
     }

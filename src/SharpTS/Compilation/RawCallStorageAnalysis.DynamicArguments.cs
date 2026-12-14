@@ -17,11 +17,25 @@ internal sealed partial class RawCallStorageAnalysis
     private void CollectRecordReadSources()
     {
         if (_recordReads.Count == 0 || (_recordWrites.Count == 0 && Calls.Count == 0)) return;
-        var sources = new Dictionary<Token, BindingSymbol>(ReferenceEqualityComparer.Instance);
+        var sources = new Dictionary<Token, BindingSymbol[]>(ReferenceEqualityComparer.Instance);
+        var pairSources = new HashSet<BindingSymbol>(ReferenceEqualityComparer.Instance);
         foreach (var slot in _slots)
-            if (slot.Declaration is Stmt.Var { DestructuringSource: DestructuringSourceKind.Object } &&
-                slot.Initializer != null && ResolveRecord(slot.Initializer) is { } source)
-                sources[slot.Name] = source;
+        {
+            if (slot.Declaration is not Stmt.Var { DestructuringSource: DestructuringSourceKind.Object } ||
+                slot.Initializer is null) continue;
+            if (ResolveRecord(slot.Initializer) is { } source)
+                sources[slot.Name] = [source];
+            else if (slot.Initializer is Expr.GetIndex { Object: Expr.Variable array } &&
+                _map.GetConstInitializer(array.Name) is Expr.ArrayLiteral { Elements: [var first, var second] } &&
+                _map.GetValueBinding(array.Name) is { } owner &&
+                ResolveRecord(first) is { } left && ResolveRecord(second) is { } right)
+            {
+                // Either element can supply the binding. Writes to the pair itself
+                // can replace a record, including via a const alias.
+                sources[slot.Name] = [left, right, owner];
+                pairSources.UnionWith(sources[slot.Name]);
+            }
+        }
 
         var writes = new Dictionary<(BindingSymbol, string?), List<Expr>>();
         // A dynamic key can reach any property on the same record.
@@ -55,30 +69,63 @@ internal sealed partial class RawCallStorageAnalysis
             };
             if (ResolveRecord(receiver) is { } target)
                 AddWrite(target, key, value);
+            else if (pairSources.Count > 0 && ResolveRecord(receiver, pair: true) is { } pair)
+                AddWrite(pair, null, value);
         }
 
         // A descriptor may install an arbitrary value or an observable getter.
         // Even the ordinary slow path must keep its result boxed until JS '+'.
         var definitions = new HashSet<(BindingSymbol, string?)>();
+        // A mutable alias or an opaque call (including array mutators) can
+        // replace an element or change its properties without a visible store.
+        // Preserve the actual values for JS addition in the fallback loop.
+        if (pairSources.Count > 0)
+        {
+            foreach (var flow in _flows)
+                if (!_map.IsConstBinding(flow.Target) && !sources.ContainsKey(flow.Target))
+                    MarkEscapingPairSource(flow.Value);
+            foreach (var call in Calls)
+            {
+                if (call.Callee is Expr.Get member) MarkEscapingPairSource(member.Object);
+                foreach (var arg in call.Arguments) MarkEscapingPairSource(arg);
+            }
+        }
         foreach (var call in Calls)
         {
             if (call.Callee is not Expr.Get { Object: Expr.Variable { Name.Lexeme: "Object" or "Reflect" },
                     Name.Lexeme: "defineProperty" or "defineProperties" } method ||
-                call.Arguments.Count < 2 || ResolveRecord(call.Arguments[0]) is not { } target)
+                call.Arguments.Count < 2)
                 continue;
-            definitions.Add((target, method.Name.Lexeme == "defineProperty" ? KnownKey(call.Arguments[1]) : null));
+            if (ResolveRecord(call.Arguments[0]) is { } target)
+                definitions.Add((target, method.Name.Lexeme == "defineProperty" ? KnownKey(call.Arguments[1]) : null));
         }
 
         if (writes.Count == 0 && definitions.Count == 0) return;
         foreach (var get in _recordReads)
         {
             if (get.Object is not Expr.Variable receiver) continue;
-            var source = sources.GetValueOrDefault(receiver.Name) ?? ResolveRecord(receiver);
-            if (source is null) continue;
+            if (sources.TryGetValue(receiver.Name, out var records))
+            {
+                foreach (var record in records) TrackRead(get, record);
+            }
+            else if (ResolveRecord(receiver) is { } source)
+                TrackRead(get, source);
+        }
+
+        void MarkEscapingPairSource(Expr value)
+        {
+            if (ExpressionUnwrapper.Unwrap(value) is not (Expr.Variable or Expr.GetIndex)) return;
+            var source = ResolveRecord(value) ?? ResolveRecord(value, pair: true);
+            if (source != null && pairSources.Contains(source))
+                definitions.Add((source, null));
+        }
+
+        void TrackRead(Expr.Get get, BindingSymbol source)
+        {
             if (definitions.Contains((source, get.Name.Lexeme)) || definitions.Contains((source, null)))
             {
                 MarkDynamicNumericArgument(get);
-                continue;
+                return;
             }
             if (writes.TryGetValue((source, get.Name.Lexeme), out var direct))
                 _recordReadSources.Add((get, direct));
@@ -86,17 +133,20 @@ internal sealed partial class RawCallStorageAnalysis
                 _recordReadSources.Add((get, unknown));
         }
 
-        BindingSymbol? ResolveRecord(Expr expression)
+        BindingSymbol? ResolveRecord(Expr expression, bool pair = false)
         {
             var seen = new HashSet<BindingSymbol>(ReferenceEqualityComparer.Instance);
-            while (ExpressionUnwrapper.Unwrap(expression) is Expr.Variable variable &&
-                _map.GetValueBinding(variable.Name) is { } binding && seen.Add(binding) &&
-                _map.GetConstInitializer(variable.Name) is { } initializer)
+            while (true)
             {
-                expression = initializer;
-                if (ExpressionUnwrapper.Unwrap(initializer) is Expr.ObjectLiteral) return binding;
+                expression = ExpressionUnwrapper.Unwrap(expression);
+                if (pair && expression is Expr.GetIndex read) expression = ExpressionUnwrapper.Unwrap(read.Object);
+                if (expression is not Expr.Variable variable || _map.GetValueBinding(variable.Name) is not { } binding ||
+                    !seen.Add(binding) || _map.GetConstInitializer(variable.Name) is not { } initializer)
+                    return null;
+                expression = ExpressionUnwrapper.Unwrap(initializer);
+                if (pair ? expression is Expr.ArrayLiteral { Elements.Count: 2 } : expression is Expr.ObjectLiteral)
+                    return binding;
             }
-            return null;
         }
     }
 

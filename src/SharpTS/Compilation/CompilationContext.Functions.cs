@@ -66,6 +66,7 @@ public partial class CompilationContext
     /// proven eligible for a private typed companion.
     /// </summary>
     public Dictionary<Expr.Call, MethodBuilder>? NumericRestCallMethods { get; set; }
+    internal IReadOnlyDictionary<Expr.Call, (MethodBuilder Target, MethodBuilder[] Variants)>? NumericRestOffsetMethods { get; set; }
     internal IReadOnlyDictionary<MethodBuilder, (Token Declaration, MethodBuilder Companion)>? NumericRest4Companions { get; set; }
     internal IReadOnlyDictionary<BindingSymbol, NumericRest4Hint?>? NumericRest4Hints { get; set; }
     internal IReadOnlySet<MethodInfo>? NumberThrowForwarders { get; set; }

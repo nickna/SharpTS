@@ -14,6 +14,7 @@ internal static class StableNumericRestFunctionAnalyzer
     internal const int MaximumVariantsPerFunction = 8;
     internal const int MaximumVariantsPerCompilation = 64;
     internal const int MaximumRestArity = 32;
+    private const int MaximumOffsetCount = 4;
 
     internal sealed record Variant(int RestArity,
         IReadOnlyDictionary<Expr.GetIndex, int> Reads, List<Expr.Call> Calls,
@@ -21,6 +22,10 @@ internal static class StableNumericRestFunctionAnalyzer
     {
         public bool HasLiteralIndices => Reads.Keys.All(read =>
             TryEvaluateIndex(read.Index, EmptyConstants, out _));
+
+        public bool Matches(int arity, IReadOnlyDictionary<Expr.GetIndex, int> reads) =>
+            RestArity == arity && Reads.Count == reads.Count &&
+            Reads.All(pair => reads.TryGetValue(pair.Key, out int index) && index == pair.Value);
     }
 
     private static readonly IReadOnlyDictionary<string, double> EmptyConstants = new Dictionary<string, double>();
@@ -88,7 +93,7 @@ internal static class StableNumericRestFunctionAnalyzer
     }
 
     internal sealed record Info(string RestName, int RegularParameterCount,
-        IReadOnlyList<Variant> Variants);
+        IReadOnlyList<Variant> Variants, IReadOnlyDictionary<Expr.Call, int[]>? OffsetVariants = null);
 
     public static void Analyze(
         IReadOnlyList<Stmt> statements,
@@ -101,7 +106,9 @@ internal static class StableNumericRestFunctionAnalyzer
         foreach (var statement in statements)
             CollectTopLevelFunctions(statement, functions);
 
-        var callsByTarget = NumericRestCallBindingAnalyzer.Analyze(statements, functions, stableFunctions);
+        var offsetLoops = new Dictionary<Expr.Call, Stmt.For>(ReferenceEqualityComparer.Instance);
+        var callsByTarget = NumericRestCallBindingAnalyzer.Analyze(statements, functions, stableFunctions,
+            offsetLoops: offsetLoops);
         int remainingVariants = MaximumVariantsPerCompilation - results.Values.Sum(info => info.Variants.Count);
         var indirectCandidates = new List<(Stmt.Function Function, string RestName, Variant Candidate)>();
 
@@ -124,6 +131,7 @@ internal static class StableNumericRestFunctionAnalyzer
 
             int regularCount = function.Parameters.Count - 1;
             var variants = new List<Variant>();
+            Dictionary<Expr.Call, int[]>? offsetVariants = null;
             // Preserve existing direct-call specialization in closures/methods.
             // These arity-only companions never substitute regular parameters;
             // the emitter's ordinary lexical/receiver guards still select them.
@@ -168,14 +176,17 @@ internal static class StableNumericRestFunctionAnalyzer
                 var usage = new RestUsageAnalyzer(rest.Name.Lexeme, constants);
                 foreach (var statement in function.Body) usage.Visit(statement);
                 if (!usage.IsEligible || usage.MaximumReadIndex >= arity)
+                {
+                    if (regularCount == 1 && offsetLoops.TryGetValue(call, out var loop) &&
+                        TryPlanOffsetVariants(function, call, arity, loop, typeMap, variants, ref remainingVariants) is { } offsets)
+                        (offsetVariants ??= new(ReferenceEqualityComparer.Instance))[call] = offsets;
                     continue;
+                }
 
                 // The emitted body substitutes only these proven index reads.
                 // All regular arguments remain real arguments: no shared AST is
                 // cloned or rewritten, and arithmetic elsewhere is untouched.
-                var existing = variants.FirstOrDefault(v => v.RestArity == arity
-                    && v.Reads.Count == usage.Reads.Count
-                    && v.Reads.All(pair => usage.Reads.TryGetValue(pair.Key, out int index) && index == pair.Value));
+                var existing = variants.FirstOrDefault(v => v.Matches(arity, usage.Reads));
                 if (existing != null)
                     existing.Calls.Add(call);
                 else if (variants.Count < MaximumVariantsPerFunction && remainingVariants > 0)
@@ -185,7 +196,7 @@ internal static class StableNumericRestFunctionAnalyzer
                 }
             }
             if (variants.Count > 0)
-                results[function] = new Info(rest.Name.Lexeme, regularCount, variants);
+                results[function] = new Info(rest.Name.Lexeme, regularCount, variants, offsetVariants);
         }
 
         // Function values can arrive through another module or a parameter, so
@@ -202,6 +213,55 @@ internal static class StableNumericRestFunctionAnalyzer
             remainingVariants--;
             results[function] = new Info(restName, 0, variants);
         }
+    }
+
+    // Reserve a complete set of variants or none. Only the emitter can prove
+    // that the dividend actually uses an ascending, nonnegative integer slot.
+    private static int[]? TryPlanOffsetVariants(Stmt.Function function, Expr.Call call, int arity,
+        Stmt.For loop, TypeMap types, List<Variant> variants, ref int remainingVariants)
+    {
+        if (!ForLoopAnalyzer.IntegerCounterEnabled || !ForLoopAnalyzer.IntegerModuloEnabled ||
+            call.Callee is not Expr.Variable target || target.Name.Lexeme != function.Name.Lexeme ||
+            call.Arguments[0] is not Expr.Binary { Operator.Type: TokenType.PERCENT, Left: Expr.Variable counter } modulo ||
+            loop.Initializer is not Stmt.Var declaration ||
+            types.GetValueBinding(declaration.Name) is not { } binding || types.GetValueBinding(counter.Name) != binding ||
+            !ForLoopAnalyzer.TryGetExactIntegerLiteral(declaration.Initializer, out long start) || start < 0 ||
+            loop.Increment is not (Expr.PostfixIncrement { Operator.Type: TokenType.PLUS_PLUS }
+                or Expr.PrefixIncrement { Operator.Type: TokenType.PLUS_PLUS }) ||
+            !ForLoopAnalyzer.TryGetExactIntegerLiteral(modulo.Right, out long count) ||
+            count is < 2 or > MaximumOffsetCount ||
+            function.HasDynamicThis || function.ThisType != null || function.Decorators is { Count: > 0 } ||
+            function.Parameters.Any(p => p.HasBindingExpressions || p.DestructuredProperties != null ||
+                p.Decorators is { Count: > 0 } || p.Name.Lexeme == "arguments") ||
+            function.Body is not [Stmt.Return { Value: { } value }])
+            return null;
+
+        var offsets = new int[count];
+        var candidates = new List<Variant>(variants);
+        var constants = new Dictionary<string, double>(StringComparer.Ordinal);
+        for (int offset = 0; offset < count; offset++)
+        {
+            constants[function.Parameters[0].Name.Lexeme] = offset;
+            var usage = new RestUsageAnalyzer(function.Parameters[1].Name.Lexeme, constants);
+            usage.Visit(value);
+            if (!usage.IsEligible || usage.MaximumReadIndex >= arity ||
+                !IsNumericExpression(value, usage.Reads.ContainsKey))
+                return null;
+
+            int index = candidates.FindIndex(v => v.Matches(arity, usage.Reads));
+            if (index < 0)
+            {
+                if (candidates.Count >= MaximumVariantsPerFunction ||
+                    candidates.Count - variants.Count >= remainingVariants)
+                    return null;
+                index = candidates.Count;
+                candidates.Add(new Variant(arity, usage.Reads, []));
+            }
+            offsets[offset] = index;
+        }
+        remainingVariants -= candidates.Count - variants.Count;
+        variants.AddRange(candidates.Skip(variants.Count));
+        return offsets;
     }
 
     private static bool HasNumericRestType(Stmt.Function function, TypeMap typeMap)

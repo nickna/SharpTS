@@ -300,6 +300,41 @@ public partial class ILEmitter
         }
     }
 
+    internal bool TryEmitNumericRestOffsetCall(Expr.Call call, MethodInfo target, LocalBuilder[] arguments)
+    {
+        // A TypeScript number annotation is insufficient. Check the actual
+        // argument spills and the binding backing the native counter first.
+        if (_ctx.NumericRestOffsetMethods?.TryGetValue(call, out var plan) != true ||
+            !ReferenceEquals(target, plan.Target) || arguments.Any(arg => arg.LocalType != _ctx.Types.Double) ||
+            call.Arguments[0] is not Expr.Binary { Operator.Type: TokenType.PERCENT, Left: Expr.Variable counter } modulo ||
+            !TryGetCounterModulus(modulo, out long divisor) || divisor != plan.Variants.Length ||
+            _integerCounterLoop?.Initializer is not Stmt.Var declaration ||
+            _ctx.TypeMap?.GetValueBinding(declaration.Name) is not { } binding ||
+            _ctx.TypeMap.GetValueBinding(counter.Name) != binding)
+            return false;
+
+        // Every argument (including unused ends of the window) has already
+        // been evaluated once. The remainder is an exact integer in [0, divisor).
+        var done = IL.DefineLabel();
+        for (int offset = 0; offset < plan.Variants.Length; offset++)
+        {
+            bool last = offset == plan.Variants.Length - 1;
+            var next = IL.DefineLabel();
+            if (!last)
+            {
+                IL.Emit(OpCodes.Ldloc, arguments[0]);
+                IL.Emit(OpCodes.Ldc_R8, (double)offset);
+                IL.Emit(OpCodes.Bne_Un, next);
+            }
+            foreach (var argument in arguments) IL.Emit(OpCodes.Ldloc, argument);
+            EmitPreparedStaticCall(call, plan.Variants[offset]);
+            if (!last) IL.Emit(OpCodes.Br, done);
+            IL.MarkLabel(next);
+        }
+        IL.MarkLabel(done);
+        return true;
+    }
+
     protected override void EmitCall(Expr.Call c)
     {
         if (TryEmitGuestSuperCall(c)) return;
