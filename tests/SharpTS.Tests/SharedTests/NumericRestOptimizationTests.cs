@@ -6,6 +6,32 @@ namespace SharpTS.Tests.SharedTests;
 public class NumericRestOptimizationTests
 {
     [Theory, ModeData]
+    public void NumericSpread_MutationCaptureAndDynamicArgumentsRetainTheirValues(ExecutionMode mode)
+    {
+        const string source = """
+            function add4(...v: number[]): number { return v[0] + v[1] + v[2] + v[3]; }
+            function changed(): number {
+                const tail: number[] = [1, 2, 3];
+                const alias: any = tail;
+                alias[1] = 20;
+                return add4(0, ...tail);
+            }
+            function captured(): number {
+                const tail: number[] = [1, 2, 3];
+                const mutate = () => { tail[0] = 10; };
+                mutate();
+                return add4(0, ...tail);
+            }
+            function dynamic(x: number): number {
+                const tail: number[] = [1, 2, 3];
+                return add4(x, ...tail);
+            }
+            console.log(changed(), captured(), dynamic("a" as any));
+            """;
+        Assert.Equal("24 15 a123\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
     public void NumericRest_EnumeratesAndReconstructsArguments(ExecutionMode mode)
     {
         const string source = """

@@ -1004,7 +1004,7 @@ public partial class Interpreter
             return EnumerateWithIteratorProtocol(iteratorFn);
         }
 
-        // Subclass and explicit prototypes can replace the iterator without an
+        // The intrinsic or an explicit prototype can replace the iterator without an
         // own slot. Acquire it once before considering indexed enumeration.
         if (iterable is SharpTSArray array && RequiresArrayIteratorProtocol(array))
         {
@@ -1069,10 +1069,14 @@ public partial class Interpreter
         return null;
     }
 
-    private static bool RequiresArrayIteratorProtocol(SharpTSArray array)
+    private bool RequiresArrayIteratorProtocol(SharpTSArray array)
         => array.HasSymbolProperty(SharpTSSymbol.Iterator)
             || array.HasExplicitPrototype
-            || array is SharpTSArraySubclassInstance;
+            || array is SharpTSArraySubclassInstance
+            // An uninitialized realm prototype cannot have an override. Only
+            // check presence here so acquisition still runs a getter once.
+            || (array.IntrinsicPrototype ?? _arrayPrototype) is ISharpTSSymbolPropertyBag prototype
+                && prototype.HasSymbolProperty(SharpTSSymbol.Iterator);
 
     /// <summary>
     /// Iterates using the JavaScript iterator protocol: calls next() until done is true.

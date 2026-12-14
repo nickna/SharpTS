@@ -4,17 +4,58 @@ using Xunit;
 namespace SharpTS.Tests.SharedTests;
 
 /// <summary>
-/// Regression for #951: in compiled mode the variadic <c>Math.max</c>,
-/// <c>Math.min</c>, and <c>Math.hypot</c> emitters iterated their arguments and
-/// emitted each via <c>EmitExpression</c>, but a spread argument (<c>...arr</c>)
-/// is an <c>Expr.Spread</c> whose emit just produces the inner array — so
-/// <c>Math.max(...arr)</c> fed the array object to <c>ToNumber</c> and returned
-/// <c>NaN</c>. The fix routes spread calls through the variadic <c>object[]</c>
-/// adapters with a spread-expanded argument array (the same expansion the
-/// generic <c>f(...arr)</c> call site uses).
+/// Math spreads must consume the individual iterator values before coercion,
+/// including when a numeric array overrides the default iterator (#951, #4136).
 /// </summary>
 public class MathSpreadArgumentTests
 {
+    internal const string InheritedIteratorSource = """
+        const values: number[] = [1, 2];
+        Object.setPrototypeOf(values, {
+            [Symbol.iterator]: function* () { yield 7; yield 8; }
+        });
+        console.log(Math.max(...values));
+        const second: number[] = [3, 4];
+        (Array.prototype as any)[Symbol.iterator] = function* () { yield 5; yield 9; };
+        console.log(Math.min(...second));
+        """;
+
+    [Theory, ModeData]
+    public void NumericSpread_UsesInheritedIterator(ExecutionMode mode)
+    {
+        Assert.Equal("8\n5\n", TestHarness.Run(InheritedIteratorSource, mode));
+    }
+
+    [Theory, ModeData]
+    public void NumericSpread_RespectsIteratorAssignedThroughErasedAliases(ExecutionMode mode)
+    {
+        const string source = """
+            const values: number[] = [1, 2];
+            const alias: any = values;
+            const key: any = Symbol.iterator;
+            alias[key] = function* () { yield 7; yield 8; };
+            console.log(Math.max(...values), Math.min(...values));
+            """;
+        Assert.Equal("8 7\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void NumericSpread_PreservesEmptySignedZeroAndCoercionOrder(ExecutionMode mode)
+    {
+        const string source = """
+            const empty: number[] = [];
+            console.log(Math.min(...empty), Math.max(...empty));
+            const zeros: number[] = [0, -0];
+            console.log(Object.is(Math.min(...zeros), -0), Object.is(Math.max(...zeros), 0));
+            console.log(Number.isNaN(Math.max(...[1, NaN, 3])));
+            let calls = 0;
+            const mixed: any[] = [2, { valueOf() { mixed[2] = 99; return 4; } }, 7];
+            function getValues(): any[] { calls++; return mixed; }
+            console.log(Math.max(...getValues()), calls, mixed[2]);
+            """;
+        Assert.Equal("Infinity -Infinity\ntrue true\ntrue\n7 1 99\n", TestHarness.Run(source, mode));
+    }
+
     [Theory, ModeData]
     public void Math_Max_Min_Hypot_BasicSpread(ExecutionMode mode)
     {

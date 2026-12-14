@@ -132,52 +132,10 @@ public sealed class UnboxedMathMinMaxTests
             TestHarness.Run(source, mode));
     }
 
-    [Theory, ModeData]
-    public void NumericSpread_RespectsIteratorAssignedThroughErasedAliases(ExecutionMode mode)
-    {
-        const string source = """
-            const values: number[] = [1, 2];
-            const alias: any = values;
-            const key: any = Symbol.iterator;
-            alias[key] = function* () { yield 7; yield 8; };
-            console.log(Math.max(...values), Math.min(...values));
-            """;
-        Assert.Equal("8 7\n", TestHarness.Run(source, mode));
-    }
-
     [Fact]
-    public void NumericSpread_UsesInheritedIterator()
+    public void NumericSpread_InheritedIteratorFallbackPassesIlVerification()
     {
-        const string source = """
-            const values: number[] = [1, 2];
-            Object.setPrototypeOf(values, {
-                [Symbol.iterator]: function* () { yield 7; yield 8; }
-            });
-            console.log(Math.max(...values));
-            const second: number[] = [3, 4];
-            (Array.prototype as any)[Symbol.iterator] = function* () { yield 5; yield 9; };
-            console.log(Math.min(...second));
-            """;
-        var (errors, output) = TestHarness.CompileVerifyAndRun(source);
-        Assert.Empty(errors);
-        Assert.Equal("8\n5\n", output);
-    }
-
-    [Theory, ModeData]
-    public void NumericSpread_PreservesEmptySignedZeroAndCoercionOrder(ExecutionMode mode)
-    {
-        const string source = """
-            const empty: number[] = [];
-            console.log(Math.min(...empty), Math.max(...empty));
-            const zeros: number[] = [0, -0];
-            console.log(Object.is(Math.min(...zeros), -0), Object.is(Math.max(...zeros), 0));
-            console.log(Number.isNaN(Math.max(...[1, NaN, 3])));
-            let calls = 0;
-            const mixed: any[] = [2, { valueOf() { mixed[2] = 99; return 4; } }, 7];
-            function getValues(): any[] { calls++; return mixed; }
-            console.log(Math.max(...getValues()), calls, mixed[2]);
-            """;
-        Assert.Equal("Infinity -Infinity\ntrue true\ntrue\n7 1 99\n", TestHarness.Run(source, mode));
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(SharedTests.MathSpreadArgumentTests.InheritedIteratorSource));
     }
 
     [Fact]
