@@ -1076,10 +1076,7 @@ public partial class Interpreter
         => array.HasSymbolProperty(SharpTSSymbol.Iterator)
             || array.HasExplicitPrototype
             || array is SharpTSArraySubclassInstance
-            // An uninitialized realm prototype cannot have an override. Only
-            // check presence here so acquisition still runs a getter once.
-            || (array.IntrinsicPrototype ?? _arrayPrototype) is ISharpTSSymbolPropertyBag prototype
-                && prototype.HasSymbolProperty(SharpTSSymbol.Iterator);
+            || (array.IntrinsicPrototype ?? _arrayPrototype) is { HasIntrinsicIterator: false };
 
     /// <summary>
     /// Iterates using the JavaScript iterator protocol: calls next() until done is true.

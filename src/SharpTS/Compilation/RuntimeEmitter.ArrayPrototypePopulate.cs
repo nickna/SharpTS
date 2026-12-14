@@ -217,11 +217,18 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.DictionaryStringObject, "TryGetValue",
             _types.String, _types.Object.MakeByRefType()));
         il.Emit(OpCodes.Brfalse, valuesGet); // shouldn't happen — values was just installed
-        // GetSymbolDict(ArrayPrototype)[SymbolIterator] = valuesFn
+        // The iterator is a non-enumerable method. Keep the descriptor so a
+        // partial redefinition preserves the original value and attributes.
         il.Emit(OpCodes.Ldsfld, runtime.ArrayOperations.PrototypeField);
         il.Emit(OpCodes.Call, runtime.Symbols.GetStorage);
         il.Emit(OpCodes.Ldsfld, runtime.Symbols.Iterator);
+        il.Emit(OpCodes.Newobj, runtime.DescriptorStorage.DescriptorConstructor);
+        il.Emit(OpCodes.Dup);
         il.Emit(OpCodes.Ldloc, iterFnLocal);
+        il.Emit(OpCodes.Callvirt, runtime.DescriptorStorage.DescriptorValue.GetSetMethod()!);
+        il.Emit(OpCodes.Dup);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Callvirt, runtime.DescriptorStorage.DescriptorEnumerable.GetSetMethod()!);
         il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.DictionaryObjectObject, "set_Item",
             _types.Object, _types.Object));
         il.MarkLabel(valuesGet);

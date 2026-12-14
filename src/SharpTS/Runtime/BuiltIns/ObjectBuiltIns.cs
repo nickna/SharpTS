@@ -1249,6 +1249,8 @@ public static partial class ObjectBuiltIns
         if (target is SharpTSObjectPrototype symbolPrototype && propertyKey is SharpTSSymbol prototypeSymbol)
             return symbolPrototype.DefineOwnSymbolProperty(
                 prototypeSymbol, ToPropertyDescriptor(interpreter, descriptor));
+        if (target is SharpTSArrayPrototype arrayPrototype && propertyKey is SharpTSSymbol arraySymbol)
+            return arrayPrototype.DefineProperty(arraySymbol, ToPropertyDescriptor(interpreter, descriptor));
         if (target is SharpTSNumberPrototype numberPrototype
             && propertyKey is SharpTSSymbol numberSymbol)
             return numberPrototype.DefineOwnSymbolProperty(
@@ -1702,6 +1704,8 @@ public static partial class ObjectBuiltIns
             case SharpTSInstance inst when inst.GetOwnPropertyDescriptor(key) is { } descriptor:
                 return descriptor.ToObject();
             case SharpTSArray array when array.GetOwnPropertyDescriptor(key) is { } descriptor:
+                return descriptor.ToObject();
+            case SharpTSArrayPrototype arrayPrototype when arrayPrototype.GetOwnPropertyDescriptor(key) is { } descriptor:
                 return descriptor.ToObject();
             case SharpTSTypedArray typedArray when typedArray.GetOwnPropertyDescriptor(key) is { } descriptor:
                 return descriptor.ToObject();
@@ -2677,6 +2681,7 @@ public static partial class ObjectBuiltIns
                 .OfType<SharpTSSymbol>().Cast<object?>().ToList(),
             SharpTSInstance inst => inst.GetSymbolPropertyNames().Select(s => (object?)s).ToList(),
             SharpTSArray array => array.GetSymbolPropertyNames().Select(s => (object?)s).ToList(),
+            SharpTSArrayPrototype prototype => prototype.GetSymbolPropertyNames().Cast<object?>().ToList(),
             SharpTSTypedArray typedArray => typedArray.GetSymbolPropertyNames().Cast<object?>().ToList(),
             SharpTSDate date => date.GetSymbolPropertyNames().Cast<object?>().ToList(),
             SharpTSMath math => math.GetSymbolPropertyNames().Select(s => (object?)s).ToList(),

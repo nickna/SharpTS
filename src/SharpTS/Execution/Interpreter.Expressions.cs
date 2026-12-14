@@ -1843,6 +1843,8 @@ public partial class Interpreter
             {
                 ISharpTSPrimitiveConstructor symbolConstructor => symbolConstructor.GetOwnPropertyDescriptor(bagSymbol)
                     ?? FindInheritedSymbolDescriptor(symbolConstructor, bagSymbol),
+                SharpTSArrayPrototype arrayPrototype => arrayPrototype.GetOwnPropertyDescriptor(bagSymbol)
+                    ?? FindInheritedSymbolDescriptor(arrayPrototype, bagSymbol),
                 SharpTSFunctionPrototype functionPrototype => functionPrototype.GetOwnPropertyDescriptor(bagSymbol),
                 SharpTSNumberPrototype numberPrototype => numberPrototype.GetOwnSymbolPropertyDescriptor(bagSymbol),
                 SharpTSBooleanPrototype booleanPrototype => booleanPrototype.GetOwnSymbolPropertyDescriptor(bagSymbol),
@@ -2028,6 +2030,10 @@ public partial class Interpreter
                 break;
 
             case IndexTarget.ArraySymbol t:
+                if (!t.Target.HasSymbolProperty(t.Key)
+                    && TryAssignThroughDescriptor(FindInheritedSymbolDescriptor(t.Target, t.Key),
+                        t.Target, t.Key.ToString(), value, strictMode))
+                    break;
                 if (t.Target.TryGetSymbolAccessor(
                     t.Key, out _, out var arraySymbolSetter))
                 {

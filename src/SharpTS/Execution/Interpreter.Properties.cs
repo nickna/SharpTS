@@ -934,11 +934,6 @@ public partial class Interpreter
                         : BindAccessorToObject(getter, receiver).CallBoxed(this, []);
                 if (symbols.HasSymbolProperty(symbol))
                     return symbols.GetBySymbol(symbol);
-                if (ReferenceEquals(symbol, SharpTSSymbol.Iterator))
-                {
-                    var iterator = arrayPrototype.GetMember("values");
-                    return iterator ?? SharpTSUndefined.Instance;
-                }
                 current = GetObjectPrototype();
                 continue;
             }

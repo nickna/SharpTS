@@ -563,6 +563,7 @@ public static class ReflectBuiltIns
                         SharpTSObject obj => obj.DefineProperty(symbolKey, descriptor),
                         SharpTSInstance inst => inst.DefineProperty(symbolKey, descriptor),
                         SharpTSArray array => array.DefineProperty(symbolKey, descriptor),
+                        SharpTSArrayPrototype prototype => prototype.DefineProperty(symbolKey, descriptor),
                         SharpTSTypedArray typedArray => typedArray.DefineProperty(symbolKey, descriptor),
                         SharpTSClass klass => klass.DefineStaticSymbolProperty(symbolKey, descriptor),
                         SharpTSClassPrototype prototype => prototype.DefineSymbolProperty(symbolKey, descriptor),

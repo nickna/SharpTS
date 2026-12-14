@@ -2538,6 +2538,25 @@ public partial class ILEmitter
         // Try iterator protocol first: GetIteratorFunction(iterable, Symbol.iterator)
         var iteratorFnLocal = IL.DeclareLocal(_ctx.Types.Object);
         var indexBasedLabel = builder.DefineLabel("forof_index_based");
+        var presentIteratorMethod = builder.DefineLabel("forof_present_iterator_method");
+        if (_ctx.RuntimeFeatures?.UsesArrayPrototypeMutation == true)
+        {
+            // For a guest array, ordinary Get sees inherited accessors and
+            // deletion. An absent method must not expose the backing list.
+            var otherSource = builder.DefineLabel("forof_other_source");
+            IL.Emit(OpCodes.Ldloc, iterableLocal);
+            IL.Emit(OpCodes.Isinst, _ctx.Runtime!.ArrayStorage.Type);
+            builder.Emit_Brfalse(otherSource);
+            IL.Emit(OpCodes.Ldloc, iterableLocal);
+            IL.Emit(OpCodes.Ldsfld, _ctx.Runtime.Symbols.Iterator);
+            IL.Emit(OpCodes.Call, _ctx.Runtime.ObjectRead.Index);
+            IL.Emit(OpCodes.Stloc, iteratorFnLocal);
+            IL.Emit(OpCodes.Ldloc, iteratorFnLocal);
+            IL.Emit(OpCodes.Isinst, _ctx.Runtime.Sentinels.UndefinedType);
+            builder.Emit_Brfalse(presentIteratorMethod);
+            GuestErrorEmitter.ThrowTypeError(IL, _ctx.Runtime, "Symbol.iterator is not callable");
+            builder.MarkLabel(otherSource);
+        }
 
         IL.Emit(OpCodes.Ldloc, iterableLocal);
         IL.Emit(OpCodes.Ldsfld, _ctx.Runtime!.Symbols.Iterator);
@@ -2548,7 +2567,6 @@ public partial class ILEmitter
         // Explicit null remains present and fails as non-callable below.
         IL.Emit(OpCodes.Ldloc, iteratorFnLocal);
         IL.Emit(OpCodes.Isinst, _ctx.Runtime!.Sentinels.UndefinedType);
-        var presentIteratorMethod = builder.DefineLabel("forof_present_iterator_method");
         builder.Emit_Brfalse(presentIteratorMethod);
         var noOwnIteratorClaim = builder.DefineLabel("forof_no_own_iterator_claim");
         IL.Emit(OpCodes.Ldloc, iterableLocal);
