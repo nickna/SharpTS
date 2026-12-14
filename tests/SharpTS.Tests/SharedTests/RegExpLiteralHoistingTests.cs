@@ -12,6 +12,43 @@ namespace SharpTS.Tests.SharedTests;
 /// </summary>
 public class RegExpLiteralHoistingTests
 {
+    [Theory, ModeData]
+    public void TestUsesActualArgumentBehindStringAnnotation(ExecutionMode mode)
+    {
+        const string source = """
+            function check(value: any): boolean {
+                const input: string = value;
+                return /^(café|undefined|null)$/.test(input);
+            }
+            console.log(check("café"), check("cafe"), check(""), check(null), check(undefined));
+            let calls = 0;
+            console.log(check({ toString() { calls++; return "café"; } }), calls);
+            try { check({ toString() { calls++; throw "stop"; } }); }
+            catch (e) { console.log(e, calls); }
+            try { check(Symbol("s")); } catch (e) { console.log(e instanceof TypeError); }
+            """;
+
+        Assert.Equal("true false false true true\ntrue 1\nstop 2\ntrue\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void ReplacedTestReceivesOriginalArgument(ExecutionMode mode)
+    {
+        const string source = """
+            const original: any = (RegExp.prototype as any).test;
+            const raw: any = { toString() { throw "unexpected"; } };
+            const text: string = raw;
+            try {
+                (RegExp.prototype as any).test = function(arg: any): boolean { return arg === raw; };
+                console.log(/abc/.test(text));
+            } finally {
+                (RegExp.prototype as any).test = original;
+            }
+            """;
+
+        Assert.Equal("true\n", TestHarness.Run(source, mode));
+    }
+
     // A global/sticky literal used as `.test` in a loop must NOT be hoisted: a
     // shared instance would advance lastIndex across evaluations. Fresh-per-eval
     // resets lastIndex each call, so every test of "aaa" matches → all true. A

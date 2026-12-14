@@ -100,8 +100,9 @@ internal sealed class LoopBodyCellAnalyzer : AstVisitorBase
     public bool IsReferenceToDeclaration(Expr.Variable reference, Token declaration) =>
         _variableBindings.TryGetValue(reference, out var binding) && ReferenceEquals(binding.Name, declaration);
 
-    public (Token Declaration, object Owner)? UncapturedFunctionBinding(Expr.Variable reference) =>
+    public (Token Declaration, object Owner)? UncapturedFunctionBinding(Expr.Variable reference, bool requireParameter = false) =>
         _variableBindings.TryGetValue(reference, out var binding) && !binding.Captured
+        && (!requireParameter || binding.FormalParameter)
         && !_mappedArgumentParameters.Contains(binding.Name) && binding.Owner.Node is Stmt.Function or Expr.ArrowFunction
             ? (binding.Name, binding.Owner.Node) : null;
     public bool TryGetPrivateSelfCapture(object closure, string name, out Token declaration)

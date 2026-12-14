@@ -332,8 +332,11 @@ public partial class ILEmitter
         if (TryEmitInterfaceRecordGet(g, numericConsumer))
             return;
 
+        // Preserve a foreign receiver's actual value for '+' even if all
+        // locally constructed carriers have stayed unmaterialized.
         if (!g.Optional
             && objType is TypeInfo.Record recordType
+            && (numericConsumer || _ctx.TypeMap?.IsRawNumericResult(g) != true)
             && _ctx.Runtime?.Sentinels.UndefinedInstance != null)
         {
             JsonSerializationShapeAnalyzer.TryAnalyze(recordType, out var analyzed);

@@ -36,8 +36,31 @@ public sealed class StableRegExpTestTests
         Assert.DoesNotContain(instructions, instruction =>
             instruction.Operand is MethodBase
             {
-                Name: "Exec" or "RegExpTest" or "InvokeMethodValue"
+                Name: "Exec" or "RegExpTest" or "InvokeMethodValue" or "Stringify"
             });
+        int guard = Array.FindIndex(instructions, i => i.OpCode == OpCodes.Isinst && i.Operand == typeof(string));
+        Assert.True(guard >= 0);
+        Assert.Equal(OpCodes.Brtrue, instructions[guard + 2].OpCode);
+        Assert.Contains(instructions[(guard + 3)..], i => i.Operand is MethodBase { Name: "ToJsString" });
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(ValidatorSource));
+
+        var run = validate.CreateDelegate<Func<string?, double, double>>();
+        Assert.Equal(0, run("a1", 2));
+        Assert.Equal(2, run(null, 2)); // A null CLR string must match as "null".
+    }
+
+    [Fact]
+    public void StringLiteral_RequiresNoCoercionOrTypeCheck()
+    {
+        const string source = """
+            function matches(): boolean { return /^abc$/.test("abc"); }
+            """;
+        var code = ReadInstructions(FindFunction(Compile(source), "matches")).ToArray();
+        Assert.Contains(code, i => i.Operand is MethodBase { Name: "Test" });
+        Assert.DoesNotContain(code, i =>
+            i.Operand is MethodBase { Name: "Stringify" or "ToJsString" } ||
+            (i.OpCode == OpCodes.Isinst && i.Operand == typeof(string)));
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
     }
 
     [Fact]
