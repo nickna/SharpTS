@@ -755,55 +755,10 @@ public partial class TypeChecker
             { result = TypeInfo.String.Shared; return true; }
         }
 
-        // Handle Error() and error subtypes called without 'new' - still creates error objects
-        if (call.Callee is Expr.Variable errorVar && BuiltInNames.IsErrorTypeName(errorVar.Name.Lexeme))
+        if (call.Callee is Expr.Variable errorVar && IsIntrinsicErrorConstructor(errorVar.Name.Lexeme))
         {
-            // Error constructors accept 0-2 arguments (message, options)
-            // AggregateError accepts 0-3 arguments (errors array, message, options)
-            int maxArgs = errorVar.Name.Lexeme == "AggregateError" ? 3 : 2;
-            if (call.Arguments.Count > maxArgs)
-            {
-                throw new TypeCheckException($"{errorVar.Name.Lexeme}() accepts at most {maxArgs} argument(s).", tsCode: "TS2554");
-            }
-
-            // Validate argument types
-            if (call.Arguments.Count >= 1)
-            {
-                var firstArgType = CheckExpr(call.Arguments[0]);
-                if (errorVar.Name.Lexeme == "AggregateError")
-                {
-                    // First argument should be an array of errors
-                    if (firstArgType is not TypeInfo.Array && firstArgType is not TypeInfo.Any)
-                    {
-                        throw new TypeCheckException($"AggregateError first argument must be an array, got '{firstArgType}'.", tsCode: "TS2345");
-                    }
-                }
-                else
-                {
-                    // For other error types, first argument should be a string message
-                    if (!IsString(firstArgType) && firstArgType is not TypeInfo.Any)
-                    {
-                        throw new TypeCheckException($"{errorVar.Name.Lexeme}() message must be a string, got '{firstArgType}'.", tsCode: "TS2345");
-                    }
-                }
-            }
-
-            // Validate remaining arguments
-            for (int i = 1; i < call.Arguments.Count; i++)
-            {
-                var argType = CheckExpr(call.Arguments[i]);
-                if (errorVar.Name.Lexeme == "AggregateError" && i == 1)
-                {
-                    // AggregateError second arg is message (string)
-                    if (!IsString(argType) && argType is not TypeInfo.Any)
-                    {
-                        throw new TypeCheckException($"AggregateError message must be a string, got '{argType}'.", tsCode: "TS2345");
-                    }
-                }
-                // Options argument (last arg) is an object - accept any type
-            }
-
-            { result = new TypeInfo.Error(errorVar.Name.Lexeme); return true; }
+            result = CheckErrorArguments(errorVar.Name.Lexeme, call.Arguments, construct: false);
+            return true;
         }
 
         // Math.min/max always produce a Number (or throw while coercing an
