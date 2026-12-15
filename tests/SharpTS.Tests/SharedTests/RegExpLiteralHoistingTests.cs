@@ -13,6 +13,49 @@ namespace SharpTS.Tests.SharedTests;
 public class RegExpLiteralHoistingTests
 {
     [Theory, ModeData]
+    public void TestInLoopChecksCurrentStringAndRepeatsCoercion(ExecutionMode mode)
+    {
+        const string source = """
+            function scan(values: any[]): void {
+                for (let i = 0; i < values.length; i++) {
+                    const input: string = values[i];
+                    try { console.log(/^(café|null)$/.test(input)); }
+                    catch (e) { console.log(e instanceof TypeError ? "symbol" : "throw"); }
+                }
+            }
+            let calls = 0;
+            const obj: any = { toString() {
+                calls++;
+                if (calls === 2) throw "stop";
+                return calls === 1 ? "café" : "";
+            } };
+            const s = Symbol("s");
+            scan(["", "", "café", "café", "cafe", null, obj, obj, obj, s, s, "café"]);
+            console.log(calls);
+            """;
+
+        Assert.Equal("false\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\nthrow\nfalse\nsymbol\nsymbol\ntrue\n3\n",
+            TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void RepeatedTestsAtDistinctSitesDoNotShareResultsOrAffectLastIndex(ExecutionMode mode)
+    {
+        const string source = """
+            const rx = /a/g;
+            const alias = rx;
+            const sticky = /a/y;
+            const input = "aa";
+            for (let i = 0; i < 3; i++) {
+                console.log(/a/.test(input), /b/.test(input), alias.test(input), rx.lastIndex,
+                    sticky.test(input), sticky.lastIndex);
+            }
+            """;
+        Assert.Equal("true false true 1 true 1\ntrue false true 2 true 2\ntrue false false 0 false 0\n",
+            TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
     public void TestUsesActualArgumentBehindStringAnnotation(ExecutionMode mode)
     {
         const string source = """
@@ -58,15 +101,20 @@ public class RegExpLiteralHoistingTests
             const original: any = (RegExp.prototype as any).test;
             const raw: any = { toString() { throw "unexpected"; } };
             const text: string = raw;
+            let calls = 0;
             try {
-                (RegExp.prototype as any).test = function(arg: any): boolean { return arg === raw; };
-                console.log(/abc/.test(text));
+                (RegExp.prototype as any).test = function(arg: any): boolean {
+                    calls++;
+                    return arg === raw;
+                };
+                for (let i = 0; i < 2; i++) console.log(/abc/.test(text));
+                console.log(calls);
             } finally {
                 (RegExp.prototype as any).test = original;
             }
             """;
 
-        Assert.Equal("true\n", TestHarness.Run(source, mode));
+        Assert.Equal("true\ntrue\n2\n", TestHarness.Run(source, mode));
     }
 
     // A global/sticky literal used as `.test` in a loop must NOT be hoisted: a

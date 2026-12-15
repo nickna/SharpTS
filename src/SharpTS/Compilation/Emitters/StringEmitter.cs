@@ -26,7 +26,7 @@ public sealed class StringEmitter : ITypeEmitterStrategy
         }
 
         if (RequiresRuntimeStringReceiver(ctx.TypeMap, receiver)
-            || methodName == "replace" && ctx.RuntimeFeatures?.UsesStringPrototypeMutation != false)
+            || (methodName is "replace" or "match") && ctx.RuntimeFeatures?.UsesStringPrototypeMutation != false)
         {
             emitter.EmitRuntimeStringReceiverCall(receiver, methodName, arguments);
             return true;

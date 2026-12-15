@@ -1913,6 +1913,37 @@ public partial class ILEmitter
         return true;
     }
 
+    // The intrinsic dispatch check has already excluded mutations of Math.
+    // Check both operands before emitting either one, so a miss can still
+    // evaluate arbitrary expressions in the original order.
+    internal bool TryEmitCounterMinMax(string methodName, IReadOnlyList<Expr> arguments)
+    {
+        if (_integerCounterLoop?.Initializer is not Stmt.Var { IsVar: false } declaration ||
+            arguments is not [Expr.Binary { Operator.Type: TokenType.PERCENT, Left: Expr.Variable left } first,
+                              Expr.Binary { Operator.Type: TokenType.PERCENT, Left: Expr.Variable right } second] ||
+            _ctx.RuntimeFeatures is not { UsesWithEnvironment: false } ||
+            _ctx.TypeMap?.GetValueBinding(declaration.Name) is not { } binding ||
+            _ctx.TypeMap.GetValueBinding(left.Name) != binding || _ctx.TypeMap.GetValueBinding(right.Name) != binding ||
+            !TryGetCounterModulus(first, out long a) || a <= 0 ||
+            !TryGetCounterModulus(second, out long b) || b <= 0)
+            return false;
+
+        // Exact nonnegative counter and positive divisors imply both results
+        // are in [0, 2^53). Neither remainder can be NaN or negative zero.
+        var counter = _ctx.Locals.GetLocal(declaration.Name.Lexeme)!;
+        IL.Emit(OpCodes.Ldloc, counter);
+        IL.Emit(OpCodes.Ldc_I8, a);
+        IL.Emit(OpCodes.Rem_Un);
+        IL.Emit(OpCodes.Ldloc, counter);
+        IL.Emit(OpCodes.Ldc_I8, b);
+        IL.Emit(OpCodes.Rem_Un);
+        IL.Emit(OpCodes.Call, _ctx.Types.GetMethod(_ctx.Types.Math, methodName == "min" ? "Min" : "Max",
+            _ctx.Types.Int64, _ctx.Types.Int64));
+        IL.Emit(OpCodes.Conv_R8);
+        SetStackType(StackType.Double);
+        return true;
+    }
+
     // Native rem cannot produce -0. Only an unmodified, nonnegative counter
     // is safe here: even an integer offset can require rounding before %.
     private bool TryGetCounterModulus(Expr.Binary remainder, out long divisor)

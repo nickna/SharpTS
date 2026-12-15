@@ -31,8 +31,16 @@ public sealed class RegExpEmitter : ITypeEmitterStrategy
             emitter.EmitExpression(receiver);
             emitter.EmitBoxIfNeeded(receiver);
             il.Emit(OpCodes.Castclass, ctx.Runtime!.RegExps.RequireImplementation().Type);
-            EmitStableStringArgument(emitter, arguments);
-            il.Emit(OpCodes.Callvirt, ctx.Runtime.RegExps.RequireImplementation().InstanceTest);
+            // Only ordinary loop bodies have both repeated visits and initialized
+            // locals scoped to this invocation. Keep evaluation inside the loop.
+            var input = arguments.Count == 1 && emitter is ILEmitter &&
+                ctx.CurrentLoop != null && ctx.CurrentMethod is MethodBuilder { InitLocals: true }
+                ? il.DeclareLocal(ctx.Types.String) : null;
+            EmitStableStringArgument(emitter, arguments, input);
+            if (input != null)
+                EmitLoopTest(ctx, input);
+            else
+                il.Emit(OpCodes.Callvirt, ctx.Runtime.RegExps.RequireImplementation().InstanceTest);
             emitter.SetStackType(StackType.Boolean);
             return true;
         }
@@ -121,7 +129,8 @@ public sealed class RegExpEmitter : ITypeEmitterStrategy
             or TypeSystem.TypeInfo.StringLiteral;
     }
 
-    private static void EmitStableStringArgument(IEmitterContext emitter, List<Expr> arguments)
+    private static void EmitStableStringArgument(
+        IEmitterContext emitter, List<Expr> arguments, LocalBuilder? input)
     {
         var ctx = emitter.Context;
         var il = ctx.IL;
@@ -134,22 +143,63 @@ public sealed class RegExpEmitter : ITypeEmitterStrategy
 
         var argument = arguments[0];
         emitter.EmitExpression(argument);
-        if (argument is Expr.Literal { Value: string }) return;
+        LocalBuilder? value = null;
+        if (argument is not Expr.Literal { Value: string })
+        {
+            // A string annotation can hide CLR null or an arbitrary guest value.
+            emitter.EmitBoxIfNeeded(argument);
+            value = emitter.SpillStackToObjectLocal();
+            il.Emit(OpCodes.Ldloc, value);
+            il.Emit(OpCodes.Isinst, ctx.Types.String);
+        }
 
-        // A string annotation can hide CLR null or an arbitrary guest value.
-        // Keep the actual string on the stack and use the prototype's ToString
-        // protocol only on a miss, without evaluating the argument twice.
-        emitter.EmitBoxIfNeeded(argument);
-        var value = emitter.SpillStackToObjectLocal();
+        // Save the primitive string (or null) BEFORE any observable coercion.
+        if (input != null)
+        {
+            il.Emit(OpCodes.Dup);
+            il.Emit(OpCodes.Stloc, input);
+        }
+        if (value == null) return;
+
         var ready = il.DefineLabel();
-        il.Emit(OpCodes.Ldloc, value);
-        il.Emit(OpCodes.Isinst, ctx.Types.String);
         il.Emit(OpCodes.Dup);
         il.Emit(OpCodes.Brtrue, ready);
         il.Emit(OpCodes.Pop);
         il.Emit(OpCodes.Ldloc, value);
         il.Emit(OpCodes.Call, ctx.Runtime!.StringCoercion.ToJsString);
         il.MarkLabel(ready);
+    }
+
+    // The stable literal's non-stateful Test only calls Regex.IsMatch, with no
+    // match record or lastIndex write to replay. Reuse a completed result only
+    // for the identical immutable string. Null is the initial empty slot.
+    private static void EmitLoopTest(CompilationContext ctx, LocalBuilder input)
+    {
+        var il = ctx.IL;
+        var previous = il.DeclareLocal(ctx.Types.String);
+        var result = il.DeclareLocal(ctx.Types.Boolean);
+        var miss = il.DefineLabel();
+        var done = il.DefineLabel();
+
+        il.Emit(OpCodes.Ldloc, input);
+        il.Emit(OpCodes.Brfalse, miss);
+        il.Emit(OpCodes.Ldloc, input);
+        il.Emit(OpCodes.Ldloc, previous);
+        il.Emit(OpCodes.Bne_Un, miss);
+        il.Emit(OpCodes.Pop); // argument
+        il.Emit(OpCodes.Pop); // receiver
+        il.Emit(OpCodes.Ldloc, result);
+        il.Emit(OpCodes.Br, done);
+
+        il.MarkLabel(miss);
+        il.Emit(OpCodes.Callvirt, ctx.Runtime!.RegExps.RequireImplementation().InstanceTest);
+        il.Emit(OpCodes.Ldloc, input);
+        il.Emit(OpCodes.Brfalse, done);
+        il.Emit(OpCodes.Dup);
+        il.Emit(OpCodes.Stloc, result);
+        il.Emit(OpCodes.Ldloc, input);
+        il.Emit(OpCodes.Stloc, previous);
+        il.MarkLabel(done);
     }
 
     private static void EmitDynamicMethodCall(

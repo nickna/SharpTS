@@ -990,7 +990,9 @@ public partial class ILEmitter
         // counter with a native Int64 slot. Save/restore the field so nested loops don't clobber it.
         var savedIntegerLoop = _integerCounterLoop;
         var savedMask = _counterMask;
+        var savedMinMaxSuffix = _loopMinMaxSuffix;
         _counterMask = null;
+        _loopMinMaxSuffix = null;
         Expr.Binary? mask = null;
         string? activeIntCounter = !needsHeaderScope && ForLoopAnalyzer.IntegerCounterEnabled
             ? ForLoopAnalyzer.AnalyzeCounterAndMask(
@@ -1065,6 +1067,8 @@ public partial class ILEmitter
             var ascending = GetAscendingIntegerLoop(f, activeIntCounter);
             if (mask != null && ascending is { } range)
                 _counterMask = EmitCounterMaskPreamble(f, range, mask);
+            if (ascending is { } numericLoop)
+                _loopMinMaxSuffix = EmitLoopMinMaxPreamble(f, numericLoop);
             var packedLoopComplete = EmitGuardedNumericRestReduction(f, activeIntCounter)
                 ?? EmitGuardedJsonRecordSum(f, ascending)
                 ?? EmitGuardedModularSum(f, ascending)
@@ -1160,6 +1164,7 @@ public partial class ILEmitter
                 _ctx.IntegerCounterLocals.Remove(activeIntCounter);
             _integerCounterLoop = savedIntegerLoop;
             _counterMask = savedMask;
+            _loopMinMaxSuffix = savedMinMaxSuffix;
             _stringScanSnapshots = savedStringSnapshots;
         }
     }
@@ -4704,6 +4709,7 @@ public partial class ILEmitter
             for (int index = 0; index < statements.Count; index++)
             {
                 if (TryEmitScalarizedFixedPairDestructureLoop(statements, index, out int consumed) ||
+                    TryEmitGlobalMatchCount(statements, index, out consumed) ||
                     TryEmitFusedNumericArrayBuildPipeline(statements, index, out consumed) ||
                     TryEmitFusedNumericArrayPipeline(statements, index, out consumed))
                 {

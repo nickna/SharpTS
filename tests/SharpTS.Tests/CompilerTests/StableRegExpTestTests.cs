@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Text.RegularExpressions;
 using SharpTS.Compilation;
 using SharpTS.Parsing;
 using SharpTS.Tests.Infrastructure;
@@ -27,7 +28,7 @@ public sealed class StableRegExpTestTests
         MethodInfo validate = FindFunction(assembly, "validate");
         var instructions = ReadInstructions(validate).ToArray();
 
-        Assert.Contains(instructions, instruction =>
+        int test = Array.FindIndex(instructions, instruction =>
             instruction.OpCode == OpCodes.Callvirt
             && instruction.Operand is MethodBase { Name: "Test" } called
             && called.DeclaringType?.Name == "$RegExp");
@@ -39,14 +40,71 @@ public sealed class StableRegExpTestTests
                 Name: "Exec" or "RegExpTest" or "InvokeMethodValue" or "Stringify"
             });
         int guard = Array.FindIndex(instructions, i => i.OpCode == OpCodes.Isinst && i.Operand == typeof(string));
-        Assert.True(guard >= 0);
-        Assert.Equal(OpCodes.Brtrue, instructions[guard + 2].OpCode);
-        Assert.Contains(instructions[(guard + 3)..], i => i.Operand is MethodBase { Name: "ToJsString" });
+        int convert = Array.FindIndex(instructions, i => i.Operand is MethodBase { Name: "ToJsString" });
+        Assert.True(guard >= 0 && convert > guard && test > convert);
+        Assert.Contains(instructions[guard..convert], i => i.OpCode == OpCodes.Brtrue);
+        var lookup = instructions[convert..test];
+        Assert.Contains(lookup, i => i.OpCode == OpCodes.Brfalse);
+        Assert.Contains(lookup, i => i.OpCode == OpCodes.Bne_Un);
+        Assert.Equal(OpCodes.Br, instructions[test - 1].OpCode);
+        Assert.Contains(instructions[..guard], i => i.OpCode == OpCodes.Volatile);
         Assert.Empty(TestHarness.CompileAndVerifyOnly(ValidatorSource));
 
         var run = validate.CreateDelegate<Func<string?, double, double>>();
         Assert.Equal(0, run("a1", 2));
         Assert.Equal(2, run(null, 2)); // A null CLR string must match as "null".
+    }
+
+    [Fact]
+    public void LoopReusesBothResultsOnlyWithinOneInvocationAndOnlyForPrimitiveStrings()
+    {
+        var assembly = Compile(ValidatorSource);
+        var run = FindFunction(assembly, "validate").CreateDelegate<Func<string?, double, double>>();
+        var site = assembly.GetType("$Program")!.GetField("$rx_0")!;
+        Assert.Equal(0, run("abc", 0));
+        Assert.Null(site.GetValue(null));
+
+        Assert.Equal(1, run("abc", 1)); // Initialize the hoisted literal.
+        var wrapper = site.GetValue(null)!;
+        var counter = new CountingRegex();
+        wrapper.GetType().GetField("_regex", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .SetValue(wrapper, counter);
+        Assert.Equal(100, run("abc", 100));
+        Assert.Equal(1, counter.Scans);
+        Assert.Equal(100, run("abc", 100));
+        Assert.Equal(2, counter.Scans);
+        Assert.Equal(0, run("", 100));
+        Assert.Equal(3, counter.Scans);
+        Assert.Equal(3, run(null, 3));
+        Assert.Equal(6, counter.Scans);
+
+        var cancelled = assembly.GetType("$Runtime")!.GetField("_cancelRequested")!;
+        cancelled.SetValue(null, true);
+        try { Assert.Throws<OperationCanceledException>(() => run("abc", 100_000)); }
+        finally { cancelled.SetValue(null, false); }
+    }
+
+    // Observe calls made by the emitted assembly without adding a production
+    // counter or changing JS prototype dispatch, which would disable this path.
+    private sealed class CountingRegex : Regex
+    {
+        public int Scans { get; private set; }
+
+        public CountingRegex() : base("^[a-z]+$") => factory = new Factory(this);
+
+        private sealed class Factory(CountingRegex owner) : RegexRunnerFactory
+        {
+            protected override RegexRunner CreateInstance() => new Runner(owner);
+        }
+
+        private sealed class Runner(CountingRegex owner) : RegexRunner
+        {
+            protected override void Scan(ReadOnlySpan<char> text)
+            {
+                owner.Scans++;
+                if (text is "abc" or "null") Capture(0, 0, text.Length);
+            }
+        }
     }
 
     [Fact]
@@ -119,7 +177,7 @@ public sealed class StableRegExpTestTests
                     console.log("proto-exec", value);
                     return { matched: true };
                 };
-                console.log(/x/.test("abc"));
+                for (let i = 0; i < 2; i++) console.log(/x/.test("abc"));
                 (RegExp.prototype as any).test = function(value: any): boolean {
                     console.log("proto-test", value);
                     return false;
@@ -131,7 +189,7 @@ public sealed class StableRegExpTestTests
             }
             """;
 
-        Assert.Equal("proto-exec abc\ntrue\nproto-test abc\nfalse\n",
+        Assert.Equal("proto-exec abc\ntrue\nproto-exec abc\ntrue\nproto-test abc\nfalse\n",
             TestHarness.RunCompiled(source));
     }
 
