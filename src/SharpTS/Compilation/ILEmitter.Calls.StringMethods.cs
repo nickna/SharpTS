@@ -31,7 +31,7 @@ public partial class ILEmitter
     /// </summary>
     private void EmitStringOnlyMethodCall(Expr obj, string methodName, List<Expr> arguments)
     {
-        if (methodName == "replace" && _ctx.RuntimeFeatures?.UsesStringPrototypeMutation != false)
+        if ((methodName is "replace" or "match") && _ctx.RuntimeFeatures?.UsesStringPrototypeMutation != false)
         {
             base.EmitRuntimeStringReceiverCall(obj, methodName, arguments);
             return;

@@ -539,6 +539,10 @@ public sealed class MathStaticEmitter : IStaticTypeEmitterStrategy
             return;
         }
 
+        if (emitter is ILEmitter compiler && (compiler.TryEmitCounterMinMax(methodName, arguments) ||
+            compiler.TryEmitLoopMinMaxSuffix(methodName, arguments)))
+            return;
+
         // Evaluate every argument before the first observable conversion.
         // Registered object spills survive re-entry when a later argument suspends.
         bool suspends = emitter.ArgsContainSuspension(arguments);
