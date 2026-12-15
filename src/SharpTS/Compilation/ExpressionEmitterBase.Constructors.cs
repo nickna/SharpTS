@@ -772,29 +772,8 @@ public abstract partial class ExpressionEmitterBase
         SetStackUnknown();
     }
 
-    private void EmitNewErrorConstructor(string errorTypeName, List<Expr> arguments)
-    {
-        IL.Emit(OpCodes.Ldstr, errorTypeName);
-        IL.Emit(OpCodes.Ldc_I4, arguments.Count);
-        IL.Emit(OpCodes.Newarr, typeof(object));
-        for (int i = 0; i < arguments.Count; i++)
-        {
-            IL.Emit(OpCodes.Dup);
-            IL.Emit(OpCodes.Ldc_I4, i);
-            EmitExpression(arguments[i]);
-            EnsureBoxed();
-            IL.Emit(OpCodes.Stelem_Ref);
-        }
-        IL.Emit(OpCodes.Call, Ctx.Runtime!.Errors.CreateError);
-        var createdError = IL.DeclareLocal(Ctx.Types.Object);
-        IL.Emit(OpCodes.Stloc, createdError);
-        IL.Emit(OpCodes.Ldloc, createdError);
-        IL.Emit(OpCodes.Castclass, Ctx.Runtime.Errors.Type);
-        IL.Emit(OpCodes.Ldstr, Ctx.CurrentMethod?.Name ?? "Main");
-        IL.Emit(OpCodes.Callvirt, Ctx.Runtime.Errors.CapturedStackSetter);
-        IL.Emit(OpCodes.Ldloc, createdError);
-        SetStackUnknown();
-    }
+    private void EmitNewErrorConstructor(string errorTypeName, List<Expr> arguments) =>
+        CallHandlers.BuiltInConstructorHandler.EmitError(this, arguments, errorTypeName);
 
     private void EmitNewTypedArrayConstructor(string typeName, List<Expr> arguments)
     {

@@ -33,7 +33,7 @@ public partial class ILCompiler
                 ? ParameterTypeResolver.ResolveConstructorParameters(className, constructor.Parameters, _typeMapper, _typeMap)
                 : _classes.ErrorSubclasses.Contains(className)
                     ? Expr.GetSuperclassLeafName(classStmt.SuperclassExpr) == "AggregateError"
-                        ? [typeof(object), typeof(object)]
+                        ? [typeof(object), typeof(object), typeof(object)]
                         : [typeof(object)]  // Accept any value; converted to string by base Error constructor
                     : _classes.PromiseSubclasses.Contains(className)
                         ? [typeof(object)]  // Executor arg, forwarded to PromiseFromExecutor (#242)
@@ -206,6 +206,11 @@ public partial class ILCompiler
             il.Emit(OpCodes.Call, _runtime.RequirePromise().FromExecutor);
             il.Emit(OpCodes.Call, _runtime.RequirePromise().Ctor);
         }
+        else if (isDirectAggregateErrorSubclass)
+        {
+            il.Emit(OpCodes.Ldarg_0);
+            CallHandlers.SuperConstructorHandler.EmitAggregateErrorBaseCall(il, _runtime.Errors);
+        }
         else if (constructor == null && qualifiedSuperclass != null && isErrorSubclass)
         {
             // No explicit constructor, extends a native Error — the implicit
@@ -214,7 +219,7 @@ public partial class ILCompiler
             var hasErrorMessageLocal = il.DeclareLocal(_types.Boolean);
             var convertErrorMessageLabel = il.DefineLabel();
             var haveErrorMessageLabel = il.DefineLabel();
-            il.Emit(isDirectAggregateErrorSubclass ? OpCodes.Ldarg_2 : OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Ldarg_1);
             il.Emit(OpCodes.Isinst, _runtime.Sentinels.UndefinedType);
             il.Emit(OpCodes.Brfalse, convertErrorMessageLabel);
             il.Emit(OpCodes.Ldc_I4_0);
@@ -224,14 +229,12 @@ public partial class ILCompiler
             il.MarkLabel(convertErrorMessageLabel);
             il.Emit(OpCodes.Ldc_I4_1);
             il.Emit(OpCodes.Stloc, hasErrorMessageLocal);
-            il.Emit(isDirectAggregateErrorSubclass ? OpCodes.Ldarg_2 : OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Ldarg_1);
             il.Emit(OpCodes.Call, _runtime.StringCoercion.ToJsString);
             il.MarkLabel(haveErrorMessageLabel);
             il.Emit(OpCodes.Stloc, errorMessageLocal);
 
             il.Emit(OpCodes.Ldarg_0);
-            if (isDirectAggregateErrorSubclass)
-                il.Emit(OpCodes.Ldarg_1); // errors
             il.Emit(OpCodes.Ldloc, errorMessageLocal);
             var baseCtor = GetEmittedErrorConstructor(Expr.GetSuperclassLeafName(classStmt.SuperclassExpr)!);
             il.Emit(OpCodes.Call, (System.Reflection.ConstructorInfo)baseCtor);

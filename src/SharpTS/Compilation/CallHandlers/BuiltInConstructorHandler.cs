@@ -31,7 +31,7 @@ public class BuiltInConstructorHandler : ICallHandler
             "RegExp" => EmitRegExp(emitter, call),
             "Error" or "TypeError" or "RangeError" or "ReferenceError" or
             "SyntaxError" or "URIError" or "EvalError" or "AggregateError" =>
-                EmitError(emitter, call, v.Name.Lexeme),
+                EmitError(emitter, call.Arguments, v.Name.Lexeme),
             _ => false
         };
     }
@@ -207,29 +207,17 @@ public class BuiltInConstructorHandler : ICallHandler
         return true;
     }
 
-    private static bool EmitError(IEmitterContext emitter, Expr.Call call, string errorTypeName)
+    // Calling an Error constructor and using new evaluate the same argument
+    // list. Expand spreads before loading the name so suspension is stack-safe.
+    internal static bool EmitError(IEmitterContext emitter, IReadOnlyList<Expr> arguments, string errorTypeName)
     {
         var il = emitter.IL;
         var ctx = emitter.Context;
-
-        // Error() and subtypes called without 'new' still create error objects
-        // Push the error type name
+        var values = il.DeclareLocal(ctx.Types.ObjectArray);
+        emitter.EmitArgsArrayWithSpread(arguments);
+        il.Emit(OpCodes.Stloc, values);
         il.Emit(OpCodes.Ldstr, errorTypeName);
-
-        // Create arguments list
-        il.Emit(OpCodes.Ldc_I4, call.Arguments.Count);
-        il.Emit(OpCodes.Newarr, typeof(object));
-
-        for (int i = 0; i < call.Arguments.Count; i++)
-        {
-            il.Emit(OpCodes.Dup);
-            il.Emit(OpCodes.Ldc_I4, i);
-            emitter.EmitExpression(call.Arguments[i]);
-            emitter.EmitBoxIfNeeded(call.Arguments[i]);
-            il.Emit(OpCodes.Stelem_Ref);
-        }
-
-        // Call runtime CreateError(errorTypeName, args)
+        il.Emit(OpCodes.Ldloc, values);
         il.Emit(OpCodes.Call, ctx.Runtime!.Errors.CreateError);
         var createdError = il.DeclareLocal(ctx.Types.Object);
         il.Emit(OpCodes.Stloc, createdError);
@@ -238,6 +226,7 @@ public class BuiltInConstructorHandler : ICallHandler
         il.Emit(OpCodes.Ldstr, ctx.CurrentMethod?.Name ?? "Main");
         il.Emit(OpCodes.Callvirt, ctx.Runtime.Errors.CapturedStackSetter);
         il.Emit(OpCodes.Ldloc, createdError);
+        emitter.SetStackUnknown();
         return true;
     }
 }

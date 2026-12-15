@@ -115,10 +115,10 @@ public partial class ILCompiler
                 }
                 else if (_classes.ErrorSubclasses.Contains(qualifiedClassName))
                 {
-                    // Direct AggregateError subclasses forward (errors, message);
-                    // the other native Error constructors accept message only.
+                    // Direct AggregateError subclasses forward errors, message and options.
+                    // The other native Error constructors accept message only.
                     ctorParamTypes = Expr.GetSuperclassLeafName(classStmt.SuperclassExpr) == "AggregateError"
-                        ? [typeof(object), typeof(object)]
+                        ? [typeof(object), typeof(object), typeof(object)]
                         : [typeof(object)];
                 }
                 else if (_classes.PromiseSubclasses.Contains(qualifiedClassName))

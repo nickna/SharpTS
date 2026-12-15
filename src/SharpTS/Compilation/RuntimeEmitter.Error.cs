@@ -12,33 +12,13 @@ public partial class RuntimeEmitter
     private readonly record struct ErrorMethodsInputs(
         EmittedDescriptorStorageRuntime DescriptorStorage,
         MethodBuilder GetProperty,
-        MethodInfo IHasFieldsGetProperty,
-        MethodInfo IHasFieldsHasProperty,
-        Type IHasFieldsInterface,
-        ProxyHasInputs ProxyHas,
+        MethodBuilder TypeOf,
+        MethodBuilder HasIn,
         EmittedStringCoercionRuntime StringCoercion,
         FieldInfo UndefinedInstance,
-        Type UndefinedType
-    );
-
-    private readonly record struct CreateErrorInputs(
-        EmittedDescriptorStorageRuntime DescriptorStorage,
-        MethodBuilder GetProperty,
-        MethodInfo IHasFieldsGetProperty,
-        MethodInfo IHasFieldsHasProperty,
-        Type IHasFieldsInterface,
-        ProxyHasInputs ProxyHas,
-        EmittedStringCoercionRuntime StringCoercion,
-        Type UndefinedType
-    );
-
-    private readonly record struct ApplyErrorOptionsInputs(
-        EmittedDescriptorStorageRuntime DescriptorStorage,
-        MethodBuilder GetProperty,
-        MethodInfo IHasFieldsGetProperty,
-        MethodInfo IHasFieldsHasProperty,
-        Type IHasFieldsInterface,
-        ProxyHasInputs ProxyHas
+        Type UndefinedType,
+        FieldInfo IteratorSymbol,
+        MethodBuilder IterateIntoList
     );
 
     private void EmitErrorIsError(TypeBuilder typeBuilder, EmittedErrorRuntime errors)
@@ -66,21 +46,9 @@ public partial class RuntimeEmitter
         EmitErrorSetCause(typeBuilder, errors);
         EmitAggregateErrorGetErrors(typeBuilder, errors);
         EmitErrorDefineMessageProperty(typeBuilder, errors, inputs.DescriptorStorage);
+        EmitInitializeAggregateError(typeBuilder, errors, inputs);
         // CreateError must come last - it references ErrorSetCause and other helpers
-        EmitCreateError(
-            typeBuilder,
-            errors,
-            new CreateErrorInputs(
-                inputs.DescriptorStorage,
-                inputs.GetProperty,
-                inputs.IHasFieldsGetProperty,
-                inputs.IHasFieldsHasProperty,
-                inputs.IHasFieldsInterface,
-                inputs.ProxyHas,
-                inputs.StringCoercion,
-                inputs.UndefinedType
-            )
-        );
+        EmitCreateError(typeBuilder, errors, inputs);
         var createDomException = errors.HasDomException
             ? EmitDomExceptionFactory(typeBuilder, errors, inputs.StringCoercion.ToJsString, inputs.UndefinedType)
             : null;
@@ -176,7 +144,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ret);
     }
 
-    private void EmitCreateError(TypeBuilder typeBuilder, EmittedErrorRuntime errors, CreateErrorInputs inputs)
+    private void EmitCreateError(TypeBuilder typeBuilder, EmittedErrorRuntime errors, ErrorMethodsInputs inputs)
     {
         // CreateError(string errorTypeName, object[] args) -> object
         // Creates the appropriate error type based on the name
@@ -190,6 +158,22 @@ public partial class RuntimeEmitter
 
         var il = method.GetILGenerator();
 
+        // AggregateError's first argument is an iterable. Even a speculative
+        // string conversion here can invoke observable user code.
+        var ordinaryError = il.DefineLabel();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldstr, "AggregateError");
+        il.Emit(OpCodes.Call, _types.GetMethod(_types.String, "op_Equality", _types.String, _types.String));
+        il.Emit(OpCodes.Brfalse, ordinaryError);
+        il.Emit(OpCodes.Ldnull);
+        il.Emit(OpCodes.Ldnull);
+        NativePrototypeFieldsLookup.EmitCarrierCreate(_nativePrototypeFields, il, errors.AggregateErrorConstructor);
+        il.Emit(OpCodes.Dup);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Call, errors.InitializeAggregateError);
+        il.Emit(OpCodes.Ret);
+
+        il.MarkLabel(ordinaryError);
         // Get message from args[0] if provided
         var messageLocal = il.DeclareLocal(_types.String);
         var hasMessageLocal = il.DeclareLocal(_types.Boolean);
@@ -249,10 +233,8 @@ public partial class RuntimeEmitter
         var syntaxErrorLabel = il.DefineLabel();
         var uriErrorLabel = il.DefineLabel();
         var evalErrorLabel = il.DefineLabel();
-        var aggregateErrorLabel = il.DefineLabel();
         var defaultErrorLabel = il.DefineLabel();
         var applyOptionsLabel = il.DefineLabel();
-        var applyAggOptionsLabel = il.DefineLabel();
 
         // Local to hold the created error object and options index
         var errorLocal = il.DeclareLocal(_types.Object);
@@ -292,12 +274,6 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldstr, "EvalError");
         il.Emit(OpCodes.Call, _types.GetMethod(_types.String, "op_Equality", [_types.String, _types.String])!);
         il.Emit(OpCodes.Brtrue, evalErrorLabel);
-
-        // Check for "AggregateError"
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldstr, "AggregateError");
-        il.Emit(OpCodes.Call, _types.GetMethod(_types.String, "op_Equality", [_types.String, _types.String])!);
-        il.Emit(OpCodes.Brtrue, aggregateErrorLabel);
 
         // Default: create base Error
         il.Emit(OpCodes.Br, defaultErrorLabel);
@@ -344,77 +320,6 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Stloc, errorLocal);
         il.Emit(OpCodes.Br, applyOptionsLabel);
 
-        // Create AggregateError - args[0] = errors, args[1] = message
-        // Note: AggregateError constructor takes (errors, message) - errors first!
-        il.MarkLabel(aggregateErrorLabel);
-        var aggregateErrorsLocal = il.DeclareLocal(_types.Object);
-        var aggregateMessageLocal = il.DeclareLocal(_types.String);
-        var hasAggregateMessageLocal = il.DeclareLocal(_types.Boolean);
-        var noAggErrorsArgLabel = il.DefineLabel();
-        var afterAggErrorsLabel = il.DefineLabel();
-        var noAggMessageArgLabel = il.DefineLabel();
-        var afterAggMessageLabel = il.DefineLabel();
-
-        // Get errors from args[0]
-        il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Brfalse, noAggErrorsArgLabel);
-        il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Ldlen);
-        il.Emit(OpCodes.Conv_I4);
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Ble, noAggErrorsArgLabel);
-
-        // errors = args[0]
-        il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Ldelem_Ref);
-        il.Emit(OpCodes.Br, afterAggErrorsLabel);
-
-        il.MarkLabel(noAggErrorsArgLabel);
-        il.Emit(OpCodes.Ldnull);
-
-        il.MarkLabel(afterAggErrorsLabel);
-        il.Emit(OpCodes.Stloc, aggregateErrorsLocal);
-
-        // Get message from args[1] if available
-        il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Brfalse, noAggMessageArgLabel);
-        il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Ldlen);
-        il.Emit(OpCodes.Conv_I4);
-        il.Emit(OpCodes.Ldc_I4_2);
-        il.Emit(OpCodes.Blt, noAggMessageArgLabel);
-
-        // message = args[1] === undefined ? absent : ToString(args[1])
-        il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Ldc_I4_1);
-        il.Emit(OpCodes.Ldelem_Ref);
-        var aggregateMessageArgLocal = il.DeclareLocal(_types.Object);
-        il.Emit(OpCodes.Stloc, aggregateMessageArgLocal);
-        il.Emit(OpCodes.Ldloc, aggregateMessageArgLocal);
-        il.Emit(OpCodes.Isinst, inputs.UndefinedType);
-        il.Emit(OpCodes.Brtrue, noAggMessageArgLabel);
-        il.Emit(OpCodes.Ldc_I4_1);
-        il.Emit(OpCodes.Stloc, hasAggregateMessageLocal);
-        il.Emit(OpCodes.Ldloc, aggregateMessageArgLocal);
-        il.Emit(OpCodes.Call, inputs.StringCoercion.ToJsString);
-        il.Emit(OpCodes.Br, afterAggMessageLabel);
-
-        il.MarkLabel(noAggMessageArgLabel);
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Stloc, hasAggregateMessageLocal);
-        il.Emit(OpCodes.Ldnull);
-
-        il.MarkLabel(afterAggMessageLabel);
-        il.Emit(OpCodes.Stloc, aggregateMessageLocal);
-
-        // Pass (errors, message) to constructor
-        il.Emit(OpCodes.Ldloc, aggregateErrorsLocal);
-        il.Emit(OpCodes.Ldloc, aggregateMessageLocal);
-        NativePrototypeFieldsLookup.EmitCarrierCreate(_nativePrototypeFields, il, errors.AggregateErrorConstructor);
-        il.Emit(OpCodes.Stloc, errorLocal);
-        il.Emit(OpCodes.Br, applyAggOptionsLabel);
-
         // Create base Error
         il.MarkLabel(defaultErrorLabel);
         il.Emit(OpCodes.Ldloc, messageLocal);
@@ -432,56 +337,81 @@ public partial class RuntimeEmitter
             messageLocal,
             hasMessageLocal
         );
-        EmitApplyErrorOptions(
-            il,
-            errors,
-            new ApplyErrorOptionsInputs(
-                inputs.DescriptorStorage,
-                inputs.GetProperty,
-                inputs.IHasFieldsGetProperty,
-                inputs.IHasFieldsHasProperty,
-                inputs.IHasFieldsInterface,
-                inputs.ProxyHas
-            ),
-            errorLocal,
-            1
-        );
+        EmitApplyErrorOptions(il, errors, inputs, errorLocal, 1);
         il.Emit(OpCodes.Ldloc, errorLocal);
         il.Emit(OpCodes.Ret);
+    }
 
-        // Apply options for AggregateError: options is args[2]
-        il.MarkLabel(applyAggOptionsLabel);
-        EmitDefineErrorDataPropertyIfPresent(
-            il,
-            inputs.DescriptorStorage,
-            errorLocal,
-            "message",
-            aggregateMessageLocal,
-            hasAggregateMessageLocal
-        );
-        EmitApplyErrorOptions(
-            il,
-            errors,
-            new ApplyErrorOptionsInputs(
-                inputs.DescriptorStorage,
-                inputs.GetProperty,
-                inputs.IHasFieldsGetProperty,
-                inputs.IHasFieldsHasProperty,
-                inputs.IHasFieldsInterface,
-                inputs.ProxyHas
-            ),
-            errorLocal,
-            2
-        );
-        il.Emit(OpCodes.Ldloc, errorLocal);
+    // Both the factory and super(...) start with a fresh, empty native
+    // carrier. Internal callers such as Promise.any already own collected lists.
+    private void EmitInitializeAggregateError(TypeBuilder typeBuilder, EmittedErrorRuntime errors, ErrorMethodsInputs inputs)
+    {
+        var method = typeBuilder.DefineMethod(
+            "InitializeAggregateError", MethodAttributes.Assembly | MethodAttributes.Static,
+            _types.Void, [errors.AggregateErrorType, _types.ObjectArray]);
+        errors.InitializeAggregateError = method;
+        var il = method.GetILGenerator();
+        var error = il.DeclareLocal(errors.AggregateErrorType);
+        var source = il.DeclareLocal(_types.Object);
+        var message = il.DeclareLocal(_types.String);
+        var skipMessage = il.DefineLabel();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Stloc, error);
+
+        // Convert message and install cause before acquiring the iterator.
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Brfalse, skipMessage);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Ldlen);
+        il.Emit(OpCodes.Conv_I4);
+        il.Emit(OpCodes.Brfalse, skipMessage);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Ldelem_Ref);
+        il.Emit(OpCodes.Stloc, source);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Ldlen);
+        il.Emit(OpCodes.Conv_I4);
+        il.Emit(OpCodes.Ldc_I4_2);
+        il.Emit(OpCodes.Blt, skipMessage);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Ldelem_Ref);
+        il.Emit(OpCodes.Isinst, inputs.UndefinedType);
+        il.Emit(OpCodes.Brtrue, skipMessage);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Ldelem_Ref);
+        il.Emit(OpCodes.Call, inputs.StringCoercion.ToJsString);
+        il.Emit(OpCodes.Stloc, message);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldloc, message);
+        il.Emit(OpCodes.Callvirt, errors.MessageSetter);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldloc, message);
+        il.Emit(OpCodes.Call, errors.DefineMessageProperty);
+        il.MarkLabel(skipMessage);
+        EmitApplyErrorOptions(il, errors, inputs, error, 2);
+
+        // IntoList always copies, including for a List-backed input. ToList
+        // can return the source itself, which would alias the caller's array.
+        il.Emit(OpCodes.Ldloc, source);
+        il.Emit(OpCodes.Ldsfld, inputs.IteratorSymbol);
+        il.Emit(OpCodes.Ldtoken, typeBuilder);
+        il.Emit(OpCodes.Call, _types.TypeGetTypeFromHandle);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Callvirt, errors.AggregateErrorErrorsGetter);
+        il.Emit(OpCodes.Call, inputs.IterateIntoList);
+        var collected = il.DeclareLocal(_types.ListOfObject);
+        il.Emit(OpCodes.Stloc, collected);
+        EmitDefineErrorDataPropertyIfPresent(il, inputs.DescriptorStorage, error, "errors", collected, null);
         il.Emit(OpCodes.Ret);
     }
 
     /// <summary>
     /// Installs one of the Error constructor's spec-created own data properties.
-    /// Both message and cause use writable:true, enumerable:false,
-    /// configurable:true; the presence flag distinguishes an omitted/undefined
-    /// message from values such as null that stringify to a real message.
+    /// Message, cause and errors are writable, non-enumerable and configurable.
+    /// An optional presence flag guards the ordinary Error message.
     /// </summary>
     private static void EmitDefineErrorDataPropertyIfPresent(
         ILGenerator il,
@@ -489,12 +419,15 @@ public partial class RuntimeEmitter
         LocalBuilder errorLocal,
         string propertyName,
         LocalBuilder valueLocal,
-        LocalBuilder presentLocal
+        LocalBuilder? presentLocal
     )
     {
         var skipLabel = il.DefineLabel();
-        il.Emit(OpCodes.Ldloc, presentLocal);
-        il.Emit(OpCodes.Brfalse, skipLabel);
+        if (presentLocal != null)
+        {
+            il.Emit(OpCodes.Ldloc, presentLocal);
+            il.Emit(OpCodes.Brfalse, skipLabel);
+        }
 
         var descriptorLocal = il.DeclareLocal(descriptorStorage.DescriptorType);
         il.Emit(OpCodes.Newobj, descriptorStorage.DescriptorConstructor);
@@ -522,19 +455,18 @@ public partial class RuntimeEmitter
 
     /// <summary>
     /// Emits IL to extract { cause } from an options argument and set it on the error.
-    /// Handles both Dictionary&lt;string, object?&gt; (compiled object literals) and $IHasFields.
+    /// HasProperty precedes Get, including inherited accessors and proxy traps.
     /// </summary>
     private void EmitApplyErrorOptions(
         ILGenerator il,
         EmittedErrorRuntime errors,
-        ApplyErrorOptionsInputs inputs,
+        ErrorMethodsInputs inputs,
         LocalBuilder errorLocal,
         int optionsArgIndex
     )
     {
         var skipLabel = il.DefineLabel();
-        var tryHasFieldsLabel = il.DefineLabel();
-        var setCauseLabel = il.DefineLabel();
+        var objectOptions = il.DefineLabel();
 
         // Check if args has enough elements for the options argument
         il.Emit(OpCodes.Ldarg_1); // args
@@ -556,92 +488,35 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldloc, optionsLocal);
         il.Emit(OpCodes.Brfalse, skipLabel);
 
-        var causeLocal = il.DeclareLocal(_types.Object);
-
-        // InstallErrorCause performs HasProperty before Get.  A Proxy's `has`
-        // trap is observable and may complete abruptly, so dispatch it before
-        // the ordinary dictionary/$Object storage paths.
-        var notProxyLabel = il.DefineLabel();
-        EmitProxyHasResult(
-            il,
-            () => il.Emit(OpCodes.Ldloc, optionsLocal),
-            () => il.Emit(OpCodes.Ldstr, "cause"),
-            notProxyLabel,
-            inputs.ProxyHas);
+        // InstallErrorCause ignores primitives. The shared in operator checks
+        // the prototype chain and dispatches [[HasProperty]] for proxies.
+        var kind = il.DeclareLocal(_types.String);
+        il.Emit(OpCodes.Ldloc, optionsLocal);
+        il.Emit(OpCodes.Call, inputs.TypeOf);
+        il.Emit(OpCodes.Stloc, kind);
+        il.Emit(OpCodes.Ldloc, kind);
+        il.Emit(OpCodes.Ldstr, "object");
+        il.Emit(OpCodes.Call, _types.StringOpEquality);
+        il.Emit(OpCodes.Brtrue, objectOptions);
+        il.Emit(OpCodes.Ldloc, kind);
+        il.Emit(OpCodes.Ldstr, "function");
+        il.Emit(OpCodes.Call, _types.StringOpEquality);
         il.Emit(OpCodes.Brfalse, skipLabel);
+
+        il.MarkLabel(objectOptions);
+        il.Emit(OpCodes.Ldstr, "cause");
+        il.Emit(OpCodes.Ldloc, optionsLocal);
+        il.Emit(OpCodes.Call, inputs.HasIn);
+        il.Emit(OpCodes.Brfalse, skipLabel);
+        var causeLocal = il.DeclareLocal(_types.Object);
         il.Emit(OpCodes.Ldloc, optionsLocal);
         il.Emit(OpCodes.Ldstr, "cause");
         il.Emit(OpCodes.Call, inputs.GetProperty);
         il.Emit(OpCodes.Stloc, causeLocal);
-        il.Emit(OpCodes.Br, setCauseLabel);
-
-        il.MarkLabel(notProxyLabel);
-
-        // Try Dictionary<string, object?> first (compiled object literals)
-        il.Emit(OpCodes.Ldloc, optionsLocal);
-        il.Emit(OpCodes.Isinst, _types.DictionaryStringObject);
-        il.Emit(OpCodes.Brfalse, tryHasFieldsLabel);
-
-        // Dictionary path: dict.TryGetValue("cause", out value)
-        il.Emit(OpCodes.Ldloc, optionsLocal);
-        il.Emit(OpCodes.Castclass, _types.DictionaryStringObject);
-        il.Emit(OpCodes.Ldstr, "cause");
-        il.Emit(OpCodes.Ldloca, causeLocal);
-        il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.DictionaryStringObject, "TryGetValue")!);
-        il.Emit(OpCodes.Brtrue, setCauseLabel);
-        il.Emit(OpCodes.Br, skipLabel);
-
-        // Try IHasFields (e.g. $Object instances)
-        il.MarkLabel(tryHasFieldsLabel);
-        il.Emit(OpCodes.Ldloc, optionsLocal);
-        il.Emit(OpCodes.Isinst, inputs.IHasFieldsInterface);
-        il.Emit(OpCodes.Brfalse, skipLabel);
-
-        // Check HasProperty("cause")
-        il.Emit(OpCodes.Ldloc, optionsLocal);
-        il.Emit(OpCodes.Castclass, inputs.IHasFieldsInterface);
-        il.Emit(OpCodes.Ldstr, "cause");
-        il.Emit(OpCodes.Callvirt, inputs.IHasFieldsHasProperty);
-        il.Emit(OpCodes.Brfalse, skipLabel);
-
-        // Get cause value: options.GetProperty("cause")
-        il.Emit(OpCodes.Ldloc, optionsLocal);
-        il.Emit(OpCodes.Castclass, inputs.IHasFieldsInterface);
-        il.Emit(OpCodes.Ldstr, "cause");
-        il.Emit(OpCodes.Callvirt, inputs.IHasFieldsGetProperty);
-        il.Emit(OpCodes.Stloc, causeLocal);
-
-        // Set cause on the error
-        il.MarkLabel(setCauseLabel);
         il.Emit(OpCodes.Ldloc, errorLocal);
         il.Emit(OpCodes.Ldloc, causeLocal);
         il.Emit(OpCodes.Call, errors.SetCause);
-        // Also install a non-enumerable PDS data descriptor so
-        // Object.getOwnPropertyDescriptor(err, "cause") surfaces the slot
-        // (ECMA-262 §20.5.8.1 step 1.b → CreateNonEnumerableDataPropertyOrThrow:
-        // writable:true, enumerable:false, configurable:true). Unlocks
-        // built-ins/Error/cause_property + verifyProperty patterns.
-        var causeDescLocal = il.DeclareLocal(inputs.DescriptorStorage.DescriptorType);
-        il.Emit(OpCodes.Newobj, inputs.DescriptorStorage.DescriptorConstructor);
-        il.Emit(OpCodes.Stloc, causeDescLocal);
-        il.Emit(OpCodes.Ldloc, causeDescLocal);
-        il.Emit(OpCodes.Ldloc, causeLocal);
-        il.Emit(OpCodes.Callvirt, inputs.DescriptorStorage.DescriptorValue.GetSetMethod()!);
-        il.Emit(OpCodes.Ldloc, causeDescLocal);
-        il.Emit(OpCodes.Ldc_I4_1);
-        il.Emit(OpCodes.Callvirt, inputs.DescriptorStorage.DescriptorWritable.GetSetMethod()!);
-        il.Emit(OpCodes.Ldloc, causeDescLocal);
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Callvirt, inputs.DescriptorStorage.DescriptorEnumerable.GetSetMethod()!);
-        il.Emit(OpCodes.Ldloc, causeDescLocal);
-        il.Emit(OpCodes.Ldc_I4_1);
-        il.Emit(OpCodes.Callvirt, inputs.DescriptorStorage.DescriptorConfigurable.GetSetMethod()!);
-        il.Emit(OpCodes.Ldloc, errorLocal);
-        il.Emit(OpCodes.Ldstr, "cause");
-        il.Emit(OpCodes.Ldloc, causeDescLocal);
-        il.Emit(OpCodes.Call, inputs.DescriptorStorage.DefineProperty);
-        il.Emit(OpCodes.Pop);
-
+        EmitDefineErrorDataPropertyIfPresent(il, inputs.DescriptorStorage, errorLocal, "cause", causeLocal, null);
         il.MarkLabel(skipLabel);
     }
 

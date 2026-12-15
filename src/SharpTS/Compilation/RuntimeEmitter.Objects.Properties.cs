@@ -2839,6 +2839,15 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Box, _types.Double);
             il.Emit(OpCodes.Ret);
             il.MarkLabel(notNumberLengthLabel);
+            var notAggregateErrorLength = il.DefineLabel();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldtoken, inputs.Errors.AggregateErrorType);
+            il.Emit(OpCodes.Call, _types.TypeGetTypeFromHandle);
+            il.Emit(OpCodes.Bne_Un, notAggregateErrorLength);
+            il.Emit(OpCodes.Ldc_R8, 2.0);
+            il.Emit(OpCodes.Box, _types.Double);
+            il.Emit(OpCodes.Ret);
+            il.MarkLabel(notAggregateErrorLength);
             var notErrorLengthLabel = il.DefineLabel();
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Ldtoken, inputs.Errors.Type);

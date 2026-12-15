@@ -408,7 +408,7 @@ public partial class ILCompiler
                 ? [typeof(object[])]
                 : Runtime.BuiltIns.BuiltInNames.IsErrorTypeName(superclassName ?? "")
                     ? superclassName == "AggregateError"
-                        ? [typeof(object), typeof(object)]
+                        ? [typeof(object), typeof(object), typeof(object)]
                         : [typeof(object)]
                     : superclassName == "Promise"
                         ? [typeof(object)]
@@ -839,14 +839,17 @@ public partial class ILCompiler
                 il.Emit(OpCodes.Call, _runtime.RequirePromise().FromExecutor);
                 il.Emit(OpCodes.Call, _runtime.RequirePromise().Ctor);
             }
+            else if (resolvedBaseConstructor == null && superclassName == "AggregateError" && constructor == null)
+            {
+                CallHandlers.SuperConstructorHandler.EmitAggregateErrorBaseCall(il, _runtime.Errors);
+            }
             else if (resolvedBaseConstructor == null && Runtime.BuiltIns.BuiltInNames.IsErrorTypeName(superclassName ?? ""))
             {
-                bool aggregate = superclassName == "AggregateError";
                 var messageLocal = il.DeclareLocal(_types.String);
                 var hasMessageLocal = il.DeclareLocal(_types.Boolean);
                 var convertMessage = il.DefineLabel();
                 var haveMessage = il.DefineLabel();
-                il.Emit(aggregate ? OpCodes.Ldarg_2 : OpCodes.Ldarg_1);
+                il.Emit(OpCodes.Ldarg_1);
                 il.Emit(OpCodes.Isinst, _runtime.Sentinels.UndefinedType);
                 il.Emit(OpCodes.Brfalse, convertMessage);
                 il.Emit(OpCodes.Ldc_I4_0);
@@ -856,13 +859,11 @@ public partial class ILCompiler
                 il.MarkLabel(convertMessage);
                 il.Emit(OpCodes.Ldc_I4_1);
                 il.Emit(OpCodes.Stloc, hasMessageLocal);
-                il.Emit(aggregate ? OpCodes.Ldarg_2 : OpCodes.Ldarg_1);
+                il.Emit(OpCodes.Ldarg_1);
                 il.Emit(OpCodes.Call, _runtime.StringCoercion.ToJsString);
                 il.MarkLabel(haveMessage);
                 il.Emit(OpCodes.Stloc, messageLocal);
 
-                if (aggregate)
-                    il.Emit(OpCodes.Ldarg_1);
                 il.Emit(OpCodes.Ldloc, messageLocal);
                 il.Emit(OpCodes.Call, GetEmittedErrorConstructor(superclassName!));
 

@@ -1914,7 +1914,7 @@ public partial class RuntimeEmitter
                 runtime.IteratorProtocol, runtime.IteratorRecords, runtime.Generators.Type, runtime.ObjectRead,
                 runtime.Sentinels.UndefinedType, runtime.Sentinels.UndefinedInstance, runtime.TypedArrays.Implementation,
                 _features.UsesBuffer ? runtime.RequireBuffer() : null,
-                runtime.Map is not null, _features.UsesArrayPrototypeMutation)
+                runtime.Symbols.TryGetStorage, runtime.Map is not null, _features.UsesArrayPrototypeMutation)
         );
         runtime.IteratorCollection.CompleteEmission();
         // ES2025 Iterator Helper methods and lazy wrapper types
@@ -3340,21 +3340,13 @@ public partial class RuntimeEmitter
             new ErrorMethodsInputs(
                 runtime.DescriptorStorage,
                 runtime.ObjectRead.Property,
-                runtime.ObjectFields.GetProperty,
-                runtime.ObjectFields.HasProperty,
-                runtime.ObjectFields.Interface,
-                new ProxyHasInputs(
-                    runtime.ReflectedMethods.InvokeUnwrapped,
-                    runtime.Operators.ProxyOrdinaryHas,
-                    runtime.ObjectDescriptors.GetOwnPropertyDescriptor,
-                    runtime.ObjectState.IsExtensible,
-                    runtime.ObjectRead.Property,
-                    runtime.Booleans.IsTruthy,
-                    NativeProxyRejection: runtime.ReflectedMethods.NativeProxyRejection
-                ),
+                runtime.Operators.TypeOf,
+                runtime.Operators.HasIn,
                 runtime.StringCoercion,
                 runtime.Sentinels.UndefinedInstance,
-                runtime.Sentinels.UndefinedType
+                runtime.Sentinels.UndefinedType,
+                runtime.Symbols.Iterator,
+                runtime.IteratorCollection.IntoList
             )
         );
         // Error.prototype populate body — must come AFTER EmitErrorMethods so

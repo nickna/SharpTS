@@ -302,6 +302,31 @@ public class SuperConstructorHandler : ICallHandler
         il.MarkLabel(unbound);
     }
 
+    // The receiver is on the stack. Implicit constructors forward the three
+    // native argument slots. Explicit super calls have already expanded spreads.
+    internal static void EmitAggregateErrorBaseCall(ILGenerator il, EmittedErrorRuntime errors, LocalBuilder? values = null)
+    {
+        il.Emit(OpCodes.Ldnull);
+        il.Emit(OpCodes.Ldnull);
+        il.Emit(OpCodes.Call, errors.AggregateErrorConstructor);
+        il.Emit(OpCodes.Ldarg_0);
+        if (values != null)
+            il.Emit(OpCodes.Ldloc, values);
+        else
+        {
+            il.Emit(OpCodes.Ldc_I4_3);
+            il.Emit(OpCodes.Newarr, typeof(object));
+            for (int i = 0; i < 3; i++)
+            {
+                il.Emit(OpCodes.Dup);
+                il.Emit(OpCodes.Ldc_I4, i);
+                il.Emit(OpCodes.Ldarg, i + 1);
+                il.Emit(OpCodes.Stelem_Ref);
+            }
+        }
+        il.Emit(OpCodes.Call, errors.InitializeAggregateError);
+    }
+
     /// <summary>
     /// Emits a super() call that chains to a built-in Error constructor.
     /// The emitted $Error/$TypeError etc. constructors take (string? message).
@@ -310,6 +335,16 @@ public class SuperConstructorHandler : ICallHandler
     {
         var il = emitter.IL;
         var ctx = emitter.Context;
+
+        if (errorTypeName == "AggregateError")
+        {
+            var values = il.DeclareLocal(ctx.Types.ObjectArray);
+            emitter.EmitArgsArrayWithSpread(arguments);
+            il.Emit(OpCodes.Stloc, values);
+            il.Emit(OpCodes.Ldarg_0);
+            EmitAggregateErrorBaseCall(il, ctx.Runtime!.Errors, values);
+            return;
+        }
 
         // Resolve the parent constructor from the emitted error types
         var baseType = ctx.CurrentClassBuilder?.BaseType;

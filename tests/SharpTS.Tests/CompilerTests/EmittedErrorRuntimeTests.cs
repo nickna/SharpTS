@@ -50,7 +50,7 @@ public sealed class EmittedErrorRuntimeTests
         var first = new EmittedRuntime(); var second = new EmittedRuntime();
         Assert.NotSame(first.Errors, second.Errors); Assert.False(first.Errors.IsComplete);
         Assert.Null(typeof(EmittedRuntime).GetProperty(nameof(EmittedRuntime.Errors))!.SetMethod);
-        Assert.Equal(72, Handles.Length);
+        Assert.Equal(73, Handles.Length);
     }
 
     [Theory]
@@ -175,6 +175,7 @@ public sealed class EmittedErrorRuntimeTests
             "EmitCreateErrorFromTypeOrNull",
             "EmitErrorDefineMessageProperty",
             "EmitCreateError",
+            "EmitInitializeAggregateError",
             "EmitDefineErrorDataPropertyIfPresent",
             "EmitApplyErrorOptions",
             "EmitErrorGetters",
