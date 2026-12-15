@@ -27,27 +27,41 @@ public partial class TypeChecker
         bool aggregate = name == BuiltInNames.AggregateError;
         string displayName = construct ? name + " constructor" : name + "()";
         int maxArgs = aggregate ? 3 : 2;
-        if (arguments.Count > maxArgs)
+        // CheckSpread returns the container type. Expand only spread positions, so a
+        // tuple passed directly is still a single iterable and arguments are checked once.
+        var expanded = arguments.Any(argument => argument is Expr.Spread)
+            ? GenericTupleArguments(arguments, arguments.Select(CheckExpr).ToList(), line: null)
+            : null;
+        int count = expanded?.Count ?? arguments.Count;
+        if (count > maxArgs)
             throw new TypeCheckException($"{displayName} accepts at most {maxArgs} argument(s).", tsCode: "TS2554");
 
         if (aggregate)
         {
-            if (arguments.Count == 0)
+            if (count == 0)
                 throw new TypeCheckException($"{displayName} requires an iterable argument.", tsCode: "TS2554");
 
-            var errors = CheckExpr(arguments[0]);
+            // An open spread cannot guarantee the required first argument. Preserve
+            // the existing dynamic invocation path when the spread has type any.
+            if (expanded?[0] is { Spread: true, Type: not TypeInfo.Any })
+                throw new TypeCheckException("A spread argument must either have a tuple type or be passed to a rest parameter.", tsCode: "TS2556");
+
+            if (expanded?[0].Optional == true)
+                throw new TypeCheckException($"{displayName} requires an iterable argument, but the first tuple element is optional.", tsCode: "TS2345");
+
+            var errors = expanded?[0].Type ?? CheckExpr(arguments[0]);
             if (!IsTypeOfKind(errors, t => t is TypeInfo.Tuple or TypeInfo.Never || TryGetIterableElementType(t, out _)))
                 throw new TypeCheckException($"AggregateError first argument must be iterable, got '{errors}'.", tsCode: "TS2345");
         }
 
         int messageIndex = aggregate ? 1 : 0;
-        if (arguments.Count > messageIndex)
+        if (count > messageIndex)
         {
-            var message = CheckExpr(arguments[messageIndex]);
+            var message = expanded?[messageIndex].Type ?? CheckExpr(arguments[messageIndex]);
             if (!IsTypeOfKind(message, t => t is TypeInfo.String or TypeInfo.StringLiteral or TypeInfo.Undefined))
                 throw new TypeCheckException($"{name} message must be a string, got '{message}'.", tsCode: "TS2345");
         }
-        if (arguments.Count == maxArgs)
+        if (expanded is null && count == maxArgs)
             CheckExpr(arguments[^1]); // options
 
         return new TypeInfo.Error(name);
