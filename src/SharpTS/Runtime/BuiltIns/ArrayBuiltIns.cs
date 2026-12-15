@@ -62,9 +62,9 @@ public static class ArrayBuiltIns
             .MethodV2("at", 1, AtV2)
             .MethodV2("fill", 0, 3, specLength: 1, FillV2)
             .MethodV2("copyWithin", 0, 3, specLength: 2, CopyWithinV2)
-            .MethodV2("entries", 0, (interp, arr, _) => RuntimeValue.FromObject(new SharpTSArrayIterator(EnumerateEntries(interp, arr), interp.GetArrayIteratorPrototype())))
-            .MethodV2("keys", 0, (interp, arr, _) => RuntimeValue.FromObject(new SharpTSArrayIterator(EnumerateKeys(interp, arr), interp.GetArrayIteratorPrototype())))
-            .MethodV2("values", 0, (interp, arr, _) => RuntimeValue.FromObject(new SharpTSArrayIterator(EnumerateValues(interp, arr), interp.GetArrayIteratorPrototype())))
+            .MethodV2("entries", 0, (interp, arr, _) => CreateIterator(interp, arr, ArrayIterationKind.Entries))
+            .MethodV2("keys", 0, (interp, arr, _) => CreateIterator(interp, arr, ArrayIterationKind.Keys))
+            .MethodV2("values", 0, (interp, arr, _) => CreateIterator(interp, arr, ArrayIterationKind.Values))
             .Build();
 
     public static object? GetMember(SharpTSArray receiver, string name)
@@ -2053,32 +2053,53 @@ public static class ArrayBuiltIns
 
     #region Iterator Methods
 
-    private static IEnumerable<object?> EnumerateEntries(Interpreter interpreter, SharpTSArray arr)
+    private enum ArrayIterationKind { Keys, Values, Entries }
+
+    private static RuntimeValue CreateIterator(Interpreter interpreter, SharpTSArray array, ArrayIterationKind kind)
+        => RuntimeValue.FromObject(new SharpTSArrayIterator(
+            new ArrayIteratorCursor(interpreter, array, kind), interpreter.GetArrayIteratorPrototype()));
+
+    // This is a single-use JS iterator. A C# yield iterator would permanently
+    // complete if an indexed getter threw, but next() must be able to resume.
+    private sealed class ArrayIteratorCursor(Interpreter interpreter, SharpTSArray array, ArrayIterationKind kind)
+        : IEnumerable<object?>, IEnumerator<object?>
     {
-        for (long i = 0; i < GetIteratorLength(interpreter, arr); i++)
+        private long _index;
+        private bool _done;
+        public object? Current { get; private set; }
+
+        public bool MoveNext()
         {
-            object? value = ReadIteratorValue(interpreter, arr, i);
-            yield return new SharpTSArray([(double)i, value]) { IntrinsicPrototype = interpreter.GetArrayPrototype() };
+            if (_done) return false;
+            long length = array is SharpTSArguments
+                ? ToLength(interpreter.GetPropertyValue(array, "length"), interpreter)
+                : array.LongLength;
+            if (_index >= length)
+            {
+                _done = true;
+                Current = null;
+                return false;
+            }
+
+            // Advance before Get so a failed read consumes just this index.
+            long index = _index++;
+            if (kind == ArrayIterationKind.Keys)
+            {
+                Current = (double)index;
+                return true;
+            }
+
+            var value = ReadIteratorValue(interpreter, array, index);
+            Current = kind == ArrayIterationKind.Values
+                ? value
+                : new SharpTSArray([(double)index, value]) { IntrinsicPrototype = interpreter.GetArrayPrototype() };
+            return true;
         }
-    }
 
-    private static IEnumerable<object?> EnumerateKeys(Interpreter interpreter, SharpTSArray arr)
-    {
-        for (long i = 0; i < GetIteratorLength(interpreter, arr); i++)
-        {
-            yield return (double)i;
-        }
-    }
-
-    private static long GetIteratorLength(Interpreter interpreter, SharpTSArray arr)
-        => arr is SharpTSArguments
-            ? ToLength(interpreter.GetPropertyValue(arr, "length"), interpreter)
-            : arr.LongLength;
-
-    private static IEnumerable<object?> EnumerateValues(Interpreter interpreter, SharpTSArray arr)
-    {
-        for (long i = 0; i < GetIteratorLength(interpreter, arr); i++)
-            yield return ReadIteratorValue(interpreter, arr, i);
+        public IEnumerator<object?> GetEnumerator() => this;
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => this;
+        public void Reset() => throw new NotSupportedException();
+        public void Dispose() { }
     }
 
     private static object? ReadIteratorValue(Interpreter interpreter, SharpTSArray arr, long index)

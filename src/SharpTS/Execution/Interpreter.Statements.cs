@@ -961,16 +961,16 @@ public partial class Interpreter
             return EnumerateWithIteratorProtocol(BindMemberCallReceiver(iteratorFn, iterable)!);
         }
 
-        if (iterable is SharpTSProxy proxy)
+        if (iterable is SharpTSProxy or (ISharpTSCallable and not SharpTSClass))
         {
-            // GetMethod must run the proxy's ordinary symbol Get once, even
-            // when no iterator exists and the consumer uses array-like reads.
-            var iteratorFn = GetSymbolPropertyValue(proxy, SharpTSSymbol.Iterator);
+            // Callables can also carry an iterator. Read it once so getters
+            // and proxy traps run only once, including for Array.from fallback.
+            var iteratorFn = GetSymbolPropertyValue(iterable, SharpTSSymbol.Iterator);
             if (iteratorFn is null or SharpTSUndefined)
                 return null;
             if (iteratorFn is not ISharpTSCallable)
                 throw new ThrowException(new SharpTSTypeError("[Symbol.iterator] must be a function"));
-            return EnumerateWithIteratorProtocol(BindMemberCallReceiver(iteratorFn, proxy)!);
+            return EnumerateWithIteratorProtocol(BindMemberCallReceiver(iteratorFn, iterable)!);
         }
 
         if (iterable is SharpTSMap or SharpTSSet)
@@ -1099,9 +1099,9 @@ public partial class Interpreter
                 "[Symbol.iterator] must be a function"));
         }
 
-        // A guest factory can return an array iterator with its own next or
-        // return method. Capture next once and look up return only on close.
-        if (iterator is SharpTSArrayIterator or SharpTSGenerator)
+        // An iterator can itself be a function object. Use ordinary property
+        // lookup to capture next once and look up return only on close.
+        if (iterator is SharpTSArrayIterator or SharpTSGenerator or ISharpTSCallable)
         {
             if (GetPropertyValue(iterator, "next") is not ISharpTSCallable next)
                 throw new ThrowException(new SharpTSTypeError("Iterator.next must be a function."));

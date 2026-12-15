@@ -160,6 +160,51 @@ public sealed class AggregateErrorIterableTests
     }
 
     [Theory, ModeData]
+    public void CallableObjectsCanBeIterablesAndIterators(ExecutionMode mode)
+    {
+        const string source = """
+            function f() {}
+            (f as any)[Symbol.iterator] = function* () { yield 9; };
+            const arrow: any = () => 1;
+            arrow[Symbol.iterator] = function* () { yield 10; };
+            console.log(new AggregateError(f as any).errors[0], Array.from(f as any)[0]);
+            console.log(AggregateError(arrow).errors[0]);
+            const input: any = {
+                [Symbol.iterator]() {
+                    let done = false;
+                    const it: any = function() {};
+                    it.next = () => {
+                        if (done) return { done: true };
+                        done = true;
+                        return { value: 42, done: false };
+                    };
+                    return it;
+                }
+            };
+            console.log(new AggregateError(input).errors[0], Array.from(input)[0]);
+            try { new AggregateError((() => 1) as any); } catch (e) { console.log(e instanceof TypeError); }
+            """;
+        Assert.Equal("9 9\n10\n42 42\ntrue\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void ArrayIteratorsResumeAfterThrowingIndex(ExecutionMode mode)
+    {
+        const string source = """
+            const a = [1, 2];
+            Object.defineProperty(a, "0", { get() { throw "bad"; } });
+            const it = a.values();
+            try { it.next(); } catch (e) { console.log(e); }
+            console.log(it.next().value, it.next().done);
+            const pairs = a.entries();
+            try { pairs.next(); } catch (e) { console.log(e); }
+            const second = pairs.next();
+            console.log(second.done, JSON.stringify(second.value), pairs.next().done);
+            """;
+        Assert.Equal("bad\n2 true\nbad\nfalse [1,2] true\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
     public void ArrayIteratorsReadAccessorsAndInheritedIndicesAtEachStep(ExecutionMode mode)
     {
         const string source = """
