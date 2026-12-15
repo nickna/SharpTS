@@ -53,7 +53,7 @@ public partial class ILEmitter
             return;
         }
 
-        if (StringEmitter.TryEmitPrimitiveStringLengthGet(this, g))
+        if (TryEmitGlobalReplacementLengthRead(g) || StringEmitter.TryEmitPrimitiveStringLengthGet(this, g))
             return;
 
         if (!g.Optional

@@ -290,11 +290,15 @@ public sealed class StringEmitter : ITypeEmitterStrategy
         else
         {
             emitter.EmitExpressionAsDouble(arguments[1]);
-            ctx.IL.Emit(
-                OpCodes.Call,
-                methodName == "slice"
-                    ? ctx.Runtime!.Strings.SliceLengthPrimitive
-                    : ctx.Runtime!.Strings.SubstringLengthPrimitive);
+            if (methodName != "slice" || emitter is not ILEmitter ordinary ||
+                !ordinary.TryEmitFixedSliceLength(receiver, arguments[0], arguments[1]))
+            {
+                ctx.IL.Emit(
+                    OpCodes.Call,
+                    methodName == "slice"
+                        ? ctx.Runtime!.Strings.SliceLengthPrimitive
+                        : ctx.Runtime!.Strings.SubstringLengthPrimitive);
+            }
         }
         emitter.SetStackType(StackType.Double);
         return true;
@@ -429,6 +433,9 @@ public sealed class StringEmitter : ITypeEmitterStrategy
         il.Emit(OpCodes.Call, ctx.Runtime!.RegExps.RequireImplementation().StringReplace);
     }
 
+    internal static bool IsOrdinalRegExpPattern(string pattern) =>
+        pattern.Length != 0 && pattern.AsSpan().IndexOfAny(@"^$\.*+?()[]{}|") < 0;
+
     private static bool TryEmitStableRegExpReplace(
         IEmitterContext emitter, Expr receiver, List<Expr> arguments)
     {
@@ -447,8 +454,7 @@ public sealed class StringEmitter : ITypeEmitterStrategy
         ctx.IL.Emit(OpCodes.Call, ctx.Runtime.BoxedPrimitives.UnwrapStringReceiver);
         // With no metacharacters, flags other than g, or substitution tokens,
         // every match is an ordinal, non-overlapping occurrence of the pattern.
-        if (literal.Flags == "g" && literal.Pattern.Length != 0
-            && literal.Pattern.AsSpan().IndexOfAny(@"^$\.*+?()[]{}|") < 0
+        if (literal.Flags == "g" && IsOrdinalRegExpPattern(literal.Pattern)
             && arguments[1] is Expr.Literal { Value: string replacement } && !replacement.Contains('$'))
         {
             ctx.IL.Emit(OpCodes.Ldstr, literal.Pattern);

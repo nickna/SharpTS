@@ -191,6 +191,98 @@ public sealed class StablePrimitiveStringIntrinsicTests
     }
 
     [Fact]
+    public void FixedSliceLengthLoop_KeepsLiveStartInDoubleAndRetainsFallback()
+    {
+        const string source = """
+            function fixedSlice(start: number, n: number): number {
+                const input: string = "A😀BCDE";
+                const end: number = 6;
+                let current: number = start;
+                let total: number = 0;
+                for (let i = 0; i < n; i++) {
+                    total = total + input.slice(current, end).length;
+                    current = current === start ? start + 1 : start;
+                }
+                return total;
+            }
+            """;
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        var method = FindFunction(Compile(source), "fixedSlice");
+        var code = ReadInstructions(method).ToArray();
+        int truncate = Array.FindIndex(code, i => i.Operand is MethodBase { Name: "Truncate" });
+        int fallback = Array.FindIndex(code, i => i.Operand is MethodBase { Name: "StringSliceLengthPrimitive" });
+        Assert.True(truncate >= 0 && fallback > truncate);
+        Assert.Contains(code[truncate..fallback], i => i.OpCode == OpCodes.Sub);
+        Assert.DoesNotContain(code, i => i.OpCode == OpCodes.Box || i.OpCode == OpCodes.Conv_I4 ||
+            i.Operand is MethodBase { Name: "StringSlicePrimitive" or "Substring" });
+
+        var run = method.CreateDelegate<Func<double, double, double>>();
+        Assert.Equal(0, run(1, 0));
+        Assert.Equal(9, run(1, 2));
+        Assert.Equal(0, run(6, 2));
+        Assert.Equal(2, run(-3, 1));
+        Assert.Equal(1, run(-2.8, 1));
+        Assert.Equal(5, run(1.75, 1));
+        Assert.Equal(6, run(double.NaN, 1));
+        Assert.Equal(6, run(double.NegativeInfinity, 1));
+        Assert.Equal(0, run(double.PositiveInfinity, 1));
+        _ = run(1, 10_000);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        double result = run(1, 100_000);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(450_000, result);
+        Assert.True(allocated <= 1_024, $"Fixed-end slice loop allocated {allocated:N0} bytes.");
+    }
+
+    [Theory, ModeData]
+    public void SliceLengthLoop_PreservesZeroTripsAndCapturedConstantTdz(ExecutionMode mode)
+    {
+        const string source = """
+            function run() {
+                const read = (n: number) => {
+                    let sum: number = 0;
+                    for (let i = 0; i < n; i++) {
+                        sum = sum + text.slice(i, end).length;
+                    }
+                    return sum;
+                };
+                console.log(read(0));
+                try { read(1); } catch (e: any) { console.log(e.name); }
+                const text: string = "abcdef";
+                try { read(1); } catch (e: any) { console.log(e.name); }
+                const end: number = 3;
+                console.log(read(2));
+            }
+            run();
+            """;
+        Assert.Equal("0\nReferenceError\nReferenceError\n5\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void SliceLengthLoop_PreservesChangingInputsAndThrowingCoercions(ExecutionMode mode)
+    {
+        const string source = """
+            let text: string = "abcdef";
+            let end: number = 4;
+            const zero: number = -0;
+            for (let i = 0; i < 3; i++) {
+                console.log(text.slice(i, end).length, text.substring(i, end).length);
+                console.log(1 / "abc".slice(i, zero).length);
+                text = "ab";
+                end = i === 0 ? 5 : 1;
+            }
+            let calls = 0;
+            const start: any = { valueOf() { calls++; throw "stop"; } };
+            for (let i = 0; i < 2; i++) {
+                try { console.log("abcdef".slice(start, 4).length); }
+                catch (e) { console.log(e, calls); }
+            }
+            """;
+        Assert.Equal("4 4\nInfinity\n1 1\nInfinity\n0 1\nInfinity\nstop 1\nstop 2\n",
+            TestHarness.Run(source, mode));
+    }
+
+    [Fact]
     public void StablePrimitiveSliceLengths_DoNotAllocateResultStringsOrBoxes()
     {
         Assembly assembly = Compile(IntrinsicFunctions);

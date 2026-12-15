@@ -12,7 +12,7 @@ public partial class ILEmitter
         Expr.Variable Source,
         Expr.Variable Bound,
         string Accumulator,
-        Expr Addition,
+        Expr? Addition,
         NumericRecordReadPlan Reads,
         RecordCounterStore? Store,
         AlternatingRecordPair? Pair = null,
@@ -348,8 +348,21 @@ public partial class ILEmitter
             SetStackUnknown();
         }
 
-        void EmitSnapshotAddition(Expr expression, LocalBuilder[] snapshot)
+        void EmitSnapshotAddition(Expr? expression, LocalBuilder[] snapshot)
         {
+            // Adjacent updates to a private accumulator are a left fold.
+            // Round after each addition even when the partial sums cancel.
+            if (expression == null)
+            {
+                IL.Emit(OpCodes.Ldloc, accumulatorDouble);
+                foreach (var value in snapshot)
+                {
+                    IL.Emit(OpCodes.Ldloc, value);
+                    IL.Emit(OpCodes.Add);
+                }
+                return;
+            }
+
             // Both analyses put the reads in leaf order after the accumulator.
             // Replay the original tree so fractional additions keep their grouping.
             int leaf = 0;
@@ -376,7 +389,8 @@ public partial class ILEmitter
         {
             result = null!;
             List<Stmt> statements = body is Stmt.Block block ? block.Statements : [body];
-            if (statements.Count is < 1 or > 3
+            bool split = statements.Count >= 3 && statements[0] is Stmt.Sequence;
+            if (statements.Count < 1 || (!split && statements.Count > 3)
                 || statements[^1] is not Stmt.Expression
                     { Expr: Expr.Assign { Name: var accumulator, Value: var addition } }
                 || !TryFlattenAddition(addition, out var terms)
@@ -468,8 +482,8 @@ public partial class ILEmitter
                 return true;
             }
 
-            if (statements[^2] is not Stmt.Sequence { Statements: var destructure }
-                || terms.Count != destructure.Count
+            if ((split ? statements[0] : statements[^2]) is not Stmt.Sequence { Statements: var destructure }
+                || (split ? statements.Count : terms.Count) != destructure.Count
                 || destructure[0] is not Stmt.Var
                 {
                     Initializer: { } initializer,
@@ -477,6 +491,32 @@ public partial class ILEmitter
                 } sourceDeclaration)
             {
                 return false;
+            }
+
+            if (split)
+            {
+                // Only a local literal followed by uninterrupted updates to
+                // the same private Number can elide intermediate stores.
+                if (_ctx.TypeMap is not { } map || !HasPlainBindings() ||
+                    !IsPlainLoopNumberParameter(loopBound, out _) ||
+                    initializer is not Expr.Variable record || GetPlainLocal(record) == null ||
+                    map.GetConstInitializer(record.Name) is not Expr.ObjectLiteral ||
+                    map.GetValueBinding(accumulator) is not { } sum)
+                    return false;
+
+                terms = new List<Expr>(statements.Count) { previous };
+                for (int i = 1; i < statements.Count; i++)
+                {
+                    if (destructure[i] is not Stmt.Var { IsSourceConst: true } ||
+                        statements[i] is not Stmt.Expression { Expr: Expr.Assign {
+                            IsVarRedeclaration: false, IsLexicalInitialization: false, Name: var target,
+                            Value: Expr.Binary { Operator.Type: TokenType.PLUS,
+                                Left: Expr.Variable prior, Right: Expr.Variable term } } } ||
+                        map.GetValueBinding(target) != sum || map.GetValueBinding(prior.Name) != sum ||
+                        GetPrivateLoopLocal(prior)?.LocalType != _ctx.Types.Double)
+                        return false;
+                    terms.Add(term);
+                }
             }
 
             AlternatingRecordPair? pair = null;
@@ -507,7 +547,7 @@ public partial class ILEmitter
                 counterName, loopBound.Name.Lexeme, source.Name.Lexeme,
                 accumulator.Lexeme, sourceDeclaration.Name.Lexeme
             };
-            var properties = new Dictionary<string, string>(StringComparer.Ordinal);
+            var properties = new Dictionary<string, (Token Binding, string Key)>(StringComparer.Ordinal);
             for (int index = 1; index < destructure.Count; index++)
             {
                 if (destructure[index] is not Stmt.Var
@@ -523,7 +563,7 @@ public partial class ILEmitter
                     }
                     || receiver.Name.Lexeme != sourceDeclaration.Name.Lexeme
                     || reserved.Contains(binding.Lexeme)
-                    || !properties.TryAdd(binding.Lexeme, property.Lexeme))
+                    || !properties.TryAdd(binding.Lexeme, (binding, property.Lexeme)))
                 {
                     return false;
                 }
@@ -534,13 +574,15 @@ public partial class ILEmitter
             for (int termIndex = 1; termIndex < terms.Count; termIndex++)
             {
                 if (terms[termIndex] is not Expr.Variable variable
-                    || !properties.TryGetValue(variable.Name.Lexeme, out string? property)
+                    || !properties.TryGetValue(variable.Name.Lexeme, out var property)
+                    || (split && (_ctx.TypeMap!.GetValueBinding(property.Binding) is not { } field ||
+                                  _ctx.TypeMap.GetValueBinding(variable.Name) != field))
                     || !usedBindings.Add(variable.Name.Lexeme))
                 {
                     return false;
                 }
 
-                keys.Add(property);
+                keys.Add(property.Key);
             }
 
             if (usedBindings.Count != properties.Count ||
@@ -548,7 +590,7 @@ public partial class ILEmitter
                 return false;
 
             RecordCounterStore? store = null;
-            if (statements.Count == 3)
+            if (!split && statements.Count == 3)
             {
                 if (features.UsesWithEnvironment || _ctx.Locals.SymbolSink != null || _ctx.TypeMap is not { } types ||
                     _ctx.ClosureAnalyzer is not { } closures || counterDeclaration.IsVar ||
@@ -591,7 +633,7 @@ public partial class ILEmitter
                 source,
                 loopBound,
                 accumulator.Lexeme,
-                addition,
+                split ? null : addition,
                 reads,
                 store,
                 pair,

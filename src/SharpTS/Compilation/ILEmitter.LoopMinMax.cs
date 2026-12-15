@@ -6,11 +6,11 @@ namespace SharpTS.Compilation;
 
 public partial class ILEmitter
 {
-    private sealed record LoopMinMaxSuffix(Expr.Call Call, MethodInfo Fold, LocalBuilder Value);
+    private sealed record LoopMinMaxSuffix(Expr.Call Call, MethodInfo? RemainingFold, LocalBuilder Value);
     private LoopMinMaxSuffix? _loopMinMaxSuffix;
 
-    // Accept one local update with a varying first operand and a suffix of
-    // native parameters. No other statement, call, property read or write can
+    // Accept one local update with an optional varying first operand and a
+    // stable suffix. No other statement, call, property read or write can
     // change a parameter between loop entry and the last comparison.
     private LoopMinMaxSuffix? EmitLoopMinMaxPreamble(Stmt.For loop, AscendingIntegerLoop range)
     {
@@ -42,7 +42,7 @@ public partial class ILEmitter
             default:
                 return null;
         }
-        if (term is not Expr.Call { Optional: false, Arguments.Count: >= 3,
+        if (term is not Expr.Call { Optional: false, Arguments.Count: >= 2,
                 Callee: Expr.Get { Optional: false, Object: Expr.Variable { Name.Lexeme: "Math" } math,
                     Name.Lexeme: "min" or "max" } method } call ||
             types.GetValueBinding(math.Name) is { Declarations.Count: > 0 } ||
@@ -55,13 +55,21 @@ public partial class ILEmitter
             return null;
 
         bool varies = false;
-        if (!PureNumber(call.Arguments[0]) || !varies) return null;
-        var slots = new int[call.Arguments.Count - 1];
-        for (int i = 0; i < slots.Length; i++)
+        if (!PureNumber(call.Arguments[0])) return null;
+        int start = varies ? 1 : 0;
+        if (call.Arguments.Count - start < 2) return null;
+        var values = new (int Slot, double Literal)[call.Arguments.Count - start];
+        for (int i = 0; i < values.Length; i++)
         {
-            if (call.Arguments[i + 1] is not Expr.Variable parameter ||
+            var argument = ExpressionUnwrapper.Unwrap(call.Arguments[i + start]);
+            if (ForLoopAnalyzer.TryGetNumericLiteral(argument, out double number))
+            {
+                values[i] = (-1, number);
+                continue;
+            }
+            if (argument is not Expr.Variable parameter ||
                 types.GetValueBinding(parameter.Name) == destination ||
-                !IsPlainLoopNumberParameter(parameter, out slots[i]))
+                !IsPlainLoopNumberParameter(parameter, out values[i].Slot))
                 return null;
         }
         if (!TryEmitSkipEmptyLoop(range, out var skip)) return null;
@@ -71,21 +79,24 @@ public partial class ILEmitter
         var fold = _ctx.Types.GetMethod(_ctx.Types.Math, method.Name.Lexeme == "min" ? "Min" : "Max",
             _ctx.Types.Double, _ctx.Types.Double);
         var value = IL.DeclareLocal(_ctx.Types.Double);
-        IL.Emit(OpCodes.Ldarg, slots[0]);
-        for (int i = 1; i < slots.Length; i++)
+        for (int i = 0; i < values.Length; i++)
         {
-            IL.Emit(OpCodes.Ldarg, slots[i]);
-            IL.Emit(OpCodes.Call, fold);
+            if (values[i].Slot < 0)
+                IL.Emit(OpCodes.Ldc_R8, values[i].Literal);
+            else
+                IL.Emit(OpCodes.Ldarg, values[i].Slot);
+            if (i != 0) IL.Emit(OpCodes.Call, fold);
         }
         IL.Emit(OpCodes.Stloc, value);
         IL.MarkLabel(skip);
-        return new(call, fold, value);
+        return new(call, varies ? fold : null, value);
 
         bool PureNumber(Expr operand)
         {
             switch (ExpressionUnwrapper.Unwrap(operand))
             {
                 case Expr.Literal { Value: double }:
+                case Expr.Unary { Operator.Type: TokenType.MINUS, Right: Expr.Literal { Value: double } }:
                     return true;
                 case Expr.Variable variable when types.GetValueBinding(variable.Name) == counter:
                     varies = true;
@@ -109,9 +120,11 @@ public partial class ILEmitter
             suffix.Call.Callee is not Expr.Get method || method.Name.Lexeme != methodName)
             return false;
 
-        EmitExpressionAsDouble(arguments[0]);
+        if (suffix.RemainingFold != null)
+            EmitExpressionAsDouble(arguments[0]);
         IL.Emit(OpCodes.Ldloc, suffix.Value);
-        IL.Emit(OpCodes.Call, suffix.Fold);
+        if (suffix.RemainingFold != null)
+            IL.Emit(OpCodes.Call, suffix.RemainingFold);
         SetStackType(StackType.Double);
         return true;
     }

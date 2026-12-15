@@ -9,6 +9,32 @@ namespace SharpTS.Tests.CompilerTests;
 public sealed class LoopMinMaxSuffixLoweringTests
 {
     [Fact]
+    public void ReducesAllStableArgumentsOnceAndPollsInsideTheAdditionLoop()
+    {
+        const string source = SharedTests.LoopMinMaxSuffixTests.InvariantKernel;
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        var assembly = Compile(source);
+        foreach (var (name, op, count) in new[] { ("invariantMax", "Max", 3), ("invariantMin", "Min", 1) })
+        {
+            var code = ReadInstructions(FindFunction(assembly, name)).ToArray();
+            var fold = typeof(Math).GetMethod(op, [typeof(double), typeof(double)])!;
+            int guard = Array.FindIndex(code, i => i.OpCode == OpCodes.Bge_Un);
+            int poll = Array.FindIndex(code, i => i.OpCode == OpCodes.Volatile);
+            Assert.True(guard >= 0 && guard < poll);
+            Assert.Equal(count, code[guard..poll].Count(i => fold.Equals(i.Operand)));
+            Assert.DoesNotContain(code[poll..], i => fold.Equals(i.Operand) ||
+                i.OpCode == OpCodes.Box || i.OpCode == OpCodes.Mul);
+            Assert.Contains(code[poll..], i => i.OpCode == OpCodes.Add);
+        }
+        var run = FindFunction(assembly, "invariantMax").CreateDelegate<Func<double, double, double, double, double, double>>();
+        Assert.Equal(700_000, run(7, 4, 2, 3, 100_000));
+        var cancelled = assembly.GetType("$Runtime")!.GetField("_cancelRequested")!;
+        cancelled.SetValue(null, true);
+        try { Assert.Throws<OperationCanceledException>(() => run(1, 2, 3, 4, 5)); }
+        finally { cancelled.SetValue(null, false); }
+    }
+
+    [Fact]
     public void ReducesTheSuffixAfterTheTripGuardAndKeepsOneComparisonPerIteration()
     {
         const string source = SharedTests.LoopMinMaxSuffixTests.Kernel;
