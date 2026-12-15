@@ -100,6 +100,11 @@ public partial class ILEmitter
         // The mandatory first atom is a single ASCII letter or digit here.
         // Replacing it with one code unit preserves length on every input.
         if (literal.Pattern.Length == 1 && replacementLength == 1) return;
+        if (literal.Pattern is @"\d+" or @"\D+" or @"\w+" or @"\W+")
+        {
+            EmitRunReplacementLength(input, literal.Pattern[1], replacementLength, length);
+            return;
+        }
 
         var implementation = _ctx.Runtime!.RegExps.RequireImplementation();
         var enumerate = typeof(Regex).GetMethod("EnumerateMatches", [typeof(ReadOnlySpan<char>)])!;
@@ -137,5 +142,68 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Stloc, length);
         IL.Emit(OpCodes.Br, next);
         IL.MarkLabel(done);
+    }
+
+    // For a greedy run, an empty replacement removes every matching code
+    // unit. A one-unit replacement removes only matches adjacent to a prior
+    // match. With just the g flag the JS digit and word sets are ASCII.
+    private void EmitRunReplacementLength(LocalBuilder input, char shorthand,
+        int replacementLength, LocalBuilder length)
+    {
+        var index = IL.DeclareLocal(_ctx.Types.Int32);
+        var matches = IL.DeclareLocal(_ctx.Types.Boolean);
+        var previous = replacementLength == 1 ? IL.DeclareLocal(_ctx.Types.Boolean) : null;
+        var check = IL.DefineLabel();
+        var body = IL.DefineLabel();
+        IL.Emit(OpCodes.Ldc_I4_0);
+        IL.Emit(OpCodes.Stloc, index);
+        if (previous != null)
+        {
+            IL.Emit(OpCodes.Ldc_I4_0);
+            IL.Emit(OpCodes.Stloc, previous);
+        }
+        IL.Emit(OpCodes.Br, check);
+        IL.MarkLabel(body);
+        IL.Emit(OpCodes.Ldloc, input);
+        IL.Emit(OpCodes.Ldloc, index);
+        IL.Emit(OpCodes.Callvirt, _ctx.Types.GetMethod(_ctx.Types.String, "get_Chars", _ctx.Types.Int32));
+        if (shorthand is 'w' or 'W')
+        {
+            IL.Emit(OpCodes.Dup);
+            IL.Emit(OpCodes.Ldc_I4, (int)'_');
+            IL.Emit(OpCodes.Ceq);
+            IL.Emit(OpCodes.Stloc, matches);
+            IL.Emit(OpCodes.Call, _ctx.Types.GetMethod(_ctx.Types.Char, nameof(char.IsAsciiLetterOrDigit), _ctx.Types.Char));
+            IL.Emit(OpCodes.Ldloc, matches);
+            IL.Emit(OpCodes.Or);
+        }
+        else
+            IL.Emit(OpCodes.Call, _ctx.Types.GetMethod(_ctx.Types.Char, nameof(char.IsAsciiDigit), _ctx.Types.Char));
+        if (shorthand is 'D' or 'W')
+        {
+            IL.Emit(OpCodes.Ldc_I4_1);
+            IL.Emit(OpCodes.Xor);
+        }
+        IL.Emit(OpCodes.Stloc, matches);
+        IL.Emit(OpCodes.Ldloc, length);
+        IL.Emit(OpCodes.Ldloc, matches);
+        if (previous != null)
+        {
+            IL.Emit(OpCodes.Ldloc, previous);
+            IL.Emit(OpCodes.And);
+            IL.Emit(OpCodes.Ldloc, matches);
+            IL.Emit(OpCodes.Stloc, previous);
+        }
+        IL.Emit(OpCodes.Sub);
+        IL.Emit(OpCodes.Stloc, length);
+        IL.Emit(OpCodes.Ldloc, index);
+        IL.Emit(OpCodes.Ldc_I4_1);
+        IL.Emit(OpCodes.Add);
+        IL.Emit(OpCodes.Stloc, index);
+        IL.MarkLabel(check);
+        IL.Emit(OpCodes.Ldloc, index);
+        IL.Emit(OpCodes.Ldloc, input);
+        IL.Emit(OpCodes.Callvirt, _ctx.Types.GetProperty(_ctx.Types.String, "Length").GetMethod!);
+        IL.Emit(OpCodes.Blt, body);
     }
 }

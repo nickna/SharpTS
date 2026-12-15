@@ -16,20 +16,23 @@ public sealed class RegExpReplaceLengthTests
 
         """;
 
-    private static bool EnumeratesMatches(MethodInfo method) =>
-        ReadInstructions(method).Any(i => i.Operand is MethodBase { Name: "EnumerateMatches" } m &&
-            m.DeclaringType == typeof(Regex));
+    private static bool UsesLengthScan(MethodInfo method) =>
+        ReadInstructions(method).Any(i => i.Operand is MethodBase m &&
+            (m.Name == "EnumerateMatches" && m.DeclaringType == typeof(Regex) ||
+             m.Name is "IsAsciiDigit" or "IsAsciiLetterOrDigit" && m.DeclaringType == typeof(char)));
 
-    [Fact]
-    public void SingleLengthObservation_AllocationsStayFlatAcrossInputSizes()
+    [Theory]
+    [InlineData(@"\d+")]
+    [InlineData(@"\d\d*")]
+    public void SingleLengthObservation_AllocationsStayFlatAcrossInputSizes(string pattern)
     {
-        string source = Source.Replace("return masked.length;", """
+        string source = Source.Replace(@"\d+", pattern).Replace("return masked.length;", """
             const adjustment: number = 1;
             return adjustment + masked.length;
             """);
         Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
         var method = FindFunction(Compile(source), "maskedSize");
-        Assert.True(EnumeratesMatches(method));
+        Assert.True(UsesLengthScan(method));
         long Measure(int size)
         {
             object[] arguments = [string.Concat(Enumerable.Repeat("a12345b6", size))];
@@ -51,9 +54,25 @@ public sealed class RegExpReplaceLengthTests
     public void SingleLiteralCharacterNeedsNoMatchScan()
     {
         var method = FindFunction(Compile(Source.Replace(@"\d+", "a")), "maskedSize");
-        Assert.False(EnumeratesMatches(method));
+        Assert.False(UsesLengthScan(method));
         Assert.Equal(5d, method.Invoke(null, ["a😀aa"]));
         Assert.Equal(3d, method.Invoke(null, ["xyz"]));
+    }
+
+    [Theory, ModeData]
+    public void ShorthandRunsUseAsciiClassesAndUtf16CodeUnits(ExecutionMode mode)
+    {
+        const string calls = "console.log(maskedSize('a_1😀B12é٣'), maskedSize('😀'), maskedSize('12a3'));";
+        int index = 0;
+        var program = new System.Text.StringBuilder();
+        foreach (string pattern in new[] { @"\d+", @"\D+", @"\w+", @"\W+" })
+        foreach (string replacement in new[] { "", "#" })
+        {
+            string source = Source.Replace(@"\d+", pattern).Replace("#", replacement);
+            program.AppendLine((source + calls).Replace("maskedSize", $"maskedSize{index++}"));
+        }
+        Assert.Equal("7 2 1\n9 2 3\n3 0 3\n6 1 4\n4 2 0\n6 2 1\n6 0 4\n8 1 4\n",
+            TestHarness.Run(program.ToString(), mode));
     }
 
     [Theory, ModeData]
@@ -74,7 +93,7 @@ public sealed class RegExpReplaceLengthTests
     {
         const string call = "console.log(maskedSize('a123b4'));";
         string alias = Source.Replace("return masked", "const other = masked; console.log(other); return masked");
-        Assert.False(EnumeratesMatches(FindFunction(Compile(alias), "maskedSize")));
+        Assert.False(UsesLengthScan(FindFunction(Compile(alias), "maskedSize")));
         Assert.Equal("a#b#\n4\n", TestHarness.Run(alias + call, mode));
         string evaluated = Source.Replace("return masked", "console.log(eval('masked')); return masked");
         Assert.Equal("a#b#\n4\n", TestHarness.Run(evaluated + call, mode));
@@ -122,6 +141,6 @@ public sealed class RegExpReplaceLengthTests
     public void UnsupportedAdvancementAndReplacementsUseOrdinaryPath(string pattern, string replacement)
     {
         string source = Source.Replace(@"/\d+/g", pattern).Replace("#", replacement);
-        Assert.False(EnumeratesMatches(FindFunction(Compile(source), "maskedSize")));
+        Assert.False(UsesLengthScan(FindFunction(Compile(source), "maskedSize")));
     }
 }
