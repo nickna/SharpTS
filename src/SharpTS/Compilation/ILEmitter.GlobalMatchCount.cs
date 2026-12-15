@@ -33,16 +33,8 @@ public partial class ILEmitter
                     ElseBranch: Expr.Get { Optional: false, Object: Expr.Variable read, Name.Lexeme: "length" }
                 }
             } count ||
-            _ctx.RuntimeFeatures is not { UsesRegExpPrototypeMutation: false, UsesStringPrototypeMutation: false,
-                UsesDynamicPropertyDescriptors: false, UsesWithEnvironment: false } ||
-            _ctx.Runtime?.RegexLiteralCache.Fields.ContainsKey(literal) != true ||
-            !HasRequiredFirstCharacter(literal.Pattern) ||
-            _ctx.Locals.SymbolSink != null || _staticEvalCompletionCapture != null ||
             _ctx.TypeMap is not { } types || _ctx.ClosureAnalyzer is not { } closures ||
-            StringEmitter.RequiresRuntimeStringReceiver(types, receiver) ||
-            (!IsPlainParameter(receiver, _ctx.Types.String, out int slot) &&
-                !IsPlainParameter(receiver, _ctx.Types.Object, out slot)) ||
-            _ctx.ParameterCaptureCells.ContainsKey(receiver.Name.Lexeme) ||
+            !TryGetStableGlobalRegExpInput(receiver, literal, out int slot) ||
             types.GetValueBinding(matches.Name) is not { } binding ||
             types.GetValueBinding(test.Name) != binding || types.GetValueBinding(read.Name) != binding ||
             !closures.IsUncapturedFunctionBinding(test, binding, types) ||
@@ -52,12 +44,7 @@ public partial class ILEmitter
             closures.IsVariableCaptured(count.Name.Lexeme) || _ctx.Locals.HasLocal(count.Name.Lexeme))
             return false;
 
-        var uses = new Dictionary<BindingSymbol, HashSet<Token>>(ReferenceEqualityComparer.Instance)
-        {
-            [binding] = new(ReferenceEqualityComparer.Instance) { matches.Name, test.Name, read.Name }
-        };
-        types.RemoveBindingsWithUntrackedUses(uses, tokens => tokens);
-        if (uses.Count == 0) return false;
+        if (!HasOnlyRegExpResultUses(types, binding, matches.Name, test.Name, read.Name)) return false;
 
         // A string annotation can conceal null or a guest object. Only inspect
         // an ordinary argument slot, so a miss can evaluate the original code
@@ -83,7 +70,7 @@ public partial class ILEmitter
             IL.Emit(OpCodes.Stloc, input);
             IL.Emit(OpCodes.Ldloc, input);
             IL.Emit(OpCodes.Brfalse, ordinary);
-            var implementation = _ctx.Runtime.RegExps.RequireImplementation();
+            var implementation = _ctx.Runtime!.RegExps.RequireImplementation();
             EmitRegexLiteral(literal);
             IL.Emit(OpCodes.Castclass, implementation.Type);
             IL.Emit(OpCodes.Ldfld, implementation.RegexField);
@@ -100,6 +87,30 @@ public partial class ILEmitter
         SetStackUnknown();
         consumed = 2;
         return true;
+    }
+
+    private bool TryGetStableGlobalRegExpInput(Expr.Variable receiver, Expr.RegexLiteral literal, out int slot)
+    {
+        slot = -1;
+        return _ctx.RuntimeFeatures is { UsesRegExpPrototypeMutation: false, UsesStringPrototypeMutation: false,
+                UsesDynamicPropertyDescriptors: false, UsesWithEnvironment: false } &&
+            _ctx.Runtime?.RegexLiteralCache.Fields.ContainsKey(literal) == true &&
+            literal.Flags == "g" && HasRequiredFirstCharacter(literal.Pattern) &&
+            _ctx.Locals.SymbolSink == null && _staticEvalCompletionCapture == null &&
+            !StringEmitter.RequiresRuntimeStringReceiver(_ctx.TypeMap, receiver) &&
+            !_ctx.ParameterCaptureCells.ContainsKey(receiver.Name.Lexeme) &&
+            (IsPlainParameter(receiver, _ctx.Types.String, out slot) ||
+                IsPlainParameter(receiver, _ctx.Types.Object, out slot));
+    }
+
+    private static bool HasOnlyRegExpResultUses(TypeMap types, BindingSymbol binding, params Token[] tokens)
+    {
+        var uses = new Dictionary<BindingSymbol, HashSet<Token>>(ReferenceEqualityComparer.Instance)
+        {
+            [binding] = new(tokens, ReferenceEqualityComparer.Instance)
+        };
+        types.RemoveBindingsWithUntrackedUses(uses, tracked => tracked);
+        return uses.Count != 0;
     }
 
     // A mandatory leading atom outside any group, with no alternate branch,

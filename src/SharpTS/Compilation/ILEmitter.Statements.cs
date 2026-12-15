@@ -4710,6 +4710,7 @@ public partial class ILEmitter
             {
                 if (TryEmitScalarizedFixedPairDestructureLoop(statements, index, out int consumed) ||
                     TryEmitGlobalMatchCount(statements, index, out consumed) ||
+                    TryEmitGlobalReplacementLength(statements, index, out consumed) ||
                     TryEmitFusedNumericArrayBuildPipeline(statements, index, out consumed) ||
                     TryEmitFusedNumericArrayPipeline(statements, index, out consumed))
                 {
@@ -5051,6 +5052,7 @@ public partial class ILEmitter
     {
         if (t.FinallyBlock != null)
         {
+            if (TryEmitNumericFinally(t)) return;
             EmitTryCatchFinally(t);
             return;
         }
