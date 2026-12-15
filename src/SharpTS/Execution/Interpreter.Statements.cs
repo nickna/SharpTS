@@ -1320,6 +1320,17 @@ public partial class Interpreter
         }
     }
 
+    // Constructors that consume an iterator must observe the live array
+    // iterator (including a replaced next), even for a plain packed array.
+    internal SharpTSArray CopyIterableToArray(object? value)
+    {
+        var elements = value is SharpTSArray array
+            ? GetArrayIteratorElements(array) ?? throw new ThrowException(
+                new SharpTSTypeError("[Symbol.iterator] must be a function"))
+            : GetIterableElements(value);
+        return new SharpTSArray(elements) { IntrinsicPrototype = GetArrayPrototype() };
+    }
+
     /// <summary>
     /// Gets iterable elements from any iterable value, including custom iterables with Symbol.iterator.
     /// This method is used by spread operators and yield* to uniformly handle all iterable types.

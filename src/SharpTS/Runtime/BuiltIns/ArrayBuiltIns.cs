@@ -2057,9 +2057,7 @@ public static class ArrayBuiltIns
     {
         for (long i = 0; i < GetIteratorLength(interpreter, arr); i++)
         {
-            object? value = arr is SharpTSArguments
-                ? interpreter.GetPropertyValue(arr, i.ToString(System.Globalization.CultureInfo.InvariantCulture))
-                : arr[i];
+            object? value = ReadIteratorValue(interpreter, arr, i);
             yield return new SharpTSArray([(double)i, value]) { IntrinsicPrototype = interpreter.GetArrayPrototype() };
         }
     }
@@ -2075,21 +2073,21 @@ public static class ArrayBuiltIns
     private static long GetIteratorLength(Interpreter interpreter, SharpTSArray arr)
         => arr is SharpTSArguments
             ? ToLength(interpreter.GetPropertyValue(arr, "length"), interpreter)
-            : arr.Length;
+            : arr.LongLength;
 
     private static IEnumerable<object?> EnumerateValues(Interpreter interpreter, SharpTSArray arr)
     {
-        if (arr is SharpTSArguments)
-        {
-            for (long i = 0; i < GetIteratorLength(interpreter, arr); i++)
-                yield return interpreter.GetPropertyValue(arr,
-                    i.ToString(System.Globalization.CultureInfo.InvariantCulture));
-            yield break;
-        }
-        foreach (var element in arr)
-        {
-            yield return element;
-        }
+        for (long i = 0; i < GetIteratorLength(interpreter, arr); i++)
+            yield return ReadIteratorValue(interpreter, arr, i);
+    }
+
+    private static object? ReadIteratorValue(Interpreter interpreter, SharpTSArray arr, long index)
+    {
+        // ArrayIterator.next performs Get at the current index. An earlier
+        // getter may replace later elements, change length or expose a prototype.
+        if (arr.GetType() == typeof(SharpTSArray) && arr.TryGetPresentDataIndex(index, out var value))
+            return interpreter.LocalizeBuiltInValue(value);
+        return interpreter.GetPropertyValue(arr, index.ToString(System.Globalization.CultureInfo.InvariantCulture));
     }
 
     #endregion
