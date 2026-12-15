@@ -53,12 +53,33 @@ internal sealed partial class RawCallStorageAnalysis
         }
         return changed;
 
-        bool Proven(Expr expression)
+        bool Proven(Expr expression) =>
+            HasBooleanSource(expression) && !passesRawValue(expression, Evidence.Any);
+
+        // These operators return one of their operands unchanged. Check each
+        // possible result so a nested property read cannot hide behind the
+        // checked boolean type of the whole expression.
+        bool HasBooleanSource(Expr expression)
         {
             var actual = ExpressionUnwrapper.Unwrap(expression);
-            return IsBooleanDestination(_map.Get(actual))
-                && actual is not (Expr.Get or Expr.GetIndex or Expr.Await)
-                && !_map.IsRawNumericResult(actual) && !passesRawValue(expression, Evidence.Any);
+            if (!IsBooleanDestination(_map.Get(actual)) || _map.IsRawNumericResult(actual)) return false;
+            return actual switch
+            {
+                Expr.Get or Expr.GetIndex or Expr.Await => false,
+                Expr.Ternary conditional => HasBooleanSource(conditional.ThenBranch) && HasBooleanSource(conditional.ElseBranch),
+                Expr.Logical logical => HasBooleanSource(logical.Left) && HasBooleanSource(logical.Right),
+                Expr.NullishCoalescing coalesce => HasBooleanSource(coalesce.Left) && HasBooleanSource(coalesce.Right),
+                Expr.Comma comma => HasBooleanSource(comma.Right),
+                Expr.Assign assignment => HasBooleanSource(assignment.Value),
+                Expr.Set assignment => HasBooleanSource(assignment.Value),
+                Expr.SetIndex assignment => HasBooleanSource(assignment.Value),
+                Expr.SetPrivate assignment => HasBooleanSource(assignment.Value),
+                Expr.SetSuper assignment => HasBooleanSource(assignment.Value),
+                Expr.LogicalAssign assignment => HasBooleanSource(assignment.Value),
+                // A short-circuiting property assignment may retain the old property value.
+                Expr.LogicalSet or Expr.LogicalSetIndex or Expr.LogicalSetPrivate => false,
+                _ => true
+            };
         }
 
         bool IsBooleanParameter(Stmt.Parameter parameter) =>
