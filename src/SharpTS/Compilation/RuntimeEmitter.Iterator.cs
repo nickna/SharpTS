@@ -22,6 +22,7 @@ public partial class RuntimeEmitter
         FieldInfo UndefinedInstance,
         EmittedTypedArrayImplementation? TypedArrays,
         EmittedBufferRuntime? Buffer,
+        MethodBuilder TryGetSymbolStorage,
         bool HasMap,
         bool UsesArrayPrototypeMutation
     );
@@ -1570,6 +1571,23 @@ public partial class RuntimeEmitter
                 il.Emit(OpCodes.Br, customArrayIteratorLabel);
                 il.MarkLabel(otherSource);
             }
+
+            // An own @@iterator that yields undefined shadows the intrinsic
+            // collection iterator. Remember its presence before a getter can
+            // delete itself, without triggering a second observable lookup.
+            var symbols = il.DeclareLocal(_types.DictionaryObjectObject);
+            var ownIterator = il.DeclareLocal(_types.Boolean);
+            var lookup = il.DefineLabel();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Call, inputs.TryGetSymbolStorage);
+            il.Emit(OpCodes.Stloc, symbols);
+            il.Emit(OpCodes.Ldloc, symbols);
+            il.Emit(OpCodes.Brfalse, lookup);
+            il.Emit(OpCodes.Ldloc, symbols);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.DictionaryObjectObject, "ContainsKey", _types.Object));
+            il.Emit(OpCodes.Stloc, ownIterator);
+            il.MarkLabel(lookup);
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Ldarg_1);
             il.Emit(OpCodes.Call, inputs.IteratorProtocol.Function);
@@ -1577,6 +1595,8 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Ldloc, iterFnLocal);
             il.Emit(OpCodes.Isinst, inputs.UndefinedType);
             il.Emit(OpCodes.Brfalse, customArrayIteratorLabel);
+            il.Emit(OpCodes.Ldloc, ownIterator);
+            il.Emit(OpCodes.Brtrue, throwLabel);
         }
 
         // Descriptor-free dense arrays retain their storage fast paths. Own

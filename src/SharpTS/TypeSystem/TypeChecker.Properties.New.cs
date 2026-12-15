@@ -16,6 +16,57 @@ public partial class TypeChecker
 {
     private readonly Dictionary<string, BindingSymbol> _defaultLibraryTypedArrayBindings = new(StringComparer.Ordinal);
 
+    private bool IsIntrinsicErrorConstructor(string name) =>
+        BuiltInNames.IsErrorTypeName(name) &&
+        (_environment.GetValueBinding(name) is not { } binding ||
+            _defaultLibraryErrorBindings.TryGetValue(name, out var intrinsic) && ReferenceEquals(binding, intrinsic));
+
+    // Error constructors have identical call and construct signatures.
+    private TypeInfo CheckErrorArguments(string name, IReadOnlyList<Expr> arguments, bool construct)
+    {
+        bool aggregate = name == BuiltInNames.AggregateError;
+        string displayName = construct ? name + " constructor" : name + "()";
+        int maxArgs = aggregate ? 3 : 2;
+        // CheckSpread returns the container type. Expand only spread positions, so a
+        // tuple passed directly is still a single iterable and arguments are checked once.
+        var expanded = arguments.Any(argument => argument is Expr.Spread)
+            ? GenericTupleArguments(arguments, arguments.Select(CheckExpr).ToList(), line: null)
+            : null;
+        int count = expanded?.Count ?? arguments.Count;
+        if (count > maxArgs)
+            throw new TypeCheckException($"{displayName} accepts at most {maxArgs} argument(s).", tsCode: "TS2554");
+
+        if (aggregate)
+        {
+            if (count == 0)
+                throw new TypeCheckException($"{displayName} requires an iterable argument.", tsCode: "TS2554");
+
+            // An open spread cannot guarantee the required first argument. Preserve
+            // the existing dynamic invocation path when the spread has type any.
+            if (expanded?[0] is { Spread: true, Type: not TypeInfo.Any })
+                throw new TypeCheckException("A spread argument must either have a tuple type or be passed to a rest parameter.", tsCode: "TS2556");
+
+            if (expanded?[0].Optional == true)
+                throw new TypeCheckException($"{displayName} requires an iterable argument, but the first tuple element is optional.", tsCode: "TS2345");
+
+            var errors = expanded?[0].Type ?? CheckExpr(arguments[0]);
+            if (!IsTypeOfKind(errors, t => t is TypeInfo.Tuple or TypeInfo.Never || TryGetIterableElementType(t, out _)))
+                throw new TypeCheckException($"AggregateError first argument must be iterable, got '{errors}'.", tsCode: "TS2345");
+        }
+
+        int messageIndex = aggregate ? 1 : 0;
+        if (count > messageIndex)
+        {
+            var message = expanded?[messageIndex].Type ?? CheckExpr(arguments[messageIndex]);
+            if (!IsTypeOfKind(message, t => t is TypeInfo.String or TypeInfo.StringLiteral or TypeInfo.Undefined))
+                throw new TypeCheckException($"{name} message must be a string, got '{message}'.", tsCode: "TS2345");
+        }
+        if (expanded is null && count == maxArgs)
+            CheckExpr(arguments[^1]); // options
+
+        return new TypeInfo.Error(name);
+    }
+
     private bool IsIntrinsicTypedArrayConstructorBinding(string name) =>
         _environment.GetValueBinding(name) is not { } binding
         || _defaultLibraryTypedArrayBindings.TryGetValue(name, out var intrinsic)
@@ -640,56 +691,8 @@ public partial class TypeChecker
             return new TypeInfo.Promise(valueType);
         }
 
-        // Handle new Error(...) and error subtype constructors
-        if (isSimpleName && simpleClassName != null && BuiltInNames.IsErrorTypeName(simpleClassName))
-        {
-            // Error constructors accept 0-2 arguments (message, options)
-            // AggregateError accepts 0-3 arguments (errors array, message, options)
-            int maxArgs = simpleClassName == "AggregateError" ? 3 : 2;
-            if (newExpr.Arguments.Count > maxArgs)
-            {
-                throw new TypeCheckException($" {simpleClassName} constructor accepts at most {maxArgs} argument(s).", tsCode: "TS2554");
-            }
-
-            // Validate argument types
-            if (newExpr.Arguments.Count >= 1)
-            {
-                var firstArgType = CheckExpr(newExpr.Arguments[0]);
-                if (simpleClassName == "AggregateError")
-                {
-                    // First argument should be an array of errors
-                    if (firstArgType is not TypeInfo.Array && firstArgType is not TypeInfo.Any)
-                    {
-                        throw new TypeCheckException($" AggregateError first argument must be an array, got '{firstArgType}'.", tsCode: "TS2345");
-                    }
-                }
-                else
-                {
-                    // For other error types, first argument should be a string message
-                    if (!IsString(firstArgType) && firstArgType is not TypeInfo.Any)
-                    {
-                        throw new TypeCheckException($" {simpleClassName} message must be a string, got '{firstArgType}'.", tsCode: "TS2345");
-                    }
-                }
-            }
-
-            // Validate remaining arguments
-            for (int i = 1; i < newExpr.Arguments.Count; i++)
-            {
-                var argType = CheckExpr(newExpr.Arguments[i]);
-                if (simpleClassName == "AggregateError" && i == 1)
-                {
-                    // AggregateError second arg is message (string)
-                    if (!IsString(argType) && argType is not TypeInfo.Any)
-                    {
-                        throw new TypeCheckException($" AggregateError message must be a string, got '{argType}'.", tsCode: "TS2345");
-                    }
-                }
-                // Options argument (last arg) is an object - accept any type
-            }
-
-            return new TypeInfo.Error(simpleClassName!);
-        }
+        if (isSimpleName && simpleClassName != null && IsIntrinsicErrorConstructor(simpleClassName))
+            return CheckErrorArguments(simpleClassName, newExpr.Arguments, construct: true);
 
         // Handle new http.Agent() / new https.Agent() constructor (namespace-qualified)
         if (newExpr.Callee is Expr.Get { Name.Lexeme: "Agent" } agentGet &&

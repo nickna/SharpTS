@@ -154,6 +154,7 @@ internal sealed partial class RawCallStorageAnalysis
                 passesRawValue(flow.Value, Evidence.Numeric));
         // Flow facts from this epoch can invalidate a formerly numeric argument.
         changed |= SeedDynamicNumericArguments();
+        changed |= SeedDynamicBooleanArguments(passesRawValue);
         changed |= SeedDynamicStringArguments();
         changed |= SeedUnsafeStringReceivers(passesRawValue);
         return PropagateArguments(passesRawValue) | changed;

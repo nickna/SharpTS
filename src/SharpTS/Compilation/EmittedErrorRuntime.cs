@@ -403,6 +403,13 @@ public sealed class EmittedErrorRuntime
         internal set => SetHandle(ref _aggregateErrorConstructor, value);
     }
 
+    private MethodBuilder? _initializeAggregateError;
+    public MethodBuilder InitializeAggregateError
+    {
+        get => Require(_initializeAggregateError);
+        internal set => SetHandle(ref _initializeAggregateError, value);
+    }
+
     private MethodBuilder? _aggregateErrorErrorsGetter;
     public MethodBuilder AggregateErrorErrorsGetter
     {
@@ -634,6 +641,7 @@ public sealed class EmittedErrorRuntime
         _ = EvalErrorConstructor;
         _ = AggregateErrorType;
         _ = AggregateErrorConstructor;
+        _ = InitializeAggregateError;
         _ = AggregateErrorErrorsGetter;
         _ = CreateError;
         _ = CreateErrorFromTypeOrNull;

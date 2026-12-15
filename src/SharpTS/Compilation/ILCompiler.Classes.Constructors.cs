@@ -9,6 +9,13 @@ namespace SharpTS.Compilation;
 /// </summary>
 public partial class ILCompiler
 {
+    private ConstructorBuilder? GetClassExpressionBaseConstructor(TypeBuilder typeBuilder)
+    {
+        var parent = typeBuilder.BaseType;
+        if (parent?.IsConstructedGenericType == true) parent = parent.GetGenericTypeDefinition();
+        return _classExprs.Constructors.Values.FirstOrDefault(ctor => ReferenceEquals(ctor.DeclaringType, parent));
+    }
+
     private void EmitConstructor(TypeBuilder typeBuilder, Stmt.Class classStmt, FieldInfo fieldsField)
     {
         var defCtx = GetDefinitionContext();
@@ -33,7 +40,7 @@ public partial class ILCompiler
                 ? ParameterTypeResolver.ResolveConstructorParameters(className, constructor.Parameters, _typeMapper, _typeMap)
                 : _classes.ErrorSubclasses.Contains(className)
                     ? Expr.GetSuperclassLeafName(classStmt.SuperclassExpr) == "AggregateError"
-                        ? [typeof(object), typeof(object)]
+                        ? [typeof(object), typeof(object), typeof(object)]
                         : [typeof(object)]  // Accept any value; converted to string by base Error constructor
                     : _classes.PromiseSubclasses.Contains(className)
                         ? [typeof(object)]  // Executor arg, forwarded to PromiseFromExecutor (#242)
@@ -169,10 +176,9 @@ public partial class ILCompiler
         // If the class has no superclass, we call Object constructor.
         string? superclassLeaf = Expr.GetSuperclassLeafName(classStmt.SuperclassExpr);
         string? qualifiedSuperclass = superclassLeaf != null ? defCtx.ResolveClassName(superclassLeaf) : null;
-        bool isErrorSubclass = classStmt.SuperclassExpr != null
-            && Runtime.BuiltIns.BuiltInNames.IsErrorTypeName(Expr.GetSuperclassLeafName(classStmt.SuperclassExpr)!);
-        bool isDirectAggregateErrorSubclass = constructor == null
-            && Expr.GetSuperclassLeafName(classStmt.SuperclassExpr) == "AggregateError";
+        bool isErrorSubclass = superclassLeaf != null && Runtime.BuiltIns.BuiltInNames.IsErrorTypeName(superclassLeaf)
+            && typeBuilder.BaseType == GetEmittedErrorType(superclassLeaf);
+        bool isDirectAggregateErrorSubclass = constructor == null && isErrorSubclass && superclassLeaf == "AggregateError";
         // Direct `extends Array` (#233): base is the emitted $Array, chained
         // via its ctor-args constructor.
         bool isDirectArraySubclass = classStmt.SuperclassExpr != null
@@ -185,10 +191,7 @@ public partial class ILCompiler
         bool isDirectPromiseSubclass = classStmt.SuperclassExpr != null
             && Expr.GetSuperclassLeafName(classStmt.SuperclassExpr) == "Promise"
             && (qualifiedSuperclass == null || !_classes.Builders.ContainsKey(qualifiedSuperclass));
-        ConstructorBuilder? classExprParentCtor = null;
-        if (superclassLeaf != null
-            && _classExprs.VarToClassExpr.TryGetValue(superclassLeaf, out var parentClassExpr))
-            _classExprs.Constructors.TryGetValue(parentClassExpr, out classExprParentCtor);
+        var classExprParentCtor = GetClassExpressionBaseConstructor(typeBuilder);
         if (constructor == null && isDirectArraySubclass)
         {
             // No explicit constructor, extends Array — forward the complete
@@ -206,6 +209,11 @@ public partial class ILCompiler
             il.Emit(OpCodes.Call, _runtime.RequirePromise().FromExecutor);
             il.Emit(OpCodes.Call, _runtime.RequirePromise().Ctor);
         }
+        else if (isDirectAggregateErrorSubclass)
+        {
+            il.Emit(OpCodes.Ldarg_0);
+            CallHandlers.SuperConstructorHandler.EmitAggregateErrorBaseCall(il, _runtime.Errors);
+        }
         else if (constructor == null && qualifiedSuperclass != null && isErrorSubclass)
         {
             // No explicit constructor, extends a native Error — the implicit
@@ -214,7 +222,7 @@ public partial class ILCompiler
             var hasErrorMessageLocal = il.DeclareLocal(_types.Boolean);
             var convertErrorMessageLabel = il.DefineLabel();
             var haveErrorMessageLabel = il.DefineLabel();
-            il.Emit(isDirectAggregateErrorSubclass ? OpCodes.Ldarg_2 : OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Ldarg_1);
             il.Emit(OpCodes.Isinst, _runtime.Sentinels.UndefinedType);
             il.Emit(OpCodes.Brfalse, convertErrorMessageLabel);
             il.Emit(OpCodes.Ldc_I4_0);
@@ -224,14 +232,12 @@ public partial class ILCompiler
             il.MarkLabel(convertErrorMessageLabel);
             il.Emit(OpCodes.Ldc_I4_1);
             il.Emit(OpCodes.Stloc, hasErrorMessageLocal);
-            il.Emit(isDirectAggregateErrorSubclass ? OpCodes.Ldarg_2 : OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Ldarg_1);
             il.Emit(OpCodes.Call, _runtime.StringCoercion.ToJsString);
             il.MarkLabel(haveErrorMessageLabel);
             il.Emit(OpCodes.Stloc, errorMessageLocal);
 
             il.Emit(OpCodes.Ldarg_0);
-            if (isDirectAggregateErrorSubclass)
-                il.Emit(OpCodes.Ldarg_1); // errors
             il.Emit(OpCodes.Ldloc, errorMessageLocal);
             var baseCtor = GetEmittedErrorConstructor(Expr.GetSuperclassLeafName(classStmt.SuperclassExpr)!);
             il.Emit(OpCodes.Call, (System.Reflection.ConstructorInfo)baseCtor);
@@ -244,14 +250,19 @@ public partial class ILCompiler
             il.Emit(OpCodes.Call, _runtime.Errors.DefineMessageProperty);
             il.MarkLabel(skipMessageDescriptorLabel);
         }
-        else if (constructor == null && qualifiedSuperclass != null && _classes.Constructors.TryGetValue(qualifiedSuperclass, out var parentCtor))
+        else if (constructor == null && qualifiedSuperclass != null &&
+                 (classExprParentCtor ?? _classes.Constructors.GetValueOrDefault(qualifiedSuperclass)) is { } parentCtor)
         {
-            // No explicit constructor but has superclass - forward all arguments to parent constructor
+            // Forward guest arguments. An expression parent's trailing definition
+            // belongs to its runtime metadata and consumes no guest argument.
             il.Emit(OpCodes.Ldarg_0);
-            var parentParams = parentCtor.GetParameters();
-            for (int i = 0; i < parentParams.Length; i++)
+            int argument = 1;
+            foreach (var parameter in parentCtor.GetParameters())
             {
-                il.Emit(OpCodes.Ldarg, i + 1);  // +1 because arg 0 is 'this'
+                if (parameter.ParameterType == _runtime.ClassDefinitions.Type)
+                    il.Emit(OpCodes.Ldnull);
+                else
+                    il.Emit(OpCodes.Ldarg, argument++);
             }
 
             // Handle generic superclass with type arguments (e.g., extends Box<string>)
@@ -267,15 +278,6 @@ public partial class ILCompiler
             }
 
             il.Emit(OpCodes.Call, ctorToCall);
-        }
-        else if (constructor == null && classExprParentCtor != null)
-        {
-            il.Emit(OpCodes.Ldarg_0);
-            foreach (var parameter in classExprParentCtor.GetParameters())
-                new ILEmitter(ctx).EmitOmittedArgument(parameter.ParameterType);
-            var bodyConstructor = NewTargetConstructor(classExprParentCtor);
-            if (bodyConstructor != classExprParentCtor) EmitForwardedNewTarget(ctx);
-            il.Emit(OpCodes.Call, bodyConstructor);
         }
         else if (constructor != null && qualifiedSuperclass != null && _classes.Constructors.ContainsKey(qualifiedSuperclass))
         {

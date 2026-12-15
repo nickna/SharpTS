@@ -5,6 +5,37 @@ namespace SharpTS.TypeSystem;
 
 public partial class TypeChecker
 {
+    private TypeInfo.Class? _aggregateErrorFallback;
+
+    private static TypeInfo.Class CreateAggregateErrorFallback()
+    {
+        var projected = new TypeInfo.MutableClass(BuiltInNames.AggregateError);
+        projected.Methods["constructor"] = new TypeInfo.Function(
+            [new TypeInfo.Iterable(TypeInfo.Any.Shared), TypeInfo.String.Shared, TypeInfo.Any.Shared],
+            TypeInfo.Void.Shared, RequiredParams: 1, ParamNames: ["errors", "message", "options"]);
+        projected.MethodAccess["constructor"] = AccessModifier.Public;
+
+        var instance = new TypeInfo.Error(BuiltInNames.AggregateError);
+        foreach (string name in BuiltInTypes.GetInstanceMemberNames(instance)!)
+        {
+            var member = BuiltInTypes.GetErrorMemberType(name, instance.Name)!;
+            if (member is TypeInfo.Function)
+            {
+                projected.Methods[name] = member;
+                projected.MethodAccess[name] = AccessModifier.Public;
+            }
+            else
+            {
+                projected.FieldTypes[name] = member;
+                projected.FieldAccess[name] = AccessModifier.Public;
+            }
+        }
+        projected.StaticProperties["prototype"] = instance;
+        projected.StaticFieldAccess["prototype"] = AccessModifier.Public;
+        projected.StaticReadonlyFields.Add("prototype");
+        return projected.Freeze();
+    }
+
     private void CaptureDefaultLibraryErrorBindings(TypeEnvironment environment)
     {
         foreach (string name in BuiltInNames.ErrorTypeNames)
@@ -21,6 +52,17 @@ public partial class TypeChecker
     /// </summary>
     private TypeInfo ProjectDefaultLibraryErrorHeritage(Expr expression, TypeInfo type)
     {
+        // Older default libraries can predate AggregateError. Give only the unbound
+        // native value a typed constructor for implicit inheritance and super().
+        if (type is TypeInfo.Any &&
+            expression is Expr.Variable { Name.Lexeme: BuiltInNames.AggregateError } &&
+            _environment.Get(BuiltInNames.AggregateError) is null &&
+            _environment.GetValueBinding(BuiltInNames.AggregateError) is null &&
+            _currentMergedNamespace?.Values.ContainsKey(BuiltInNames.AggregateError) != true)
+        {
+            return _aggregateErrorFallback ??= CreateAggregateErrorFallback();
+        }
+
         if (!_hasDefaultLibraries || expression is not Expr.Variable variable ||
             !_defaultLibraryErrorBindings.TryGetValue(variable.Name.Lexeme, out var binding) ||
             !ReferenceEquals(_environment.GetValueBinding(variable.Name.Lexeme), binding) ||

@@ -109,16 +109,22 @@ public partial class ILCompiler
             {
                 // No explicit constructor - inherit parent's parameter types
                 string qualifiedSuperclass = ctx.ResolveClassName(Expr.GetSuperclassLeafName(classStmt.SuperclassExpr)!);
-                if (_classes.Constructors.TryGetValue(qualifiedSuperclass, out var parentCtor))
+                if (GetClassExpressionBaseConstructor(typeBuilder) is { } expressionCtor)
+                {
+                    ctorParamTypes = expressionCtor.GetParameters()
+                        .Where(p => p.ParameterType != _runtime.ClassDefinitions.Type)
+                        .Select(p => ResolveInheritedConstructorSlot(p.ParameterType, typeBuilder.BaseType)).ToArray();
+                }
+                else if (_classes.Constructors.TryGetValue(qualifiedSuperclass, out var parentCtor))
                 {
                     ctorParamTypes = parentCtor.GetParameters().Select(p => p.ParameterType).ToArray();
                 }
                 else if (_classes.ErrorSubclasses.Contains(qualifiedClassName))
                 {
-                    // Direct AggregateError subclasses forward (errors, message);
-                    // the other native Error constructors accept message only.
+                    // Direct AggregateError subclasses forward errors, message and options.
+                    // The other native Error constructors accept message only.
                     ctorParamTypes = Expr.GetSuperclassLeafName(classStmt.SuperclassExpr) == "AggregateError"
-                        ? [typeof(object), typeof(object)]
+                        ? [typeof(object), typeof(object), typeof(object)]
                         : [typeof(object)];
                 }
                 else if (_classes.PromiseSubclasses.Contains(qualifiedClassName))

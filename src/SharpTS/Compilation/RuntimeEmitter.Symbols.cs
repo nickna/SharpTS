@@ -31,9 +31,10 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Callvirt, _types.GetMethod(symbolStorageType, "GetOrCreateValue", [_types.Object])!);
         il.Emit(OpCodes.Ret);
 
-        // Read-only consumers must not attach empty symbol storage to every object they inspect.
+        // Iterator helpers can be emitted on a separate type in the same assembly.
+        // Their read-only probes must not attach empty storage to inspected objects.
         var tryGet = typeBuilder.DefineMethod(
-            "TryGetSymbolDict", MethodAttributes.Private | MethodAttributes.Static,
+            "TryGetSymbolDict", MethodAttributes.Assembly | MethodAttributes.Static,
             symbolDictType, [_types.Object]);
         symbols.TryGetStorage = tryGet;
         var readIl = tryGet.GetILGenerator();

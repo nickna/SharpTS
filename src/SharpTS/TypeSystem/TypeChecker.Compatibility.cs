@@ -949,7 +949,8 @@ public partial class TypeChecker
         {
             if (actual is TypeInfo.Error actErr)
                 return expErr.Name != "AggregateError" || actErr.Name == "AggregateError";
-            if (expErr.Name != "AggregateError" && actual is TypeInfo.Instance errInst && ExtendsBuiltInError(errInst))
+            if (actual is TypeInfo.Instance errInst &&
+                ExtendsBuiltInError(errInst, requireAggregate: expErr.Name == BuiltInNames.AggregateError))
                 return true;
         }
 
@@ -1094,6 +1095,9 @@ public partial class TypeChecker
         // through to rejection.
         if (expected is TypeInfo.Iterable expIterable)
         {
+            // Every tuple, including the empty tuple, satisfies Iterable<any>.
+            if (actual is TypeInfo.Tuple && expIterable.ElementType is TypeInfo.Any)
+                return true;
             if (TryGetIterableElementType(actual, out var iterableSrcElem))
                 return IsCompatible(expIterable.ElementType, iterableSrcElem);
             // Not iterable: fall through to the remaining (ultimately rejecting) rules.

@@ -139,7 +139,7 @@ public class SharpTSErrorClass : SharpTSClass
         string errorTypeName,
         List<object?> arguments)
     {
-        // AggregateError: first arg is errors array, second is message
+        // AggregateError reads the message and cause before acquiring the iterator.
         if (errorTypeName == "AggregateError")
         {
             bool hasMessage = arguments.Count > 1
@@ -150,8 +150,6 @@ public class SharpTSErrorClass : SharpTSClass
             if (hasMessage)
                 instance.SetRawField("message", message);
             instance.SetRawField("stack", interpreter.CreateErrorStack($"{errorTypeName}: {message}"));
-            if (arguments.Count > 0)
-                instance.SetRawField("errors", arguments[0]);
             // Cause is in the third argument's options
             if (arguments.Count > 2
                 && IsObjectValue(arguments[2])
@@ -160,6 +158,8 @@ public class SharpTSErrorClass : SharpTSClass
                 instance.SetRawField(
                     "cause", interpreter.GetPropertyValue(arguments[2], "cause"));
             }
+            var source = arguments.Count > 0 ? arguments[0] : SharpTSUndefined.Instance;
+            instance.SetRawField("errors", interpreter.CopyIterableToArray(source));
         }
         else
         {
@@ -226,7 +226,7 @@ public class SharpTSErrorClass : SharpTSClass
     {
         private SharpTSInstance? _boundInstance;
 
-        public int Arity() => 1;
+        public int Arity() => errorTypeName == "AggregateError" ? 2 : 1;
 
         public ISharpTSCallable BindTo(SharpTSInstance instance)
         {

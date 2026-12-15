@@ -101,7 +101,12 @@ internal sealed partial class ForwardedReturnValueAnalyzer(TypeMap map, RuntimeF
                     || call.Arguments.Any(argument => PassesRawCall(argument, evidence))),
             Expr.Variable variable => storage?.IsRawBinding(variable.Name, evidence) == true,
             Expr.Grouping group => PassesRawCall(group.Expression, evidence),
-            Expr.TypeAssertion assertion => PassesRawCall(assertion.Expression, evidence),
+            // A type assertion never converts the operand. Preserve a non-boolean
+            // even when the assertion is nested in a return or conditional (#4113).
+            Expr.TypeAssertion assertion => PassesRawCall(assertion.Expression, evidence)
+                || evidence == RawCallStorageAnalysis.Evidence.Any
+                    && PrimitiveKind(map.Get(assertion)) == TokenType.TYPE_BOOLEAN
+                    && PrimitiveKind(map.Get(ExpressionUnwrapper.Unwrap(assertion))) != TokenType.TYPE_BOOLEAN,
             Expr.NonNullAssertion assertion => PassesRawCall(assertion.Expression, evidence),
             Expr.Satisfies satisfies => PassesRawCall(satisfies.Expression, evidence),
             // Visit both sides: nested conditional merges also need their own hint.

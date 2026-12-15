@@ -487,7 +487,7 @@ public static class BuiltInTypes
 
             // AggregateError has an additional "errors" property
             "errors" when errorTypeName == "AggregateError" =>
-                new TypeInfo.Array(new TypeInfo.Error()),
+                new TypeInfo.Array(TypeInfo.Any.Shared),
 
             _ => null
         };

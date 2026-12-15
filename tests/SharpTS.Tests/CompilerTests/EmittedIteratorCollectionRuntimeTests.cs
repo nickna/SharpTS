@@ -118,7 +118,8 @@ public sealed class EmittedIteratorCollectionRuntimeTests
             runtime.ArrayStorage, runtime.DescriptorStorage, runtime.CollectionKeys, runtime.Errors, runtime.Invocation,
             runtime.IteratorProtocol, runtime.IteratorRecords, runtime.Generators.Type, runtime.ObjectRead,
             runtime.Sentinels.UndefinedType, runtime.Sentinels.UndefinedInstance, runtime.TypedArrays.Implementation,
-            bufferSelected ? runtime.RequireBuffer() : null, runtime.Map is not null, mutation)!;
+            bufferSelected ? runtime.RequireBuffer() : null, runtime.Symbols.TryGetStorage,
+            runtime.Map is not null, mutation)!;
         helper.Invoke(emitter, [type, owner, inputs]); Assert.False(owner.IsComplete); owner.CompleteEmission(); type.CreateType();
         var loaded = SaveVerifyLoad(builder); var runtimeType = loaded.GetType("$Runtime")!; var symbol = Symbol(loaded, runtime); var probe = loaded.GetType("CollectionProbe")!;
         var list = new List<object> { 1d, 2d };

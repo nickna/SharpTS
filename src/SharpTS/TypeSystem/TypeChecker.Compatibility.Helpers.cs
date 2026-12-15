@@ -891,13 +891,15 @@ public partial class TypeChecker
     /// than <c>any</c> (#528). The <c>extends Error</c> placeholder superclass is a MutableClass whose
     /// Name is the error type's leaf name, so read that directly (ClassInfoAccessor skips MutableClass).
     /// </summary>
-    private static bool ExtendsBuiltInError(TypeInfo.Instance instance)
+    private bool ExtendsBuiltInError(TypeInfo.Instance instance, bool requireAggregate)
     {
         TypeInfo? current = instance.ResolvedClassType;
         for (int guard = 0; current != null && guard < 64; guard++)
         {
             string? name = current is TypeInfo.MutableClass mc ? mc.Name : GetClassName(current);
-            if (name != null && BuiltInNames.IsErrorTypeName(name)) return true;
+            // Only the unshadowed native base guarantees the additional errors array.
+            if (requireAggregate ? ReferenceEquals(current, _aggregateErrorFallback) :
+                name != null && BuiltInNames.IsErrorTypeName(name)) return true;
             current = GetSuperclass(current);
         }
         return false;
