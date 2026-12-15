@@ -30,7 +30,8 @@ public class BuiltInConstructorHandler : ICallHandler
             "Array" => EmitArray(emitter, call),
             "RegExp" => EmitRegExp(emitter, call),
             "Error" or "TypeError" or "RangeError" or "ReferenceError" or
-            "SyntaxError" or "URIError" or "EvalError" or "AggregateError" =>
+            "SyntaxError" or "URIError" or "EvalError" or "AggregateError"
+                when !emitter.HasVariable(v.Name.Lexeme) && !emitter.Context.HasVisibleValueBinding(v.Name.Lexeme) =>
                 EmitError(emitter, call.Arguments, v.Name.Lexeme),
             _ => false
         };

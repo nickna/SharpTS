@@ -177,6 +177,7 @@ public sealed class EmittedErrorRuntimeTests
             "EmitCreateError",
             "EmitInitializeAggregateError",
             "EmitDefineErrorDataPropertyIfPresent",
+            "EmitReadErrorOptions",
             "EmitApplyErrorOptions",
             "EmitErrorGetters",
             "EmitErrorPropertyGetter",

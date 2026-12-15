@@ -337,7 +337,7 @@ public partial class RuntimeEmitter
             messageLocal,
             hasMessageLocal
         );
-        EmitApplyErrorOptions(il, errors, inputs, errorLocal, 1);
+        EmitApplyErrorOptions(il, errors, inputs, errorLocal, EmitReadErrorOptions(il, inputs, 1));
         il.Emit(OpCodes.Ldloc, errorLocal);
         il.Emit(OpCodes.Ret);
     }
@@ -358,7 +358,9 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Stloc, error);
 
-        // Convert message and install cause before acquiring the iterator.
+        // Read message and cause before acquiring the iterator. A caught
+        // failure can retry super() on the same CLR receiver, so publish its
+        // properties only once all observable operations have succeeded.
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Brfalse, skipMessage);
         il.Emit(OpCodes.Ldarg_1);
@@ -384,14 +386,8 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldelem_Ref);
         il.Emit(OpCodes.Call, inputs.StringCoercion.ToJsString);
         il.Emit(OpCodes.Stloc, message);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldloc, message);
-        il.Emit(OpCodes.Callvirt, errors.MessageSetter);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldloc, message);
-        il.Emit(OpCodes.Call, errors.DefineMessageProperty);
         il.MarkLabel(skipMessage);
-        EmitApplyErrorOptions(il, errors, inputs, error, 2);
+        var options = EmitReadErrorOptions(il, inputs, 2);
 
         // IntoList always copies, including for a List-backed input. ToList
         // can return the source itself, which would alias the caller's array.
@@ -404,6 +400,18 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Call, inputs.IterateIntoList);
         var collected = il.DeclareLocal(_types.ListOfObject);
         il.Emit(OpCodes.Stloc, collected);
+
+        var noMessage = il.DefineLabel();
+        il.Emit(OpCodes.Ldloc, message);
+        il.Emit(OpCodes.Brfalse, noMessage);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldloc, message);
+        il.Emit(OpCodes.Callvirt, errors.MessageSetter);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldloc, message);
+        il.Emit(OpCodes.Call, errors.DefineMessageProperty);
+        il.MarkLabel(noMessage);
+        EmitApplyErrorOptions(il, errors, inputs, error, options);
         EmitDefineErrorDataPropertyIfPresent(il, inputs.DescriptorStorage, error, "errors", collected, null);
         il.Emit(OpCodes.Ret);
     }
@@ -454,17 +462,13 @@ public partial class RuntimeEmitter
     }
 
     /// <summary>
-    /// Emits IL to extract { cause } from an options argument and set it on the error.
+    /// Reads an optional cause, distinguishing absent from present but undefined.
     /// HasProperty precedes Get, including inherited accessors and proxy traps.
     /// </summary>
-    private void EmitApplyErrorOptions(
-        ILGenerator il,
-        EmittedErrorRuntime errors,
-        ErrorMethodsInputs inputs,
-        LocalBuilder errorLocal,
-        int optionsArgIndex
-    )
+    private (LocalBuilder Present, LocalBuilder Cause) EmitReadErrorOptions(
+        ILGenerator il, ErrorMethodsInputs inputs, int optionsArgIndex)
     {
+        var present = il.DeclareLocal(_types.Boolean);
         var skipLabel = il.DefineLabel();
         var objectOptions = il.DefineLabel();
 
@@ -513,10 +517,23 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldstr, "cause");
         il.Emit(OpCodes.Call, inputs.GetProperty);
         il.Emit(OpCodes.Stloc, causeLocal);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Stloc, present);
+        il.MarkLabel(skipLabel);
+        return (present, causeLocal);
+    }
+
+    private static void EmitApplyErrorOptions(
+        ILGenerator il, EmittedErrorRuntime errors, ErrorMethodsInputs inputs,
+        LocalBuilder errorLocal, (LocalBuilder Present, LocalBuilder Cause) options)
+    {
+        var skipLabel = il.DefineLabel();
+        il.Emit(OpCodes.Ldloc, options.Present);
+        il.Emit(OpCodes.Brfalse, skipLabel);
         il.Emit(OpCodes.Ldloc, errorLocal);
-        il.Emit(OpCodes.Ldloc, causeLocal);
+        il.Emit(OpCodes.Ldloc, options.Cause);
         il.Emit(OpCodes.Call, errors.SetCause);
-        EmitDefineErrorDataPropertyIfPresent(il, inputs.DescriptorStorage, errorLocal, "cause", causeLocal, null);
+        EmitDefineErrorDataPropertyIfPresent(il, inputs.DescriptorStorage, errorLocal, "cause", options.Cause, null);
         il.MarkLabel(skipLabel);
     }
 

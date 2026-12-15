@@ -109,7 +109,13 @@ public partial class ILCompiler
             {
                 // No explicit constructor - inherit parent's parameter types
                 string qualifiedSuperclass = ctx.ResolveClassName(Expr.GetSuperclassLeafName(classStmt.SuperclassExpr)!);
-                if (_classes.Constructors.TryGetValue(qualifiedSuperclass, out var parentCtor))
+                if (GetClassExpressionBaseConstructor(typeBuilder) is { } expressionCtor)
+                {
+                    ctorParamTypes = expressionCtor.GetParameters()
+                        .Where(p => p.ParameterType != _runtime.ClassDefinitions.Type)
+                        .Select(p => ResolveInheritedConstructorSlot(p.ParameterType, typeBuilder.BaseType)).ToArray();
+                }
+                else if (_classes.Constructors.TryGetValue(qualifiedSuperclass, out var parentCtor))
                 {
                     ctorParamTypes = parentCtor.GetParameters().Select(p => p.ParameterType).ToArray();
                 }

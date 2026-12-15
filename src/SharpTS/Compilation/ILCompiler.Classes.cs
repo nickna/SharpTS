@@ -196,7 +196,18 @@ public partial class ILCompiler
 
         // NOW resolve the base type (may use our generic params for type arguments)
         Type? baseType = null;
-        if (qualifiedSuperclassName != null && _classes.Builders.TryGetValue(qualifiedSuperclassName, out var superBuilder))
+        if (classStmt.SuperclassExpr != null && ResolveClassExpressionParent(
+                _typeMap.GetClassType(classStmt)?.Superclass, classStmt.SuperclassExpr) is { } superclassExpr)
+        {
+            // Decorated declarations retain nominal CLR construction. The
+            // checked expression parent can precede its normal definition pass.
+            DefineClassExpression(superclassExpr);
+            var parent = _classExprs.Builders[superclassExpr];
+            baseType = classStmt.SuperclassTypeArgs is { Count: > 0 } typeArgs
+                ? _types.MakeGenericType(parent, ResolveSuperclassTypeArguments(typeArgs, classGenericParams, classStmt.TypeParams))
+                : parent;
+        }
+        else if (qualifiedSuperclassName != null && _classes.Builders.TryGetValue(qualifiedSuperclassName, out var superBuilder))
         {
             if (classStmt.SuperclassTypeArgs != null && classStmt.SuperclassTypeArgs.Count > 0)
             {
@@ -211,12 +222,6 @@ public partial class ILCompiler
             {
                 baseType = superBuilder;
             }
-        }
-        else if (Expr.GetSuperclassLeafName(classStmt.SuperclassExpr) is { } classExprBinding
-            && _classExprs.VarToClassExpr.TryGetValue(classExprBinding, out var superclassExpr)
-            && _classExprs.Builders.TryGetValue(superclassExpr, out var superclassExprBuilder))
-        {
-            baseType = superclassExprBuilder;
         }
         else if (qualifiedSuperclassName != null && classStmt.SuperclassExpr != null
             && Runtime.BuiltIns.BuiltInNames.IsErrorTypeName(Expr.GetSuperclassLeafName(classStmt.SuperclassExpr)!))
