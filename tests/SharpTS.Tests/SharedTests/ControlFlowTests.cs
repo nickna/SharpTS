@@ -401,6 +401,25 @@ public class ControlFlowTests
     }
 
     [Theory, ModeData]
+    public void For_PostfixStep_EvaluatesLiveIndexOnceAfterContinueAndSkipsBreak(ExecutionMode mode)
+    {
+        var source = """
+            const values: number[] = [10, 20, 30];
+            let calls = 0;
+            let trips = 0;
+            function index(): number { calls++; return trips; }
+            for (; trips < 3; values[index()]--) {
+                trips++;
+                if (trips === 3) break;
+                if (trips === 1) continue;
+            }
+            console.log(calls, values[0], values[1], values[2]);
+            """;
+
+        Assert.Equal("2 10 19 29\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
     public void For_WithContinue_DoesNotInfiniteLoop(ExecutionMode mode)
     {
         var source = """

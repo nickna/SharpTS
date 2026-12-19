@@ -2115,8 +2115,12 @@ public partial class Interpreter
 
                 if (perIterationNames is not null)
                     CreatePerIterationEnvironment(loopEnv, perIterationNames);
-                if (forStmt.Increment is not null)
-                    EvaluateRV(forStmt.Increment);
+                // Route the common i++ / i-- step directly to its normal visitor.
+                // It still resolves the live operand after the per-iteration scope change.
+                if (forStmt.Increment is Expr.PostfixIncrement postfix)
+                    VisitPostfixIncrement(postfix);
+                else if (forStmt.Increment is { } increment)
+                    EvaluateRV(increment);
                 if (HasPendingLoopCallbacks)
                     ProcessPendingCallbacks(processMicrotasks: false);
             }
