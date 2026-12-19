@@ -105,13 +105,40 @@ public class SharpTSAsyncFunction : ISharpTSAsyncCallable, ISharpTSFunctionObjec
     /// Invokes the async function, returning a Promise immediately.
     /// </summary>
     public object? Call(Interpreter interpreter, List<object?> arguments)
-        => StartInvocation(interpreter, () => ExecuteBodyAsync(interpreter, arguments));
+        => Invoke(interpreter, arguments);
 
     /// <summary>
     /// Asynchronously invokes the function and returns its adopted result.
     /// </summary>
     public Task<object?> CallAsync(Interpreter interpreter, List<object?> arguments)
-        => StartInvocation(interpreter, () => ExecuteBodyAsync(interpreter, arguments)).Task;
+        => Invoke(interpreter, arguments).Task;
+
+    private SharpTSPromise Invoke(Interpreter interpreter, List<object?> arguments)
+    {
+        // A plain parameter returned directly cannot expose its activation.
+        // Only primitives can bypass thenable adoption. The caller still awaits
+        // a fresh intrinsic promise, even when the argument itself is null.
+        if (!HasBoundReceiver && PrivateOwner is null && !_declaration.IsStatic && !_declaration.IsPrivate
+            && _declaration.Parameters is [var parameter] && SharpTSFunction.IsPlainParameter(parameter)
+            && _declaration.Body is [Stmt.Return { Value: Expr.Variable result }]
+            && !result.Name.IsGeneratedTemporary && result.Name.Lexeme == parameter.Name.Lexeme
+            && interpreter.CanOmitSynchronousScope)
+        {
+            var value = arguments.Count == 0 ? RuntimeValue.Undefined : RuntimeValue.FromBoxed(arguments[0]);
+            if (!value.IsObject)
+            {
+                var completion = new TaskCompletionSource<object?>();
+                var promise = new SharpTSPromise(completion.Task) { IntrinsicConstructor = interpreter.PromiseGlobalValue };
+                completion.SetResult(value.ToObject());
+                return promise;
+            }
+        }
+        return InvokeBody(interpreter, arguments);
+    }
+
+    // Keep the captured delegate off the direct return path.
+    private SharpTSPromise InvokeBody(Interpreter interpreter, List<object?> arguments)
+        => StartInvocation(interpreter, () => ExecuteBodyAsync(interpreter, arguments));
 
     internal static SharpTSPromise StartInvocation(
         Interpreter interpreter, Func<Task<object?>> executeBody)

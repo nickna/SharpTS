@@ -392,7 +392,7 @@ public class SharpTSFunction : ISharpTSCallable, ITypeCategorized
     public SharpTSFunction BindThis(object? thisValue)
         => new(this, receiverScope: null, boundThis: thisValue);
 
-    private static bool IsPlainParameter(Stmt.Parameter parameter)
+    internal static bool IsPlainParameter(Stmt.Parameter parameter)
         => parameter is { IsRest: false, DefaultValue: null, HasBindingExpressions: false,
             DestructuredProperties: null, Name.IsGeneratedTemporary: false }
             && parameter.Name.Lexeme is not ("this" or "arguments");
