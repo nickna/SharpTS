@@ -11,6 +11,32 @@ namespace SharpTS.Tests.SharedTests;
 public class RegExpExecSemanticsTests
 {
     [Theory, ModeData]
+    public void Test_CapturesTestBeforeArgumentsButResolvesExecAfterwards(ExecutionMode mode)
+    {
+        var source = """
+            const proto: any = RegExp.prototype;
+            const rx: any = /a/;
+            const original: any = proto.test;
+            function change(): string {
+                proto.test = function (): string { return this === rx ? "replaced" : "wrong"; };
+                rx.exec = function (s: string): any { return this === rx && s === "x" ? {} : null; };
+                return "x";
+            }
+            console.log(rx.test(change()), rx.test("x"));
+            let gets = 0;
+            Object.defineProperty(rx, "test", {
+                configurable: true,
+                get: function (): any { gets++; return this === rx ? original : null; }
+            });
+            console.log(rx.test("x"), rx.test("a"), gets);
+            delete rx.test;
+            delete proto.test;
+            try { rx.test("x"); } catch (e) { console.log(e instanceof TypeError); }
+            """;
+        Assert.Equal("true replaced\ntrue false 2\ntrue\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
     public void Test_UsesLivePrototypeAndOwnAccessorsWithTheOriginalReceiver(ExecutionMode mode)
     {
         var source = """

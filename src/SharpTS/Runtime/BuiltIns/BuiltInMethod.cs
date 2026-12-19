@@ -326,10 +326,12 @@ public class BuiltInMethod : ISharpTSFunctionObject, IBuiltInFunctionMetadata
     /// implementation. Realm-local intrinsic functions are copied with
     /// <see cref="CloneForRealm"/>, so reference identity alone cannot be used
     /// by guarded fast paths to recognize an unchanged intrinsic.
+    /// A V2 method's lazily created boxed adapter is not part of its identity.
     /// </summary>
     internal bool HasSameImplementation(BuiltInMethod other)
-        => Equals(_implementationV2, other._implementationV2)
-            && Equals(_implementation, other._implementation);
+        => _implementationV2 is not null || other._implementationV2 is not null
+            ? Equals(_implementationV2, other._implementationV2)
+            : Equals(_implementation, other._implementation);
 
     /// <summary>ECMA-262 §17 `name` value — the registered method name.</summary>
     public string FunctionName => _name;

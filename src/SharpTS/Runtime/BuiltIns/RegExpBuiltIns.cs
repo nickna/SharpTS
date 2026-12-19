@@ -563,21 +563,27 @@ public static class RegExpBuiltIns
             "RegExp.prototype method called on non-RegExp without a callable exec"));
     }
 
-    /// <summary>
-    /// A bulk native match/replace scan is valid only while <c>RegExpExec</c>
-    /// would resolve the unchanged intrinsic <c>RegExp.prototype.exec</c>.
-    /// Inspect descriptors directly rather than performing Get: an accessor
-    /// returning the intrinsic is still observable once per RegExpExec call and
-    /// therefore must retain the protocol path.
-    /// </summary>
+    // Resolve only test here. Its body must still look up exec after argument
+    // evaluation and input coercion, either of which can replace it.
+    internal static BuiltInMethod? GetIntrinsicTest(Interpreter interp, SharpTSRegExp regex)
+        => GetIntrinsicMethod(interp, regex, _protoTest);
+
     private static bool HasIntrinsicExec(Interpreter interp, SharpTSRegExp regex)
+        => GetIntrinsicMethod(interp, regex, _protoExec) is not null;
+
+    // Inspect the data property without invoking guest code. Even a getter
+    // returning the intrinsic must run once on each ordinary lookup.
+    private static BuiltInMethod? GetIntrinsicMethod(
+        Interpreter interp, SharpTSRegExp regex, BuiltInMethod intrinsic)
     {
-        if (regex.HasOwnProperty("exec")) return false;
+        string name = intrinsic.Name;
+        if (regex.HasOwnProperty(name)) return null;
 
         var prototype = interp.GetRegExpPrototype();
-        return !prototype.IsAccessorProperty("exec")
-            && prototype.GetProperty("exec") is BuiltInMethod method
-            && method.HasSameImplementation(_protoExec);
+        return !prototype.IsAccessorProperty(name)
+            && prototype.GetProperty(name) is BuiltInMethod { IsBound: false } method
+            && method.HasSameImplementation(intrinsic)
+            ? method : null;
     }
 
     /// <summary>

@@ -236,6 +236,11 @@ public class SharpTSFunction : ISharpTSCallable, ITypeCategorized
             [] when !_hasReceiverScope && !usesArguments =>
                 new RuntimeEnvironment(closure, "this", RuntimeValue.Undefined, isCatchParameter: false,
                     strictMode: functionStrict),
+            // Instance methods already own "this" in the enclosing scope. Keep
+            // the parameter in its own activation at the resolver's usual depth.
+            [var parameter] when _hasReceiverScope && !_hasBoundThis && !usesArguments && IsPlainParameter(parameter) =>
+                new RuntimeEnvironment(closure, parameter.Name.Lexeme, RuntimeValue.Undefined,
+                    isCatchParameter: false, strictMode: functionStrict),
             [{ IsRest: false, DefaultValue: null, HasBindingExpressions: false,
                 DestructuredProperties: null } parameter]
                 when !_hasReceiverScope && !usesArguments && parameter.Name.Lexeme != "this" =>
@@ -353,8 +358,7 @@ public class SharpTSFunction : ISharpTSCallable, ITypeCategorized
     {
         if (_declaration.IsStatic) return BindThis(instance);
         RuntimeEnvironment closure = _hasReceiverScope ? _closure.Enclosing! : _closure;
-        RuntimeEnvironment environment = new(closure);
-        environment.Define("this", instance);
+        RuntimeEnvironment environment = new(closure, "this", RuntimeValue.FromBoxed(instance), isCatchParameter: false);
 
         // Propagate 'super' from closure if present (needed for methods in derived classes)
         // Use TryGet to avoid exceptions - 'super' may not be in scope for non-derived classes
@@ -373,8 +377,7 @@ public class SharpTSFunction : ISharpTSCallable, ITypeCategorized
     public SharpTSFunction BindStatic(SharpTSClass klass)
     {
         if (_declaration.IsStatic) return BindThis(klass);
-        RuntimeEnvironment environment = new(_closure);
-        environment.Define("this", klass);
+        RuntimeEnvironment environment = new(_closure, "this", RuntimeValue.FromObject(klass), isCatchParameter: false);
         if (klass.Superclass != null)
         {
             environment.Define("super", klass.Superclass);
