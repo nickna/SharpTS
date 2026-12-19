@@ -597,6 +597,9 @@ public partial class Interpreter
                 SharpTSGenerator generator when member.Name.Lexeme == "next"
                     && _currentModule is not { DotNetExtensionTypes.Count: > 0 }
                     => GetUnmodifiedGeneratorNext(generator),
+                SharpTSRegExp regex when member.Name.Lexeme == "test"
+                    && _currentModule is not { DotNetExtensionTypes.Count: > 0 }
+                    => RegExpBuiltIns.GetIntrinsicTest(this, regex),
                 SharpTSDate { IsPrototype: false } date
                     when _currentModule is not { DotNetExtensionTypes.Count: > 0 }
                     && DateBuiltIns.GetNumericMethod(member.Name.Lexeme) is { } numericMethod
