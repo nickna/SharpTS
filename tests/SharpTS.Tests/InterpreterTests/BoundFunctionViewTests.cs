@@ -42,6 +42,56 @@ public sealed class BoundFunctionViewTests
     }
 
     [Fact]
+    public void SingleParameterMethodKeepsBothScopesWithoutBindingDictionaries()
+    {
+        using var interpreter = new Interpreter(TextWriter.Null, TextWriter.Null);
+        var statements = TestHarness.ParseOrThrow("""
+            function bump(n: number) { n = n + 1; return n; }
+            bump;
+            """);
+        new VariableResolver(interpreter).Resolve(statements);
+        var source = Assert.IsType<SharpTSFunction>(interpreter.InterpretRepl(statements));
+        var receiver = new SharpTSObject([]);
+        RuntimeValue[] arguments = [RuntimeValue.One];
+        long[] samples = AllocationTestHelper.MeasureRunAllocations(() =>
+        {
+            double sum = 0;
+            for (int i = 0; i < 1_000; i++)
+                sum += source.BindInstanceReceiver(receiver).CallV2(interpreter, arguments).AsNumber();
+            return sum;
+        }, 2_000);
+        // Two independent environments and the bound view still escape. Either
+        // dictionary would add over 250 bytes to the per-call allocation.
+        Assert.True(samples.Min() < 760_000, $"Allocated {samples.Min()} bytes for 1,000 method calls");
+    }
+
+    [Fact]
+    public void CapturedParameterAndReceiverFollowTheCorrectInvocationAcrossSuper()
+    {
+        using var interpreter = new Interpreter(TextWriter.Null, TextWriter.Null);
+        var statements = TestHarness.ParseOrThrow("""
+            const offset = 10;
+            class Base {
+                constructor(n: number) { return { value: n }; }
+            }
+            class Derived extends Base {
+                constructor(n: number) {
+                    const next = () => { n++; return this.value + n + offset; };
+                    super(n);
+                    this.next = next;
+                }
+            }
+            const a = new Derived(1);
+            const b = new Derived(3);
+            const f = a.next;
+            a.value = 20;
+            [f(), b.next(), f(), b.next()].join(",");
+            """);
+        new VariableResolver(interpreter).Resolve(statements);
+        Assert.Equal("32,17,33,18", interpreter.InterpretRepl(statements));
+    }
+
+    [Fact]
     public void BindingSkipsFreshIntrinsicDescriptors()
     {
         var declaration = Assert.IsType<Stmt.Function>(Assert.Single(
