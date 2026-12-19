@@ -10,7 +10,7 @@ namespace SharpTS.Runtime.Types;
 /// </summary>
 /// <remarks>
 /// Created when a <see cref="SharpTSClass"/> is invoked (e.g., <c>new MyClass()</c>).
-/// Stores instance field values in a dictionary. Property access delegates to the
+/// Stores the first own string property inline. Property access delegates to the
 /// class for method lookups, getters, and setters. Uses <see cref="Token"/> for
 /// property names to enable precise error reporting with source location.
 /// </remarks>
@@ -28,19 +28,22 @@ public class SharpTSInstance(SharpTSClass klass) : ISharpTSPropertyAccessor, ITy
 
     /// <inheritdoc />
     public TypeCategory RuntimeCategory => TypeCategory.Instance;
-    private readonly Dictionary<string, object?> _fields = [];
-    // Data and accessor descriptors share one creation order.
-    private readonly OrderedDictionary<string, byte> _ownStringKeys = [];
-    private Dictionary<string, ISharpTSCallable?>? _getters;
-    private Dictionary<string, ISharpTSCallable?>? _setters;
+
+    // Data and accessor descriptors share a single creation order. The kind is
+    // explicit because an accessor can have both halves undefined.
+    private readonly record struct StringProperty(
+        object? Value, PropertyDescriptorFlags Flags, bool IsAccessor = false,
+        ISharpTSCallable? Getter = null, ISharpTSCallable? Setter = null);
+
+    private string? _inlineName;
+    private StringProperty _inlineProperty;
+    private OrderedDictionary<string, StringProperty>? _properties;
     private SharpTSObject? _symbolProperties;
-    private Dictionary<string, PropertyDescriptorFlags>? _descriptors;
     private Interpreter? _interpreter;
     internal Interpreter? OwningInterpreter => _interpreter;
 
-    // Dynamic prototype chains (including Error) don't use the nominal caches.
+    // Dynamic prototype chains (including Error) don't use the nominal cache.
     private Dictionary<string, PropertyResolution>? _lookupCache;
-    private Dictionary<string, SharpTSFunction?>? _setterCache;
 
     /// <summary>
     /// Whether this instance is frozen (no property additions, removals, or modifications).
@@ -105,15 +108,19 @@ public class SharpTSInstance(SharpTSClass klass) : ISharpTSPropertyAccessor, ITy
     /// </summary>
     private void SetOwnPropertyIntegrityLevel(bool frozen)
     {
-        _descriptors ??= [];
-        foreach (var name in _fields.Keys)
+        static StringProperty Restrict(StringProperty property, bool frozen)
+            => property with { Flags = PropertyDescriptorFlags.ForDefineProperty(
+                writable: !frozen && property.Flags.Writable,
+                enumerable: property.Flags.Enumerable, configurable: false) };
+
+        if (_properties is null)
         {
-            var current = GetPropertyFlags(name);
-            _descriptors[name] = PropertyDescriptorFlags.ForDefineProperty(
-                writable: frozen ? false : current.Writable,
-                enumerable: current.Enumerable,
-                configurable: false);
+            if (_inlineName is not null)
+                _inlineProperty = Restrict(_inlineProperty, frozen);
+            return;
         }
+        for (int i = 0; i < _properties.Count; i++)
+            _properties.SetAt(i, Restrict(_properties.GetAt(i).Value, frozen));
     }
 
     /// <summary>
@@ -136,8 +143,6 @@ public class SharpTSInstance(SharpTSClass klass) : ISharpTSPropertyAccessor, ITy
     private enum ResolutionType
     {
         Getter,      // Resolved to a getter (invoke on each access)
-        OwnAccessor, // Accessor installed with Object.defineProperty
-        Field,       // Resolved to an instance field (read from _fields)
         Method,      // Resolved to the canonical prototype method
         AutoAccessor,// Resolved to an auto-accessor (TypeScript 4.9+)
         NotFound     // Property doesn't exist (cache negative lookups)
@@ -153,15 +158,6 @@ public class SharpTSInstance(SharpTSClass klass) : ISharpTSPropertyAccessor, ITy
 
     private PropertyResolution ResolveProperty(string name)
     {
-        if ((_getters?.ContainsKey(name) ?? false) || (_setters?.ContainsKey(name) ?? false))
-            return new PropertyResolution { Type = ResolutionType.OwnAccessor };
-
-        // Own data properties shadow inherited accessors (don't cache the value!).
-        if (_fields.ContainsKey(name))
-        {
-            return new PropertyResolution { Type = ResolutionType.Field };
-        }
-
         // Check for an inherited auto-accessor (TypeScript 4.9+).
         if (_klass.HasInstanceAutoAccessor(name))
         {
@@ -198,15 +194,15 @@ public class SharpTSInstance(SharpTSClass klass) : ISharpTSPropertyAccessor, ITy
     // over raw storage and can be invoked through a different receiver.
     internal bool TryReadOwnProperty(Interpreter interpreter, string name, object? receiver, out object? value)
     {
-        // DefineProperty stores a null getter for setter-only properties.
-        if (_getters?.TryGetValue(name, out var getter) == true)
+        if (!TryGetOwnProperty(name, out var property))
         {
-            value = getter is null
-                ? SharpTSUndefined.Instance
-                : BuiltIns.FunctionBuiltIns.CallWithThis(interpreter, getter, receiver, []);
-            return true;
+            value = null;
+            return false;
         }
-        return _fields.TryGetValue(name, out value);
+        value = !property.IsAccessor ? property.Value
+            : property.Getter is null ? SharpTSUndefined.Instance
+            : BuiltIns.FunctionBuiltIns.CallWithThis(interpreter, property.Getter, receiver, []);
+        return true;
     }
 
     public object? Get(Token name)
@@ -217,16 +213,13 @@ public class SharpTSInstance(SharpTSClass klass) : ISharpTSPropertyAccessor, ITy
             if (TryReadOwnProperty(_interpreter, propName, this, out var own)) return own;
             return _interpreter.GetInstancePrototypeProperty(this, propName);
         }
+        if (TryGetOwnProperty(propName, out var property))
+            return property.IsAccessor ? InvokeOwnAccessor(property.Getter, []) : property.Value;
         if (propName == "constructor")
         {
             // Constructor is an ordinary live prototype property. Its default
             // back-reference must not hide own data/accessors or be cached over
             // a computed method, replacement, deletion, or changed prototype.
-            if (_getters?.TryGetValue(propName, out var getter) == true)
-                return InvokeOwnAccessor(getter, []);
-            if (_setters?.ContainsKey(propName) == true) return SharpTSUndefined.Instance;
-            if (_fields.TryGetValue(propName, out var value)) return value;
-            if (_interpreter != null) return _interpreter.GetInstancePrototypeProperty(this, propName);
             // Native errors can expose their canonical constructor before an
             // interpreter is attached. Preserve that default without a null call.
             return Prototype is SharpTSClassPrototype prototype
@@ -234,18 +227,10 @@ public class SharpTSInstance(SharpTSClass klass) : ISharpTSPropertyAccessor, ITy
         }
         if (UsesDynamicPrototypeChain)
         {
-            if (_getters?.TryGetValue(propName, out var getter) == true)
-                return InvokeOwnAccessor(getter, []);
-            if (_setters?.ContainsKey(propName) == true)
-                return SharpTSUndefined.Instance;
-            if (_fields.TryGetValue(propName, out var value)) return value;
-            if (_interpreter is not null)
-                return _interpreter.GetInstancePrototypeProperty(this, propName);
             return TryGetUnattachedPrototypeProperty(propName, out var inherited)
                 ? inherited : SharpTSUndefined.Instance;
         }
-        if (!_fields.ContainsKey(propName) && _getters?.ContainsKey(propName) != true
-            && _setters?.ContainsKey(propName) != true && _klass.HasInstanceAccessorDeclaration(propName))
+        if (_klass.HasInstanceAccessorDeclaration(propName))
         {
             var descriptor = _klass.FindInstanceAccessorDescriptor(propName);
             if (descriptor is { HasGet: true } or { HasSet: true })
@@ -269,10 +254,6 @@ public class SharpTSInstance(SharpTSClass klass) : ISharpTSPropertyAccessor, ITy
         {
             ResolutionType.AutoAccessor => _klass.GetAutoAccessorValue(this, propName),
             ResolutionType.Getter => ((SharpTSFunction)resolution.Function!).Bind(this).Call(_interpreter!, []),
-            ResolutionType.OwnAccessor => _getters?.TryGetValue(propName, out var ownGetter) == true
-                ? InvokeOwnAccessor(ownGetter, [])
-                : SharpTSUndefined.Instance,
-            ResolutionType.Field => _fields[propName],
             ResolutionType.Method => resolution.Function,
             ResolutionType.NotFound => SharpTSUndefined.Instance, // JavaScript semantics: missing properties return undefined
             _ => throw new InvalidOperationException("Unknown resolution type")
@@ -290,70 +271,7 @@ public class SharpTSInstance(SharpTSClass klass) : ISharpTSPropertyAccessor, ITy
             _ => callable.Call(_interpreter!, args),
         };
 
-    public void Set(Token name, object? value)
-    {
-        string propName = name.Lexeme;
-        if (UsesDynamicPrototypeChain && _interpreter is not null)
-        {
-            _interpreter.SetInstancePropertyWithExplicitPrototype(this, propName, value, false);
-            return;
-        }
-        if (TrySetClassAccessor(propName, value, false)) return;
-
-        if (_setters?.TryGetValue(propName, out var ownSetter) == true)
-        {
-            if (ownSetter is not null)
-                InvokeOwnAccessor(ownSetter, [value]);
-            return;
-        }
-
-        // Check frozen state first
-        if (IsFrozen)
-        {
-            // Frozen objects silently ignore property modifications (JavaScript behavior)
-            return;
-        }
-
-        // Check extensibility for new property addition
-        bool exists = _fields.ContainsKey(propName);
-        if (!IsExtensible && !exists)
-        {
-            // Non-extensible objects silently ignore new property additions
-            return;
-        }
-
-        // Check for auto-accessor first (TypeScript 4.9+)
-        if (_klass.HasInstanceAutoAccessor(propName))
-        {
-            // Check if readonly - readonly auto-accessors have no setter
-            var accessor = _klass.GetAutoAccessorDeclaration(propName);
-            if (accessor != null && accessor.IsReadonly)
-            {
-                throw new Exception($"Cannot assign to '{propName}' because it is a readonly auto-accessor.");
-            }
-            _klass.SetAutoAccessorValue(this, propName, value);
-            return;
-        }
-
-        // Check cache for setter resolution
-        _setterCache ??= [];
-        if (!_setterCache.TryGetValue(propName, out SharpTSFunction? cachedSetter))
-        {
-            cachedSetter = _klass.FindSetter(propName);
-            _setterCache[propName] = cachedSetter; // Cache null if no setter exists
-        }
-
-        if (cachedSetter != null && _interpreter != null)
-        {
-            cachedSetter.Bind(this).Call(_interpreter, [value]);
-            return;
-        }
-
-        StoreField(propName, value);
-        // A successful own write can replace a cached miss or inherited method.
-        // Re-resolve the name while preserving own accessor precedence.
-        _lookupCache?.Remove(propName);
-    }
+    public void Set(Token name, object? value) => SetStrict(name, value, strictMode: false);
 
     /// <summary>
     /// Sets a property with strict mode behavior.
@@ -367,33 +285,24 @@ public class SharpTSInstance(SharpTSClass klass) : ISharpTSPropertyAccessor, ITy
             _interpreter.SetInstancePropertyWithExplicitPrototype(this, propName, value, strictMode);
             return;
         }
-        if (TrySetClassAccessor(propName, value, strictMode)) return;
-
-        if (_setters?.TryGetValue(propName, out var ownSetter) == true)
+        // An own data property shadows even a declared setter. Check the live
+        // descriptor before consulting the class's nominal setter cache.
+        if (TryGetOwnProperty(propName, out var property))
         {
-            if (ownSetter is not null)
-                InvokeOwnAccessor(ownSetter, [value]);
+            if (!property.IsAccessor)
+                UpdateDataField(propName, property, value, strictMode);
+            else if (property.Setter is not null)
+                InvokeOwnAccessor(property.Setter, [value]);
             else if (strictMode)
                 throw StrictModeErrors.TypeError($"Cannot set property '{propName}' which has only a getter");
             return;
         }
 
-        if (IsFrozen)
+        if (TrySetClassAccessor(propName, value, strictMode)) return;
+        if (!IsExtensible)
         {
             if (strictMode)
-            {
-                throw new Exception($"TypeError: Cannot assign to read only property '{propName}' of object");
-            }
-            return;
-        }
-
-        bool exists = _fields.ContainsKey(propName);
-        if (!IsExtensible && !exists)
-        {
-            if (strictMode)
-            {
-                throw new Exception($"TypeError: Cannot add property '{propName}' to a non-extensible object");
-            }
+                throw StrictModeErrors.TypeError($"Cannot add property '{propName}' to a non-extensible object");
             return;
         }
 
@@ -410,28 +319,19 @@ public class SharpTSInstance(SharpTSClass klass) : ISharpTSPropertyAccessor, ITy
             return;
         }
 
-        // Check cache for setter resolution
-        _setterCache ??= [];
-        if (!_setterCache.TryGetValue(propName, out SharpTSFunction? cachedSetter))
+        // The class already caches declared setter lookups, including misses.
+        if (_klass.FindSetter(propName) is { } setter && _interpreter != null)
         {
-            cachedSetter = _klass.FindSetter(propName);
-            _setterCache[propName] = cachedSetter;
-        }
-
-        if (cachedSetter != null && _interpreter != null)
-        {
-            cachedSetter.Bind(this).Call(_interpreter, [value]);
+            setter.Bind(this).Call(_interpreter, [value]);
             return;
         }
 
-        StoreField(propName, value);
-        _lookupCache?.Remove(propName);
+        StoreProperty(propName, new(value, PropertyDescriptorFlags.Default));
     }
 
     private bool TrySetClassAccessor(string name, object? value, bool strictMode)
     {
-        if (_fields.ContainsKey(name) || _getters?.ContainsKey(name) == true || _setters?.ContainsKey(name) == true
-            || !_klass.HasInstanceAccessorDeclaration(name)) return false;
+        if (!_klass.HasInstanceAccessorDeclaration(name)) return false;
         var descriptor = _klass.FindInstanceAccessorDescriptor(name);
         if (descriptor is not ({ HasGet: true } or { HasSet: true }))
         {
@@ -440,8 +340,7 @@ public class SharpTSInstance(SharpTSClass klass) : ISharpTSPropertyAccessor, ITy
                 if (strictMode) throw StrictModeErrors.TypeError($"Cannot assign to read only property '{name}'");
                 return true;
             }
-            if (strictMode) SetRawFieldStrict(name, value, strictMode);
-            else SetRawField(name, value);
+            SetRawFieldStrict(name, value, strictMode);
             return true;
         }
         if (descriptor.Set is { } setter)
@@ -453,18 +352,12 @@ public class SharpTSInstance(SharpTSClass klass) : ISharpTSPropertyAccessor, ITy
 
     public bool HasProperty(string name)
     {
-        if (_interpreter is not null)
-            return GetOwnPropertyDescriptor(name) is not null || _interpreter.HasProperty(Prototype, name);
+        if (TryGetOwnProperty(name, out _)) return true;
+        if (_interpreter is not null) return _interpreter.HasProperty(Prototype, name);
         if (name == "constructor")
-        {
-            if (GetOwnPropertyDescriptor(name) != null) return true;
-            return _interpreter?.HasProperty(Prototype, name)
-                ?? (Prototype is SharpTSClassPrototype prototype && prototype.HasOwnProperty(name));
-        }
+            return Prototype is SharpTSClassPrototype prototype && prototype.HasOwnProperty(name);
         if (UsesDynamicPrototypeChain)
-            return GetOwnPropertyDescriptor(name) is not null || (_interpreter is not null
-                ? _interpreter.HasProperty(Prototype, name)
-                : TryGetUnattachedPrototypeProperty(name, out _));
+            return TryGetUnattachedPrototypeProperty(name, out _);
         // Get resolves live inherited accessor descriptors before its nominal
         // cache. Presence must agree so callers retain that getter's result.
         if (_klass.HasInstanceAccessorDeclaration(name)) return true;
@@ -496,16 +389,24 @@ public class SharpTSInstance(SharpTSClass klass) : ISharpTSPropertyAccessor, ITy
     public SharpTSClass GetClass() => _klass;
 
     /// <summary>
-    /// Check whether a field exists by name. O(1) dictionary lookup.
+    /// Check whether an own data field exists by name.
     /// </summary>
-    public bool HasField(string name) => _fields.ContainsKey(name);
+    public bool HasField(string name) => TryGetOwnProperty(name, out var property) && !property.IsAccessor;
 
     /// <summary>
     /// Gets own string keys with array indices first in ascending order.
     /// </summary>
     public IEnumerable<string> GetFieldNames()
-        => _ownStringKeys.Keys
-            .OrderBy(static name => PropertySemantics.TryGetArrayIndex(name, out uint index) ? index : uint.MaxValue);
+    {
+        if (_properties is null)
+        {
+            if (_inlineName is not null) yield return _inlineName;
+            yield break;
+        }
+        foreach (var name in _properties.Keys.OrderBy(
+                     static name => PropertySemantics.TryGetArrayIndex(name, out uint index) ? index : uint.MaxValue))
+            yield return name;
+    }
 
     /// <summary>
     /// Enumerates own string keys whose descriptors are enumerable.
@@ -516,17 +417,15 @@ public class SharpTSInstance(SharpTSClass klass) : ISharpTSPropertyAccessor, ITy
     internal IEnumerable<string> OwnEnumerableKeys()
     {
         foreach (var key in GetFieldNames())
-            if (_ownStringKeys.ContainsKey(key) && GetPropertyFlags(key).Enumerable)
+            if (TryGetOwnProperty(key, out var property) && property.Flags.Enumerable)
                 yield return key;
     }
 
     internal void MarkNonEnumerable(string name)
     {
-        if (!_fields.ContainsKey(name)) return;
-        var flags = GetPropertyFlags(name);
-        _descriptors ??= [];
-        _descriptors[name] = PropertyDescriptorFlags.ForDefineProperty(
-            flags.Writable, enumerable: false, flags.Configurable);
+        if (!TryGetOwnProperty(name, out var property) || property.IsAccessor) return;
+        StoreProperty(name, property with { Flags = PropertyDescriptorFlags.ForDefineProperty(
+            property.Flags.Writable, enumerable: false, property.Flags.Configurable) });
     }
 
     /// <inheritdoc />
@@ -536,7 +435,7 @@ public class SharpTSInstance(SharpTSClass klass) : ISharpTSPropertyAccessor, ITy
     /// Gets a field value directly without invoking getters or binding methods.
     /// Used for Object.keys(), JSON serialization, and object rest patterns.
     /// </summary>
-    public object? GetRawField(string name) => _fields.TryGetValue(name, out var value) ? value : null;
+    public object? GetRawField(string name) => TryGetOwnProperty(name, out var property) ? property.Value : null;
 
     /// <inheritdoc />
     public object? GetProperty(string name) => GetRawField(name);
@@ -546,75 +445,66 @@ public class SharpTSInstance(SharpTSClass klass) : ISharpTSPropertyAccessor, ITy
     /// Used for bracket notation assignment and constructor initialization.
     /// Respects frozen/extensible state and writable flags.
     /// </summary>
-    public void SetRawField(string name, object? value)
-    {
-        if (IsFrozen)
-        {
-            return;
-        }
+    public void SetRawField(string name, object? value) => SetRawFieldStrict(name, value, strictMode: false);
 
-        bool exists = _fields.ContainsKey(name);
-        if (!IsExtensible && !exists)
-        {
-            return;
-        }
-
-        // Check writable flag for properties defined via defineProperty
-        if (exists && _descriptors?.TryGetValue(name, out var flags) == true && flags.HasExplicitDescriptor && !flags.Writable)
-        {
-            return;
-        }
-
-        StoreField(name, value);
-        // A base constructor can read this name before a derived field exists.
-        // Re-resolve after the successful write, preserving own accessor precedence.
-        _lookupCache?.Remove(name);
-    }
-
-    /// <summary>
-    /// Sets a field value directly with strict mode behavior.
-    /// In strict mode, throws TypeError for modifications to frozen objects, new properties on non-extensible objects,
-    /// or assignments to non-writable properties.
-    /// </summary>
     public void SetRawFieldStrict(string name, object? value, bool strictMode)
     {
-        if (IsFrozen)
+        if (TryGetOwnProperty(name, out var property))
         {
-            if (strictMode)
-            {
-                throw new Exception($"TypeError: Cannot assign to read only property '{name}' of object");
-            }
+            UpdateDataField(name, property, value, strictMode);
             return;
         }
-
-        bool exists = _fields.ContainsKey(name);
-        if (!IsExtensible && !exists)
+        if (!IsExtensible)
         {
             if (strictMode)
-            {
-                throw new Exception($"TypeError: Cannot add property '{name}' to a non-extensible object");
-            }
+                throw StrictModeErrors.TypeError($"Cannot add property '{name}' to a non-extensible object");
             return;
         }
-
-        // Check writable flag for properties defined via defineProperty
-        if (exists && _descriptors?.TryGetValue(name, out var flags) == true && flags.HasExplicitDescriptor && !flags.Writable)
-        {
-            if (strictMode)
-            {
-                throw new Exception($"TypeError: Cannot assign to read only property '{name}'");
-            }
-            return;
-        }
-
-        StoreField(name, value);
-        _lookupCache?.Remove(name);
+        StoreProperty(name, new(value, PropertyDescriptorFlags.Default));
     }
 
-    private void StoreField(string name, object? value)
+    private void UpdateDataField(string name, StringProperty property, object? value, bool strictMode)
     {
-        _fields[name] = value;
-        _ownStringKeys.TryAdd(name, 0);
+        if (!property.Flags.Writable)
+        {
+            if (strictMode)
+                throw StrictModeErrors.TypeError($"Cannot assign to read only property '{name}' of object");
+            return;
+        }
+        StoreProperty(name, property with { Value = value });
+    }
+
+    private bool TryGetOwnProperty(string name, out StringProperty property)
+    {
+        if (_properties is not null) return _properties.TryGetValue(name, out property);
+        ArgumentNullException.ThrowIfNull(name);
+        if (_inlineName == name)
+        {
+            property = _inlineProperty;
+            return true;
+        }
+        property = default;
+        return false;
+    }
+
+    private void StoreProperty(string name, StringProperty property)
+    {
+        if (_properties is not null)
+        {
+            _properties[name] = property;
+        }
+        else if (_inlineName is null || _inlineName == name)
+        {
+            _inlineName = name;
+            _inlineProperty = property;
+        }
+        else
+        {
+            _properties = new() { [_inlineName] = _inlineProperty, [name] = property };
+            _inlineName = null;
+            _inlineProperty = default;
+        }
+        _lookupCache?.Remove(name);
     }
 
     /// <summary>
@@ -637,21 +527,16 @@ public class SharpTSInstance(SharpTSClass klass) : ISharpTSPropertyAccessor, ITy
     /// <c>propertyHelper.js</c>'s delete-based probe.
     /// </summary>
     private bool IsConfigurableField(string name)
-        => _descriptors is null
-            || !_descriptors.TryGetValue(name, out var flags)
-            || !flags.HasExplicitDescriptor
-            || flags.Configurable;
+        => !TryGetOwnProperty(name, out var property) || property.Flags.Configurable;
 
-    /// <summary>Drops an own data/accessor property plus its descriptor flags and stale resolution-cache entry.</summary>
     private bool RemoveField(string name)
     {
-        bool removed = _ownStringKeys.Remove(name);
-        _fields.Remove(name);
-        _getters?.Remove(name);
-        _setters?.Remove(name);
-        _descriptors?.Remove(name);
         _lookupCache?.Remove(name);
-        return removed;
+        if (_properties is not null) return _properties.Remove(name);
+        if (_inlineName != name) return false;
+        _inlineName = null;
+        _inlineProperty = default;
+        return true;
     }
 
     /// <summary>
@@ -660,7 +545,7 @@ public class SharpTSInstance(SharpTSClass klass) : ISharpTSPropertyAccessor, ITy
     /// </summary>
     public bool DeleteFieldStrict(string name, bool strictMode)
     {
-        if (GetOwnPropertyDescriptor(name) is null)
+        if (!TryGetOwnProperty(name, out var property))
         {
             return true;
         }
@@ -672,7 +557,7 @@ public class SharpTSInstance(SharpTSClass klass) : ISharpTSPropertyAccessor, ITy
             }
             return false;
         }
-        if (!IsConfigurableField(name))
+        if (!property.Flags.Configurable)
         {
             if (strictMode)
             {
@@ -756,21 +641,12 @@ public class SharpTSInstance(SharpTSClass klass) : ISharpTSPropertyAccessor, ITy
     /// </summary>
     public bool DefineProperty(string name, SharpTSPropertyDescriptor descriptor)
     {
-        // Get existing descriptor flags if any
-        bool hasExisting = _fields.ContainsKey(name)
-            || (_getters?.ContainsKey(name) ?? false)
-            || (_setters?.ContainsKey(name) ?? false);
-        bool existingIsAccessor = (_getters?.ContainsKey(name) ?? false)
-            || (_setters?.ContainsKey(name) ?? false);
+        bool hasExisting = TryGetOwnProperty(name, out var existing);
+        bool existingIsAccessor = hasExisting && existing.IsAccessor;
         bool descriptorIsAccessor = descriptor.HasGet || descriptor.HasSet;
         bool descriptorIsData = descriptor.HasValue || descriptor.HasWritable;
         bool isAccessor = descriptorIsAccessor || (existingIsAccessor && !descriptorIsData);
-        PropertyDescriptorFlags existingFlags = default;
-
-        if (hasExisting && _descriptors?.TryGetValue(name, out existingFlags) != true)
-        {
-            existingFlags = PropertyDescriptorFlags.Default;
-        }
+        var existingFlags = existing.Flags;
 
         // Check if we can modify the property
         if (hasExisting && existingFlags.HasExplicitDescriptor && !existingFlags.Configurable)
@@ -783,8 +659,8 @@ public class SharpTSInstance(SharpTSClass klass) : ISharpTSPropertyAccessor, ITy
             if (existingIsAccessor)
             {
                 if (descriptorIsData
-                    || descriptor.HasGet && !PropertySemantics.SameValue(descriptor.Get, _getters?.GetValueOrDefault(name))
-                    || descriptor.HasSet && !PropertySemantics.SameValue(descriptor.Set, _setters?.GetValueOrDefault(name)))
+                    || descriptor.HasGet && !PropertySemantics.SameValue(descriptor.Get, existing.Getter)
+                    || descriptor.HasSet && !PropertySemantics.SameValue(descriptor.Set, existing.Setter))
                     return false;
             }
             else
@@ -792,26 +668,19 @@ public class SharpTSInstance(SharpTSClass klass) : ISharpTSPropertyAccessor, ITy
                 if (descriptorIsAccessor) return false;
                 if (!existingFlags.Writable
                     && (descriptor.HasWritable && descriptor.Writable
-                        || descriptor.HasValue && !PropertySemantics.SameValue(descriptor.Value, _fields[name])))
+                        || descriptor.HasValue && !PropertySemantics.SameValue(descriptor.Value, existing.Value)))
                     return false;
             }
         }
 
-        // Check sealed/frozen/extensible state
-        if (IsFrozen)
-        {
-            return false;
-        }
+        // Freezing restricts every own descriptor. A compatible redefinition
+        // of an existing frozen property has already passed the checks above.
         if (!IsExtensible && !hasExisting)
         {
             return false;
         }
 
-        _ownStringKeys.TryAdd(name, 0);
-
-        // Store the descriptor flags
-        _descriptors ??= new Dictionary<string, PropertyDescriptorFlags>();
-        _descriptors[name] = PropertyDescriptorFlags.ForDefineProperty(
+        var flags = PropertyDescriptorFlags.ForDefineProperty(
             !isAccessor && (descriptor.HasWritable ? descriptor.Writable
                 : hasExisting && !existingIsAccessor && existingFlags.Writable),
             descriptor.HasEnumerable ? descriptor.Enumerable : hasExisting && existingFlags.Enumerable,
@@ -820,28 +689,16 @@ public class SharpTSInstance(SharpTSClass klass) : ISharpTSPropertyAccessor, ITy
 
         if (isAccessor)
         {
-            _fields.Remove(name);
-            var getter = descriptor.HasGet ? descriptor.Get
-                : existingIsAccessor ? _getters?.GetValueOrDefault(name) : null;
-            var setter = descriptor.HasSet ? descriptor.Set
-                : existingIsAccessor ? _setters?.GetValueOrDefault(name) : null;
-            _getters ??= [];
-            _setters ??= [];
-            _getters[name] = getter;
-            _setters[name] = setter;
+            StoreProperty(name, new(null, flags, IsAccessor: true,
+                Getter: descriptor.HasGet ? descriptor.Get : existing.Getter,
+                Setter: descriptor.HasSet ? descriptor.Set : existing.Setter));
         }
         else
         {
-            _getters?.Remove(name);
-            _setters?.Remove(name);
-            if (descriptor.HasValue)
-                _fields[name] = descriptor.Value;
-            else if (!hasExisting || existingIsAccessor)
-                _fields[name] = SharpTSUndefined.Instance;
+            var value = descriptor.HasValue ? descriptor.Value
+                : hasExisting && !existingIsAccessor ? existing.Value : SharpTSUndefined.Instance;
+            StoreProperty(name, new(value, flags));
         }
-
-        _lookupCache?.Remove(name);
-
         return true;
     }
 
@@ -852,28 +709,16 @@ public class SharpTSInstance(SharpTSClass klass) : ISharpTSPropertyAccessor, ITy
     /// </summary>
     public SharpTSPropertyDescriptor? GetOwnPropertyDescriptor(string name)
     {
-        bool isAccessor = (_getters?.ContainsKey(name) ?? false)
-            || (_setters?.ContainsKey(name) ?? false);
-        if (!_fields.TryGetValue(name, out var fieldValue) && !isAccessor)
-        {
-            return null;
-        }
-
-        // Get descriptor flags (defaults if not explicitly set)
-        PropertyDescriptorFlags flags = default;
-        if (_descriptors?.TryGetValue(name, out flags) != true)
-        {
-            flags = PropertyDescriptorFlags.Default;
-        }
-
-        if (isAccessor)
+        if (!TryGetOwnProperty(name, out var property)) return null;
+        var flags = property.Flags;
+        if (property.IsAccessor)
         {
             return new SharpTSPropertyDescriptor
             {
-                Get = _getters?.GetValueOrDefault(name),
-                Set = _setters?.GetValueOrDefault(name),
-                RawGet = _getters?.GetValueOrDefault(name),
-                RawSet = _setters?.GetValueOrDefault(name),
+                Get = property.Getter,
+                Set = property.Setter,
+                RawGet = property.Getter,
+                RawSet = property.Setter,
                 HasGet = true,
                 HasSet = true,
                 Enumerable = flags.Enumerable,
@@ -885,7 +730,7 @@ public class SharpTSInstance(SharpTSClass klass) : ISharpTSPropertyAccessor, ITy
 
         return new SharpTSPropertyDescriptor
         {
-            Value = fieldValue,
+            Value = property.Value,
             HasValue = true,
             Writable = flags.Writable,
             HasWritable = true,
@@ -900,13 +745,7 @@ public class SharpTSInstance(SharpTSClass klass) : ISharpTSPropertyAccessor, ITy
     /// Gets the descriptor flags for a property, or default flags if not explicitly set.
     /// </summary>
     public PropertyDescriptorFlags GetPropertyFlags(string name)
-    {
-        if (_descriptors?.TryGetValue(name, out var flags) == true)
-        {
-            return flags;
-        }
-        return PropertyDescriptorFlags.Default;
-    }
+        => TryGetOwnProperty(name, out var property) ? property.Flags : PropertyDescriptorFlags.Default;
 
     public override string ToString() => _klass.Name + " instance";
 }
