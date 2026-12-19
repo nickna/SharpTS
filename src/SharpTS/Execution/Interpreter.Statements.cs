@@ -1968,6 +1968,9 @@ public partial class Interpreter
                 : RuntimeEnvironment.CreateSingleLexicalScope(parent, binding.Lexeme);
             return ExecuteBlock(block.Statements, environment, prepareDeclarations: false);
         }
+        if (LexicalDeclarationBindings.GetSmallLayout(block) is { } layout)
+            return ExecuteBlock(block.Statements, new RuntimeEnvironment.SmallLexicalScope(parent, layout),
+                prepareDeclarations: false);
         return ExecuteBlock(block.Statements, new RuntimeEnvironment(parent));
     }
 

@@ -252,6 +252,16 @@ public class RuntimeEnvironment : ScopeChain<RuntimeValue, RuntimeEnvironment>
     internal static RuntimeEnvironment CreateSingleLexicalScope(RuntimeEnvironment enclosing, string name)
         => new(enclosing, name, ReservedLexical, isCatchParameter: false);
 
+    // Each entry owns fresh slots, even when an earlier entry escaped through a closure.
+    // Keep the additional storage off ordinary calls and single-binding environments.
+    internal sealed class SmallLexicalScope(RuntimeEnvironment enclosing, LexicalDeclarationBindings.SmallLayout layout)
+        : RuntimeEnvironment(enclosing, layout.First, ReservedLexical, isCatchParameter: false)
+    {
+        internal readonly LexicalDeclarationBindings.SmallLayout Layout = layout;
+        internal RuntimeValue SecondValue = ReservedLexical;
+        internal RuntimeValue ThirdValue = ReservedLexical;
+    }
+
     // A separate activation still owns each call's bindings, including when a closure keeps
     // them alive. Only two-parameter calls pay for a second inline slot.
     internal class ParameterCall(RuntimeEnvironment enclosing, bool strictMode, string parameter)
@@ -273,6 +283,11 @@ public class RuntimeEnvironment : ScopeChain<RuntimeValue, RuntimeEnvironment>
         if (name == _directBindingName) return ref _directBindingValue;
         if (name == "this" && this is ParameterCall call) return ref call.Receiver;
         if (this is TwoParameterCall pair && name == pair.SecondName) return ref pair.SecondValue;
+        if (this is SmallLexicalScope scope)
+        {
+            if (name == scope.Layout.Second) return ref scope.SecondValue;
+            if (name == scope.Layout.Third) return ref scope.ThirdValue;
+        }
         return ref Unsafe.NullRef<RuntimeValue>();
     }
 
@@ -288,6 +303,11 @@ public class RuntimeEnvironment : ScopeChain<RuntimeValue, RuntimeEnvironment>
                 yield return _directBindingName!;
             if (this is TwoParameterCall pair)
                 yield return pair.SecondName;
+            if (this is SmallLexicalScope scope)
+            {
+                yield return scope.Layout.Second;
+                if (scope.Layout.Third is { } third) yield return third;
+            }
             if (_values != null)
             {
                 foreach (string name in _values.Keys)
