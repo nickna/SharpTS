@@ -42,6 +42,10 @@ public sealed class SharpTSPromisePrototype : ISharpTSMutableBuiltIn
 
     public bool HasOwnProperty(string name) => _overlay.HasOwnProperty(name);
 
+    internal bool HasIntrinsicThenAndConstructor(ISharpTSCallable then)
+        => _overlay.IsUnmodified("constructor") && _overlay.IsUnmodified("then")
+            && _builtIns.TryGetValue("then", out var original) && ReferenceEquals(then, original);
+
     public bool DeleteProperty(string name) => _overlay.DeleteProperty(name);
 
     public IEnumerable<string> OwnEnumerableKeys() => _overlay.OwnEnumerableKeys();

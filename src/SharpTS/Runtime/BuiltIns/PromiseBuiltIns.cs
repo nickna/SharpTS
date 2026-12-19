@@ -916,6 +916,41 @@ public static class PromiseBuiltIns
         int remaining = 1;
         int index = 0;
 
+        void ResolveAllElement(int slot, object? value)
+        {
+            values[slot] = value;
+            if (--remaining == 0)
+                ResolveCapability(interpreter, capability, new SharpTSArray(values));
+        }
+
+        PromiseResolveCallback CreateAllCallback(int slot)
+        {
+            bool alreadyCalled = false;
+            return new PromiseResolveCallback(value =>
+            {
+                if (alreadyCalled) return;
+                alreadyCalled = true;
+                ResolveAllElement(slot, value);
+            });
+        }
+
+        void QueueFulfilledElement(int slot, SharpTSPromise promise)
+        {
+            // A settled intrinsic promise delivers its value exactly once. Keep
+            // the reaction's FIFO position and registration context, but omit
+            // the unobservable child capability and its task/handler chain.
+            interpreter.NotifyRejectionHandlerAttached(promise);
+            var value = promise.Task.GetAwaiter().GetResult();
+            var context = ExecutionContext.Capture();
+            interpreter.EnqueuePromiseJob(() =>
+            {
+                if (context is null)
+                    ResolveAllElement(slot, value);
+                else
+                    ExecutionContext.Run(context, _ => ResolveAllElement(slot, value), null);
+            });
+        }
+
         while (true)
         {
             object? nextValue;
@@ -991,18 +1026,14 @@ public static class PromiseBuiltIns
                         int elementIndex = index++;
                         EnsureListSlot(values, elementIndex);
                         remaining++;
-                        bool alreadyCalled = false;
-                        var resolveElement = new PromiseResolveCallback(value =>
+                        if (nextPromise is SharpTSPromise fulfilled && fulfilled.Task.IsCompletedSuccessfully
+                            && interpreter.CanDiscardIntrinsicThenResult(fulfilled, constructor, thenCallable))
                         {
-                            if (alreadyCalled) return;
-                            alreadyCalled = true;
-                            values[elementIndex] = value;
-                            if (--remaining == 0)
-                                ResolveCapability(interpreter, capability,
-                                    new SharpTSArray(values));
-                        });
+                            QueueFulfilledElement(elementIndex, fulfilled);
+                            break;
+                        }
                         FunctionBuiltIns.CallWithThis(interpreter, thenCallable, nextPromise,
-                            [resolveElement, capability.Reject]);
+                            [CreateAllCallback(elementIndex), capability.Reject]);
                         break;
                     }
 

@@ -41,6 +41,20 @@ public partial class Interpreter
         return properties;
     }
 
+    // Called after the live "then" lookup. Recheck the descriptors on every
+    // element without invoking a getter that the ordinary call would read again.
+    internal bool CanDiscardIntrinsicThenResult(
+        SharpTSPromise promise, object? constructor, ISharpTSCallable then)
+        => VmEvaluationLease.CurrentInterpreter is null
+            && ReferenceEquals(constructor, PromiseGlobalValue)
+            && ReferenceEquals(promise.IntrinsicConstructor, constructor)
+            && promise.GetType() == typeof(SharpTSPromise) && !promise.HasExplicitPrototype
+            && !promise.HasOwnProperty("constructor") && !promise.HasOwnProperty("then")
+            && GetPromiseConstructorState(constructor) is { } realm
+            && realm.Prototype.HasIntrinsicThenAndConstructor(then)
+            && realm.SymbolProperties.TryGetSymbolAccessor(SharpTSSymbol.Species, out var getter, out _)
+            && getter is PromiseSpeciesGetter;
+
     private sealed class PromiseSpeciesGetter : BuiltInMethod, IUndefinedThisDefault
     {
         internal PromiseSpeciesGetter()
