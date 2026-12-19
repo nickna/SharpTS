@@ -368,7 +368,7 @@ public partial class Interpreter
     /// "'await' can only be used inside async functions." The read-modify-write itself is
     /// identical to the synchronous path. See issue #451.
     /// </summary>
-    private async Task<RuntimeValue> EvaluateIncrementAsync(Expr operand, double delta, bool returnOld)
+    private async ValueTask<RuntimeValue> EvaluateIncrementAsync(Expr operand, double delta, bool returnOld)
     {
         switch (operand)
         {

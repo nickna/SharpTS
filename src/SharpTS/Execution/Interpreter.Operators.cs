@@ -524,7 +524,7 @@ public partial class Interpreter
     /// Async counterpart of <see cref="EvaluatePrefixIncrement"/>; resolves an
     /// <c>await</c>/thenable in the operand's receiver or index (issue #451).
     /// </summary>
-    private Task<RuntimeValue> EvaluatePrefixIncrementAsync(Expr.PrefixIncrement prefix)
+    private ValueTask<RuntimeValue> EvaluatePrefixIncrementAsync(Expr.PrefixIncrement prefix)
     {
         double delta = prefix.Operator.Type == TokenType.PLUS_PLUS ? 1 : -1;
         return EvaluateIncrementAsync(prefix.Operand, delta, returnOld: false);
@@ -534,7 +534,7 @@ public partial class Interpreter
     /// Async counterpart of <see cref="EvaluatePostfixIncrement"/>; resolves an
     /// <c>await</c>/thenable in the operand's receiver or index (issue #451).
     /// </summary>
-    private Task<RuntimeValue> EvaluatePostfixIncrementAsync(Expr.PostfixIncrement postfix)
+    private ValueTask<RuntimeValue> EvaluatePostfixIncrementAsync(Expr.PostfixIncrement postfix)
     {
         double delta = postfix.Operator.Type == TokenType.PLUS_PLUS ? 1 : -1;
         return EvaluateIncrementAsync(postfix.Operand, delta, returnOld: true);

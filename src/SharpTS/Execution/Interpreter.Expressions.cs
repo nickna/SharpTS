@@ -144,7 +144,7 @@ public partial class Interpreter
         return await EvaluateAsync(d.ResultValue);
     }
 
-    internal ValueTask<RuntimeValue> VisitBinaryAsync(Expr.Binary binary) => new(EvaluateBinaryAsync(binary));
+    internal ValueTask<RuntimeValue> VisitBinaryAsync(Expr.Binary binary) => EvaluateBinaryAsync(binary);
     internal ValueTask<RuntimeValue> VisitLogicalAsync(Expr.Logical logical) => EvaluateLogicalAsync(logical);
     internal ValueTask<RuntimeValue> VisitNullishCoalescingAsync(Expr.NullishCoalescing nc) => EvaluateNullishCoalescingAsync(nc);
     internal ValueTask<RuntimeValue> VisitTernaryAsync(Expr.Ternary ternary) => EvaluateTernaryAsync(ternary);
@@ -154,7 +154,7 @@ public partial class Interpreter
     internal async ValueTask<RuntimeValue> VisitDeleteAsync(Expr.Delete delete) => RuntimeValue.FromBoolean(await DeleteCore(_asyncContext, delete));
     internal ValueTask<RuntimeValue> VisitVariableAsync(Expr.Variable variable) => new(LookupVariableRV(variable.Name, variable));
     internal ValueTask<RuntimeValue> VisitAssignAsync(Expr.Assign assign) => EvaluateAssignAsync(assign);
-    internal ValueTask<RuntimeValue> VisitCallAsync(Expr.Call call) => new(EvaluateCallAsync(call));
+    internal ValueTask<RuntimeValue> VisitCallAsync(Expr.Call call) => EvaluateCallAsync(call);
     internal ValueTask<RuntimeValue> VisitGetAsync(Expr.Get get) => EvaluateGetCore(_asyncContext, get);
     internal ValueTask<RuntimeValue> VisitSetAsync(Expr.Set set) => EvaluateSetCore(_asyncContext, set);
     internal ValueTask<RuntimeValue> VisitGetPrivateAsync(Expr.GetPrivate gp) => new(EvaluateGetPrivateAsync(gp));
@@ -177,8 +177,8 @@ public partial class Interpreter
     internal ValueTask<RuntimeValue> VisitLogicalSetAsync(Expr.LogicalSet logicalSet) => EvaluateLogicalSetCore(_asyncContext, logicalSet);
     internal ValueTask<RuntimeValue> VisitLogicalSetPrivateAsync(Expr.LogicalSetPrivate logicalSet) => EvaluateLogicalSetPrivateCore(_asyncContext, logicalSet);
     internal ValueTask<RuntimeValue> VisitLogicalSetIndexAsync(Expr.LogicalSetIndex logicalSetIndex) => EvaluateLogicalSetIndexCore(_asyncContext, logicalSetIndex);
-    internal ValueTask<RuntimeValue> VisitPrefixIncrementAsync(Expr.PrefixIncrement prefix) => new(EvaluatePrefixIncrementAsync(prefix));
-    internal ValueTask<RuntimeValue> VisitPostfixIncrementAsync(Expr.PostfixIncrement postfix) => new(EvaluatePostfixIncrementAsync(postfix));
+    internal ValueTask<RuntimeValue> VisitPrefixIncrementAsync(Expr.PrefixIncrement prefix) => EvaluatePrefixIncrementAsync(prefix);
+    internal ValueTask<RuntimeValue> VisitPostfixIncrementAsync(Expr.PostfixIncrement postfix) => EvaluatePostfixIncrementAsync(postfix);
     internal ValueTask<RuntimeValue> VisitArrowFunctionAsync(Expr.ArrowFunction arrow) => new(EvaluateArrowFunction(arrow));
     internal ValueTask<RuntimeValue> VisitTemplateLiteralAsync(Expr.TemplateLiteral template) => new(EvaluateTemplateLiteralAsync(template));
     internal ValueTask<RuntimeValue> VisitTaggedTemplateLiteralAsync(Expr.TaggedTemplateLiteral tagged) => new(EvaluateTaggedTemplateLiteralAsync(tagged));

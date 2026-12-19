@@ -1936,7 +1936,7 @@ public partial class Interpreter
     /// </summary>
     /// <param name="stmt">The statement to execute.</param>
     /// <returns>A task containing the execution result.</returns>
-    internal async Task<ExecutionResult> ExecuteStatementAsync(Stmt stmt)
+    internal async ValueTask<ExecutionResult> ExecuteStatementAsync(Stmt stmt)
     {
         DebugController?.OnSafePoint(this, stmt, _environment, _currentModule);
         return await DispatchStmtAsync(stmt);

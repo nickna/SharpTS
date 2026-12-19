@@ -122,7 +122,7 @@ internal sealed class AsyncEvaluationContext : IEvaluationContext
     public ValueTask<ExecutionResult> ExecuteStmtAsync(Stmt stmt)
     {
         // Async path: use the async executor
-        return new ValueTask<ExecutionResult>(_interpreter.ExecuteStatementAsync(stmt));
+        return _interpreter.ExecuteStatementAsync(stmt);
     }
 
     public async ValueTask YieldToSchedulerAsync()
