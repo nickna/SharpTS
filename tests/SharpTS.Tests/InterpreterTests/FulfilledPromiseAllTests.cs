@@ -53,6 +53,19 @@ public sealed class FulfilledPromiseAllTests
     }
 
     [Fact]
+    public void ResultThenGetterRuntimeErrorRejectsWithoutInterruptingCheckpoint()
+    {
+        const string source = """
+            const big: any = 1n;
+            Object.defineProperty(Array.prototype, "then", { configurable: true, get: () => +big });
+            const result = Promise.all([Promise.resolve(1)]);
+            const handled = result.catch((error: any) => console.log(error.name));
+            queueMicrotask(() => console.log("tick"));
+            """;
+        Assert.Equal("tick\nTypeError\n", TestHarness.RunInterpreted(source));
+    }
+
+    [Fact]
     public void SpeciesChangeDuringIterationIsObservedAndClosesIterator()
     {
         const string source = """

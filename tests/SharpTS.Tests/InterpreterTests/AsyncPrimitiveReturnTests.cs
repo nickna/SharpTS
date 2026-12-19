@@ -18,8 +18,9 @@ public sealed class AsyncPrimitiveReturnTests
         new VariableResolver(interpreter).Resolve(statements);
         var identity = Assert.IsType<SharpTSAsyncFunction>(interpreter.InterpretRepl(statements));
         Assert.True(interpreter.CanOmitSynchronousScope);
-        var first = Assert.IsType<SharpTSPromise>(identity.Call(interpreter, [null]));
-        var second = Assert.IsType<SharpTSPromise>(identity.Call(interpreter, [null]));
+        ISharpTSCallable callable = identity;
+        var first = Assert.IsType<SharpTSPromise>(callable.Call(interpreter, [null]));
+        var second = Assert.IsType<SharpTSPromise>(callable.Call(interpreter, [null]));
         Assert.NotSame(first, second);
         Assert.Same(interpreter.PromiseGlobalValue, first.IntrinsicConstructor);
         Assert.Null(await first.Task);

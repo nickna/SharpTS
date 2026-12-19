@@ -1484,6 +1484,20 @@ public static class PromiseBuiltIns
             completion.TrySetException(new SharpTSPromiseRejectedException(ex.Value));
             return;
         }
+        catch (SharpTSPromiseRejectedException ex)
+        {
+            completion.TrySetException(ex);
+            return;
+        }
+        catch (Exception ex) when (ex is not (Exceptions.WorkerTerminatedException or OperationCanceledException))
+        {
+            // Accessors can also signal a JS error via a host exception. The
+            // resolve callback already won the first-call check, so reject the
+            // capability here instead of letting the error escape its job.
+            var reason = interpreter.CoerceCaughtValueForBinding(interpreter.TranslateException(ex));
+            completion.TrySetException(new SharpTSPromiseRejectedException(reason));
+            return;
+        }
 
         if (then is not ISharpTSCallable thenCallable)
         {
