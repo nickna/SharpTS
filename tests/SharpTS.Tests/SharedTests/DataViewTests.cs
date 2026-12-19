@@ -554,5 +554,85 @@ public class DataViewTests
         Assert.Equal("1\n2\n", output);
     }
 
+
+    #endregion
+
+    #region Numeric Setter Coercion Tests
+
+    [Theory, ModeData]
+    public void DataView_IntegerSettersCoerceStringsAndObjects(ExecutionMode mode)
+    {
+        // Issue #4103: the interpreted DataView setters passed the raw argument to
+        // the runtime, so a numeric string or an object with valueOf became 0.
+        // ECMA-262 ToNumber coercion (strings, ToPrimitive/valueOf) must be applied
+        // before the integer truncation, matching Node and the compiled backend.
+        const string source = """
+            const v = new DataView(new ArrayBuffer(16));
+            v.setUint8(0, "255" as any);
+            v.setUint8(1, "  42  " as any);
+            v.setUint8(2, "0x10" as any);
+            v.setUint8(3, "" as any);
+            v.setUint8(4, "abc" as any);
+            let calls = 0;
+            const o: any = { valueOf() { calls++; return 123; } };
+            v.setUint16(6, o);
+            console.log(v.getUint8(0), v.getUint8(1), v.getUint8(2), v.getUint8(3), v.getUint8(4));
+            console.log(v.getUint16(6), calls);
+            """;
+        Assert.Equal("255 42 16 0 0\n123 1\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void DataView_SettersUseValueOfBeforeToStringForObjects(ExecutionMode mode)
+    {
+        // A Number-hint ToPrimitive runs valueOf first, then toString; a valueOf
+        // returning an object falls through to toString; a throwing valueOf propagates.
+        const string source = """
+            const v = new DataView(new ArrayBuffer(8));
+            let log: string[] = [];
+            const a: any = { valueOf() { log.push("valueOf"); return 7; }, toString() { log.push("toString"); return "9"; } };
+            v.setUint8(0, a);
+            console.log(v.getUint8(0), log.join(","));
+            let log2: string[] = [];
+            const b: any = { valueOf() { log2.push("valueOf"); return {}; }, toString() { log2.push("toString"); return "11"; } };
+            v.setUint8(1, b);
+            console.log(v.getUint8(1), log2.join(","));
+            const boom: any = { valueOf() { throw new Error("boom"); } };
+            try { v.setUint8(2, boom); console.log("no-throw"); }
+            catch (e: any) { console.log("throw", e.message); }
+            """;
+        Assert.Equal("7 valueOf\n11 valueOf,toString\nthrow boom\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void DataView_IntegerSettersCoercePrimitivesAndRejectBigInt(ExecutionMode mode)
+    {
+        // Booleans/null/undefined coerce to 0/1/NaN(->0); BigInt is a TypeError for
+        // a number setter (ToNumber of a BigInt throws per ECMA-262).
+        const string source = """
+            const v = new DataView(new ArrayBuffer(8));
+            v.setUint8(0, true as any);
+            v.setUint8(1, null as any);
+            v.setUint8(2, undefined as any);
+            console.log(v.getUint8(0), v.getUint8(1), v.getUint8(2));
+            try { v.setUint8(3, 5n as any); console.log("no-throw"); }
+            catch (e: any) { console.log(e.name); }
+            """;
+        Assert.Equal("1 0 0\nTypeError\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void DataView_FloatSettersCoerceStrings(ExecutionMode mode)
+    {
+        // The same ToNumber path must apply to the float setters.
+        const string source = """
+            const v = new DataView(new ArrayBuffer(12));
+            v.setFloat64(0, "3.5" as any);
+            v.setFloat32(8, "  -2.25 " as any);
+            console.log(v.getFloat64(0), v.getFloat32(8));
+            """;
+        Assert.Equal("3.5 -2.25\n", TestHarness.Run(source, mode));
+    }
+
     #endregion
 }
