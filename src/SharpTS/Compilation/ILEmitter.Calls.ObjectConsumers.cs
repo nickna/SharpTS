@@ -9,36 +9,51 @@ public partial class ILEmitter
     private readonly Dictionary<LocalBuilder, (Dictionary<string, LocalBuilder> Fields,
         IReadOnlyDictionary<Expr.Get, ObjectConsumerInfo> Methods)> _privateLoopReceivers = [];
 
-    private void RegisterPrivateLoopMethods(Stmt.Var declaration, LocalBuilder receiver)
+    private bool TryInitializePrivateLoopReceiver(Stmt.Var declaration, LocalBuilder receiver, bool constructed)
     {
         if (declaration.Initializer is not Expr.New { Callee: Expr.Variable name } construction
-            || _ctx.TypeMap?.GetPrivateLoopMethods(construction) is not { } methods
+            || _ctx.TypeMap?.GetPrivateLoopReceiver(construction) is not { } plan
             || _ctx.ClassRegistry is not { } classes)
-            return;
+            return false;
 
-        // The ordinary constructor has already run. Only its exact receiver's
-        // private numeric lifetime is represented by these CLR locals.
+        // A private method lifetime alone doesn't make the constructor pure.
+        // Keep the ordinary initialization for dynamic or debugger-visible
+        // receivers, then copy their fields as before.
+        if (!constructed && (plan.InitialValues is null || _ctx.Locals.SymbolSink != null
+            || _ctx.TypeMapper.RequiresReceiverConstruction(_ctx.TypeMap.Get(construction))
+            || _ctx.TypeMapper.IsDynamicClassInstance(_ctx.TypeMap.Get(construction))
+            || _ctx.TypeMapper.HeldClassConstructions?.HasCanonicalReference(name) != true
+            || IsRuntimeClassDeclarationReference(name)))
+            return false;
+
         string owner = _ctx.ResolveClassName(_ctx.TypeMap.Get(construction), name.Name.Lexeme);
-        if (!_ctx.Classes.TryGetValue(owner, out var receiverType)) return;
+        if (!_ctx.Classes.TryGetValue(owner, out var receiverType)) return false;
         var getters = new List<PrimitiveGuestField>();
-        foreach (var fieldName in methods.Values.SelectMany(method => method.NumericFields).Distinct(StringComparer.Ordinal))
+        foreach (var fieldName in plan.Methods.Values.SelectMany(method => method.NumericFields).Distinct(StringComparer.Ordinal))
         {
             if (!classes.TryGetPrimitiveGuestField(owner, fieldName, out var field)
-                || !_ctx.Types.IsDouble(field.NativeType) || !classes.CanUseNativePrimitiveField(field))
-                return;
+                || !_ctx.Types.IsDouble(field.NativeType) || !classes.CanUseNativePrimitiveField(field)
+                || (!constructed && !plan.InitialValues!.ContainsKey(field.SourceName)))
+                return false;
             getters.Add(field);
         }
         Dictionary<string, LocalBuilder> fields = new(StringComparer.Ordinal);
         foreach (var field in getters)
         {
             var slot = IL.DeclareLocal(_ctx.Types.Double);
-            IL.Emit(OpCodes.Ldloc, receiver);
-            IL.Emit(OpCodes.Castclass, receiverType);
-            IL.Emit(OpCodes.Callvirt, field.NativeGetter);
+            if (constructed)
+            {
+                IL.Emit(OpCodes.Ldloc, receiver);
+                IL.Emit(OpCodes.Castclass, receiverType);
+                IL.Emit(OpCodes.Callvirt, field.NativeGetter);
+            }
+            else
+                IL.Emit(OpCodes.Ldc_R8, plan.InitialValues![field.SourceName]);
             IL.Emit(OpCodes.Stloc, slot);
             fields.Add(field.SourceName, slot);
         }
-        _privateLoopReceivers[receiver] = (fields, methods);
+        _privateLoopReceivers[receiver] = (fields, plan.Methods);
+        return true;
     }
 
     private bool TryEmitPromotedObjectConsumer(Expr.Call call)

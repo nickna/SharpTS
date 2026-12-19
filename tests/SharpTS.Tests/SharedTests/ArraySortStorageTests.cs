@@ -6,6 +6,48 @@ namespace SharpTS.Tests.SharedTests;
 public class ArraySortStorageTests
 {
     [Theory, ModeData]
+    public void Sort_DenseRecordsExcludeUndefinedAndKeepStableNaNTies(ExecutionMode mode)
+    {
+        const string source = """
+            interface Item { key: number; }
+            const first: Item = { key: Infinity };
+            const second: Item = { key: Infinity };
+            const small: Item = { key: 1 };
+            const rows: Item[] = [undefined as any, first, small, undefined as any, second];
+            rows.sort((a: Item, b: Item): number => a.key - b.key);
+            console.log(rows[0] === small, rows[1] === first, rows[2] === second);
+            console.log(rows.length, rows[3] === undefined, rows[4] === undefined, 3 in rows, 4 in rows);
+            """;
+        Assert.Equal("true true true\n5 true true true true\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void Sort_UsesOriginalRecordSnapshotAndSkipsWriteBackOnThrow(ExecutionMode mode)
+    {
+        const string source = """
+            interface Item { key: number; }
+            const high: Item = { key: 3 };
+            const low: Item = { key: 1 };
+            const mid: Item = { key: 2 };
+            const rows: Item[] = [high, low, mid];
+            rows.sort((a: Item, b: Item): number => {
+                rows[2] = high;
+                return a.key - b.key;
+            });
+            console.log(rows[0] === low, rows[1] === mid, rows[2] === high);
+            try {
+                rows.sort((a: Item, b: Item): number => {
+                    rows[1] = low;
+                    throw high;
+                });
+            } catch (error) {
+                console.log(error === high, rows[0] === low, rows[1] === low, rows[2] === high);
+            }
+            """;
+        Assert.Equal("true true true\ntrue true true true\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
     public void Sort_CollectsInheritedValuesFromForeignArrayPrototype(ExecutionMode mode)
     {
         const string source = """

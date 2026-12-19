@@ -112,6 +112,8 @@ public class EmitterSyncTests
             // --- Genuinely different behavior ---
             // (EmitReturn/EmitTryCatch are inherited from AsyncFunctionMoveNextEmitter; break/continue/
             //  loop-nav/EmitBranchToLabel from StateMachineExitRoutingEmitter — see those entries above.)
+            "EmitFor",              // #4189: initialize the private sum field before the shared loop and publish it on exit
+            "TryEmitDiscardedExpression", // #4189: resume the sum update without spilling its left operand across await
             "EmitForOf",            // for-await-of protocol dispatch
             "EmitLabeledStatement", // Labeled continue for for loops (base doesn't handle correctly)
             // (EmitAwait is inherited from AsyncFunctionMoveNextEmitter since #1122 — see above.)

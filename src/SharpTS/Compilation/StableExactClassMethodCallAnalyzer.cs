@@ -26,14 +26,15 @@ internal static class StableExactClassMethodCallAnalyzer
             return;
 
         var visitor = new Visitor(typeMap);
-        var sources = new ClassSources();
+        var sources = new ClassSources(typeMap);
         foreach (var statement in program)
         {
             visitor.Visit(statement);
             sources.Visit(statement);
         }
 
-        Dictionary<BindingSymbol, (Expr.New Construction, IReadOnlyDictionary<Expr.Get, ObjectConsumerInfo> Methods,
+        sources.CheckConstructorBindings(program);
+        Dictionary<BindingSymbol, (Expr.New Construction, PrivateLoopReceiverInfo Receiver,
             HashSet<Token> AllowedUses)> privateReceivers = new(ReferenceEqualityComparer.Instance);
         bool stableConstructors = !features.UsesWithEnvironment && !sources.MayWriteUnknownBinding
             && !sources.Classes.Keys.Any(sources.Names.Contains);
@@ -44,7 +45,7 @@ internal static class StableExactClassMethodCallAnalyzer
                 || !visitor.Calls.TryGetValue(key, out var calls))
                 continue;
 
-            var targets = NativeFieldTargets(candidate.Construction, calls, sources.Classes, typeMap);
+            var targets = NativeFieldTargets(candidate.Construction, calls, sources, typeMap, out var baseClass);
             bool privateLoop = key.Scope != 0 && stableConstructors && !sources.Names.Contains(key.Name)
                 && targets != null && calls.Any(visitor.LoopCalls.Contains)
                 && typeMapper.HeldClassConstructions?.RequiresValueConstruction(candidate.Construction) == false;
@@ -76,27 +77,78 @@ internal static class StableExactClassMethodCallAnalyzer
             {
                 HashSet<Token> uses = new(ReferenceEqualityComparer.Instance) { candidate.Declaration };
                 foreach (var method in calls) uses.Add(((Expr.Variable)method.Object).Name);
-                privateReceivers[candidate.Binding] = (candidate.Construction, loopMethods, uses);
+                var values = baseClass == null ? null :
+                    StableClassLocalScalarReplacementAnalyzer.GetNumericConstructorValues(baseClass, candidate.Construction);
+                privateReceivers[candidate.Binding] = (candidate.Construction, new(loopMethods, values), uses);
             }
         }
 
         typeMap.RemoveBindingsWithUntrackedUses(privateReceivers, plan => plan.AllowedUses);
         foreach (var plan in privateReceivers.Values)
-            typeMap.MarkPrivateLoopMethods(plan.Construction, plan.Methods);
+            typeMap.MarkPrivateLoopReceiver(plan.Construction, plan.Receiver);
 
         foreach (var method in visitor.ImmediateCalls)
         {
             if (typeMapper.IsDynamicClassInstance(typeMap.Get(method.Object))) continue;
             typeMap.MarkStableExactPrimitiveMethodCall(method);
             if (method.Object is Expr.New construction &&
-                NativeFieldTargets(construction, [method], sources.Classes, typeMap) is { } targets)
+                NativeFieldTargets(construction, [method], sources, typeMap, out _) is { } targets)
                 typeMap.MarkNativePrimitiveFieldMethodCall(method, targets[method].Depth);
         }
     }
 
-    private sealed class ClassSources : StableFunctionBindingAnalyzer.WrittenNameCollector
+    private sealed class ClassSources(TypeMap map) : StableFunctionBindingAnalyzer.WrittenNameCollector
     {
         internal Dictionary<string, Stmt.Class?> Classes { get; } = new(StringComparer.Ordinal);
+        private readonly Dictionary<BindingSymbol, HashSet<Token>> _constructorUses = new(ReferenceEqualityComparer.Instance);
+
+        // Limit constructor elision to top-level declarations whose only value
+        // uses are direct construction and simple heritage references. In
+        // particular an alias may expose the constructor or its prototype.
+        internal void CheckConstructorBindings(List<Stmt> program)
+        {
+            Dictionary<BindingSymbol, BindingSymbol> parents = new(ReferenceEqualityComparer.Instance);
+            foreach (var declaration in program.OfType<Stmt.Class>())
+            {
+                if (Track(declaration.Name) is { } child &&
+                    declaration.SuperclassExpr is Expr.Variable parent && Track(parent.Name) is { } ancestor)
+                    parents[child] = ancestor;
+            }
+            map.RemoveBindingsWithUntrackedUses(_constructorUses, uses => uses);
+
+            // An escaped subclass exposes its parent constructor through its
+            // prototype chain. Remove each ancestor at most once, even in a cycle.
+            foreach (var child in parents.Keys)
+            {
+                if (_constructorUses.ContainsKey(child)) continue;
+                var current = child;
+                while (parents.TryGetValue(current, out var parent) && _constructorUses.Remove(parent))
+                    current = parent;
+            }
+        }
+
+        private BindingSymbol? Track(Token name)
+        {
+            if (map.GetValueBinding(name) is not { } binding) return null;
+            if (!_constructorUses.TryGetValue(binding, out var uses))
+                _constructorUses[binding] = uses = new(ReferenceEqualityComparer.Instance);
+            uses.Add(name);
+            return binding;
+        }
+
+        protected override void VisitNew(Expr.New expression)
+        {
+            if (expression.Callee is Expr.Variable name) Track(name.Name);
+            base.VisitNew(expression);
+        }
+
+        internal bool HasPrivateConstructor(Stmt.Class declaration) =>
+            map.GetValueBinding(declaration.Name) is { } binding &&
+            _constructorUses.TryGetValue(binding, out var uses) && uses.Contains(declaration.Name) &&
+            declaration.StaticInitializers is not { Count: > 0 } && !declaration.IsAbstract &&
+            declaration.Methods.All(m => !m.IsStatic && !m.IsPrivate &&
+                m.Parameters.All(p => p.Decorators is not { Count: > 0 } && p.DestructuredProperties is null));
+
         protected override void VisitClass(Stmt.Class statement)
         {
             if (!Classes.TryAdd(statement.Name.Lexeme, statement)) Classes[statement.Name.Lexeme] = null;
@@ -105,8 +157,10 @@ internal static class StableExactClassMethodCallAnalyzer
     }
 
     private static Dictionary<Expr.Get, (int Depth, Stmt.Function Method)>? NativeFieldTargets(Expr.New construction, IReadOnlyList<Expr.Get> calls,
-        Dictionary<string, Stmt.Class?> classes, TypeMap map)
+        ClassSources sources, TypeMap map, out Stmt.Class? privateBase)
     {
+        privateBase = null;
+        var classes = sources.Classes;
         if (construction.Callee is not Expr.Variable name ||
             !classes.TryGetValue(name.Name.Lexeme, out var source) || source is null ||
             map.Get(construction) is not TypeInfo.Instance receiver ||
@@ -137,6 +191,7 @@ internal static class StableExactClassMethodCallAnalyzer
             source = next;
         }
         if (!InitializesNativeFields(source, construction, map)) return null;
+        if (chain.All(sources.HasPrivateConstructor)) privateBase = source;
 
         Dictionary<Expr.Get, (int Depth, Stmt.Function Method)> targets = new(ReferenceEqualityComparer.Instance);
         foreach (var call in calls)

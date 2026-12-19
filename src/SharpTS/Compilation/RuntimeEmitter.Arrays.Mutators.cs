@@ -2518,10 +2518,10 @@ public partial class RuntimeEmitter
         // 2. Sort only the defined values
         // 3. Append undefined values at the end
 
-        var definedLocal = il.DeclareLocal(_types.ListOfObject);      // List of defined elements
-        var undefinedCountLocal = il.DeclareLocal(_types.Int32);       // Count of undefined elements
-        var holeCountLocal = il.DeclareLocal(_types.Int32);
+        var undefinedCountLocal = il.DeclareLocal(_types.Int32);
         var sortLengthLocal = il.DeclareLocal(_types.Int32);
+        var nLocal = il.DeclareLocal(_types.Int32);          // number of defined values
+        var srcLocal = il.DeclareLocal(_types.ObjectArray);  // independent merge snapshot
         var iLocal = il.DeclareLocal(_types.Int32);
         var jLocal = il.DeclareLocal(_types.Int32);
         var str1Local = il.DeclareLocal(_types.String);
@@ -2530,134 +2530,162 @@ public partial class RuntimeEmitter
         LocalBuilder? isLazyLocal = null;
         LocalBuilder? observableReceiverLocal = null;
         LocalBuilder? denseFastPathLocal = null;
-        if (observeProperties)
-        {
-            EmitHoistedLazyCheck(il, runtime, out isLazyLocal, out observableReceiverLocal);
-            denseFastPathLocal = il.DeclareLocal(_types.Boolean);
-        }
-
-        // === Phase 1: Partition defined vs undefined ===
-        // defined = new List<object>()
-        il.Emit(OpCodes.Newobj, _types.GetConstructor(_types.ListOfObject, _types.EmptyTypes));
-        il.Emit(OpCodes.Stloc, definedLocal);
-
-        // undefinedCount = 0
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Stloc, undefinedCountLocal);
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Stloc, holeCountLocal);
 
         // SortIndexedProperties snapshots len before any indexed getter runs.
         il.Emit(OpCodes.Ldloc, listLocal);
         il.Emit(OpCodes.Callvirt, _types.GetProperty(_types.ListOfObject, "Count").GetGetMethod()!);
         il.Emit(OpCodes.Stloc, sortLengthLocal);
 
+        // === Phase 1: Collect defined values into the first merge buffer ===
+        var generalPartition = il.DefineLabel();
+        var snapshotReady = il.DefineLabel();
+        var toArray = _types.GetMethod(_types.ListOfObject, "ToArray", _types.EmptyTypes);
         if (observeProperties)
         {
-            il.Emit(OpCodes.Ldloc, observableReceiverLocal!);
+            EmitHoistedLazyCheck(il, runtime, out isLazyLocal, out observableReceiverLocal);
+            denseFastPathLocal = il.DeclareLocal(_types.Boolean);
+            il.Emit(OpCodes.Ldloc, observableReceiverLocal);
             il.Emit(OpCodes.Ldloc, sortLengthLocal);
             il.Emit(OpCodes.Call, runtime.ArrayOperations.SortCanUseDenseFastPath);
-            il.Emit(OpCodes.Stloc, denseFastPathLocal!);
+            il.Emit(OpCodes.Brfalse, generalPartition);
+
+            // The guard excludes observable reads. Count directly in the backing
+            // store so a hole can bail out before any guest Get or large allocation.
+            EmitDenseScan(copy: false);
+            il.Emit(OpCodes.Ldc_I4_1);
+            il.Emit(OpCodes.Stloc, denseFastPathLocal);
+            il.Emit(OpCodes.Ldloc, sortLengthLocal);
+            il.Emit(OpCodes.Ldloc, nLocal);
+            il.Emit(OpCodes.Sub);
+            il.Emit(OpCodes.Stloc, undefinedCountLocal);
+
+            // The common all-defined case needs just the bulk snapshot. If
+            // undefined is present, only defined values may enter the merge.
+            var compact = il.DefineLabel();
+            il.Emit(OpCodes.Ldloc, undefinedCountLocal);
+            il.Emit(OpCodes.Brtrue, compact);
+            il.Emit(OpCodes.Ldloc, listLocal);
+            il.Emit(OpCodes.Callvirt, toArray);
+            il.Emit(OpCodes.Stloc, srcLocal);
+            il.Emit(OpCodes.Br, snapshotReady);
+
+            il.MarkLabel(compact);
+            il.Emit(OpCodes.Ldloc, nLocal);
+            il.Emit(OpCodes.Newarr, _types.Object);
+            il.Emit(OpCodes.Stloc, srcLocal);
+            EmitDenseScan(copy: true);
+            il.Emit(OpCodes.Br, snapshotReady);
         }
 
-        // for (i = 0; i < list.Count; i++)
+        // Sparse or observable receivers must collect in order, once per index.
+        // Their number of present entries is unknown until the final getter runs.
+        il.MarkLabel(generalPartition);
+        if (observeProperties)
+        {
+            il.Emit(OpCodes.Ldc_I4_0);
+            il.Emit(OpCodes.Stloc, denseFastPathLocal!);
+        }
+        var definedLocal = il.DeclareLocal(_types.ListOfObject);
+        il.Emit(OpCodes.Newobj, _types.GetConstructor(_types.ListOfObject, _types.EmptyTypes));
+        il.Emit(OpCodes.Stloc, definedLocal);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Stloc, undefinedCountLocal);
         il.Emit(OpCodes.Ldc_I4_0);
         il.Emit(OpCodes.Stloc, iLocal);
 
         var partitionLoopStart = il.DefineLabel();
         var partitionLoopCondition = il.DefineLabel();
         var isUndefinedLabel = il.DefineLabel();
-        var isHoleLabel = il.DefineLabel();
-        var densePathFoundHole = il.DefineLabel();
         var partitionNext = il.DefineLabel();
 
         il.Emit(OpCodes.Br, partitionLoopCondition);
-
         il.MarkLabel(partitionLoopStart);
-        // element = Get(O, i), preserving live accessor/prototype reads for sort.
         if (observeProperties)
-        {
-            var observableElementLoad = il.DefineLabel();
-            var elementLoaded = il.DefineLabel();
-            il.Emit(OpCodes.Ldloc, denseFastPathLocal!);
-            il.Emit(OpCodes.Brfalse, observableElementLoad);
-            il.Emit(OpCodes.Ldloc, listLocal);
-            il.Emit(OpCodes.Ldloc, iLocal);
-            il.Emit(OpCodes.Callvirt,
-                _types.GetProperty(_types.ListOfObject, "Item").GetGetMethod()!);
-            il.Emit(OpCodes.Br, elementLoaded);
-            il.MarkLabel(observableElementLoad);
             EmitElementLoad(il, iLocal, runtime.ArrayOperations, isLazyLocal!);
-            il.MarkLabel(elementLoaded);
-        }
         else
-        {
-            il.Emit(OpCodes.Ldloc, listLocal);
-            il.Emit(OpCodes.Ldloc, iLocal);
-            il.Emit(OpCodes.Callvirt, _types.GetProperty(_types.ListOfObject, "Item").GetGetMethod()!);
-        }
+            EmitRawElement();
         il.Emit(OpCodes.Stloc, elementLocal);
-
-        // if (element is $Undefined || element is $ArrayHole) undefinedCount++ else defined.Add(element)
-        // ECMA-262 sort moves both undefined values AND holes to the end, regardless
-        // of comparefn. Pre-fix only $Undefined was partitioned; holes (sentinel
-        // distinct from undefined) stayed at their original positions, so
-        // `new Array(2); x[1]=1; x.sort(cmp)` left `[<hole>, 1]` rather than
-        // `[1, undefined]`.
         il.Emit(OpCodes.Ldloc, elementLocal);
         il.Emit(OpCodes.Isinst, runtime.Sentinels.UndefinedType);
         il.Emit(OpCodes.Brtrue, isUndefinedLabel);
-
         il.Emit(OpCodes.Ldloc, elementLocal);
         il.Emit(OpCodes.Isinst, runtime.ArrayStorage.HoleType);
-        il.Emit(OpCodes.Brtrue, observeProperties ? densePathFoundHole : isUndefinedLabel);
-
-        // Not undefined or hole: defined.Add(element)
+        // sort deletes the remaining tail. toSorted materializes holes as undefined.
+        il.Emit(OpCodes.Brtrue, observeProperties ? partitionNext : isUndefinedLabel);
         il.Emit(OpCodes.Ldloc, definedLocal);
         il.Emit(OpCodes.Ldloc, elementLocal);
         il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.ListOfObject, "Add", _types.Object));
         il.Emit(OpCodes.Br, partitionNext);
 
-        // Is undefined: undefinedCount++
         il.MarkLabel(isUndefinedLabel);
-        il.Emit(OpCodes.Ldloc, undefinedCountLocal);
-        il.Emit(OpCodes.Ldc_I4_1);
-        il.Emit(OpCodes.Add);
-        il.Emit(OpCodes.Stloc, undefinedCountLocal);
-        il.Emit(OpCodes.Br, partitionNext);
-
-        if (observeProperties)
-        {
-            // The descriptor/prototype guard makes raw hole reads equivalent
-            // to HasProperty/Get, but a hole disqualifies direct write-back.
-            // Recording that here folds the dense check into partitioning and
-            // avoids a separate O(n) pre-scan for the common packed case.
-            il.MarkLabel(densePathFoundHole);
-            il.Emit(OpCodes.Ldc_I4_0);
-            il.Emit(OpCodes.Stloc, denseFastPathLocal!);
-            il.Emit(OpCodes.Br, isHoleLabel);
-        }
-
-        // Sort preserves holes as absent properties at the tail. Copying
-        // toSorted deliberately stays dense, so only the mutating path uses
-        // this separate counter.
-        il.MarkLabel(isHoleLabel);
-        il.Emit(OpCodes.Ldloc, holeCountLocal);
-        il.Emit(OpCodes.Ldc_I4_1);
-        il.Emit(OpCodes.Add);
-        il.Emit(OpCodes.Stloc, holeCountLocal);
-
+        Increment(undefinedCountLocal);
         il.MarkLabel(partitionNext);
-        // i++
-        il.Emit(OpCodes.Ldloc, iLocal);
-        il.Emit(OpCodes.Ldc_I4_1);
-        il.Emit(OpCodes.Add);
-        il.Emit(OpCodes.Stloc, iLocal);
-
+        Increment(iLocal);
         il.MarkLabel(partitionLoopCondition);
         il.Emit(OpCodes.Ldloc, iLocal);
         il.Emit(OpCodes.Ldloc, sortLengthLocal);
         il.Emit(OpCodes.Blt, partitionLoopStart);
+        il.Emit(OpCodes.Ldloc, definedLocal);
+        il.Emit(OpCodes.Callvirt, toArray);
+        il.Emit(OpCodes.Stloc, srcLocal);
+        il.Emit(OpCodes.Ldloc, srcLocal);
+        il.Emit(OpCodes.Ldlen);
+        il.Emit(OpCodes.Conv_I4);
+        il.Emit(OpCodes.Stloc, nLocal);
+        il.MarkLabel(snapshotReady);
+
+        void EmitRawElement()
+        {
+            il.Emit(OpCodes.Ldloc, listLocal);
+            il.Emit(OpCodes.Ldloc, iLocal);
+            il.Emit(OpCodes.Callvirt, _types.GetProperty(_types.ListOfObject, "Item").GetGetMethod()!);
+        }
+
+        void Increment(LocalBuilder local)
+        {
+            il.Emit(OpCodes.Ldloc, local);
+            il.Emit(OpCodes.Ldc_I4_1);
+            il.Emit(OpCodes.Add);
+            il.Emit(OpCodes.Stloc, local);
+        }
+
+        void EmitDenseScan(bool copy)
+        {
+            var test = il.DefineLabel();
+            var read = il.DefineLabel();
+            var next = il.DefineLabel();
+            il.Emit(OpCodes.Ldc_I4_0);
+            il.Emit(OpCodes.Stloc, iLocal);
+            il.Emit(OpCodes.Ldc_I4_0);
+            il.Emit(OpCodes.Stloc, nLocal);
+            il.Emit(OpCodes.Br, test);
+            il.MarkLabel(read);
+            EmitRawElement();
+            il.Emit(OpCodes.Stloc, elementLocal);
+            if (!copy)
+            {
+                il.Emit(OpCodes.Ldloc, elementLocal);
+                il.Emit(OpCodes.Isinst, runtime.ArrayStorage.HoleType);
+                il.Emit(OpCodes.Brtrue, generalPartition);
+            }
+            il.Emit(OpCodes.Ldloc, elementLocal);
+            il.Emit(OpCodes.Isinst, runtime.Sentinels.UndefinedType);
+            il.Emit(OpCodes.Brtrue, next);
+            if (copy)
+            {
+                il.Emit(OpCodes.Ldloc, srcLocal);
+                il.Emit(OpCodes.Ldloc, nLocal);
+                il.Emit(OpCodes.Ldloc, elementLocal);
+                il.Emit(OpCodes.Stelem_Ref);
+            }
+            Increment(nLocal);
+            il.MarkLabel(next);
+            Increment(iLocal);
+            il.MarkLabel(test);
+            il.Emit(OpCodes.Ldloc, iLocal);
+            il.Emit(OpCodes.Ldloc, sortLengthLocal);
+            il.Emit(OpCodes.Blt, read);
+        }
 
         // === Phase 2: Sort defined elements — stable bottom-up merge sort (Θ(n log n), #877) ===
         // Replaces the prior in-place insertion sort (Θ(n²)), which made compiled
@@ -2667,8 +2695,6 @@ public partial class RuntimeEmitter
         // (double → sign; NaN/non-number ⇒ 0/equal) or, when the comparator is
         // absent/undefined, the ECMA-262 default ToJsString/CompareOrdinal. Pure IL,
         // no SharpTS.dll dependency. Ping-pongs between two object[] buffers.
-        var nLocal = il.DeclareLocal(_types.Int32);          // defined.Count
-        var srcLocal = il.DeclareLocal(_types.ObjectArray);  // current source buffer
         var dstLocal = il.DeclareLocal(_types.ObjectArray);  // merge destination buffer
         var swapArrLocal = il.DeclareLocal(_types.ObjectArray);
         var widthLocal = il.DeclareLocal(_types.Int32);
@@ -2684,18 +2710,6 @@ public partial class RuntimeEmitter
         // CompareFnComparer reuses its arg list for the same reason).
         var argsLocal = il.DeclareLocal(_types.ObjectArray);
 
-        // n = defined.Count
-        il.Emit(OpCodes.Ldloc, definedLocal);
-        il.Emit(OpCodes.Callvirt, _types.GetProperty(_types.ListOfObject, "Count").GetGetMethod()!);
-        il.Emit(OpCodes.Stloc, nLocal);
-
-        // src = new object[n]; defined.CopyTo(src); dst = new object[n]
-        il.Emit(OpCodes.Ldloc, nLocal);
-        il.Emit(OpCodes.Newarr, _types.Object);
-        il.Emit(OpCodes.Stloc, srcLocal);
-        il.Emit(OpCodes.Ldloc, definedLocal);
-        il.Emit(OpCodes.Ldloc, srcLocal);
-        il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.ListOfObject, "CopyTo", _types.ObjectArray));
         il.Emit(OpCodes.Ldloc, nLocal);
         il.Emit(OpCodes.Newarr, _types.Object);
         il.Emit(OpCodes.Stloc, dstLocal);
@@ -2729,8 +2743,6 @@ public partial class RuntimeEmitter
         var drainLeftBody = il.DefineLabel();
         var drainRightCond = il.DefineLabel();
         var drainRightBody = il.DefineLabel();
-        var wbCond = il.DefineLabel();
-        var wbBody = il.DefineLabel();
 
         // for (width = 1; width < n; width *= 2)
         il.Emit(OpCodes.Ldc_I4_1);
@@ -3071,28 +3083,6 @@ public partial class RuntimeEmitter
             il.MarkLabel(observableWriteBack);
         }
 
-        // Bailout and copying variants retain the established exact-sized
-        // defined list. The guarded dense path above rebuilds from src and
-        // returns before paying this extra per-element copy.
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Stloc, kLocal);
-        il.Emit(OpCodes.Br, wbCond);
-        il.MarkLabel(wbBody);
-        il.Emit(OpCodes.Ldloc, definedLocal);
-        il.Emit(OpCodes.Ldloc, kLocal);
-        il.Emit(OpCodes.Ldloc, srcLocal);
-        il.Emit(OpCodes.Ldloc, kLocal);
-        il.Emit(OpCodes.Ldelem_Ref);
-        il.Emit(OpCodes.Callvirt, _types.GetProperty(_types.ListOfObject, "Item").GetSetMethod()!);
-        il.Emit(OpCodes.Ldloc, kLocal);
-        il.Emit(OpCodes.Ldc_I4_1);
-        il.Emit(OpCodes.Add);
-        il.Emit(OpCodes.Stloc, kLocal);
-        il.MarkLabel(wbCond);
-        il.Emit(OpCodes.Ldloc, kLocal);
-        il.Emit(OpCodes.Ldloc, nLocal);
-        il.Emit(OpCodes.Blt, wbBody);
-
         // === Phase 3: Rebuild original list with sorted defined + undefined at end ===
         if (observeProperties)
         {
@@ -3112,9 +3102,9 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Ldloc, writeIndexLocal);
             il.Emit(OpCodes.Conv_R8);
             il.Emit(OpCodes.Box, _types.Double);
-            il.Emit(OpCodes.Ldloc, definedLocal);
+            il.Emit(OpCodes.Ldloc, srcLocal);
             il.Emit(OpCodes.Ldloc, writeIndexLocal);
-            il.Emit(OpCodes.Callvirt, _types.GetProperty(_types.ListOfObject, "Item").GetGetMethod()!);
+            il.Emit(OpCodes.Ldelem_Ref);
             il.Emit(OpCodes.Ldc_I4_1);
             il.Emit(OpCodes.Call, runtime.ObjectWrite.IndexStrict);
             il.Emit(OpCodes.Ldloc, writeIndexLocal);
@@ -3180,9 +3170,9 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldloc, listLocal);
         il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.ListOfObject, "Clear"));
 
-        // list.AddRange(defined)
+        // list.AddRange(sorted snapshot)
         il.Emit(OpCodes.Ldloc, listLocal);
-        il.Emit(OpCodes.Ldloc, definedLocal);
+        il.Emit(OpCodes.Ldloc, srcLocal);
         il.Emit(OpCodes.Callvirt, _types.ListObjectAddRange);
 
         // for (i = 0; i < undefinedCount; i++) list.Add($Undefined.Instance)

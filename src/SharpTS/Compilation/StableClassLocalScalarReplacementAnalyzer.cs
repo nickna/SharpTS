@@ -65,6 +65,24 @@ internal static class StableClassLocalScalarReplacementAnalyzer
             typeMap.MarkScalarReplaceableClassLocal(candidate.NameToken, candidate.Class.Info);
     }
 
+    // The caller has proved that every derived constructor forwards implicitly.
+    // Reuse the field-copy proof on the base, and exclude even unused arguments
+    // unless evaluating them is unobservable and their runtime kind is certain.
+    internal static IReadOnlyDictionary<string, double>? GetNumericConstructorValues(
+        Stmt.Class baseClass, Expr.New construction)
+    {
+        if (construction.Arguments.Any(argument => argument is not Expr.Literal { Value: double })
+            || !TryBuildClassCandidate(baseClass, out var candidate)
+            || construction.Arguments.Count != candidate.Info.ConstructorParameterKinds.Count
+            || candidate.Info.ConstructorParameterKinds.Any(kind => kind != TokenType.TYPE_NUMBER))
+            return null;
+
+        return candidate.Info.FieldInitializations.ToDictionary(
+            field => field.FieldName,
+            field => (double)((Expr.Literal)construction.Arguments[field.ParameterIndex]).Value!,
+            StringComparer.Ordinal);
+    }
+
     private static bool TryBuildClassCandidate(
         Stmt.Class statement,
         out ClassCandidate candidate)

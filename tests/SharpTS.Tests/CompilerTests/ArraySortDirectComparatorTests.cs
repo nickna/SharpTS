@@ -66,6 +66,44 @@ public sealed class ArraySortDirectComparatorTests
     }
 
     [Fact]
+    public void DenseRecordSort_AllocatesOnlyTheTwoMergeBuffers()
+    {
+        Assembly assembly = Compile("""
+            interface Item { key: number; tag: string; }
+            const sample: Item = { key: 1, tag: "sample" };
+            function sortRecords(items: Item[]): Item[] {
+                items.sort((a: Item, b: Item): number => a.key - b.key);
+                return items;
+            }
+            """);
+        var kernel = Assert.IsAssignableFrom<MethodInfo>(Assert.Single(
+            CalledMethods(FindFunction(assembly, "sortRecords")),
+            method => method.Name == "ArraySortDirectNumber"));
+        Assert.Contains(CalledMethods(kernel), method =>
+            method.DeclaringType == typeof(List<object>) && method.Name == "ToArray");
+
+        // Isolate the emitted partition and merge from guest property access,
+        // comparator coercion and slice. The comparison itself allocates nothing.
+        var sort = kernel.CreateDelegate<Func<List<object>, Func<object, object, double>, List<object>>>();
+        Func<object, object, double> compare = static (a, b) => ((SortItem)a).Key - ((SortItem)b).Key;
+        const int count = 1_000;
+        var items = Enumerable.Range(0, count).Select(key => (object)new SortItem(key)).ToList();
+        object first = items[0];
+        sort(items, compare);
+        items.Reverse();
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var sorted = sort(items, compare);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Same(items, sorted);
+        Assert.Same(first, sorted[0]);
+        Assert.True(allocated <= 2 * count * IntPtr.Size + 1_024,
+            $"Dense record sort allocated {allocated:N0} bytes for {count} records.");
+    }
+
+    private sealed record SortItem(int Key);
+
+    [Fact]
     public void ObservedPushResult_RetainsOrdinaryRecordLiteral()
     {
         Assembly assembly = Compile("""
