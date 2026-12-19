@@ -44,16 +44,13 @@ public sealed class StablePrimitiveClassMethodTests
         var exact = ReadInstructions(FindFunction(assembly, "exact")).ToArray();
         Assert.DoesNotContain(exact, instruction =>
             instruction.Operand is MethodBase method && (method.Name == core.Name || method.Name == wrapper.Name));
-        Assert.Contains(exact, instruction => instruction.Operand is MethodInfo { Name: "get_Value" });
+        Assert.DoesNotContain(exact, instruction => instruction.Operand is MethodInfo { Name: "get_Value" });
         Assert.Equal(55d, FindFunction(assembly, "exact").Invoke(null, [10d]));
-        int construction = Array.FindIndex(exact, instruction =>
+        Assert.DoesNotContain(exact, instruction =>
             instruction.OpCode == OpCodes.Newobj
             && instruction.Operand is ConstructorInfo constructor
             && constructor.DeclaringType == counterType);
-        Assert.True(construction >= 0);
-        // Constructor parameters use object slots to retain null. The typed
-        // method loop must still avoid boxing its numeric results.
-        Assert.DoesNotContain(exact.Skip(construction + 1), instruction =>
+        Assert.DoesNotContain(exact, instruction =>
             instruction.OpCode == OpCodes.Box && instruction.Operand == typeof(double));
 
         var uncertain = ReadInstructions(FindFunction(assembly, "uncertain")).ToArray();
@@ -66,6 +63,143 @@ public sealed class StablePrimitiveClassMethodTests
             instruction.Operand is MethodBase method && method.Name == core.Name);
         Assert.Contains(wrapperIl, instruction =>
             instruction.OpCode == OpCodes.Box && instruction.Operand == typeof(double));
+    }
+
+    [Fact]
+    public void PrivateLoopReceiver_InitializesFieldsWithoutConstructingBaseOrDerivedObjects()
+    {
+        const string source = """
+            class Base {
+                value: number;
+                delta: number;
+                constructor(start: number, stride: number) {
+                    this.delta = stride;
+                    this.value = start;
+                }
+                step(): number { this.value = this.value + this.delta; return this.value; }
+            }
+            class Leaf extends Base {}
+            class Override extends Leaf {
+                step(): number { this.value = this.value + 2; return this.value; }
+            }
+            class Forward extends Override { step(): number { return super.step(); } }
+            function direct(n: number): number {
+                const c = new Base(0, 1);
+                let sum: number = 0;
+                for (let i: number = 0; i < n; i++) sum = sum + c.step();
+                return sum;
+            }
+            function inherited(n: number): number {
+                const c = new Leaf(0, 1);
+                let sum: number = 0;
+                for (let i: number = 0; i < n; i++) sum = sum + c.step();
+                return sum;
+            }
+            function forwarded(n: number): number {
+                const c = new Forward(0, 1);
+                let sum: number = 0;
+                for (let i: number = 0; i < n; i++) sum = sum + c.step();
+                return sum;
+            }
+            """;
+        var assembly = Compile(source);
+        foreach (var name in new[] { "direct", "inherited", "forwarded" })
+        {
+            var caller = FindFunction(assembly, name);
+            var il = ReadInstructions(caller).ToArray();
+            Assert.DoesNotContain(il, i => i.OpCode == OpCodes.Newobj ||
+                i.Operand?.Name is "ResolveClassConstructorReturn" or "get_Value" or "get_Delta" or "step");
+            Assert.Contains(il, i => i.OpCode == OpCodes.Volatile);
+            foreach (double n in new[] { 0d, 1d, 1_000d, 100_000d })
+                Assert.Equal(n * (n + 1) / (name == "forwarded" ? 1 : 2), caller.Invoke(null, [n]));
+        }
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+    }
+
+    [Theory, ModeData]
+    public void PrivateLoopReceiver_RespectsArgumentsDefaultsAndInitializersEvenAtZeroTrips(ExecutionMode mode)
+    {
+        const string source = """
+            function mark(n: number): number { console.log(n); return n; }
+            class Simple {
+                value: number;
+                constructor(start: number, a: number, b: number) { this.value = start; }
+                step(): number { this.value = this.value + 1; return this.value; }
+            }
+            class Base {
+                value: number;
+                constructor(start: number, unused: number = mark(2)) { this.value = start; }
+                step(): number { this.value = this.value + 1; return this.value; }
+            }
+            class Derived extends Base { other = mark(3); }
+            class Throws extends Base {
+                constructor() { super(1, 2); throw "threw"; }
+            }
+            function run(n: number) {
+                const simple = new Simple(0, mark(10), mark(20));
+                for (let k = 0; k < n; k++) simple.step();
+                const c = new Derived(mark(1));
+                for (let i = 0; i < n; i++) c.step();
+                const t = new Throws();
+                for (let j = 0; j < n; j++) t.step();
+            }
+            try { run(0); } catch (e) { console.log(e); }
+            """;
+        Assert.Equal("10\n20\n1\n2\n3\nthrew\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory]
+    [InlineData("Base")]
+    [InlineData("Leaf")]
+    public void PrivateLoopReceiver_KeepsConstructionWhenConstructorIsExposed(string exported)
+    {
+        var assembly = Compile($$"""
+            class Base {
+                value: number;
+                constructor(start: number) { this.value = start; }
+                step(): number { this.value = this.value + 1; return this.value; }
+            }
+            class Middle extends Base {}
+            class Leaf extends Middle {}
+            export { {{exported}} };
+            function run(n: number): number {
+                const c = new Base(1);
+                let sum = 0;
+                for (let i = 0; i < n; i++) sum = sum + c.step();
+                return sum;
+            }
+            """);
+        var caller = FindFunction(assembly, "run");
+        Assert.Contains(ReadInstructions(caller), instruction =>
+            instruction.OpCode == OpCodes.Newobj && instruction.Operand?.DeclaringType == assembly.GetType("Base"));
+        Assert.Equal(5d, caller.Invoke(null, [2d]));
+    }
+
+    [Theory, ModeData]
+    public void PrivateLoopReceiver_PreservesRawInputsAliasesAndConstructorReplacement(ExecutionMode mode)
+    {
+        const string source = """
+            class Base {
+                value: number;
+                constructor(start: number) { this.value = start; }
+                step(): number { this.value = this.value + 1; return this.value; }
+            }
+            class Replacement {
+                constructor() { return { step() { return 91; } } as any; }
+                step(): number { return 0; }
+            }
+            function run(start: any) {
+                const raw = new Base(start);
+                const escaped = new Base(0);
+                const alias: any = escaped;
+                const replaced = new Replacement();
+                alias.value = 40;
+                for (let i = 0; i < 2; i++) console.log(raw.step(), escaped.step(), replaced.step());
+                console.log(alias.value);
+            }
+            run("x");
+            """;
+        Assert.Equal("x1 41 91\nx11 42 91\n42\n", TestHarness.Run(source, mode));
     }
 
     [Fact]
@@ -252,6 +386,28 @@ public sealed class StablePrimitiveClassMethodTests
             console.log(c.step());
             Base.prototype.step = function(): number { return 42; };
             console.log(c.step());
+            """;
+        Assert.Equal("1\n42\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void PrivateLoopReceiver_UsesLivePrototypeAfterInheritedMethodReplacement(ExecutionMode mode)
+    {
+        const string source = """
+            class Base {
+                value: number;
+                constructor(start: number) { this.value = start; }
+                step(): number { return this.value; }
+            }
+            class Leaf extends Base {}
+            function run() {
+                const c = new Leaf(1);
+                for (let i = 0; i < 2; i++) {
+                    console.log(c.step());
+                    Base.prototype.step = function(): number { return 42; };
+                }
+            }
+            run();
             """;
         Assert.Equal("1\n42\n", TestHarness.Run(source, mode));
     }

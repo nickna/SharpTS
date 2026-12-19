@@ -668,6 +668,7 @@ public partial class ILEmitter
         // Determine if this local can use unboxed double type
         Type localType = CanUseUnboxedLocal(v) ? _ctx.Types.Double : _ctx.Types.Object;
         var local = _ctx.Locals.DeclareLocal(v.Name.Lexeme, localType);
+        if (v.Initializer is Expr.New && TryInitializePrivateLoopReceiver(v, local, constructed: false)) return;
 
         if (v.Initializer != null)
         {
@@ -706,7 +707,7 @@ public partial class ILEmitter
                 }
             }
             IL.Emit(OpCodes.Stloc, local);
-            RegisterPrivateLoopMethods(v, local);
+            TryInitializePrivateLoopReceiver(v, local, constructed: true);
             RegisterStableCompactRecordLocal(v, local);
             RegisterStableDestructuringSource(v, local);
 

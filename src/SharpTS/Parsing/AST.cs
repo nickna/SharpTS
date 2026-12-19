@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using SharpTS.TypeSystem;
 
 namespace SharpTS.Parsing;
@@ -539,8 +540,7 @@ public abstract record Stmt
             binding = null;
             foreach (var statement in Statements)
             {
-                if (statement is Expression || statement is If conditional
-                    && IsSelfContainedBranch(conditional.ThenBranch) && IsSelfContainedBranch(conditional.ElseBranch))
+                if (statement is Expression || statement is If conditional && IsSelfContained(conditional))
                     continue;
                 if (binding is not null || LexicalDeclarationBindings.SingleBinding(statement) is not
                     { IsGeneratedTemporary: false } name)
@@ -550,13 +550,39 @@ public abstract record Stmt
             return true;
         }
 
-        // A braced branch owns its let/const declarations on entry. They
-        // require no extra environment around the whole conditional (#4086).
-        private static bool IsSelfContainedBranch(Stmt? branch)
-            => branch is null or Expression
-                || branch is Block block && block.Statements.TrueForAll(static statement =>
-                    statement is Expression ||
-                    LexicalDeclarationBindings.SingleBinding(statement) is { IsGeneratedTemporary: false });
+        // Classify each conditional by node identity once, without retaining
+        // discarded scripts or walking a whole else-if chain on every iteration.
+        private static readonly ConditionalWeakTable<If, object> BranchScopes = new();
+
+        private static bool IsSelfContained(If conditional) =>
+            (bool)BranchScopes.GetValue(conditional, static root =>
+            {
+                // Bound both recursion and total work. An unusually large tree
+                // can always take the general scope path.
+                int remaining = 64;
+                return IsSelfContainedBranch(root, ref remaining);
+            });
+
+        private static bool IsSelfContainedBranch(Stmt? branch, ref int remaining)
+        {
+            if (branch is null or Expression) return true;
+            if (branch is If conditional)
+                return remaining-- > 0
+                    && IsSelfContainedBranch(conditional.ThenBranch, ref remaining)
+                    && IsSelfContainedBranch(conditional.ElseBranch, ref remaining);
+
+            // Only braced arms own their lexical declarations (#4086, #4191).
+            if (branch is not Block block) return false;
+            foreach (var statement in block.Statements)
+            {
+                if (statement is Expression ||
+                    LexicalDeclarationBindings.SingleBinding(statement) is { IsGeneratedTemporary: false })
+                    continue;
+                if (statement is not If || !IsSelfContainedBranch(statement, ref remaining))
+                    return false;
+            }
+            return true;
+        }
     }
     // ParameterName identifies a lowered destructuring prologue without inferring meaning from a generated name.
     public record Sequence(List<Stmt> Statements, Token? ParameterName = null) : Stmt;  // Like Block but without creating a new scope

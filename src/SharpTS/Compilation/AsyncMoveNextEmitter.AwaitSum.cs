@@ -1,0 +1,145 @@
+using System.Reflection.Emit;
+using SharpTS.Parsing;
+
+namespace SharpTS.Compilation;
+
+public partial class AsyncMoveNextEmitter
+{
+    private List<Stmt>? _functionBody;
+    private AwaitSum? _awaitSum;
+
+    private sealed record AwaitSum(Expr.Assign Update, Expr.Await Operand, FieldBuilder Boxed,
+        FieldBuilder Number, FieldBuilder UseBoxed);
+
+    protected override void EmitFor(Stmt.For loop)
+    {
+        // The ordinary loop still owns cancellation, conditions, increments and resume labels.
+        var sum = TryStartAwaitSum(loop);
+        _awaitSum = sum;
+        base.EmitFor(loop);
+        _awaitSum = null;
+        if (sum is null) return;
+
+        // A non-number already restored the ordinary binding. Otherwise publish just once.
+        var done = IL.DefineLabel();
+        IL.Emit(OpCodes.Ldarg_0);
+        IL.Emit(OpCodes.Ldfld, sum.UseBoxed);
+        IL.Emit(OpCodes.Brtrue, done);
+        EmitBoxedSum(sum);
+        IL.MarkLabel(done);
+    }
+
+    private AwaitSum? TryStartAwaitSum(Stmt.For loop)
+    {
+        // Only a private local immediately preceding a top-level loop can have its
+        // writes deferred to loop exit. No handler, debugger or closure can see a
+        // stale binding if an await rejects or guest code throws during coercion.
+        var statement = loop.Body is Stmt.Block { Statements: [var only] } ? only : loop.Body;
+        if (statement is not Stmt.Expression { Expr: Expr.Assign
+            {
+                IsLexicalInitialization: false, IsVarRedeclaration: false,
+                Value: Expr.Binary { Operator.Type: TokenType.PLUS, Left: Expr.Variable left, Right: Expr.Await operand }
+            } update } ||
+            _functionBody is null || Ctx.TypeMap is not { } types || Ctx.ClosureAnalyzer is not { } closures ||
+            Ctx.RuntimeFeatures is not { UsesWithEnvironment: false } || Ctx.StaticDirectEvalStatements is { Count: > 0 } ||
+            Ctx.DebugScope != null || Ctx.HoistedDebugSymbols != null || _analysis.HasTryCatch)
+            return null;
+
+        int position = _functionBody.FindIndex(s => ReferenceEquals(s, loop));
+        string name = update.Name.Lexeme;
+        if (position <= 0 || _functionBody[position - 1] is not Stmt.Var
+            { IsVar: false, IsDeclare: false, IsSourceConst: false, Initializer: Expr.Literal { Value: double seed } } declaration ||
+            declaration.Name.Lexeme != name || left.Name.Lexeme != name ||
+            types.GetValueBinding(declaration.Name) is not { } binding || types.GetValueBinding(left.Name) != binding ||
+            types.GetValueBinding(update.Name) != binding || !closures.IsUncapturedFunctionBinding(left, binding, types) ||
+            BlockScopeRenames.ContainsKey(declaration) || BlockScopeRenames.ContainsKey(update) || BlockScopeRenames.ContainsKey(left) ||
+            Ctx.HasLoopBodyBindingAccess(name) || TryGetFunctionDCField(name, out _) ||
+            !_builder.HoistedLocals.TryGetValue(name, out var boxed) || boxed.FieldType != Types.Object ||
+            _builder.GetVariableField(name) != boxed)
+            return null;
+
+        // Exclude any other reference to the accumulator (including in call arguments).
+        // The bound and the resumed value may still be fully dynamic.
+        int remaining = 64; // Bound the proof even for deeply nested access chains.
+        if (loop.Initializer is not Stmt.Var { IsVar: false, Initializer: Expr.Literal { Value: double } } counter ||
+            counter.Name.Lexeme == name ||
+            loop.Condition is not Expr.Binary { Left: Expr.Variable index, Right: var bound } ||
+            index.Name.Lexeme != counter.Name.Lexeme || !Independent(bound) ||
+            loop.Increment is not Expr.PostfixIncrement { Operand: Expr.Variable step } ||
+            step.Name.Lexeme != counter.Name.Lexeme || !Independent(operand.Expression))
+            return null;
+
+        var number = DefineStateMachineField($"<>awaitSum{position}", Types.Double);
+        var useBoxed = DefineStateMachineField($"<>awaitSumBoxed{position}", Types.Boolean);
+        IL.Emit(OpCodes.Ldarg_0);
+        IL.Emit(OpCodes.Ldc_R8, seed);
+        IL.Emit(OpCodes.Stfld, number);
+        return new(update, operand, boxed, number, useBoxed);
+
+        bool Independent(Expr expr) => remaining-- > 0 && expr switch
+        {
+            Expr.Literal => true,
+            Expr.Variable variable => variable.Name.Lexeme != name && variable.Name.Lexeme != "eval",
+            Expr.Get property => Independent(property.Object),
+            Expr.GetIndex access => Independent(access.Object) && Independent(access.Index),
+            Expr.Call { PreparedEvalStatements: null, IsCapturedIntrinsicEval: false } call =>
+                Independent(call.Callee) && call.Arguments.TrueForAll(Independent),
+            _ => false
+        };
+    }
+
+    protected override bool TryEmitDiscardedExpression(Expr expression)
+    {
+        if (_awaitSum is not { } sum || !ReferenceEquals(expression, sum.Update))
+            return base.TryEmitDiscardedExpression(expression);
+
+        // The private field itself holds the pre-await left operand across suspension.
+        // Resume exactly once, and branch on the actual result, never its annotation.
+        EmitAwait(sum.Operand);
+        var right = IL.DeclareLocal(Types.Object);
+        IL.Emit(OpCodes.Stloc, right);
+        var generic = IL.DefineLabel();
+        var firstMiss = IL.DefineLabel();
+        var done = IL.DefineLabel();
+        IL.Emit(OpCodes.Ldarg_0);
+        IL.Emit(OpCodes.Ldfld, sum.UseBoxed);
+        IL.Emit(OpCodes.Brtrue, generic);
+        IL.Emit(OpCodes.Ldloc, right);
+        IL.Emit(OpCodes.Isinst, Types.Double);
+        IL.Emit(OpCodes.Brfalse, firstMiss);
+        IL.Emit(OpCodes.Ldarg_0);
+        IL.Emit(OpCodes.Ldarg_0);
+        IL.Emit(OpCodes.Ldfld, sum.Number);
+        IL.Emit(OpCodes.Ldloc, right);
+        IL.Emit(OpCodes.Unbox_Any, Types.Double);
+        IL.Emit(OpCodes.Add);
+        IL.Emit(OpCodes.Stfld, sum.Number);
+        IL.Emit(OpCodes.Br, done);
+
+        IL.MarkLabel(firstMiss);
+        EmitBoxedSum(sum);
+        IL.Emit(OpCodes.Ldarg_0);
+        IL.Emit(OpCodes.Ldc_I4_1);
+        IL.Emit(OpCodes.Stfld, sum.UseBoxed);
+        IL.MarkLabel(generic);
+        IL.Emit(OpCodes.Ldarg_0);
+        IL.Emit(OpCodes.Ldarg_0);
+        IL.Emit(OpCodes.Ldfld, sum.Boxed);
+        IL.Emit(OpCodes.Ldloc, right);
+        IL.Emit(OpCodes.Call, Ctx.Runtime!.Operators.Add);
+        SetStackUnknown();
+        EmitObservePublishedPromiseValue();
+        IL.Emit(OpCodes.Stfld, sum.Boxed);
+        IL.MarkLabel(done);
+        return true;
+    }
+
+    private void EmitBoxedSum(AwaitSum sum)
+    {
+        IL.Emit(OpCodes.Ldarg_0);
+        IL.Emit(OpCodes.Ldarg_0);
+        IL.Emit(OpCodes.Ldfld, sum.Number);
+        IL.Emit(OpCodes.Box, Types.Double);
+        IL.Emit(OpCodes.Stfld, sum.Boxed);
+    }
+}

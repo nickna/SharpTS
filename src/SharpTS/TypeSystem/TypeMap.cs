@@ -147,14 +147,14 @@ public class TypeMap
     private readonly HashSet<Expr.Get> _stableExactPrimitiveMethodCalls = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<Expr.Get, int> _nativePrimitiveFieldMethodCalls = new(ReferenceEqualityComparer.Instance);
 
-    private readonly Dictionary<Expr.New, IReadOnlyDictionary<Expr.Get, ObjectConsumerInfo>> _privateLoopMethods =
+    private readonly Dictionary<Expr.New, PrivateLoopReceiverInfo> _privateLoopReceivers =
         new(ReferenceEqualityComparer.Instance);
 
-    internal void MarkPrivateLoopMethods(Expr.New construction, IReadOnlyDictionary<Expr.Get, ObjectConsumerInfo> methods) =>
-        _privateLoopMethods[construction] = methods;
+    internal void MarkPrivateLoopReceiver(Expr.New construction, PrivateLoopReceiverInfo receiver) =>
+        _privateLoopReceivers[construction] = receiver;
 
-    internal IReadOnlyDictionary<Expr.Get, ObjectConsumerInfo>? GetPrivateLoopMethods(Expr.New construction) =>
-        _privateLoopMethods.GetValueOrDefault(construction);
+    internal PrivateLoopReceiverInfo? GetPrivateLoopReceiver(Expr.New construction) =>
+        _privateLoopReceivers.GetValueOrDefault(construction);
 
     // Depth from the exact receiver to the implementation, including transparent super forwarders.
     internal void MarkNativePrimitiveFieldMethodCall(Expr.Get method, int depth) => _nativePrimitiveFieldMethodCalls[method] = depth;
