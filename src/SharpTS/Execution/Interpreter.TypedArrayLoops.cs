@@ -10,8 +10,9 @@ public partial class Interpreter
     // reduction over one ordinary numeric view. Prove the entire expression
     // before doing a write. On a guard miss or after an interrupt, false
     // tells the caller to continue at the current loop condition.
-    private bool TryExecuteTypedArrayLoop(Stmt.For loop, ref ExecutionResult completion)
+    private bool TryExecuteTypedArrayLoop(Stmt.For loop, out RuntimeValue last)
     {
+        last = RuntimeValue.Undefined;
         var body = loop.Body is Stmt.Block { Statements: [var only] } ? only : loop.Body;
         if (body is not Stmt.Expression { HasEmptyCompletion: false, Expr: var expression }
             || expression is not (Expr.SetIndex or Expr.CompoundSetIndex
@@ -90,10 +91,9 @@ public partial class Interpreter
             i++;
         } while (i < stop && CanOmitSynchronousScope);
 
-        var value = RuntimeValue.FromNumber(result);
-        completion = ExecutionResult.Success(value);
+        last = RuntimeValue.FromNumber(result);
         if (reduction is not null)
-            AssignSelectedVariable(SelectVariableAssignment(reduction.Name, reduction), reduction.Name, value);
+            AssignSelectedVariable(SelectVariableAssignment(reduction.Name, reduction), reduction.Name, last);
         _environment.AssignAt(0, counter, RuntimeValue.FromNumber(i));
 
         // Publish the completed step before callbacks. They can mutate every

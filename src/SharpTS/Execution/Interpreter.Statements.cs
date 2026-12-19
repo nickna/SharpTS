@@ -2092,8 +2092,14 @@ public partial class Interpreter
                 perIterationNames = null;
             if (perIterationNames is not null)
                 CreatePerIterationEnvironment(loopEnv, perIterationNames);
-            else if (suspendedCounter is null && TryExecuteTypedArrayLoop(forStmt, ref completion))
-                return completion;
+            else if (suspendedCounter is null)
+            {
+                // Do not pass completion by reference here. It needs to stay
+                // enregisterable throughout the ordinary loop below.
+                bool finished = TryExecuteTypedArrayLoop(forStmt, out var last);
+                completion = ExecutionResult.Success(last);
+                if (finished) return completion;
+            }
 
             while (forStmt.Condition is null
                 || EvaluateRV(forStmt.Condition).IsTruthy())
