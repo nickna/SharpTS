@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <LibraryDirectory Condition="'$(LibraryDirectory)' == ''">../../src/SharpTS/bin/$(Configuration)/$(TargetFramework)</LibraryDirectory>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="SharpTS" HintPath="$(LibraryDirectory)/SharpTS.dll" />
+  </ItemGroup>
+</Project>
