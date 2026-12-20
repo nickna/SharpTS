@@ -17,7 +17,7 @@ namespace SharpTS.Tests.CompilerTests;
 /// </summary>
 public sealed class StablePrimitivePromiseThenTests
 {
-    private const string StableSource = """
+    private const string ChainFunction = """
         async function sumChain(n: number): Promise<number> {
             let chain: Promise<number> = Promise.resolve(0);
             for (let i: number = 0; i < n; i++) {
@@ -25,8 +25,11 @@ public sealed class StablePrimitivePromiseThenTests
             }
             return await chain;
         }
-        sumChain(10).then((value: number): void => console.log(value));
+
         """;
+
+    private const string StableSource = ChainFunction +
+        "sumChain(10).then((value: number): void => console.log(value));";
 
     [Theory, ModeData]
     public void StableNumericChain_PreservesResult(ExecutionMode mode)
@@ -377,10 +380,13 @@ public sealed class StablePrimitivePromiseThenTests
             && instruction.Operand == typeof(object));
     }
 
-    [Fact]
-    public async Task StableNumericChain_AppendsSnapshotsBeforeBindingTheFallbackDelegate()
+    [Theory]
+    [InlineData("i", 4_950d, 499_500d)]
+    [InlineData("1", 100d, 1_000d)]
+    public async Task StableNumericChain_AppendsSnapshotsBeforeBindingTheFallbackDelegate(
+        string addend, double expectedSmall, double expectedLarge)
     {
-        var assembly = Compile(StableSource);
+        var assembly = Compile(StableSource.Replace("sum + i", $"sum + {addend}"));
         var code = ReadInstructions(FindSingleCaller(assembly, "TryPromiseThenAddNumber")).ToArray();
         int append = Array.FindIndex(code, i => i.Operand?.Name == "TryPromiseThenAddNumber");
         Assert.Equal(OpCodes.Dup, code[append + 1].OpCode);
@@ -403,9 +409,9 @@ public sealed class StablePrimitivePromiseThenTests
             return bytes;
         }
 
-        await Measure(1_000d, 499_500d);
-        long small = await Measure(100d, 4_950d);
-        long large = await Measure(1_000d, 499_500d);
+        await Measure(1_000d, expectedLarge);
+        long small = await Measure(100d, expectedSmall);
+        long large = await Measure(1_000d, expectedLarge);
         // Allow geometric growth of List<double> plus fixed call overhead.
         Assert.True(large <= small + 900 * 24 + 4096, $"Append allocated {small} vs {large} bytes.");
     }
@@ -459,10 +465,12 @@ public sealed class StablePrimitivePromiseThenTests
         Assert.Equal("5\n20\n", TestHarness.RunCompiledWithTimeout(() => assembly, TimeSpan.FromSeconds(30)));
     }
 
-    [Fact]
-    public void StableAsyncLoop_KeepsCounterAndHandlerSnapshotUnboxed()
+    [Theory]
+    [InlineData("i")]
+    [InlineData("1")]
+    public void StableAsyncLoop_KeepsCounterAndHandlerSnapshotUnboxed(string addend)
     {
-        Assembly assembly = Compile(StableSource);
+        Assembly assembly = Compile(StableSource.Replace("sum + i", $"sum + {addend}"));
         Type stateMachine = Assert.Single(assembly.GetTypes(), type =>
             type.Name.StartsWith("<sumChain>d__", StringComparison.Ordinal));
         MethodInfo moveNext = stateMachine.GetMethod(
@@ -473,15 +481,54 @@ public sealed class StablePrimitivePromiseThenTests
             local => local.LocalType == typeof(double));
         Assert.Contains(ReadInstructions(moveNext),
             instruction => instruction.OpCode == OpCodes.Clt);
+        Assert.Contains(ReadInstructions(moveNext),
+            instruction => instruction.Operand is MethodBase { Name: "JsLessThan" });
         Assert.DoesNotContain(ReadInstructions(moveNext), instruction =>
             instruction.Operand is MethodBase
             {
-                Name: "JsLessThan" or "ConvertToNumber"
+                Name: "ToNumeric" or "UpdateNumeric" or "ConvertToNumber"
             });
-        Assert.Equal(typeof(double), stateMachine.GetField("n")!.FieldType);
+        Assert.Equal(typeof(object), stateMachine.GetField("n")!.FieldType);
 
-        FieldInfo capture = FindSingleDisplayClassField(assembly, "i");
-        Assert.Equal(typeof(double), capture.FieldType);
+        if (addend == "i")
+            Assert.Equal(typeof(double), FindSingleDisplayClassField(assembly, "i").FieldType);
+    }
+
+    [Theory, ModeData]
+    public void IndirectChainCalls_ReevaluateRawBoundsOnEveryComparison(ExecutionMode mode)
+    {
+        // Calling through an object bypasses the direct-call argument analysis.
+        string source = ChainFunction + ChainFunction.Replace("sumChain", "countChain").Replace("sum + i", "sum + 1") + """
+            async function run(): Promise<void> {
+                const obj = { sum: sumChain, count: countChain };
+                let calls = 0;
+                const bound: any = { valueOf() { calls++; return calls <= 2 ? 5 : 0; } };
+                console.log(await obj.sum(bound), calls);
+                calls = 0;
+                console.log(await obj.count(bound), calls);
+                console.log(await obj.sum(4n as any), await obj.count(4n as any));
+                console.log(await obj.count("2.5" as any), await obj.count(NaN));
+                try { await obj.sum(Symbol() as any); } catch (e) { console.log((e as any).name); }
+                try { await obj.count(Symbol() as any); } catch (e) { console.log((e as any).name); }
+            }
+            run();
+            """;
+        Assert.Equal("1 3\n2 3\n6 4\n3 0\nTypeError\nTypeError\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory]
+    [InlineData("", "i++;", "5\n")]
+    [InlineData("let i: number = 7;", "", "10\n")]
+    public void NoncapturingHandler_MutableOrShadowedCounterKeepsGeneralUpdate(
+        string beforeLoop, string body, string expected)
+    {
+        string source = StableSource.Replace("sum + i", "sum + 1")
+            .Replace("for (", beforeLoop + " for (").Replace("chain = chain.then", body + " chain = chain.then");
+        Assembly assembly = Compile(source);
+        var machine = Assert.Single(assembly.GetTypes(), t => t.Name.StartsWith("<sumChain>d__", StringComparison.Ordinal));
+        Assert.Contains(ReadInstructions(machine.GetMethod("MoveNext")!),
+            i => i.Operand is MethodBase { Name: "UpdateNumeric" });
+        Assert.Equal(expected, TestHarness.RunCompiledWithTimeout(() => assembly, TimeSpan.FromSeconds(30)));
     }
 
     [Fact]

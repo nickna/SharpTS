@@ -5,18 +5,18 @@ using SharpTS.TypeSystem;
 namespace SharpTS.Compilation;
 
 /// <summary>
-/// Finds the deliberately narrow loop-capture shape whose display-class snapshot
-/// may be stored as an unboxed <c>double</c>. The binding must be an explicitly
+/// Finds the loop counters and display-class snapshots that may be stored as
+/// unboxed <c>double</c> values. The binding must be an explicitly
 /// numeric, definitely initialized <c>for (let ...)</c> counter and the capturing
 /// arrow must already belong to the proven non-escaping direct-call path in a fully
 /// synchronous enclosing function, or be the inline callback of a proven stable
 /// primitive Promise chain whose async loop counter never crosses a suspension.
+/// The latter loop may also have a private counter and no snapshot.
 /// </summary>
 /// <remarks>
 /// Captures that need live binding semantics are excluded through the per-iteration
 /// cell analysis. Direct eval and lexically shadowed names also opt out. This changes
-/// only the representation of a fresh value-snapshot field; all general callable and
-/// ESM-visible paths retain object storage.
+/// only private storage. General callable and ESM-visible paths retain object storage.
 /// </remarks>
 internal static class StableNumericLoopCaptureAnalyzer
 {
@@ -161,11 +161,13 @@ internal static class StableNumericLoopCaptureAnalyzer
                     } function
                     && IsStableAsyncPromiseLoop(statement, declaration.Name.Lexeme)
                     && !collector.BindingWritten
-                    && collector.StablePromiseCaptures.Count > 0)
+                    && (collector.StablePromiseCaptures.Count > 0
+                        || IsPrivatePromiseCounter(statement, declaration, function)))
                 {
+                    // Keep the bound raw. Even a number-annotated parameter can
+                    // have a different valueOf() result on each comparison.
                     _typeMap.MarkStableNumericStateMachineLocal(declaration);
                     collector.MarkStablePromiseCaptures();
-                    MarkStableBoundParameter(statement, function, declaration.Name.Lexeme);
                 }
                 else if (_functionStack.TryPeek(out enclosing)
                     && enclosing is Stmt.Function
@@ -187,6 +189,37 @@ internal static class StableNumericLoopCaptureAnalyzer
             }
 
             base.VisitFor(statement);
+        }
+
+        private bool IsPrivatePromiseCounter(Stmt.For loop, Stmt.Var declaration, Stmt.Function function)
+        {
+            // With no snapshot, prove the counter is private and the only work
+            // in the body is extending one already-proven numeric chain.
+            var body = loop.Body is Stmt.Block { Statements: [var only] } ? only : loop.Body;
+            if (body is not Stmt.Expression { Expr: Expr.Assign
+                {
+                    IsVarRedeclaration: false, IsLexicalInitialization: false,
+                    Value: Expr.Call { Arguments: [Expr.ArrowFunction handler] }
+                } }
+                || !_stablePromiseHandlers.Contains(handler)
+                || !_typeMap.IsSingleSitePromiseHandler(handler)
+                || _closures.GetCaptures(handler).Count != 0
+                || !StablePrimitivePromiseThenAnalyzer.HasNumericBody(handler, _typeMap))
+                return false;
+
+            string name = declaration.Name.Lexeme;
+            return !declaration.IsSourceConst && !declaration.IsDeclare && name != "arguments"
+                && _closures.GetPerIterationLoopBindings(function).Contains(name)
+                && !_closures.IsLoopBodyCellDeclaration(declaration.Name)
+                && _closures.GetForLoopCells(loop).Count == 0
+                && loop.Condition is Expr.Binary { Left: Expr.Variable index, Right: Expr.Variable bound }
+                && loop.Increment is Expr.PostfixIncrement { Operand: Expr.Variable step }
+                && _typeMap.GetValueBinding(declaration.Name) is { } binding
+                && _typeMap.GetValueBinding(index.Name) == binding
+                && _typeMap.GetValueBinding(step.Name) == binding
+                && _closures.IsUncapturedFunctionBinding(index, binding, _typeMap)
+                && _typeMap.GetValueBinding(bound.Name) is { } parameter
+                && _closures.IsUncapturedFunctionBinding(bound, parameter, _typeMap, requireParameter: true);
         }
 
         private void MarkStableBoundParameter(

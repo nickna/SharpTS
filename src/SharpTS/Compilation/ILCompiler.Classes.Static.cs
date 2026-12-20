@@ -839,7 +839,6 @@ public partial class ILCompiler
             isInstanceMethod: false,  // Static method!
             hasAsyncArrows: hasAsyncArrows,
             hasLock: hasLock,
-            hoistedParameterTypes: GetStableAsyncParameterFieldTypes(method),
             hasDynamicThis: true
         );
 
