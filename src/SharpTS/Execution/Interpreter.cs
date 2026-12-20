@@ -2187,11 +2187,7 @@ public partial class Interpreter : IDisposable
                     }
                     else
                     {
-                        var source = importedModuleInstance;
-                        string localName = import.DefaultImport.Lexeme;
-                        env.DefineObjectBinding(localName,
-                            () => RuntimeValue.FromBoxed(source.DefaultExport),
-                            (_, _) => throw StrictModeErrors.TypeError($"Cannot assign to import '{localName}'"));
+                        env.DefineImport(import.DefaultImport.Lexeme, importedModuleInstance);
                     }
                 }
 
@@ -2230,10 +2226,7 @@ public partial class Interpreter : IDisposable
                         }
                         else
                         {
-                            var source = importedModuleInstance;
-                            env.DefineObjectBinding(localName,
-                                () => RuntimeValue.FromBoxed(source.GetExport(importedName)),
-                                (_, _) => throw StrictModeErrors.TypeError($"Cannot assign to import '{localName}'"));
+                            env.DefineImport(localName, importedModuleInstance, importedName);
                             continue;
                         }
                         env.Define(localName, value);
@@ -2275,7 +2268,7 @@ public partial class Interpreter : IDisposable
                     var declaration = export.Declaration;
                     RuntimeEnvironment bindingEnvironment = _environment;
                     _currentModuleInstance.SetDefaultExport(GetDeclaredValue(declaration, bindingEnvironment));
-                    _currentModuleInstance.SetLiveExport("default", () => GetDeclaredValue(declaration, bindingEnvironment));
+                    _currentModuleInstance.SetLiveExport("default", bindingEnvironment, GetDeclaredToken(declaration));
                 }
             }
             else if (export.DefaultExpr != null)
@@ -2301,8 +2294,7 @@ public partial class Interpreter : IDisposable
                     string name = GetDeclaredName(declaration);
                     RuntimeEnvironment bindingEnvironment = _environment;
                     _currentModuleInstance.SetExport(name, GetDeclaredValue(declaration, bindingEnvironment));
-                    _currentModuleInstance.SetLiveExport(name,
-                        () => GetDeclaredValue(declaration, bindingEnvironment));
+                    _currentModuleInstance.SetLiveExport(name, bindingEnvironment, GetDeclaredToken(declaration));
                 }
             }
         }
@@ -2318,8 +2310,7 @@ public partial class Interpreter : IDisposable
                 if (_currentModuleInstance != null)
                 {
                     RuntimeEnvironment bindingEnvironment = _environment;
-                    _currentModuleInstance.SetLiveExport(exportedName,
-                        () => bindingEnvironment.Get(spec.LocalName).ToObject());
+                    _currentModuleInstance.SetLiveExport(exportedName, bindingEnvironment, spec.LocalName);
                 }
             }
         }
@@ -2592,20 +2583,7 @@ public partial class Interpreter : IDisposable
     /// <summary>
     /// Gets the name of a declaration.
     /// </summary>
-    private static string GetDeclaredName(Stmt decl)
-    {
-        return decl switch
-        {
-            Stmt.Function f => f.Name.Lexeme,
-            Stmt.Class c => c.Name.Lexeme,
-            Stmt.Var v => v.Name.Lexeme,
-            // `export const x = …` now parses as Stmt.Const (was Stmt.Var before #428).
-            Stmt.Const c => c.Name.Lexeme,
-            Stmt.Enum e => e.Name.Lexeme,
-            Stmt.Namespace n => n.Name.Lexeme,
-            _ => throw new InterpreterException($"Cannot get name of declaration type {decl.GetType().Name}")
-        };
-    }
+    private static string GetDeclaredName(Stmt decl) => GetDeclaredToken(decl).Lexeme;
 
     /// <summary>
     /// Gets the value of a declaration from the environment.
@@ -2613,9 +2591,10 @@ public partial class Interpreter : IDisposable
     private object? GetDeclaredValue(Stmt decl) => GetDeclaredValue(decl, _environment);
 
     private static object? GetDeclaredValue(Stmt decl, RuntimeEnvironment bindingEnvironment)
-    {
-        string name = GetDeclaredName(decl);
-        var token = decl switch
+        => bindingEnvironment.Get(GetDeclaredToken(decl)).ToObject();
+
+    private static Token GetDeclaredToken(Stmt decl)
+        => decl switch
         {
             Stmt.Function f => f.Name,
             Stmt.Class c => c.Name,
@@ -2626,7 +2605,5 @@ public partial class Interpreter : IDisposable
             Stmt.Namespace n => n.Name,
             _ => throw new InterpreterException($"Cannot get value of declaration type {decl.GetType().Name}")
         };
-        return bindingEnvironment.Get(token).ToObject();
-    }
 
 }

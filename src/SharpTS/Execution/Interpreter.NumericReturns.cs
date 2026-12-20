@@ -16,37 +16,36 @@ public partial class Interpreter
     private sealed record NumericReturnPlan(NumericRecurrence Recurrence, string Self, string? Alias);
     private ConditionalWeakTable<SharpTSFunction, NumericReturnPlan>? _numericReturns;
 
-    internal bool TryReuseNumericReturn(SharpTSFunction function, RuntimeEnvironment closure,
-        double argument, out RuntimeValue result)
+    private NumericReturnPlan? GetNumericReturnPlan(SharpTSFunction function)
+        => _numericReturns is not null && _numericReturns.TryGetValue(function, out var plan)
+            && function.IsSelfBinding(plan.Self)
+            && (plan.Alias is not { } alias || function.IsSelfBinding(alias)) ? plan : null;
+
+    internal bool TryReuseNumericReturn(SharpTSFunction function, double argument, out RuntimeValue result)
     {
         result = default;
-        if (_numericReturns is null || !_numericReturns.TryGetValue(function, out var plan)
-            || !IsSelfBinding(closure, plan.Self, function)
-            || (plan.Alias is { } alias && !IsSelfBinding(closure, alias, function)))
-            return false;
+        if (GetNumericReturnPlan(function) is not { } plan) return false;
         result = RuntimeValue.FromNumber(plan.Recurrence.Evaluate(argument));
         return true;
     }
 
-    private static bool IsSelfBinding(RuntimeEnvironment closure, string name, SharpTSFunction function)
-        => closure.TryReadPlainLocal(name, out var binding) && binding.IsObject
-            && ReferenceEquals(binding.AsObjectUnsafe<object>(), function);
-
-    // An anonymous, parameterless arrow would add one empty scope. Resolve
-    // against its closure, including any intervening bindings added by eval.
-    internal bool TryReadArrowCapture(RuntimeEnvironment closure, Expr.Variable variable, out RuntimeValue value)
+    // A parameterless arrow would add one empty scope. A loop reads in
+    // the current scope. Both must honor intervening bindings added by eval.
+    internal bool TryReadNumericBinding(RuntimeEnvironment scope, Expr.Variable variable,
+        int skippedScopes, out RuntimeValue value)
     {
         value = default;
         string name = variable.Name.Lexeme;
         if (variable.Name.IsGeneratedTemporary || name is "this" or "arguments" or "eval") return false;
         RuntimeEnvironment? owner = _locals.TryGetValue(variable, out int distance)
-            ? distance > 0 ? closure.ResolveEvalBinding(name, distance - 1) : null
-            : closure.FindBinding(name);
-        return owner is not null && owner.TryReadPlainLocal(name, out value);
+            ? distance >= skippedScopes ? scope.ResolveEvalBinding(name, distance - skippedScopes) : null
+            : scope.FindBinding(name);
+        return owner is not null && (owner.TryReadPlainLocal(name, out value)
+            || owner.TryReadImportedFunction(name, out value));
     }
 
     internal bool TryEvaluateNumericReturn(Expr expression, string parameter, double argument,
-        NumericReturnGuard? guard, RuntimeEnvironment closure, SharpTSFunction function, out RuntimeValue result,
+        NumericReturnGuard? guard, SharpTSFunction function, out RuntimeValue result,
         string? secondParameter = null, double secondArgument = 0)
     {
         // Check the whole expression before executing any of it. Only numeric
@@ -102,7 +101,7 @@ public partial class Interpreter
             string name = target.Name.Lexeme;
             return !target.Name.IsGeneratedTemporary && name != parameter && name is not ("arguments" or "this" or "eval")
                 && (!_locals.TryGetValue(target, out int distance) || distance == 1)
-                && IsSelfBinding(closure, name, function);
+                && function.IsSelfBinding(name);
         }
 
         double Evaluate(Expr node, double input, int callDepth)
@@ -156,13 +155,13 @@ public partial class Interpreter
     private readonly record struct NumericRecurrence(
         NumericReturnGuard Guard, TokenType Operator, double? LeftOffset, double? RightOffset)
     {
-        // The comparison is fixed for the whole tree. Dispatch once and let
-        // the JIT fold the operator switch at both recursive call sites.
-        private interface IComparison { static abstract TokenType Test { get; } }
-        private readonly struct Less : IComparison { public static TokenType Test => TokenType.LESS; }
-        private readonly struct LessEqual : IComparison { public static TokenType Test => TokenType.LESS_EQUAL; }
-        private readonly struct Greater : IComparison { public static TokenType Test => TokenType.GREATER; }
-        private readonly struct GreaterEqual : IComparison { public static TokenType Test => TokenType.GREATER_EQUAL; }
+        // The guard is fixed for the whole tree. Inline its comparison
+        // directly into the branch at each recursive call site.
+        private interface IComparison { static abstract bool Test(double input, double bound); }
+        private readonly struct Less : IComparison { public static bool Test(double x, double y) => x < y; }
+        private readonly struct LessEqual : IComparison { public static bool Test(double x, double y) => x <= y; }
+        private readonly struct Greater : IComparison { public static bool Test(double x, double y) => x > y; }
+        private readonly struct GreaterEqual : IComparison { public static bool Test(double x, double y) => x >= y; }
 
         internal double Evaluate(double input) => Guard.Test switch
         {
@@ -177,7 +176,7 @@ public partial class Interpreter
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private double Evaluate<T>(double input, int depth) where T : struct, IComparison
         {
-            if (EvaluateComparison(T.Test, input, Guard.Bound))
+            if (T.Test(input, Guard.Bound))
                 return Guard.Constant ?? input;
 
             return EvaluateBody<T>(input, depth);

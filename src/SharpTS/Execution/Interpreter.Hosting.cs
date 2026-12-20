@@ -366,7 +366,7 @@ public partial class Interpreter
                 var declaration = export.Declaration;
                 RuntimeEnvironment bindingEnvironment = _environment;
                 _currentModuleInstance!.SetDefaultExport(GetDeclaredValue(declaration, bindingEnvironment));
-                _currentModuleInstance.SetLiveExport("default", () => GetDeclaredValue(declaration, bindingEnvironment));
+                _currentModuleInstance.SetLiveExport("default", bindingEnvironment, GetDeclaredToken(declaration));
             }
             else if (export.DefaultExpr != null)
             {
@@ -388,8 +388,7 @@ public partial class Interpreter
                     string name = GetDeclaredName(declaration);
                     RuntimeEnvironment bindingEnvironment = _environment;
                     _currentModuleInstance!.SetExport(name, GetDeclaredValue(declaration, bindingEnvironment));
-                    _currentModuleInstance!.SetLiveExport(name,
-                        () => GetDeclaredValue(declaration, bindingEnvironment));
+                    _currentModuleInstance!.SetLiveExport(name, bindingEnvironment, GetDeclaredToken(declaration));
                 }
             }
             return ExecutionResult.Success();

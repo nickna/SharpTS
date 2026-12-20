@@ -54,12 +54,15 @@ public class RuntimeEnvironment : ScopeChain<RuntimeValue, RuntimeEnvironment>
     private bool _hasDirectBinding;
     private readonly bool _directBindingIsCatchParameter;
 
+    private readonly record struct ObjectBinding(Func<RuntimeValue> Read, Action<RuntimeValue, bool> Write,
+        ModuleInstance? Source = null, string? ExportName = null);
+
     // Ordinary calls and blocks never install module or global state. Only
     // their owning scope needs storage, even when a closure retains the chain.
     private sealed class GlobalBindings
     {
         internal string? ModulePath;
-        internal Dictionary<string, (Func<RuntimeValue> Read, Action<RuntimeValue, bool> Write)>? ObjectBindings;
+        internal Dictionary<string, ObjectBinding>? ObjectBindings;
         internal VmGlobalLexicalState? Lexicals;
         internal Dictionary<Token, RuntimeValue>? GeneratedBindings;
         internal PromiseIntrinsicState? PromiseRealm;
@@ -351,14 +354,32 @@ public class RuntimeEnvironment : ScopeChain<RuntimeValue, RuntimeEnvironment>
         }
     }
 
-    // Only explicitly registered classic-global vars use object-backed storage.
-    // The dictionary slot records ownership; the object remains authoritative.
+    // The dictionary slot records ownership. Reads still go to the live
+    // global object or module, including when an export is reassigned.
     internal void DefineObjectBinding(
         string name, Func<RuntimeValue> read, Action<RuntimeValue, bool> write)
+        => DefineObjectBinding(name, new ObjectBinding(read, write));
+
+    internal void DefineImport(string name, ModuleInstance source, string? importedName = null)
+        => DefineObjectBinding(name, new ObjectBinding(
+            () => RuntimeValue.FromBoxed(importedName is null ? source.DefaultExport : source.GetExport(importedName)),
+            (_, _) => throw StrictModeErrors.TypeError($"Cannot assign to import '{name}'"),
+            source, importedName ?? "default"));
+
+    private void DefineObjectBinding(string name, ObjectBinding binding)
     {
         if (HasObjectBinding(name)) return;
         Values[name] = IsUninitializedLocally(name) ? ReservedLexical : RuntimeValue.Undefined;
-        (Globals.ObjectBindings ??= new(StringComparer.Ordinal))[name] = (read, write);
+        (Globals.ObjectBindings ??= new(StringComparer.Ordinal))[name] = binding;
+    }
+
+    internal bool TryReadImportedFunction(string name, out RuntimeValue value)
+    {
+        value = default;
+        return VmLexicalBindings is null && _globals?.ObjectBindings?.TryGetValue(name, out var binding) == true
+            && binding.Source is { } source && !IsUninitializedLocally(name)
+            && source.TryReadLocalExport(binding.ExportName!, out value)
+            && value.TryAsObject<SharpTSFunction>(out _);
     }
 
     internal bool HasObjectBinding(string name) => _globals?.ObjectBindings?.ContainsKey(name) == true;

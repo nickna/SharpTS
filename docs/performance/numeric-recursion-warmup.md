@@ -1,5 +1,7 @@
 # Interpreter startup cost for guarded numeric recursion
 
+This report covers the first two revisions of PR #4251. See [interpreter dispatch in small numeric loops](numeric-loop-dispatch.md) for the subsequent changes and measurements.
+
 [PR #4232](https://github.com/nickna/SharpTS/pull/4232) fixed batch selection after an isolated timing delay. The interpreter could still spend most of the first two Fibonacci measurements running code that .NET had yet to optimize.
 
 The [follow-up measurements](#reducing-overhead-for-small-inputs) compare the current change with both the PR base and [the first revision of #4251](https://github.com/nickna/SharpTS/commit/009a5ecef54e0413d42dc666bcead57dd2f17f5a). The initial investigation below covers that first revision.

@@ -249,7 +249,7 @@ public sealed class ReturnValueAllocationTests
         var expression = Assert.IsType<Stmt.Return>(declaration.Body![1]).Value!;
         var error = Assert.Throws<ThrowException>(() => interpreter.TryEvaluateNumericReturn(
             expression, "n", 1_000_000, new Interpreter.NumericReturnGuard(SharpTS.Parsing.TokenType.LESS_EQUAL, 0, null),
-            closure, function, out _));
+            function, out _));
         Assert.IsType<SharpTSRangeError>(error.Value);
     }
 

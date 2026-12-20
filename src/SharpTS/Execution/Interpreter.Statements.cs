@@ -2104,7 +2104,7 @@ public partial class Interpreter
             {
                 // Do not pass completion by reference here. It needs to stay
                 // enregisterable throughout the ordinary loop below.
-                bool finished = TryExecuteTypedArrayLoop(forStmt, out var last);
+                bool finished = TryExecuteNumericLoop(forStmt, out var last);
                 completion = ExecutionResult.Success(last);
                 if (finished) return completion;
             }
