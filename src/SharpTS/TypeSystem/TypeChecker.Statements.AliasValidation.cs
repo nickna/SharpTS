@@ -14,26 +14,19 @@ public partial class TypeChecker
     private readonly HashSet<string> _recursiveGenericIndexedAliases = new(StringComparer.Ordinal);
     private readonly HashSet<string> _excessivelyRecursiveVariables = new(StringComparer.Ordinal);
 
-    /// <summary>
-    /// Declared constraint strings per generic-alias type parameter, keyed by alias name.
-    /// <see cref="TypeEnvironment.DefineGenericTypeAlias"/> stores only parameter NAMES, and
-    /// reference-site TS2344 validation needs the constraints. Checker-scoped (not
-    /// scope-aware) — same-named aliases in different scopes share an entry, acceptable for a
-    /// best-effort validation that skips when in doubt.
-    /// </summary>
-    private Dictionary<string, List<(string? Constraint, TypeNode? ConstraintNode)>>? _aliasParamConstraints;
-
-    private void RecordAliasParamConstraints(Stmt.TypeAlias stmt)
+    // Validation needs to distinguish shadowed declarations as well as the
+    // original and distributed forms of a single declaration. Keep that identity
+    // local to alias checking, including when a true-branch narrowing copies it.
+    private sealed record AliasParameter(Token Declaration) : TypeInfo.TypeParameter(Declaration.Lexeme)
     {
-        if (stmt.TypeParameters is not { Count: > 0 } tps) return;
-        _aliasParamConstraints ??= new(StringComparer.Ordinal);
-        _aliasParamConstraints[stmt.Name.Lexeme] = tps.Select(tp => (tp.Constraint, tp.ConstraintNode)).ToList();
+        public bool IsDistributed { get; init; }
+        public override string ToString() => base.ToString();
     }
 
     /// <summary>
     /// Validates an alias body's type-node tree. Runs after the alias is defined so the alias
-    /// stays usable when its body is malformed. Throws on the first violation (per-statement
-    /// recovery reports it and moves on).
+    /// stays usable when its body is malformed. Recovery can report independent argument
+    /// violations within a single alias, including those in opposite branches.
     /// </summary>
     private void ValidateAliasBody(Stmt.TypeAlias stmt)
     {
@@ -61,7 +54,7 @@ public partial class TypeChecker
         {
             var previous = _environment;
             _environment = aliasEnv;
-            try { BuildGenericTypeParameters(tps, aliasEnv); }
+            try { BuildGenericTypeParameters(tps, aliasEnv, validatingAlias: true); }
             catch (TypeCheckException) { /* malformed constraint — reported elsewhere */ }
             finally { _environment = previous; }
         }
@@ -125,7 +118,8 @@ public partial class TypeChecker
                 // A type-parameter key is judged by its apparent type: unconstrained = error
                 // (inferTypes1 `string extends T ? { [P in T]: void } : T`), undecidable
                 // constraint (keyof any) = skip.
-                var keys = TryToTypeInfo(mapped.Constraint);
+                var keyConstraint = TryToTypeInfo(mapped.Constraint);
+                var keys = keyConstraint;
                 if (keys is TypeInfo.TypeParameter keyParam)
                     keys = ApparentTypeOf(keyParam) ?? TypeInfo.Unknown.Shared;
                 if (keys is not null && !IsGenericKeySourceUndecidable(keys) &&
@@ -136,8 +130,15 @@ public partial class TypeChecker
                         mapped.Line, tsCode: "TS2322");
                 }
                 _ = TryResolveMappedType(mapped);
-                foreach (var child in TypeNodeChildren(node))
-                    ValidateAliasBodyNode(child, inferLegal, infersOutOfScope);
+                ValidateAliasBodyNode(mapped.Constraint, inferLegal, infersOutOfScope);
+                var mappedEnv = new TypeEnvironment(_environment);
+                mappedEnv.DefineTypeParameter(mapped.ParamName, mapped.ParamToken is { } token
+                    ? new AliasParameter(token) { Constraint = keyConstraint }
+                    : new TypeInfo.TypeParameter(mapped.ParamName, keyConstraint));
+                using var mappedScope = new EnvironmentScope(this, mappedEnv);
+                ValidateAliasBodyNode(mapped.ValueType, inferLegal, infersOutOfScope);
+                if (mapped.AsClause is { } asClause)
+                    ValidateAliasBodyNode(asClause, inferLegal, infersOutOfScope);
                 return;
             }
 
@@ -163,6 +164,26 @@ public partial class TypeChecker
                 return;
             }
 
+            case GenericFunctionTypeNode or GenericConstructorTypeNode:
+            {
+                // A signature can shadow a distributed parameter with a fresh declaration.
+                var parameters = node is GenericFunctionTypeNode fn
+                    ? fn.TypeParameters : ((GenericConstructorTypeNode)node).TypeParameters;
+                var signatureEnv = new TypeEnvironment(_environment);
+                using var signatureScope = new EnvironmentScope(this, signatureEnv);
+                BuildGenericTypeParameters(parameters, signatureEnv, validatingAlias: true);
+                foreach (var parameter in parameters)
+                {
+                    if (parameter.ConstraintNode is { } constraint)
+                        ValidateAliasBodyNode(constraint, inferLegal, infersOutOfScope);
+                    if (parameter.DefaultNode is { } defaultType)
+                        ValidateAliasBodyNode(defaultType, inferLegal, infersOutOfScope);
+                }
+                foreach (var child in TypeNodeChildren(node))
+                    ValidateAliasBodyNode(child, inferLegal, infersOutOfScope);
+                return;
+            }
+
             case ConditionalTypeNode conditional:
             {
                 List<InferTypeNode>? clauseInfers = null;
@@ -180,7 +201,19 @@ public partial class TypeChecker
                 // extends clause, a nested conditional's check position may declare infers
                 // (inferTypesWithExtends1 X10/X11/X15/X17).
                 ValidateAliasBodyNode(conditional.CheckType, inferLegal, outOfScope);
-                ValidateAliasBodyNode(conditional.FalseType, inferLegal, outOfScope);
+
+                // Only the check itself sees the original parameter. Each branch and
+                // the extends operand see one constituent. Other parameters' declared
+                // constraints continue to refer to the original, possibly wider type.
+                var branchEnv = _environment;
+                if (!conditional.ParenthesizedCheck &&
+                    conditional.CheckType is NamedTypeNode { TypeArguments: null } naked &&
+                    _environment.GetTypeParameter(naked.Name) is AliasParameter { IsDistributed: false } outer)
+                {
+                    branchEnv = new TypeEnvironment(_environment);
+                    branchEnv.DefineTypeParameter(naked.Name, outer with { IsDistributed = true });
+                }
+                using var branchScope = new EnvironmentScope(this, branchEnv);
 
                 // Extends clause: infer declarations are legal here.
                 ValidateAliasBodyNode(conditional.ExtendsType, inferLegal: true, infersOutOfScope);
@@ -194,45 +227,57 @@ public partial class TypeChecker
                 var trueEnv = new TypeEnvironment(_environment);
                 if (clauseInfers is not null)
                 {
-                    var positional = CollectPositionalInferConstraints(conditional.ExtendsType);
+                    // Repeated 'infer X' occurrences in one clause declare one parameter.
+                    var declarations = new Dictionary<string, Token>(StringComparer.Ordinal);
+                    foreach (var infer in clauseInfers)
+                        if (infer.NameToken is { } token)
+                            declarations.TryAdd(infer.Name, token);
+                    var positional = CollectPositionalInferConstraints(conditional.ExtendsType, declarations);
                     foreach (var infer in clauseInfers)
                     {
                         TypeInfo? constraint = infer.Constraint is { } cNode ? TryToTypeInfo(cNode) : null;
                         if (constraint is null && positional is not null)
                             positional.TryGetValue(infer.Name, out constraint);
-                        TypeInfo inferred =
-                            new TypeInfo.TypeParameter(infer.Name, constraint);
                         if (infer.NameToken is { } nameToken)
                             DefineSourceTypeParameter(
                                 trueEnv,
                                 nameToken,
-                                inferred);
+                                new AliasParameter(declarations[infer.Name]) { Constraint = constraint });
                         else
                             trueEnv.DefineTypeParameter(
                                 infer.Name,
-                                inferred);
+                                new TypeInfo.TypeParameter(infer.Name, constraint));
                     }
                 }
-                if (conditional.CheckType is NamedTypeNode { TypeArguments: null } checkRef &&
-                    _environment.GetTypeParameter(checkRef.Name) is TypeInfo.TypeParameter checkParam &&
-                    TryToTypeInfo(conditional.ExtendsType) is { } extendsResolved &&
-                    !ContainsConditionalType(extendsResolved))
+                // A single-element tuple guard also narrows its element in the
+                // true branch, but doesn't distribute the check parameter.
+                var check = conditional.CheckType;
+                var bound = conditional.ExtendsType;
+                if (check is TupleTypeNode { Elements: [{ IsRest: false, IsOptional: false } left] } &&
+                    bound is TupleTypeNode { Elements: [{ IsRest: false, IsOptional: false } right] })
                 {
-                    var narrowed = checkParam.Constraint is { } existing
-                        ? SimplifyIntersection([existing, extendsResolved])
-                        : extendsResolved;
-                    trueEnv.DefineTypeParameter(checkRef.Name, checkParam with { Constraint = narrowed });
+                    check = left.Type;
+                    bound = right.Type;
                 }
-                var previousEnv = _environment;
-                _environment = trueEnv;
-                try
+                if (check is NamedTypeNode { TypeArguments: null } checkRef &&
+                    inferNames?.Contains(checkRef.Name) != true &&
+                    _environment.GetTypeParameter(checkRef.Name) is TypeInfo.TypeParameter checkParam)
                 {
+                    // An infer introduces a specific parameter, not a wildcard.
+                    // An 'any' guard adds no information about the checked type.
+                    var extendsResolved = bound is InferTypeNode inferred
+                        ? trueEnv.GetTypeParameter(inferred.Name) : TryToTypeInfo(bound);
+                    if (extendsResolved is not (null or TypeInfo.Any) && !ContainsConditionalType(extendsResolved))
+                    {
+                        var narrowed = checkParam.Constraint is { } existing
+                            ? SimplifyIntersection([existing, extendsResolved])
+                            : extendsResolved;
+                        trueEnv.DefineTypeParameter(checkRef.Name, checkParam with { Constraint = narrowed });
+                    }
+                }
+                using (new EnvironmentScope(this, trueEnv))
                     ValidateAliasBodyNode(conditional.TrueType, inferLegal, infersOutOfScope);
-                }
-                finally
-                {
-                    _environment = previousEnv;
-                }
+                ValidateAliasBodyNode(conditional.FalseType, inferLegal, outOfScope);
                 return;
             }
 
@@ -447,7 +492,8 @@ public partial class TypeChecker
     /// <c>T72&lt;T extends number&gt;</c>, U's constraint is <c>number</c>. Only generic-reference
     /// argument slots are mined — other positions contribute nothing.
     /// </summary>
-    private Dictionary<string, TypeInfo>? CollectPositionalInferConstraints(TypeNode extendsNode)
+    private Dictionary<string, TypeInfo>? CollectPositionalInferConstraints(
+        TypeNode extendsNode, Dictionary<string, Token> declarations)
     {
         Dictionary<string, TypeInfo>? result = null;
         Walk(extendsNode);
@@ -457,14 +503,14 @@ public partial class TypeChecker
         {
             if (node is NamedTypeNode { TypeArguments: { } args } reference)
             {
-                var constraints = GetReferenceParamConstraints(reference.Name);
+                var constraints = GetReferenceParamConstraints(reference.Name, args, declarations);
                 for (int i = 0; i < args.Count; i++)
                 {
                     if (args[i] is InferTypeNode { Constraint: null } infer &&
                         constraints is not null && i < constraints.Count &&
                         constraints[i] is { } constraint)
                     {
-                        if (!IsGenericTypeShape(constraint))
+                        if (constraint is TypeInfo.TypeParameter || !IsGenericTypeShape(constraint))
                         {
                             result ??= new(StringComparer.Ordinal);
                             // An infer occupying multiple slots must satisfy ALL of them — the
@@ -484,30 +530,70 @@ public partial class TypeChecker
         }
     }
 
-    /// <summary>Declared constraints for a referenced generic's parameters (resolved), or null.
-    /// Alias constraints resolve node-first from their declaration spelling (unresolvable ones
-    /// stay null and are skipped); class/interface type-parameter constraints are already
-    /// <see cref="TypeInfo"/> and are used directly — no rendered-string round-trip.</summary>
-    private List<TypeInfo?>? GetReferenceParamConstraints(string name)
+    /// <summary>
+    /// Resolve arguments in the caller and constraints in the declaration. In Pair&lt;A, B&gt;
+    /// for Pair&lt;T, U extends T&gt;, the second constraint is the caller's A, even if
+    /// the caller also has an unrelated parameter named T.
+    /// </summary>
+    private List<TypeInfo?>? GetReferenceParamConstraints(string name, List<TypeNode> arguments,
+        Dictionary<string, Token>? inferDeclarations = null)
     {
-        if (_aliasParamConstraints is not null && _aliasParamConstraints.TryGetValue(name, out var fromAlias))
-            return fromAlias.Select(c =>
-            {
-                try { return ResolveAnnotation(c.Constraint, c.ConstraintNode); }
-                catch (TypeCheckException) { return null; }
-            }).ToList();
-        return _environment.GetTypeBinding(name) switch
+        if (_environment.FindGenericTypeAlias(name) is { Parameters: { } parameters } alias)
         {
-            TypeInfo.GenericClass gc => gc.TypeParams.Select(tp => tp.Constraint).ToList(),
-            TypeInfo.GenericInterface gi => gi.TypeParams.Select(tp => tp.Constraint).ToList(),
+            int last = parameters.FindLastIndex(p => p.ConstraintNode != null || p.Constraint != null);
+            if (last < 0) return null;
+            var scope = new TypeEnvironment(alias.Scope);
+            // A self-reference or forward reference is still open. Never pick up a
+            // parameter of the same name from the surrounding scope.
+            foreach (var parameter in parameters)
+                scope.DefineTypeParameter(parameter.Name.Lexeme, new TypeInfo.InferredTypeParameter(parameter.Name.Lexeme));
+
+            var constraints = new List<TypeInfo?>(last + 1);
+            for (int i = 0; i <= last && i < arguments.Count; i++)
+            {
+                var parameter = parameters[i];
+                using (new EnvironmentScope(this, scope))
+                {
+                    try { constraints.Add(ResolveAnnotation(parameter.Constraint, parameter.ConstraintNode)); }
+                    catch (TypeCheckException) { constraints.Add(null); }
+                }
+                if (i < last && ResolveArgument(arguments[i]) is { } argument)
+                    scope.DefineTypeParameter(parameter.Name.Lexeme, argument);
+            }
+            return constraints;
+        }
+
+        var typeParams = _environment.GetTypeBinding(name) switch
+        {
+            TypeInfo.GenericClass gc => gc.TypeParams,
+            TypeInfo.GenericInterface gi => gi.TypeParams,
             _ => null
         };
+        if (typeParams == null) return null;
+        var result = typeParams.Select(tp => tp.Constraint).ToList();
+        Dictionary<string, TypeInfo>? substitutions = null;
+        int resolved = 0;
+        for (int i = 1; i < result.Count && i < arguments.Count; i++)
+        {
+            if (result[i] is not { } constraint || !IsGenericTypeShape(constraint)) continue;
+            substitutions ??= new(StringComparer.Ordinal);
+            for (; resolved < i; resolved++)
+                if (ResolveArgument(arguments[resolved]) is { } argument)
+                    substitutions[typeParams[resolved].Name] = argument;
+            result[i] = Substitute(constraint, substitutions);
+        }
+        return result;
+
+        // An infer in an earlier slot names the parameter a later infer depends on.
+        TypeInfo? ResolveArgument(TypeNode argument) => argument is InferTypeNode infer &&
+            inferDeclarations?.TryGetValue(infer.Name, out var token) == true
+                ? new AliasParameter(token) : TryToTypeInfo(argument);
     }
 
     /// <summary>
     /// TS2344: every type argument of a generic reference must satisfy the referenced
-    /// parameter's declared constraint. Skips slots whose constraint (or argument) is still
-    /// generic — those can only be judged at instantiation time.
+    /// parameter's declared constraint. Parameter dependencies can be checked immediately.
+    /// More complex open shapes are deferred until instantiation.
     /// </summary>
     private void ValidateGenericReferenceArguments(NamedTypeNode reference, List<TypeNode> argNodes)
     {
@@ -524,13 +610,18 @@ public partial class TypeChecker
             return;
         }
 
-        var constraints = GetReferenceParamConstraints(reference.Name);
+        var constraints = GetReferenceParamConstraints(reference.Name, argNodes);
         if (constraints is null) return;
         for (int i = 0; i < argNodes.Count && i < constraints.Count; i++)
         {
-            // A constraint that still references the target's own parameters (T76<T extends T[]>)
-            // can't be judged against an outer-scope argument — skip.
-            if (constraints[i] is not { } constraint || IsGenericTypeShape(constraint)) continue;
+            if (constraints[i] is not { } constraint) continue;
+            if (constraint is TypeInfo.TypeParameter target)
+            {
+                if (TryToTypeInfo(argNodes[i]) is { } source && !SatisfiesParameterConstraint(target, source))
+                    ReportConstraintError(argNodes[i], source, target);
+                continue;
+            }
+            if (IsGenericTypeShape(constraint)) continue;
 
             // Same `Function`-global discrimination as the built-in utilities: it satisfies no
             // concrete call signature, but resolves to a shape that would.
@@ -544,24 +635,72 @@ public partial class TypeChecker
 
             if (TryToTypeInfo(argNodes[i]) is not { } arg) continue;
             // Generic arguments are judged by their own constraint when they have one.
-            if (arg is TypeInfo.TypeParameter { Constraint: { } argConstraint } argParam)
+            if (arg is TypeInfo.TypeParameter argParam)
             {
+                var argConstraint = argParam.Constraint ?? TypeInfo.Unknown.Shared;
                 if (!IsGenericTypeShape(argConstraint) && !IsCompatible(constraint, argConstraint))
                 {
-                    throw new TypeCheckException(
-                        $" Type '{argParam.Name}' does not satisfy the constraint '{constraint}'.",
-                        reference.Line, tsCode: "TS2344");
+                    ReportConstraintError(argNodes[i], argParam, constraint);
                 }
                 continue;
             }
             if (arg is TypeInfo.InferredTypeParameter || IsGenericTypeShape(arg)) continue;
             if (!IsCompatible(constraint, arg))
             {
-                throw new TypeCheckException(
-                    $" Type '{arg}' does not satisfy the constraint '{constraint}'.",
-                    reference.Line, tsCode: "TS2344");
+                ReportConstraintError(argNodes[i], arg, constraint);
             }
         }
+    }
+
+    // The ordinary compatibility relation compares type parameters by name. In a
+    // distributed scope, B's original constraint A only proves B extends the whole
+    // union. A subsequent guard may supply the narrower A as an intersection member.
+    private static bool SatisfiesParameterConstraint(TypeInfo.TypeParameter target, TypeInfo source)
+    {
+        Dictionary<TypeInfo, bool>? seen = null;
+        return Visit(source, 0);
+
+        bool Visit(TypeInfo current, int depth)
+        {
+            if (ReferenceEquals(current, target)) return true;
+            // A constraint can share whole subgraphs (B extends A & A, C extends B & B).
+            // Defer recursive and unresolved forms to instantiation.
+            if (depth >= 64) return true;
+            seen ??= new(ReferenceEqualityComparer.Instance);
+            if (!seen.TryAdd(current, true)) return seen[current];
+            return seen[current] = current switch
+            {
+                TypeInfo.Any or TypeInfo.Never or TypeInfo.InferredTypeParameter => true,
+                TypeInfo.TypeParameter p =>
+                    (p is AliasParameter a && target is AliasParameter b
+                        ? a.Declaration == b.Declaration && (!b.IsDistributed || a.IsDistributed)
+                        : p.Name == target.Name) ||
+                    (p.Constraint is { } bound && Visit(bound, depth + 1)),
+                TypeInfo.Intersection i => i.Types.Any(t => Visit(t, depth + 1)),
+                TypeInfo.Union u => u.Types.All(t => Visit(t, depth + 1)),
+                // A deferred computation can still produce the target. A container
+                // such as B[] has a known outer shape even when B is still open.
+                TypeInfo.ConditionalType or TypeInfo.IndexedAccess or TypeInfo.KeyOf
+                    or TypeInfo.MappedType or TypeInfo.RecursiveTypeAlias => true,
+                _ => false
+            };
+        }
+    }
+
+    private void ReportConstraintError(TypeNode node, TypeInfo argument, TypeInfo constraint)
+    {
+        string arg = argument is TypeInfo.TypeParameter source ? source.Name : argument.ToString()!;
+        string bound = constraint is TypeInfo.TypeParameter target ? target.Name : constraint.ToString()!;
+        string message = $"Type '{arg}' does not satisfy the constraint '{bound}'.";
+        if (constraint is AliasParameter { IsDistributed: true } &&
+            argument is TypeInfo.TypeParameter parameter && TypeParameterConstrainedTo(parameter, bound))
+            message += $" '{arg}' is only assignable to the non-distributed '{bound}', but '{bound}' has been distributed here.";
+        var position = CurrentSourceDocument?.PositionOf(node);
+        var error = new TypeCheckException(message, position?.StartLine ?? node.Line, position?.StartColumn, tsCode: "TS2344");
+        // Module checking catches errors per statement, even when _recoveryMode
+        // is false. Keep checking sibling arguments there as in CheckWithRecovery.
+        if (!_recoveryMode && _currentModule is null) throw error;
+        RecordTypeError(error);
     }
 
     private void ValidateUtilityArg(NamedTypeNode reference, List<TypeNode> argNodes, Func<TypeInfo, bool> satisfies)

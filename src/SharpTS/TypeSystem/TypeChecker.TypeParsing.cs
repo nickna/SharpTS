@@ -514,97 +514,173 @@ public partial class TypeChecker
         return new TypeInfo.Intersection(types);
     }
 
-    /// <summary>
-    /// Normalizes a template literal type, expanding to union of string literals when possible.
-    /// </summary>
-    private TypeInfo NormalizeTemplateLiteralType(List<string> strings, List<TypeInfo> types)
+    // Each normalization gets SharpTS's existing product limit and TypeScript 7.1's
+    // placeholder limit. Cap the aggregate UTF-16 output of each type more tightly than
+    // tsc because SharpTS also copies expanded strings into alias keys and diagnostics.
+    private const int MaxTemplateCombinations = 10_000;
+    private const int MaxTemplateText = 1_048_576;
+    private const int MaxTemplatePlaceholders = 100_000;
+
+    private TypeInfo NormalizeTemplateLiteralType(List<string> strings, List<TypeInfo> types, int templateLine)
     {
-        // No interpolations → simple string literal
+        // Aliases are lazy. Prefer the statement that requested expansion to its definition.
+        int line = _currentStatementLine ?? templateLine;
+        CheckTemplateSize(0, types.Count, line);
         if (types.Count == 0)
+        {
+            CheckTemplateSize(strings[0].Length, 0, line);
             return new TypeInfo.StringLiteral(strings[0]);
+        }
 
-        // All concrete → expand to union of string literals
         if (types.All(IsConcreteStringType))
-            return ExpandTemplateLiteral(strings, types);
+            return ExpandTemplateLiteral(strings, types, line);
 
-        // Contains string primitive → keep as pattern type
+        CheckTemplatePatternSize(strings, types, line);
         return new TypeInfo.TemplateLiteralType(strings, types);
     }
 
-    /// <summary>
-    /// Checks if a type can be expanded to concrete string literals.
-    /// </summary>
+    private static void CheckTemplateSize(long text, int placeholders, int line)
+    {
+        if (text > MaxTemplateText)
+            throw new TypeCheckException(
+                $"Template literal type exceeds the text limit ({MaxTemplateText} UTF-16 code units).",
+                line, tsCode: "TS2589");
+        if (placeholders > MaxTemplatePlaceholders)
+            throw new TypeCheckException(
+                $"Template literal type exceeds the placeholder limit ({MaxTemplatePlaceholders}).",
+                line, tsCode: "TS2589");
+    }
+
+    // Pattern nodes share their children's storage. Count every occurrence as it would
+    // appear when expanded, but measure each shared subtree only once per normalization.
+    private static void CheckTemplatePatternSize(List<string> strings, List<TypeInfo> types, int line)
+    {
+        Dictionary<TypeInfo, (long Text, int Slots)>? sizes = null;
+        Measure(strings, types);
+
+        (long Text, int Slots) Measure(List<string>? segments, List<TypeInfo> parts)
+        {
+            long text = 0;
+            int slots = 0;
+            if (segments is not null)
+                foreach (string segment in segments)
+                    text += segment.Length;
+            CheckTemplateSize(text, slots, line);
+
+            foreach (var part in parts)
+            {
+                if (part is TypeInfo.TemplateLiteralType or TypeInfo.Union)
+                {
+                    sizes ??= new(ReferenceEqualityComparer.Instance);
+                    if (!sizes.TryGetValue(part, out var size))
+                    {
+                        size = part is TypeInfo.TemplateLiteralType nested
+                            ? Measure(nested.Strings, nested.InterpolatedTypes)
+                            : Measure(null, ((TypeInfo.Union)part).FlattenedTypes);
+                        sizes.Add(part, size);
+                    }
+                    text += size.Text;
+                    slots += size.Slots;
+                }
+                else
+                {
+                    if (IsConcreteStringType(part))
+                        text += GetStringLiteralValue(part).Length;
+                    slots++;
+                }
+                CheckTemplateSize(text, slots, line);
+            }
+            return (text, slots);
+        }
+    }
+
     private static bool IsConcreteStringType(TypeInfo type) => type switch
     {
-        TypeInfo.StringLiteral => true,
-        TypeInfo.NumberLiteral => true,  // Numbers can be stringified
-        TypeInfo.BooleanLiteral => true,  // Booleans can be stringified
-        TypeInfo.BigIntLiteral => true,  // Bigints stringify without the 'n' suffix
-        TypeInfo.Union u => u.FlattenedTypes.All(IsConcreteStringType),
+        TypeInfo.StringLiteral or TypeInfo.NumberLiteral or TypeInfo.BooleanLiteral or TypeInfo.BigIntLiteral => true,
+        TypeInfo.Union union => union.FlattenedTypes.All(IsConcreteStringType),
         _ => false
     };
 
-    /// <summary>
-    /// Expands a template literal with all concrete parts to a union of string literals.
-    /// Uses Cartesian product for unions.
-    /// </summary>
-    private TypeInfo ExpandTemplateLiteral(List<string> strings, List<TypeInfo> types)
+    private static string GetStringLiteralValue(TypeInfo type) => type switch
     {
-        // Convert each type to list of string values
-        List<List<string>> valueOptions = types.Select(GetStringLiteralValues).ToList();
-
-        // Generate all combinations (Cartesian product)
-        List<string> combinations = GenerateTemplateCombinations(strings, valueOptions);
-
-        // Limit check (TypeScript caps at ~10000)
-        if (combinations.Count > 10000)
-            // SharpTS-only: implementation limit (TS uses TS2590 for similar "too complex" cases)
-            throw new TypeCheckException("Template literal type produces too many combinations (limit: 10000).");
-
-        // Convert to string literal types
-        var literalTypes = combinations.Select(s => (TypeInfo)new TypeInfo.StringLiteral(s)).ToList();
-
-        // Return single literal or union
-        return literalTypes.Count == 1
-            ? literalTypes[0]
-            : new TypeInfo.Union(literalTypes);
-    }
-
-    /// <summary>
-    /// Extracts string values from a concrete type (literal or union of literals).
-    /// </summary>
-    private static List<string> GetStringLiteralValues(TypeInfo type) => type switch
-    {
-        TypeInfo.StringLiteral sl => [sl.Value],
-        TypeInfo.NumberLiteral nl => [nl.Value.ToString()],
-        TypeInfo.BooleanLiteral bl => [bl.Value ? "true" : "false"],
-        TypeInfo.BigIntLiteral bil => [bil.Value.ToString()],  // `${1n}` is "1" — no 'n' suffix
-        TypeInfo.Union u => u.FlattenedTypes.SelectMany(GetStringLiteralValues).ToList(),
+        TypeInfo.StringLiteral sl => sl.Value,
+        TypeInfo.NumberLiteral nl => nl.Value.ToString(),
+        TypeInfo.BooleanLiteral bl => bl.Value ? "true" : "false",
+        TypeInfo.BigIntLiteral bil => bil.Value.ToString(), // No 'n' suffix in an interpolation.
         _ => throw new InvalidOperationException($"Expected concrete string type, got {type}")
     };
 
-    /// <summary>
-    /// Generates all combinations of template literal parts using Cartesian product.
-    /// </summary>
-    private static List<string> GenerateTemplateCombinations(List<string> strings, List<List<string>> valueOptions)
+    private static TypeInfo ExpandTemplateLiteral(List<string> strings, List<TypeInfo> types, int line)
     {
-        // Start with the first static string
-        List<string> results = [strings[0]];
-
-        for (int i = 0; i < valueOptions.Count; i++)
+        // Divide before multiplying. Even a product larger than long.MaxValue is rejected
+        // before creating any option arrays, concatenated prefixes or result literals.
+        int count = 1;
+        foreach (var part in types)
         {
-            var newResults = new List<string>();
-            foreach (var current in results)
-            {
-                foreach (var value in valueOptions[i])
-                {
-                    newResults.Add(current + value + strings[i + 1]);
-                }
-            }
-            results = newResults;
+            if (part is not TypeInfo.Union union) continue;
+            int width = union.FlattenedTypes.Count;
+            if (width == 0) return new TypeInfo.Union([]);
+            if (count > MaxTemplateCombinations / width)
+                throw new TypeCheckException(
+                    $"Template literal type produces too many combinations (limit: {MaxTemplateCombinations}).",
+                    line, tsCode: "TS2590");
+            count *= width;
         }
 
-        return results;
+        // Count the exact output size. Each union value occurs in count / width results.
+        // Omit empty fixed parts so long runs of them do not multiply per-result work.
+        var parts = new string[strings.Count + types.Count];
+        int used = 0;
+        long text = 0;
+        List<(int Index, string[] Values)> choices = [];
+        void AddFixed(string value)
+        {
+            if (value.Length == 0) return;
+            text += (long)value.Length * count;
+            CheckTemplateSize(text, 0, line);
+            parts[used++] = value;
+        }
+
+        AddFixed(strings[0]);
+        for (int i = 0; i < types.Count; i++)
+        {
+            if (types[i] is TypeInfo.Union union)
+            {
+                var alternatives = union.FlattenedTypes;
+                if (alternatives.Count == 1)
+                    AddFixed(GetStringLiteralValue(alternatives[0]));
+                else
+                {
+                    var values = new string[alternatives.Count];
+                    for (int j = 0; j < values.Length; j++)
+                    {
+                        values[j] = GetStringLiteralValue(alternatives[j]);
+                        text += (long)values[j].Length * (count / values.Length);
+                        CheckTemplateSize(text, 0, line);
+                    }
+                    choices.Add((used++, values));
+                }
+            }
+            else
+                AddFixed(GetStringLiteralValue(types[i]));
+            AddFixed(strings[i + 1]);
+        }
+
+        // Mixed-radix enumeration preserves left-to-right union order. Each final
+        // string is concatenated once, without materializing intermediate products.
+        List<TypeInfo> results = new(count);
+        for (int i = 0; i < count; i++)
+        {
+            int ordinal = i;
+            for (int j = choices.Count - 1; j >= 0; j--)
+            {
+                var (index, values) = choices[j];
+                parts[index] = values[ordinal % values.Length];
+                ordinal /= values.Length;
+            }
+            results.Add(new TypeInfo.StringLiteral(string.Concat(parts.AsSpan(0, used))));
+        }
+        return count == 1 ? results[0] : new TypeInfo.Union(results);
     }
 
     // ============== TYPEOF EVALUATION ==============

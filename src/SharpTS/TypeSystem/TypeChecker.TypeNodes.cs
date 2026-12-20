@@ -263,7 +263,7 @@ public partial class TypeChecker
                 }
                 // Same normalization the string path applies: all-concrete → union of string
                 // literals; a string-primitive part → pattern TemplateLiteralType.
-                return NormalizeTemplateLiteralType(template.Strings, interpolated);
+                return NormalizeTemplateLiteralType(template.Strings, interpolated, template.Line);
             }
 
             case FunctionTypeNode fn:

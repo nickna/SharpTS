@@ -73,7 +73,12 @@ public sealed record IndexedAccessTypeNode(TypeNode ObjectType, TypeNode IndexTy
 /// deferred <c>TypeInfo.ConditionalType</c> (the same shape the string path builds);
 /// distribution and <c>infer</c> inference happen later in <c>EvaluateConditionalType</c>,
 /// path-independent.</summary>
-public sealed record ConditionalTypeNode(TypeNode CheckType, TypeNode ExtendsType, TypeNode TrueType, TypeNode FalseType, int Line) : TypeNode(Line);
+public sealed record ConditionalTypeNode(TypeNode CheckType, TypeNode ExtendsType, TypeNode TrueType, TypeNode FalseType, int Line) : TypeNode(Line)
+{
+    // Grouping is transparent to resolution, but 7.1's distributed-parameter check
+    // applies only to a directly written identifier.
+    internal bool ParenthesizedCheck { get; init; }
+}
 
 /// <summary>An <c>infer U</c> placeholder inside a conditional's extends clause, optionally
 /// constrained (<c>infer U extends C</c>). Resolves to <c>TypeInfo.InferredTypeParameter</c>;

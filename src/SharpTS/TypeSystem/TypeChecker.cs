@@ -1754,14 +1754,12 @@ public partial class TypeChecker
 
         if (typeAlias.TypeParameters != null && typeAlias.TypeParameters.Count > 0)
         {
-            var typeParamNames = typeAlias.TypeParameters.Select(tp => tp.Name.Lexeme).ToList();
-            _environment.DefineGenericTypeAlias(typeAlias.Name.Lexeme, typeAlias.TypeDefinition, typeParamNames, typeAlias.TypeDefinitionNode);
+            _environment.DefineGenericTypeAlias(typeAlias);
         }
         else
         {
             _environment.DefineTypeAlias(typeAlias.Name.Lexeme, typeAlias.TypeDefinition, typeAlias.TypeDefinitionNode);
         }
-        RecordAliasParamConstraints(typeAlias);
     }
 
     /// <summary>
