@@ -67,14 +67,29 @@ A separate tiering-disabled diagnostic timed the same phases with `Stopwatch.Get
 
 ## Reproduction
 
-Windows x64, .NET SDK 10.0.405, runtime 10.0.16, Node.js 22.23.2. Compile [async-promises.ts](../../benchmarks/cross-runtime/scripts/async-promises.ts) with each Release compiler using `--verify`. For each row, run a fresh process per runtime per round, rotating the first runtime each round. The harness checks the triangular sum before and after sampling. The measured interval includes awaiting the result of each call. It excludes process startup and compilation.
+Windows x64, .NET SDK 10.0.405, runtime 10.0.16, Node.js 22.23.2. From the repository root, set `$previous` and `$updated` to the paths of the Release `SharpTS.dll` builds linked above. Compile [async-promises.ts](../../benchmarks/cross-runtime/scripts/async-promises.ts) once per build. For each row, run a fresh process per runtime per round, rotating the first runtime each round. The harness checks the triangular sum before and after sampling. The measured interval includes awaiting the result of each call. It excludes process startup and compilation.
 
 ```powershell
+$driver = (Resolve-Path ./benchmarks/cross-runtime/scripts/async-promises.ts).Path
+$out = New-Item -ItemType Directory -Path ./artifacts/async-jobs -Force
+dotnet $previous --no-tsconfig --compile $driver --verify -o "$out/previous.dll"
+if ($LASTEXITCODE) { throw 'Previous compilation failed' }
+dotnet $updated --no-tsconfig --compile $driver --verify -o "$out/updated.dll"
+if ($LASTEXITCODE) { throw 'Updated compilation failed' }
+
 $env:SHARPTS_BENCH_CASE = 'async-resolved-await'
 $env:SHARPTS_BENCH_PARAM = '1000'
 $env:SHARPTS_BENCH_WARMUP_MS = '1500'
 $env:SHARPTS_BENCH_SAMPLE_MS = '800'
-./benchmarks/cross-runtime/run-benchmarks.ps1 -Workloads async-promises -Runtimes compiled,node -Launches 3 -NoSnapshot
+foreach ($round in 0..2) {
+    foreach ($offset in 0..2) {
+        $runtime = @('previous', 'updated', 'node')[($round + $offset) % 3]
+        Write-Host "Round $($round + 1) $runtime"
+        if ($runtime -eq 'node') { node --no-warnings --experimental-strip-types $driver }
+        else { dotnet "$out/$runtime.dll" }
+        if ($LASTEXITCODE) { throw "$runtime failed" }
+    }
+}
 ```
 
 For the allocation probe, disable tiering (`DOTNET_TieredCompilation=0`), load the guest assembly without running its entry point and bind each function to a `Func<object, Task<object>>`. Prepare the boxed argument before sampling. Record current-thread bytes just before the call, on return and after `$Runtime.ProcessMicrotasks()`. Verify successful completion and the checksum outside the sample. Use four warmups and five samples. The split measures the synchronous prefix and all work during queue draining. It excludes the benchmark driver's call and await overhead.
