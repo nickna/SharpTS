@@ -35,6 +35,7 @@ workload metric.
 | `validate-snapshot.ps1` / `test-snapshot.ps1` | Validate a snapshot and exercise exporter/contract failures without running timed work. |
 | `scripts/*.ts` | One workload per file (fibonacci, sort, json, regex, async/promises, …). |
 | `scripts/lib/bench.ts` | Shared synchronous and asynchronous timing harnesses (auto-batching, warmup, mean/min/stdev). |
+| `test-calibration.mjs` | Test batch selection with a simulated clock and isolated delays. |
 | `scripts/lib/algorithms.ts` | Algorithm bodies **shared byte-identical** with the microbenchmark suite (embedded there as a resource). |
 | `scripts/worker-scaling.ts` | Fixed-total-work CPU comparison using direct execution and persistent pools of 1, 2, 4, 8, and 16 workers. |
 | `scripts/worker-message-latency.ts` | Persistent-pool fan-out/fan-in message round trips with 1, 2, and 4 workers and negligible worker-side computation. |
@@ -191,12 +192,16 @@ Each workload calls `bench(name, param, fn, expected?)` from
    second validation after sampling checks the optimized steady-state result;
    neither validation is timed.
 2. Discards a cold probe, gives every runtime the configured time-bounded
-   warmup (100 ms by default), and discards a post-warmup routing probe. Slow and fast cases therefore
-   both report steady-state samples rather than using different cold-start rules.
-3. A post-warmup call at or above 100 ms is sampled one call at a time. Faster
-   calls are auto-batched until a sample spans ≥ 1 ms, lifting them above timer
-   and call-overhead noise, and are then sampled to a shared time budget.
-4. Emits one line per case with seven decimal places in milliseconds (0.1 ns),
+   warmup (100 ms by default), and discards a post-warmup routing probe.
+3. A post-warmup call at or above 100 ms starts single-call sampling. If the
+   first observation takes less than 1 ms, the harness discards it and switches
+   to auto-batching. This catches a stalled probe without adding a call to
+   genuinely slow workloads.
+4. Auto-batching starts at one call and doubles the batch size whenever a trial
+   takes less than 1 ms. It stops after two consecutive trials at the same size
+   take at least 1 ms each, or at the limit of 2²⁴ calls. Calibration trials
+   are excluded from the sample budget and statistics.
+5. Emits one line per case with seven decimal places in milliseconds (0.1 ns),
    consumed by the PowerShell formatter and exporter:
 
    ```text
@@ -206,6 +211,23 @@ Each workload calls `bench(name, param, fn, expected?)` from
 `performance.now()` (sub-microsecond, monotonic) is used everywhere so the
 methodology is identical across runtimes. A `guard` accumulator defeats
 dead-code elimination in both SharpTS modes and the JS engines.
+
+Harness v4 applies these rules to both `bench` and `benchAsync`. An isolated
+delay could make v3 use one call per sample for a case as short as
+`fibonacci(10)`, inflating the per-call mean and sometimes hitting the sample
+count limit early. Use the same harness version on both sides of a comparison.
+
+Confirmation protects against an isolated delay. A runtime can still optimize
+the workload after calibration. If short runs vary widely despite similar batch
+sizes, repeat both sides with a longer warmup. For example, the Fibonacci
+comparison used `SHARPTS_BENCH_WARMUP_MS=1500`, `SHARPTS_BENCH_SAMPLE_MS=800`
+and `-NoSnapshot`.
+
+To check calibration without relying on host speed, run
+
+```powershell
+node --experimental-strip-types --no-warnings --test benchmarks/cross-runtime/test-calibration.mjs
+```
 
 `language-hot-paths.ts` keeps `flattened-rest-control` grouped as
 `sum + (i + 1 + 2 + 3)`, which exactly matches the evaluation tree of

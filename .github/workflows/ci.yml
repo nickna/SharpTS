@@ -310,6 +310,12 @@ jobs:
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: global.json
+      - name: Setup pinned Node for benchmark tests
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+      - name: Test benchmark calibration with a simulated clock
+        run: node --experimental-strip-types --no-warnings --test benchmarks/cross-runtime/test-calibration.mjs
       - name: Build benchmark harnesses
         run: dotnet build benchmarks/micro/SharpTS.Microbenchmarks/SharpTS.Microbenchmarks.csproj --configuration Release
       - name: Smoke test benchmark harnesses

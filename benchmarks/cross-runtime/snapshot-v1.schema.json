@@ -105,23 +105,28 @@
           }
         },
         {
-          "required": ["validation"],
           "properties": {
             "harnessVersion": { "const": 3 },
-            "id": { "const": "performance-now-validated-high-precision-auto-batched-v3" },
-            "sampling": { "required": ["reportedDecimalPlaces"] }
+            "id": { "const": "performance-now-validated-high-precision-auto-batched-v3" }
+          }
+        },
+        {
+          "properties": {
+            "harnessVersion": { "const": 4 },
+            "id": { "const": "performance-now-confirmed-batches-v4" }
           }
         }
       ],
+      "if": { "properties": { "harnessVersion": { "minimum": 3 } } },
+      "then": {
+        "required": ["validation"],
+        "properties": {
+          "sampling": { "required": ["reportedDecimalPlaces"] }
+        }
+      },
       "properties": {
-        "harnessVersion": { "enum": [1, 2, 3] },
-        "id": {
-          "enum": [
-            "performance-now-auto-batched-v1",
-            "performance-now-confirmed-probe-auto-batched-v2",
-            "performance-now-validated-high-precision-auto-batched-v3"
-          ]
-        },
+        "harnessVersion": { "type": "integer" },
+        "id": { "type": "string" },
         "timingScope": { "const": "inProcessWorkload" },
         "clock": { "const": "performance.now" },
         "includes": {

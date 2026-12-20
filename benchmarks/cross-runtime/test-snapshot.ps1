@@ -61,9 +61,9 @@ try {
     Assert-True ($snapshotA.cases[0].runtimes[0].reason -ceq 'notSelected') 'Interpreter missing reason was notSelected.'
     Assert-True ($snapshotA.cases[0].runtimes[3].status -ceq 'missing') 'Bun should be explicitly missing.'
     Assert-True (-not $snapshotA.run.tools.runtimes[3].available) 'Unavailable Bun was marked available.'
-    Assert-True ($snapshotA.methodology.harnessVersion -eq 3) 'Expected validated high-precision harness version 3.'
-    Assert-True ($snapshotA.methodology.id -ceq 'performance-now-validated-high-precision-auto-batched-v3') `
-        'Expected validated high-precision methodology ID.'
+    Assert-True ($snapshotA.methodology.harnessVersion -eq 4) 'Expected harness version 4.'
+    Assert-True ($snapshotA.methodology.id -ceq 'performance-now-confirmed-batches-v4') `
+        'Expected the confirmed-batch methodology ID.'
     Assert-True ($snapshotA.methodology.validation.mode -ceq 'optionalExpectedNumericResult') `
         'Expected optional numeric result validation metadata.'
     Assert-True ($snapshotA.methodology.validation.timing -ceq 'beforeAndAfterSampling') `
@@ -110,10 +110,18 @@ try {
     $unknownSchema.schemaVersion = 2
     Assert-Throws { Assert-SharpTSPublicBenchmarkSnapshot $unknownSchema } 'Unsupported benchmark snapshot schema version'
 
-    $mismatchedMethodology = $jsonA | ConvertFrom-Json
-    $mismatchedMethodology.methodology.id = 'performance-now-confirmed-probe-auto-batched-v2'
-    Assert-Throws { Assert-SharpTSPublicBenchmarkSnapshot $mismatchedMethodology } `
+    $previous = $jsonA | ConvertFrom-Json
+    $previous.methodology.id = 'performance-now-validated-high-precision-auto-batched-v3'
+    Assert-Throws { Assert-SharpTSPublicBenchmarkSnapshot $previous } `
         'Unsupported or mismatched benchmark methodology'
+    $previous.methodology.harnessVersion = 3
+    $previousFile = Join-Path $temporaryDirectory 'harness-v3.json'
+    $previous | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $previousFile
+    Assert-True (Test-SharpTSPublicBenchmarkSnapshotFile $previousFile) 'Harness v3 snapshots must remain valid.'
+
+    $invalidPrecision = $jsonA | ConvertFrom-Json
+    $invalidPrecision.methodology.sampling.reportedDecimalPlaces = 3
+    Assert-Throws { Assert-SharpTSPublicBenchmarkSnapshot $invalidPrecision } 'reportedDecimalPlaces must be 7'
 
     $duplicateCase = $jsonA | ConvertFrom-Json
     $clonedCase = $duplicateCase.cases[0] | ConvertTo-Json -Depth 12 | ConvertFrom-Json

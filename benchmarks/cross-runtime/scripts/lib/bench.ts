@@ -6,8 +6,8 @@
 // fast cases are no longer quantized to zero.
 //
 // Each call is measured by auto-batching: the harness grows an inner repeat
-// count until one timed sample spans >= 1ms (lifting it above the timer's
-// noise floor), then collects samples until a time budget elapses and reports
+// count until two consecutive batches at the same size span >= 1ms each
+// (above the timer's noise floor), then samples to a time budget and reports
 // the per-call mean, min, and sample standard deviation.
 //
 // Cases may provide an expected numeric result. Validation runs before and
@@ -102,9 +102,8 @@ export function bench(name: string, param: number, fn: () => number, expected?: 
     const firstMs: number = performance.now() - probeStart;
 
     if (firstMs >= SLOW_CALL_MS) {
-        // A single call is reliably measurable — sample one call at a time,
-        // bounded by the budget and the hard cap (slow cases end up with few
-        // samples, and thus stdev 0, which is honest).
+        // Confirm the slow route with the first observation. If only the probe
+        // stalled, fall back to calibration. Truly slow cases pay no extra call.
         while (samples.length < MAX_SAMPLES) {
             if (total >= HARD_CAP_MS) {
                 break;
@@ -115,22 +114,31 @@ export function bench(name: string, param: number, fn: () => number, expected?: 
             const t0: number = performance.now();
             guard = guard + fn();
             const elapsed: number = performance.now() - t0;
+            if (samples.length === 0 && elapsed < MIN_SAMPLE_MS) {
+                break;
+            }
             samples.push(elapsed);
             total = total + elapsed;
         }
-    } else {
-        // Fast call: calibrate an inner batch so a sample spans >= MIN_SAMPLE_MS,
-        // then collect budgeted samples.
+    }
+    if (samples.length === 0) {
+        // A one-off stall (especially on first entering the loop) can exceed
+        // the target even for a tiny workload. Retry only a qualifying size.
+        let reachedTarget: boolean = false;
         while (inner < MAX_INNER) {
             const c0: number = performance.now();
             for (let k: number = 0; k < inner; k++) {
                 guard = guard + fn();
             }
             const dc: number = performance.now() - c0;
-            if (dc >= MIN_SAMPLE_MS) {
+            if (dc < MIN_SAMPLE_MS) {
+                inner = inner * 2;
+                reachedTarget = false;
+            } else if (reachedTarget) {
                 break;
+            } else {
+                reachedTarget = true;
             }
-            inner = inner * 2;
         }
 
         while (samples.length < MAX_SAMPLES) {
@@ -243,20 +251,30 @@ export async function benchAsync(
             const t0: number = performance.now();
             guard = guard + await fn();
             const elapsed: number = performance.now() - t0;
+            if (samples.length === 0 && elapsed < MIN_SAMPLE_MS) {
+                break;
+            }
             samples.push(elapsed);
             total = total + elapsed;
         }
-    } else {
+    }
+    if (samples.length === 0) {
+        // Match bench's confirmation rule, keeping all awaits sequential.
+        let reachedTarget: boolean = false;
         while (inner < MAX_INNER) {
             const c0: number = performance.now();
             for (let k: number = 0; k < inner; k++) {
                 guard = guard + await fn();
             }
             const dc: number = performance.now() - c0;
-            if (dc >= MIN_SAMPLE_MS) {
+            if (dc < MIN_SAMPLE_MS) {
+                inner = inner * 2;
+                reachedTarget = false;
+            } else if (reachedTarget) {
                 break;
+            } else {
+                reachedTarget = true;
             }
-            inner = inner * 2;
         }
 
         while (samples.length < MAX_SAMPLES) {
