@@ -51,6 +51,97 @@ public sealed class ReturnValueAllocationTests
     }
 
     [Fact]
+    public void ForwardedNumericCallsNeedNoActivationAfterWarmup()
+    {
+        using var interpreter = new Interpreter(TextWriter.Null, TextWriter.Null);
+        var statements = TestHarness.ParseOrThrow("""
+            function count(n: number): number {
+                if (n <= 1) return n;
+                return count(n - 1) + count(n - 2);
+            }
+            function wrap(n: number) { return () => count(n); }
+            wrap(10);
+            """);
+        new VariableResolver(interpreter).Resolve(statements);
+        var callback = Assert.IsType<SharpTSArrowFunction>(interpreter.InterpretRepl(statements));
+        var samples = AllocationTestHelper.MeasureRunAllocations(() =>
+        {
+            double sum = 0;
+            for (int i = 0; i < 1_000; i++)
+                sum += callback.CallV2(interpreter, []).AsNumber();
+            return sum;
+        }, 55_000);
+        Assert.True(samples.Min() < 1024, $"Allocated {samples.Min()} bytes during forwarded calls");
+    }
+
+    [Fact]
+    public void ForwardingRereadsTheCalleeArgumentAndBothRecursiveNames()
+    {
+        using var interpreter = new Interpreter(TextWriter.Null, TextWriter.Null);
+        var statements = TestHarness.ParseOrThrow("""
+            function f(n: number): number {
+                if (n <= 1) return n;
+                return f(n - 1) + alias(n - 2);
+            }
+            let alias = f;
+            let n = 4;
+            let target = f;
+            const invoke = () => target(n);
+            const first = invoke();
+            n = 5;
+            const second = invoke();
+            alias = (x: number) => 100;
+            const third = invoke();
+            alias = f;
+            f = (x: number) => 100;
+            const fourth = invoke();
+            let calls = 0;
+            target = (x: number) => x + ++calls;
+            [first, second, third, fourth, invoke(), calls].join(",");
+            """);
+        new VariableResolver(interpreter).Resolve(statements);
+        Assert.Equal("3,5,401,201,6,1", interpreter.InterpretRepl(statements));
+    }
+
+    [Fact]
+    public void ForwardingFallsBackBeforeReadingAnAccessorOrSkippingADefault()
+    {
+        using var interpreter = new Interpreter(TextWriter.Null, TextWriter.Null);
+        int reads = 0;
+        interpreter.Environment.DefineObjectBinding("input", () => RuntimeValue.FromNumber(++reads), (_, _) => { });
+        var statements = TestHarness.ParseOrThrow("""
+            function twice(n: number) { return n * 2; }
+            const read = () => twice(input);
+            let defaults = 0;
+            const withDefault = (input = ++defaults) => twice(input);
+            [read(), read(), withDefault(), withDefault(5), defaults].join(",");
+            """);
+        new VariableResolver(interpreter).Resolve(statements);
+        Assert.Equal("2,4,2,10,1", interpreter.InterpretRepl(statements));
+        Assert.Equal(2, reads);
+    }
+
+    [Fact]
+    public void SmallCallsPreserveArgumentOrderAndOptionalShortCircuiting()
+    {
+        using var interpreter = new Interpreter(TextWriter.Null, TextWriter.Null);
+        var statements = TestHarness.ParseOrThrow("""
+            class C {}
+            let calls = 0;
+            let missing: any = undefined;
+            missing?.(++calls);
+            let threw = false;
+            try { C(++calls); } catch (e) { threw = true; }
+            function first(n: number) { return n; }
+            let current = first;
+            function swap() { current = (x: number) => 99; return ++calls; }
+            [threw, current(swap()), current(0), first(...[++calls])].join(",");
+            """);
+        new VariableResolver(interpreter).Resolve(statements);
+        Assert.Equal("true,2,99,3", interpreter.InterpretRepl(statements));
+    }
+
+    [Fact]
     public void OrdinaryTwoParameterCallsDoNotAllocateABindingDictionary()
     {
         using var interpreter = new Interpreter(TextWriter.Null, TextWriter.Null);
@@ -128,6 +219,8 @@ public sealed class ReturnValueAllocationTests
 
     [Theory]
     [InlineData("if (n <= 1) return n; return f(n - 1) - f(n - 2);", 4, -1)]
+    [InlineData("if (n <= 0.5) return n; return f(n - 1.25) - f(n - 0.5);", 1.5, 1)]
+    [InlineData("if (n > 2) return 5; return f(n + 1) - f(n + 2);", 1, -5)]
     [InlineData("if (n >= 3) return 2; return f(n + 1) * f(n + 2);", 0, 32)]
     [InlineData("if (n < 1) return 1; return f(n - 1) * n;", 5, 120)]
     [InlineData("if (n > 2) return n; return n - f(n + 0.5);", 1, -1)]
@@ -156,7 +249,7 @@ public sealed class ReturnValueAllocationTests
         var expression = Assert.IsType<Stmt.Return>(declaration.Body![1]).Value!;
         var error = Assert.Throws<ThrowException>(() => interpreter.TryEvaluateNumericReturn(
             expression, "n", 1_000_000, new Interpreter.NumericReturnGuard(SharpTS.Parsing.TokenType.LESS_EQUAL, 0, null),
-            closure, function, out _));
+            function, out _));
         Assert.IsType<SharpTSRangeError>(error.Value);
     }
 

@@ -11,8 +11,41 @@ public partial class Interpreter
     // A null constant means the early return reads the parameter itself.
     internal readonly record struct NumericReturnGuard(TokenType Test, double Bound, double? Constant);
 
+    // Cache only the decoded syntax for this resolver. A function can escape
+    // its original script, and either recursive name can be assigned later.
+    private sealed record NumericReturnPlan(NumericRecurrence Recurrence, string Self, string? Alias);
+    private ConditionalWeakTable<SharpTSFunction, NumericReturnPlan>? _numericReturns;
+
+    private NumericReturnPlan? GetNumericReturnPlan(SharpTSFunction function)
+        => _numericReturns is not null && _numericReturns.TryGetValue(function, out var plan)
+            && function.IsSelfBinding(plan.Self)
+            && (plan.Alias is not { } alias || function.IsSelfBinding(alias)) ? plan : null;
+
+    internal bool TryReuseNumericReturn(SharpTSFunction function, double argument, out RuntimeValue result)
+    {
+        result = default;
+        if (GetNumericReturnPlan(function) is not { } plan) return false;
+        result = RuntimeValue.FromNumber(plan.Recurrence.Evaluate(argument));
+        return true;
+    }
+
+    // A parameterless arrow would add one empty scope. A loop reads in
+    // the current scope. Both must honor intervening bindings added by eval.
+    internal bool TryReadNumericBinding(RuntimeEnvironment scope, Expr.Variable variable,
+        int skippedScopes, out RuntimeValue value)
+    {
+        value = default;
+        string name = variable.Name.Lexeme;
+        if (variable.Name.IsGeneratedTemporary || name is "this" or "arguments" or "eval") return false;
+        RuntimeEnvironment? owner = _locals.TryGetValue(variable, out int distance)
+            ? distance >= skippedScopes ? scope.ResolveEvalBinding(name, distance - skippedScopes) : null
+            : scope.FindBinding(name);
+        return owner is not null && (owner.TryReadPlainLocal(name, out value)
+            || owner.TryReadImportedFunction(name, out value));
+    }
+
     internal bool TryEvaluateNumericReturn(Expr expression, string parameter, double argument,
-        NumericReturnGuard? guard, RuntimeEnvironment closure, SharpTSFunction function, out RuntimeValue result,
+        NumericReturnGuard? guard, SharpTSFunction function, out RuntimeValue result,
         string? secondParameter = null, double secondArgument = 0)
     {
         // Check the whole expression before executing any of it. Only numeric
@@ -24,15 +57,17 @@ public partial class Interpreter
             return false;
         }
 
-        // A guarded binary recurrence can decode both operands once per outer
-        // call. Still evaluate every self-call, in order, using Number arithmetic.
+        // Still evaluate every self-call, in order, using Number arithmetic.
         if (guard is { } test && expression is Expr.Binary binary
-            && TryGetRecursiveOffset(binary.Left, out double? left)
-            && TryGetRecursiveOffset(binary.Right, out double? right)
+            && TryGetRecursiveOffset(binary.Left, out double? left, out string? leftName)
+            && TryGetRecursiveOffset(binary.Right, out double? right, out string? rightName)
             && (left.HasValue || right.HasValue))
         {
             var recurrence = new NumericRecurrence(test, binary.Operator.Type, left, right);
-            result = RuntimeValue.FromNumber(recurrence.Evaluate(argument, 1));
+            string self = leftName ?? rightName!;
+            (_numericReturns ??= new()).AddOrUpdate(function,
+                new(recurrence, self, rightName == self ? null : rightName));
+            result = RuntimeValue.FromNumber(recurrence.Evaluate(argument));
         }
         else
             result = RuntimeValue.FromNumber(Evaluate(expression, argument, 1));
@@ -66,9 +101,7 @@ public partial class Interpreter
             string name = target.Name.Lexeme;
             return !target.Name.IsGeneratedTemporary && name != parameter && name is not ("arguments" or "this" or "eval")
                 && (!_locals.TryGetValue(target, out int distance) || distance == 1)
-                && closure.VmLexicalBindings is null && !closure.HasObjectBinding(name)
-                && !closure.IsUninitializedLocally(name)
-                && ReferenceEquals(closure.GetAt(0, name).ToObject(), function);
+                && function.IsSelfBinding(name);
         }
 
         double Evaluate(Expr node, double input, int callDepth)
@@ -102,17 +135,19 @@ public partial class Interpreter
 
     // IsNumeric has already checked each variable and the live self binding.
     // Null means use the input unchanged, including the sign of zero.
-    private static bool TryGetRecursiveOffset(Expr operand, out double? offset)
+    private static bool TryGetRecursiveOffset(Expr operand, out double? offset, out string? name)
     {
-        if (operand is Expr.Call { Arguments: [Expr.Binary
+        if (operand is Expr.Call { Callee: Expr.Variable target, Arguments: [Expr.Binary
             {
                 Left: Expr.Variable, Operator.Type: TokenType.PLUS or TokenType.MINUS,
                 Right: Expr.Literal { Value: double shift }
             } input] })
         {
+            name = target.Name.Lexeme;
             offset = input.Operator.Type == TokenType.MINUS ? -shift : shift;
             return true;
         }
+        name = null;
         offset = null;
         return operand is Expr.Variable;
     }
@@ -120,19 +155,46 @@ public partial class Interpreter
     private readonly record struct NumericRecurrence(
         NumericReturnGuard Guard, TokenType Operator, double? LeftOffset, double? RightOffset)
     {
-        internal double Evaluate(double input, int depth)
+        // The guard is fixed for the whole tree. Inline its comparison
+        // directly into the branch at each recursive call site.
+        private interface IComparison { static abstract bool Test(double input, double bound); }
+        private readonly struct Less : IComparison { public static bool Test(double x, double y) => x < y; }
+        private readonly struct LessEqual : IComparison { public static bool Test(double x, double y) => x <= y; }
+        private readonly struct Greater : IComparison { public static bool Test(double x, double y) => x > y; }
+        private readonly struct GreaterEqual : IComparison { public static bool Test(double x, double y) => x >= y; }
+
+        internal double Evaluate(double input) => Guard.Test switch
         {
-            if (EvaluateComparison(Guard.Test, input, Guard.Bound))
+            TokenType.LESS => Evaluate<Less>(input, 1),
+            TokenType.LESS_EQUAL => Evaluate<LessEqual>(input, 1),
+            TokenType.GREATER => Evaluate<Greater>(input, 1),
+            TokenType.GREATER_EQUAL => Evaluate<GreaterEqual>(input, 1),
+            _ => throw new System.Diagnostics.UnreachableException()
+        };
+
+        // Let each operand check the base case before entering another recursive frame.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private double Evaluate<T>(double input, int depth) where T : struct, IComparison
+        {
+            if (T.Test(input, Guard.Bound))
                 return Guard.Constant ?? input;
 
+            return EvaluateBody<T>(input, depth);
+        }
+
+        // One guest call can visit thousands of nodes before tier promotion.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private double EvaluateBody<T>(double input, int depth) where T : struct, IComparison
+        {
             // Both calls are made from the same frame at the same depth.
             CheckNumericCallDepth(depth);
-            double left = LeftOffset is double l ? Evaluate(input + l, depth + 1) : input;
-            double right = RightOffset is double r ? Evaluate(input + r, depth + 1) : input;
+            double left = LeftOffset is double l ? Evaluate<T>(input + l, depth + 1) : input;
+            double right = RightOffset is double r ? Evaluate<T>(input + r, depth + 1) : input;
             return Operator == TokenType.PLUS ? left + right : EvaluateArithmetic(Operator, left, right);
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void CheckNumericCallDepth(int depth)
     {
         // The optimizing JIT can turn a tail call into a jump. Bound guest

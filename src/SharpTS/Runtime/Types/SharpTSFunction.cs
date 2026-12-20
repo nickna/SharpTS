@@ -397,6 +397,19 @@ public class SharpTSFunction : ISharpTSCallable, ITypeCategorized
             DestructuredProperties: null, Name.IsGeneratedTemporary: false }
             && parameter.Name.Lexeme is not ("this" or "arguments");
 
+    internal bool IsSelfBinding(string name)
+        => _closure.TryReadPlainLocal(name, out var binding) && binding.IsObject
+            && ReferenceEquals(binding.AsObjectUnsafe<object>(), this);
+
+    internal bool CanForwardNumber => GetType() == typeof(SharpTSFunction) && PrivateOwner is null
+        && _declaration.Body is not null && !ArgumentsUsage.UsesArguments(_declaration);
+
+    internal bool TryReturnForwardedNumber(Interpreter interpreter, RuntimeValue input, out RuntimeValue value)
+    {
+        value = default;
+        return CanForwardNumber && TryReturnWithoutActivation(interpreter, [input], out value);
+    }
+
     // A direct parameter return cannot expose its activation. A numeric guard
     // can also finish the call here, provided no declaration can shadow the
     // parameter. On a miss the ordinary body still runs from its first statement.
@@ -414,13 +427,15 @@ public class SharpTSFunction : ISharpTSCallable, ITypeCategorized
                 && firstParameter.Name.Lexeme != secondParameter.Name.Lexeme
                 && !_declaration.IsStatic && !_hasReceiverScope && interpreter.CanOmitSynchronousScope
                 && interpreter.TryEvaluateNumericReturn(body, firstParameter.Name.Lexeme, arguments[0].AsNumber(),
-                    null, _closure, this, out value, secondParameter.Name.Lexeme, arguments[1].AsNumber());
+                    null, this, out value, secondParameter.Name.Lexeme, arguments[1].AsNumber());
         }
         if (_declaration.Parameters is not [var parameter] || !IsPlainParameter(parameter)
             || !interpreter.CanOmitSynchronousScope)
             return false;
 
         var argument = arguments.IsEmpty ? RuntimeValue.Undefined : arguments[0];
+        if (argument.IsNumber && interpreter.TryReuseNumericReturn(this, argument.AsNumber(), out value))
+            return true;
         Expr? expression;
         Interpreter.NumericReturnGuard? guard = null;
         if (_declaration.Body is [Stmt.Return direct])
@@ -458,7 +473,7 @@ public class SharpTSFunction : ISharpTSCallable, ITypeCategorized
             value = RuntimeValue.FromNumber(number);
         else if (argument.IsNumber && expression is not null && !_declaration.IsStatic && !_hasReceiverScope)
             return interpreter.TryEvaluateNumericReturn(expression, parameter.Name.Lexeme,
-                argument.AsNumber(), guard, _closure, this, out value);
+                argument.AsNumber(), guard, this, out value);
         else
             return false;
         return true;
@@ -885,11 +900,37 @@ public class SharpTSArrowFunction : ISharpTSCallable, ITypeCategorized
         return SharpTSUndefined.Instance;
     }
 
+    // For () => f(x), both captures must be plain slots. Callers must still
+    // establish that f can return without running arbitrary guest code.
+    internal SharpTSFunction? GetNumericForwarder(Interpreter interpreter, out RuntimeValue argument,
+        out string? inputName)
+    {
+        argument = default;
+        inputName = null;
+        if (!HasOwnThis && !_hasBoundThis && _declaration is { Name: null, Parameters.Count: 0,
+                ExpressionBody: Expr.Call { Callee: Expr.Variable target, Arguments: [Expr.Variable input],
+                    Optional: false, EvalObjectEnvironments: null, IsCapturedIntrinsicEval: false } }
+            && interpreter.CanOmitSynchronousScope
+            && interpreter.TryReadNumericBinding(_closure, target, 1, out var callee)
+            && callee.TryAsObject<SharpTSFunction>(out var function)
+            && interpreter.TryReadNumericBinding(_closure, input, 1, out argument) && argument.IsNumber)
+        {
+            inputName = input.Name.Lexeme;
+            return function;
+        }
+        return null;
+    }
+
     /// <summary>
     /// V2 call path — avoids boxing at parameter and return boundaries.
     /// </summary>
     public RuntimeValue CallV2(Interpreter interpreter, ReadOnlySpan<RuntimeValue> arguments)
     {
+        if (_declaration.ExpressionBody is Expr.Call
+            && GetNumericForwarder(interpreter, out var argument, out _) is { } function
+            && function.TryReturnForwardedNumber(interpreter, argument, out var forwarded))
+            return forwarded;
+
         bool functionStrict = IsStrict;
         RuntimeEnvironment closure = _closure;
         if (_declaration.Name != null)

@@ -1,3 +1,5 @@
+using SharpTS.Parsing;
+
 namespace SharpTS.Runtime.Types;
 
 /// <summary>
@@ -13,7 +15,8 @@ public class ModuleInstance
     /// Named exports from this module (name -> runtime value).
     /// </summary>
     public Dictionary<string, object?> Exports { get; } = [];
-    private Dictionary<string, Func<object?>>? _liveExports;
+    private readonly record struct LiveExport(Func<object?> Read, RuntimeEnvironment? Owner, string? LocalName);
+    private Dictionary<string, LiveExport>? _liveExports;
     internal bool HasLiveNamespaceBindings { get; set; }
     private HashSet<string>? _uninitializedExports;
 
@@ -25,7 +28,7 @@ public class ModuleInstance
     {
         get
         {
-            if (_liveExports?.TryGetValue("default", out var read) == true) return read();
+            if (_liveExports?.TryGetValue("default", out var binding) == true) return binding.Read();
             return _defaultExport;
         }
         set => _defaultExport = value;
@@ -86,8 +89,8 @@ public class ModuleInstance
     /// </summary>
     public object? GetExport(string name)
     {
-        if (_liveExports?.TryGetValue(name, out var read) == true)
-            return read();
+        if (_liveExports?.TryGetValue(name, out var binding) == true)
+            return binding.Read();
         if (_uninitializedExports?.Contains(name) == true)
             throw new SharpTS.Runtime.Exceptions.ThrowException(
                 new SharpTSReferenceError($"Cannot access '{name}' before initialization"));
@@ -95,10 +98,25 @@ public class ModuleInstance
     }
 
     internal void SetLiveExport(string name, Func<object?> read)
+        => SetLiveExport(name, new LiveExport(read, null, null));
+
+    internal void SetLiveExport(string name, RuntimeEnvironment owner, Token local)
+        => SetLiveExport(name, new LiveExport(() => owner.Get(local).ToObject(), owner, local.Lexeme));
+
+    // Only a direct local export can be inspected without executing a getter.
+    // Keep the slot, never the function value, so reassignment stays visible.
+    internal bool TryReadLocalExport(string name, out RuntimeValue value)
+    {
+        value = default;
+        return _liveExports?.TryGetValue(name, out var binding) == true
+            && binding.Owner is { } owner && owner.TryReadPlainLocal(binding.LocalName!, out value);
+    }
+
+    private void SetLiveExport(string name, LiveExport binding)
     {
         Exports.TryAdd(name, SharpTSUndefined.Instance);
         _uninitializedExports?.Remove(name);
-        (_liveExports ??= new(StringComparer.Ordinal))[name] = read;
+        (_liveExports ??= new(StringComparer.Ordinal))[name] = binding;
     }
 
     /// <summary>
