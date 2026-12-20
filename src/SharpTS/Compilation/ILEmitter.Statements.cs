@@ -2080,9 +2080,8 @@ public partial class ILEmitter
                 { ElementType: TypeInfo.Primitive { Type: TokenType.TYPE_NUMBER } }
             || _ctx.TypeMap.Get(reservation.Bound) is not TypeInfo.Primitive
                 { Type: TokenType.TYPE_NUMBER }
-            || _ctx.TryGetHoistedArray(reservation.Array.Name.Lexeme) is not
-                { Descriptor.Kind: ArrayElementsKind.Double } hoisted
-            || _ctx.Runtime is null)
+            || _ctx.Runtime is null
+            || EmitPackedLoopReceiver(reservation.Array) is not { } hoisted)
         {
             return null;
         }
@@ -2105,13 +2104,24 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Ldloc, boundLocal);
         IL.Emit(OpCodes.Ldc_R8, 0d);
         IL.Emit(OpCodes.Blt_Un, skip);
+        IL.Emit(OpCodes.Ldloc, hoisted);
+        IL.Emit(OpCodes.Brfalse, skip);
+
+        // Above the reservation cap the entire prefix must already exist.
+        // NumericCount is an Int32, so ceil(bound) still fits and the
+        // EnsureDoubleCapacity call below cannot grow the backing store.
+        var covered = IL.DefineLabel();
         IL.Emit(OpCodes.Ldloc, boundLocal);
         IL.Emit(OpCodes.Ldc_R8, 1_000_000d);
+        IL.Emit(OpCodes.Ble, covered);
+        IL.Emit(OpCodes.Ldloc, boundLocal);
+        IL.Emit(OpCodes.Ldloc, hoisted);
+        IL.Emit(OpCodes.Callvirt, _ctx.Runtime.ArrayStorage.NumericCountGetter);
+        IL.Emit(OpCodes.Conv_R8);
         IL.Emit(OpCodes.Bgt_Un, skip);
 
-        IL.Emit(OpCodes.Ldloc, hoisted.TypedLocal);
-        IL.Emit(OpCodes.Brfalse, skip);
-        IL.Emit(OpCodes.Ldloc, hoisted.TypedLocal);
+        IL.MarkLabel(covered);
+        IL.Emit(OpCodes.Ldloc, hoisted);
         IL.Emit(OpCodes.Ldloc, boundLocal);
         IL.Emit(OpCodes.Call, typeof(Math).GetMethod(
             nameof(Math.Ceiling), [_ctx.Types.Double])!);
@@ -2131,13 +2141,13 @@ public partial class ILEmitter
             // Reservation covered [0, count) and neither the bound nor the RHS
             // can call guest code. A failed brand or mutability test takes the
             // ordinary loop, including its prototype/descriptor-aware setter.
-            IL.Emit(OpCodes.Ldloc, hoisted.TypedLocal);
+            IL.Emit(OpCodes.Ldloc, hoisted);
             IL.Emit(OpCodes.Callvirt, _ctx.Runtime.ArrayStorage.CanMutateNumericGetter);
             IL.Emit(OpCodes.Brfalse, skip);
             complete = _ctx.ILBuilder.DefineLabel("packed_write_complete");
             if (scale != null)
             {
-                IL.Emit(OpCodes.Ldloc, hoisted.TypedLocal);
+                IL.Emit(OpCodes.Ldloc, hoisted);
                 IL.Emit(OpCodes.Ldloc, count);
                 EmitArrayAssignmentNumber(scale);
                 IL.Emit(OpCodes.Callvirt, _ctx.Runtime.ArrayStorage.FillScaledIndices);
@@ -2154,7 +2164,7 @@ public partial class ILEmitter
             IL.Emit(OpCodes.Ldloc, count);
             IL.Emit(OpCodes.Conv_I8);
             IL.Emit(OpCodes.Bge, complete.Value);
-            IL.Emit(OpCodes.Ldloc, hoisted.TypedLocal);
+            IL.Emit(OpCodes.Ldloc, hoisted);
             IL.Emit(OpCodes.Ldloc, counter);
             IL.Emit(OpCodes.Conv_I4);
             EmitArrayAssignmentNumber(reservation.Value);

@@ -5,6 +5,28 @@ namespace SharpTS.Compilation;
 
 public partial class ILEmitter
 {
+    // The general hoist cache skips numeric arrays if any closure captures
+    // the same name. These two single-statement loops can instead prove the
+    // exact parameter private and keep the cast local to this kernel.
+    private LocalBuilder? EmitPackedLoopReceiver(Expr.Variable receiver)
+    {
+        string name = receiver.Name.Lexeme;
+        if (_ctx.TryGetHoistedArray(name) is { } cached)
+            return cached.Descriptor.Kind == ArrayElementsKind.Double ? cached.TypedLocal : null;
+        if (_ctx.RuntimeFeatures is not { UsesWithEnvironment: false, UsesDynamicPropertyDescriptors: false,
+                UsesArrayPrototypeMutation: false } ||
+            _ctx.ClosureAnalyzer?.IsVariableCaptured(name) != true ||
+            !IsPlainLoopParameter(receiver, _ctx.Types.Object, out int slot) ||
+            ArrayElements.Resolve(_ctx.TypeMap?.Get(receiver)) is not { Kind: ArrayElementsKind.Double })
+            return null;
+
+        var array = IL.DeclareLocal(_ctx.Runtime!.ArrayStorage.Type);
+        IL.Emit(OpCodes.Ldarg, slot);
+        IL.Emit(OpCodes.Isinst, array.LocalType);
+        IL.Emit(OpCodes.Stloc, array);
+        return array;
+    }
+
     private static Expr? TryGetCounterScale(Expr value, string counter)
     {
         if (value is not Expr.Binary { Operator.Type: TokenType.STAR } product)
@@ -40,14 +62,14 @@ public partial class ILEmitter
             || _ctx.ClosureAnalyzer?.IsVariableCaptured(destination.Lexeme) == true
             || _ctx.TryGetParameter(destination.Lexeme, out _)
             || _ctx.Locals.GetLocal(destination.Lexeme) is not { } accumulator || accumulator.LocalType != _ctx.Types.Double
-            || _ctx.TryGetHoistedArray(receiver.Name.Lexeme) is not { Descriptor.Kind: ArrayElementsKind.Double } packed)
+            || EmitPackedLoopReceiver(receiver) is not { } packed)
             return null;
 
         var fallback = _ctx.ILBuilder.DefineLabel("ordinary_prefix_sum");
         var complete = _ctx.ILBuilder.DefineLabel("packed_prefix_sum_complete");
-        IL.Emit(OpCodes.Ldloc, packed.TypedLocal);
+        IL.Emit(OpCodes.Ldloc, packed);
         IL.Emit(OpCodes.Brfalse, fallback);
-        IL.Emit(OpCodes.Ldloc, packed.TypedLocal);
+        IL.Emit(OpCodes.Ldloc, packed);
         EmitExpressionAsDouble(bound);
         IL.Emit(OpCodes.Ldloca, accumulator);
         IL.Emit(OpCodes.Callvirt, _ctx.Runtime.ArrayStorage.TrySumDoublePrefix);
