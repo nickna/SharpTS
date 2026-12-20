@@ -1111,7 +1111,6 @@ public partial class RuntimeEmitter
 
     private PrimitivePromiseChainClass DefinePrimitivePromiseChainClass(
         ModuleBuilder moduleBuilder,
-        TypeBuilder runtimeType,
         EmittedRuntime runtime,
         Type valueType,
         bool addition = false)
@@ -1126,21 +1125,9 @@ public partial class RuntimeEmitter
         var handlerType = addition ? typeof(double) : boxed ? typeof(Func<object, object>) : typeof(Func<double, double>);
         var handlersType = addition ? typeof(List<double>) : boxed ? typeof(List<Func<object, object>>) : typeof(List<Func<double, double>>);
         var tcsType = typeof(TaskCompletionSource<object?>);
-        var tableType = _types.MakeGenericType(
-            typeof(Dictionary<,>), _types.TaskOfObject, chainType);
-        var tableField = runtimeType.DefineField(
-            addition ? "_additivePromiseChains" : boxed ? "_boxedPrimitivePromiseChains" : "_primitivePromiseChains",
-            tableType,
-            FieldAttributes.Assembly | FieldAttributes.Static);
-        var tableRemove = EmitterTypeHelpers.ResolveMethod(
-            tableType,
-            typeof(Dictionary<,>).GetMethods()
-                .Single(method => method.Name == "Remove"
-                    && method.GetParameters().Length == 1));
 
         var handlersField = chainType.DefineField(
-            "_handlers", handlersType,
-            FieldAttributes.Private | FieldAttributes.InitOnly);
+            "_handlers", handlersType, FieldAttributes.Private);
         var completionField = chainType.DefineField(
             "_completion", tcsType,
             FieldAttributes.Private | FieldAttributes.InitOnly);
@@ -1184,7 +1171,10 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Stfld, handlersField);
 
             il.Emit(OpCodes.Ldarg_0);
-            il.Emit(OpCodes.Newobj, tcsType.GetConstructor(Type.EmptyTypes)!);
+            // The private task owns this chain. Each append can find it
+            // through AsyncState without a process-wide Task dictionary.
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Newobj, tcsType.GetConstructor([typeof(object)])!);
             il.Emit(OpCodes.Stfld, completionField);
 
             il.Emit(OpCodes.Ldarg_0);
@@ -1235,7 +1225,6 @@ public partial class RuntimeEmitter
             var afterHandler = il.DefineLabel();
             var complete = il.DefineLabel();
             var reject = il.DefineLabel();
-            var tableRemoved = il.DefineLabel();
 
             // A rejected link still consumes one fulfillment reaction job per
             // remaining handler. This preserves the observable number and FIFO
@@ -1296,24 +1285,11 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Ret);
 
             il.MarkLabel(complete);
-            // All proven appends happen in the originating JavaScript job, so
-            // the final Task-to-carrier association is dead once the last
-            // reaction runs. Removing it prevents completed chains from
-            // accumulating in long-lived benchmark/server processes.
-            il.Emit(OpCodes.Ldsfld, tableField);
-            il.Emit(OpCodes.Brfalse, tableRemoved);
-            il.Emit(OpCodes.Ldsfld, tableField);
+            // A completed task can still be reachable. Release the backing
+            // array and any captured handlers before publishing its result.
             il.Emit(OpCodes.Ldarg_0);
-            il.Emit(OpCodes.Ldfld, completionField);
-            il.Emit(OpCodes.Callvirt,
-                tcsType.GetProperty("Task")!.GetGetMethod()!);
-            il.Emit(OpCodes.Callvirt, tableRemove);
-            il.Emit(OpCodes.Pop);
-            il.MarkLabel(tableRemoved);
-
-            il.Emit(OpCodes.Ldarg_0);
-            il.Emit(OpCodes.Ldfld, handlersField);
-            il.Emit(OpCodes.Callvirt, handlersType.GetMethod("Clear")!);
+            il.Emit(OpCodes.Ldnull);
+            il.Emit(OpCodes.Stfld, handlersField);
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Ldfld, exceptionField);
             il.Emit(OpCodes.Brtrue, reject);
@@ -1341,8 +1317,6 @@ public partial class RuntimeEmitter
         {
             Type = chainType,
             ValueType = valueType,
-            TableType = tableType,
-            TableField = tableField,
             Constructor = constructor,
             AppendMethod = append,
             TaskGetter = taskGetter
@@ -1355,38 +1329,31 @@ public partial class RuntimeEmitter
         MethodBuilder? fallback)
     {
         var chainLocal = il.DeclareLocal(chain.Type);
-        var tableReady = il.DefineLabel();
         var createChain = il.DefineLabel();
         var append = il.DefineLabel();
         var fallbackLabel = il.DefineLabel();
 
-        var tableConstructor = EmitterTypeHelpers.ResolveConstructor(
-            chain.TableType,
-            typeof(Dictionary<,>).GetConstructor(Type.EmptyTypes)!);
-        var tryGetValue = EmitterTypeHelpers.ResolveMethod(
-            chain.TableType,
-            typeof(Dictionary<,>).GetMethod("TryGetValue")!);
-        var add = EmitterTypeHelpers.ResolveMethod(
-            chain.TableType,
-            typeof(Dictionary<,>).GetMethod("Add")!);
-
-        il.Emit(OpCodes.Ldsfld, chain.TableField);
-        il.Emit(OpCodes.Brtrue, tableReady);
-        il.Emit(OpCodes.Newobj, tableConstructor);
-        il.Emit(OpCodes.Stsfld, chain.TableField);
-        il.MarkLabel(tableReady);
-
-        il.Emit(OpCodes.Ldsfld, chain.TableField);
+        // A completed prefix needs a new chain. Only append to the exact
+        // pending task returned by this carrier, even if an external task
+        // happens to share its AsyncState.
         il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldloca, chainLocal);
-        il.Emit(OpCodes.Callvirt, tryGetValue);
-        il.Emit(OpCodes.Brfalse, createChain);
-        il.Emit(OpCodes.Br, append);
+        il.Emit(OpCodes.Callvirt, _types.GetPropertyGetter(_types.TaskOfObject, "IsCompleted"));
+        il.Emit(OpCodes.Brtrue, createChain);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Callvirt, _types.GetPropertyGetter(_types.TaskOfObject, "AsyncState"));
+        il.Emit(OpCodes.Isinst, chain.Type);
+        il.Emit(OpCodes.Stloc, chainLocal);
+        il.Emit(OpCodes.Ldloc, chainLocal);
+        il.Emit(OpCodes.Brfalse, fallbackLabel);
+        il.Emit(OpCodes.Ldloc, chainLocal);
+        il.Emit(OpCodes.Callvirt, chain.TaskGetter);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Beq, append);
+        il.Emit(OpCodes.Br, fallbackLabel);
 
         il.MarkLabel(createChain);
         il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Callvirt, _types.GetProperty(
-            _types.Task, "IsCompletedSuccessfully").GetGetMethod()!);
+        il.Emit(OpCodes.Callvirt, _types.GetPropertyGetter(_types.TaskOfObject, "IsCompletedSuccessfully"));
         il.Emit(OpCodes.Brfalse, fallbackLabel);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Callvirt,
@@ -1395,12 +1362,6 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Unbox_Any, chain.ValueType);
         il.Emit(OpCodes.Newobj, chain.Constructor);
         il.Emit(OpCodes.Stloc, chainLocal);
-
-        il.Emit(OpCodes.Ldsfld, chain.TableField);
-        il.Emit(OpCodes.Ldloc, chainLocal);
-        il.Emit(OpCodes.Callvirt, chain.TaskGetter);
-        il.Emit(OpCodes.Ldloc, chainLocal);
-        il.Emit(OpCodes.Callvirt, add);
 
         il.MarkLabel(append);
         il.Emit(OpCodes.Ldloc, chainLocal);

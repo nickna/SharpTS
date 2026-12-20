@@ -35,8 +35,9 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Call, _types.GetDefaultConstructor(_types.Object));
             il.Emit(OpCodes.Ldarg_0);
-            il.Emit(OpCodes.Newobj, _types.GetDefaultConstructor(
-                _types.TaskCompletionSourceOfObject));
+            // The only job left is SetResult on a private, already materialized list.
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Newobj, _types.GetConstructor(_types.TaskCompletionSourceOfObject, [_types.Object]));
             il.Emit(OpCodes.Stfld, completionField);
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Ldarg_1);

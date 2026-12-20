@@ -1071,7 +1071,7 @@ public sealed partial class RuntimeFeatureDetector
                 MarkProcessStreamRead(g.Object, g.Name.Lexeme);
                 if (_constructorReceiverReads == 0 && IsDateConstructorEscape(g))
                     _set.UsesDateConstructorMutation = true;
-                if (_constructorReceiverReads == 0 && IsPromiseConstructor(g))
+                if (_constructorReceiverReads == 0 && IsPromiseConstructorEscape(g))
                     _set.UsesPromisePrototypeMutation = true;
                 // A held constructor or definition method can be reached without
                 // a literal Object reference, including through a native receiver.
@@ -1263,7 +1263,7 @@ public sealed partial class RuntimeFeatureDetector
                 _readsBufferBacking |= gi.Index is Expr.Literal { Value: "buffer" } or not Expr.Literal;
                 if (_constructorReceiverReads == 0 && IsDateConstructorEscape(gi))
                     _set.UsesDateConstructorMutation = true;
-                if (_constructorReceiverReads == 0 && IsPromiseConstructor(gi))
+                if (_constructorReceiverReads == 0 && IsPromiseConstructorEscape(gi))
                     _set.UsesPromisePrototypeMutation = true;
                 // Opaque keys can select a constructor or descriptor mutator.
                 _set.UsesObjectDefinitionRuntime = true;
@@ -2427,6 +2427,31 @@ public sealed partial class RuntimeFeatureDetector
 
     private bool IsClassInstance(Expr receiver) =>
         _typeMap?.Get(receiver) is TypeInfo.Instance;
+
+    // A Promise can expose the intrinsic constructor through its inherited
+    // property, even when the instance has been widened to any. Once the
+    // constructor escapes, a callback or alias can replace its static methods.
+    private bool IsPromiseConstructorEscape(Expr expr) => IsPromiseConstructor(expr) || expr switch
+    {
+        Expr.Get { Name.Lexeme: "constructor" } member => CouldTargetPromiseInstance(member.Object),
+        Expr.GetIndex index => CouldTargetPromiseInstance(index.Object)
+            && GlobalEvaluatorProvenanceAnalysis.CouldBePropertyKey(index.Index, _typeMap, "constructor"),
+        _ => false
+    };
+
+    private bool CouldTargetPromiseInstance(Expr expr)
+    {
+        expr = ExpressionUnwrapper.Unwrap(expr);
+        // The built-in process is installed directly in the type environment
+        // without a source binding. Its env accessor always returns a dictionary.
+        // A shadow can have a symbol but no declaration spans when the checker
+        // runs without a SourceDocument, so only exempt an unbound reference.
+        if (expr is Expr.Get { Object: Expr.Variable { Name.Lexeme: "process" } process, Name.Lexeme: "env" }
+            && _typeMap is not null && _typeMap.GetValueBinding(process.Name) is null)
+            return false;
+        return _typeMap?.Get(expr) is null or TypeInfo.Promise or TypeInfo.Any or TypeInfo.Unknown
+            or TypeInfo.Object or TypeInfo.TypeParameter or TypeInfo.Union or TypeInfo.Intersection;
+    }
 
     private bool IsPromiseConstructor(Expr expr) => ExpressionUnwrapper.Unwrap(expr) switch
     {

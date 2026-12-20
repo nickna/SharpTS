@@ -59,8 +59,7 @@ public partial class ILCompiler
             _types.Object,
             isInstanceMethod: false,
             hasDynamicThis: analysis.UsesThis,
-            hasAsyncArrows: hasAsyncArrows,
-            hoistedParameterTypes: GetStableAsyncParameterFieldTypes(funcStmt));
+            hasAsyncArrows: hasAsyncArrows);
         DefineAsyncMappedParameterFields(smBuilder, funcStmt.Parameters, funcStmt.Body);
 
         // Define stub method (returns Task<object>).
@@ -114,18 +113,6 @@ public partial class ILCompiler
 
         // Build state machines for any async arrows found in this function
         DefineAsyncArrowStateMachines(analysis.AsyncArrows, smBuilder);
-    }
-
-    private IReadOnlyDictionary<string, Type>? GetStableAsyncParameterFieldTypes(
-        Stmt.Function function)
-    {
-        Dictionary<string, Type>? result = null;
-        foreach (var parameter in function.Parameters)
-        {
-            if (_typeMap?.IsStableNumericStateMachineParameter(parameter) == true)
-                (result ??= [])[parameter.Name.Lexeme] = _types.Double;
-        }
-        return result;
     }
 
     /// <summary>
@@ -1605,9 +1592,8 @@ public partial class ILCompiler
             il.Emit(OpCodes.Stfld, smBuilder.LockReentrancyRefField!);
         }
 
-        // Copy parameters to state machine fields. General fields are object-typed;
-        // proven numeric fields convert the object ABI value once here and remain
-        // native throughout MoveNext.
+        // Preserve the raw argument. A loop bound can require observable
+        // coercion on each comparison, including the one that exits the loop.
         // For instance methods, parameters start at arg 1 (arg 0 is 'this').
         int paramOffset = isInstanceMethod ? 1 : 0;
         var stubParams = stubMethod.GetParameters();
@@ -1621,13 +1607,7 @@ public partial class ILCompiler
                 Type sourceType = i < stubParams.Length
                     ? stubParams[i].ParameterType
                     : _types.Object;
-                if (field.FieldType == _types.Double && sourceType != _types.Double)
-                {
-                    if (sourceType.IsValueType)
-                        il.Emit(OpCodes.Box, sourceType);
-                    il.Emit(OpCodes.Call, _runtime!.NumericCoercion.ConvertToNumber);
-                }
-                else if (field.FieldType == _types.Object && sourceType.IsValueType)
+                if (field.FieldType == _types.Object && sourceType.IsValueType)
                 {
                     il.Emit(OpCodes.Box, sourceType);
                 }
@@ -1743,7 +1723,6 @@ public partial class ILCompiler
             isInstanceMethod: isInstanceMethod,
             hasAsyncArrows: hasAsyncArrows,
             hasLock: hasLock,
-            hoistedParameterTypes: GetStableAsyncParameterFieldTypes(method),
             hasDynamicThis: !isInstanceMethod
         );
         if (GetAsyncClassDefinitionOwnerField(methodBuilder, isInstanceMethod) != null)

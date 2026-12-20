@@ -69,38 +69,78 @@ public partial class AsyncMoveNextEmitter
         if (loop.Initializer is not Stmt.Var { IsVar: false, Initializer: Expr.Literal { Value: double } } counter ||
             counter.Name.Lexeme == name ||
             loop.Condition is not Expr.Binary { Left: Expr.Variable index, Right: var bound } ||
-            index.Name.Lexeme != counter.Name.Lexeme || !Independent(bound) ||
+            index.Name.Lexeme != counter.Name.Lexeme || !Independent(bound, name) ||
             loop.Increment is not Expr.PostfixIncrement { Operand: Expr.Variable step } ||
-            step.Name.Lexeme != counter.Name.Lexeme || !Independent(operand.Expression))
+            step.Name.Lexeme != counter.Name.Lexeme || !Independent(operand.Expression, name))
             return null;
 
         var number = DefineStateMachineField($"<>awaitSum{position}", Types.Double);
-        var fulfilled = GetFulfilledNumber(operand, counter);
+        var producer = operand.Expression is Expr.Variable source ? PrivateResolve(source) : operand.Expression;
+        var fulfilled = GetFulfilledNumber(producer, counter);
         var useBoxed = fulfilled is null ? DefineStateMachineField($"<>awaitSumBoxed{position}", Types.Boolean) : null;
         IL.Emit(OpCodes.Ldarg_0);
         IL.Emit(OpCodes.Ldc_R8, seed);
         IL.Emit(OpCodes.Stfld, number);
         return new(update, operand, boxed, number, useBoxed, fulfilled);
 
-        bool Independent(Expr expr) => remaining-- > 0 && expr switch
+        // A const only protects the binding. An alias could install a constructor
+        // getter on the Promise between jobs. Prove the await is its only use in
+        // this function, including the loop bound and any surrounding expressions.
+        Expr.Call? PrivateResolve(Expr.Variable read)
+        {
+            string local = read.Name.Lexeme;
+            if (local == "arguments" || local == counter.Name.Lexeme ||
+                types.GetConstInitializer(read.Name) is not Expr.Call
+                    { Callee: Expr.Get, Arguments: [Expr.Literal { Value: double }] } resolve ||
+                types.GetValueBinding(read.Name) is not { } symbol ||
+                !closures.IsUncapturedFunctionBinding(read, symbol, types) ||
+                BlockScopeRenames.ContainsKey(read) || Ctx.HasLoopBodyBindingAccess(local) ||
+                TryGetFunctionDCField(local, out _) || !Independent(bound, local))
+                return null;
+
+            bool initialized = false;
+            foreach (var other in _functionBody)
+            {
+                if (ReferenceEquals(other, loop))
+                {
+                    if (!initialized) return null;
+                    continue;
+                }
+                if (other is Stmt.Const constant && ReferenceEquals(constant.Initializer, resolve) &&
+                    types.GetValueBinding(constant.Name) == symbol && !BlockScopeRenames.ContainsKey(constant))
+                {
+                    initialized = true;
+                    continue;
+                }
+                if (!(other switch
+                {
+                    Stmt.Var v => v.Name.Lexeme != local && (v.Initializer is null || Independent(v.Initializer, local)),
+                    Stmt.Const c => c.Name.Lexeme != local && Independent(c.Initializer, local),
+                    Stmt.Return r => r.Value is null || Independent(r.Value, local),
+                    _ => false
+                })) return null;
+            }
+            return resolve;
+        }
+
+        bool Independent(Expr expr, string excluded) => remaining-- > 0 && expr switch
         {
             Expr.Literal => true,
-            Expr.Variable variable => variable.Name.Lexeme != name && variable.Name.Lexeme != "eval",
-            Expr.Get property => Independent(property.Object),
-            Expr.GetIndex access => Independent(access.Object) && Independent(access.Index),
+            Expr.Variable variable => variable.Name.Lexeme != excluded && variable.Name.Lexeme != "eval",
+            Expr.Get property => Independent(property.Object, excluded),
+            Expr.GetIndex access => Independent(access.Object, excluded) && Independent(access.Index, excluded),
             Expr.Call { PreparedEvalStatements: null, IsCapturedIntrinsicEval: false } call =>
-                Independent(call.Callee) && call.Arguments.TrueForAll(Independent),
+                Independent(call.Callee, excluded) && call.Arguments.TrueForAll(arg => Independent(arg, excluded)),
             _ => false
         };
     }
 
-    // The promise is consumed immediately, so its identity cannot escape. The only
-    // values we can reload after the job are literals and private native counters
-    // that no guest code can change before the loop's own increment.
-    private Expr? GetFulfilledNumber(Expr.Await operand, Stmt.Var counter)
+    // The Promise is either consumed immediately or proven private. Reload only
+    // literals and private native counters unchanged until the loop's increment.
+    private Expr? GetFulfilledNumber(Expr? producer, Stmt.Var counter)
     {
         if (!Ctx.StablePromiseIntrinsics || Ctx.Runtime!.EventLoop.Hosted is not null ||
-            Ctx.TypeMap is not { } types || operand.Expression is not Expr.Call
+            Ctx.TypeMap is not { } types || producer is not Expr.Call
             {
                 Optional: false, PreparedEvalStatements: null, IsCapturedIntrinsicEval: false,
                 Arguments: [var argument]

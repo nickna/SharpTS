@@ -23,10 +23,15 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Isinst, _types.TaskOfObject);
         il.Emit(OpCodes.Brtrue, nativePromiseLabel);
 
-        // Ordinary values retain the existing coercion policy. Only native
-        // promises need the observable constructor test introduced here.
+        // A primitive cannot have an observable then getter. For other
+        // non-promises read then now, but invoke it in a separate Promise job.
+        var primitive = il.DefineLabel();
+        var resolveValue = il.DefineLabel();
+        EmitPromisePrimitiveValueBranch(il, runtime, primitive);
+        il.Emit(OpCodes.Br, resolveValue);
+        il.MarkLabel(primitive);
         il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Call, promise.CoerceAwaitableToTaskMethod);
+        il.Emit(OpCodes.Call, EmitGenerics.MakeGenericMethod(typeof(Task).GetMethod("FromResult")!, _types.Object));
         il.Emit(OpCodes.Br, normalizedLabel);
 
         il.MarkLabel(nativePromiseLabel);
@@ -43,6 +48,7 @@ public partial class RuntimeEmitter
 
         // ResolveValue captures the live then once and queues invocation with
         // the original receiver. Coerce would incorrectly unwrap this promise.
+        il.MarkLabel(resolveValue);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Call, promise.ResolveValueMethod);
         il.Emit(OpCodes.Br, normalizedLabel);
@@ -54,25 +60,22 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Call, promise.CoerceAwaitableToTaskMethod);
 
         il.MarkLabel(normalizedLabel);
-        // Report who owns scheduling the reaction. For a fulfilled task the
-        // caller can enqueue its own continuation directly. Never infer this
-        // later from task status, since a pending task can settle in between.
+        // The async caller owns the reaction job, including for rejection.
+        // Register handling before returning the source task. If settlement
+        // races registration, TaskAwaiter will still resume the caller once.
         var alreadyFulfilled = il.DefineLabel();
-        il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Stind_I1);
         il.Emit(OpCodes.Dup);
         il.Emit(OpCodes.Callvirt, _types.GetPropertyGetter(_types.TaskOfObject, "IsCompletedSuccessfully"));
         il.Emit(OpCodes.Brtrue, alreadyFulfilled);
         il.Emit(OpCodes.Dup);
         il.Emit(OpCodes.Call, promise.NotifyPromiseRejectionHandler);
-        // A synchronous-capable adoption bridge may settle inside then(resolve).
-        // Give a pending await its own Promise job so guest code cannot resume
-        // before the thenable finishes. The intrinsic no-handler path forwards
-        // the raw value or exception without another guest then/constructor read.
-        il.Emit(OpCodes.Ldnull);
-        il.Emit(OpCodes.Ldnull);
-        il.Emit(OpCodes.Call, promise.Then);
+        var source = il.DeclareLocal(_types.TaskOfObject);
+        il.Emit(OpCodes.Stloc, source);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Ldloc, source);
+        il.Emit(OpCodes.Callvirt, _types.GetPropertyGetter(_types.TaskOfObject, "IsCompleted"));
+        il.Emit(OpCodes.Stind_I1);
+        il.Emit(OpCodes.Ldloc, source);
         il.Emit(OpCodes.Ret);
         il.MarkLabel(alreadyFulfilled);
         il.Emit(OpCodes.Ldarg_1);
@@ -84,16 +87,12 @@ public partial class RuntimeEmitter
         // already owns its reaction job, including for an immediate result.
         il = promise.AwaitValueToTaskMethod.GetILGenerator();
         var enqueue = il.DeclareLocal(_types.Boolean);
-        var done = il.DefineLabel();
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldloca, enqueue);
         il.Emit(OpCodes.Call, promise.PrepareAwait);
-        il.Emit(OpCodes.Ldloc, enqueue);
-        il.Emit(OpCodes.Brfalse, done);
         il.Emit(OpCodes.Ldnull);
         il.Emit(OpCodes.Ldnull);
         il.Emit(OpCodes.Call, promise.Then);
-        il.MarkLabel(done);
         il.Emit(OpCodes.Ret);
     }
 }
