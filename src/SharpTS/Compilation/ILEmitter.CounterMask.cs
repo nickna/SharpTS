@@ -47,7 +47,10 @@ public partial class ILEmitter
     // IsPlainParameter checks declaration identity and rejects mapped arguments.
     // A captured module binding may have the same spelling as this parameter.
     private bool IsPlainLoopNumberParameter(Expr.Variable variable, out int argument) =>
-        IsPlainParameter(variable, _ctx.Types.Double, out argument) &&
+        IsPlainLoopParameter(variable, _ctx.Types.Double, out argument);
+
+    private bool IsPlainLoopParameter(Expr.Variable variable, Type type, out int argument) =>
+        IsPlainParameter(variable, type, out argument) &&
         !_ctx.HasLoopBodyBindingAccess(variable.Name.Lexeme) &&
         !_ctx.ParameterCaptureCells.ContainsKey(variable.Name.Lexeme) &&
         !_evalVarBindings.ContainsKey(variable.Name.Lexeme);

@@ -8,15 +8,19 @@ public partial class ILEmitter
 {
     private const long MaxSafeInteger = 9_007_199_254_740_991L;
 
+    private abstract record StableReduction(string Accumulator, Expr? Addition);
+
+    private sealed record StableLocalReduction(string Accumulator, LocalBuilder[] Terms)
+        : StableReduction(Accumulator, null);
+
     private sealed record StableObjectDestructureReduction(
         Expr.Variable Source,
-        Expr.Variable Bound,
         string Accumulator,
         Expr? Addition,
         NumericRecordReadPlan Reads,
         RecordCounterStore? Store,
         AlternatingRecordPair? Pair = null,
-        int? ArrayParameter = null);
+        int? ArrayParameter = null) : StableReduction(Accumulator, Addition);
 
     private sealed record RecordCounterStore(LocalBuilder Alias, int Index);
     private sealed record AlternatingRecordPair(LocalBuilder First, LocalBuilder Second);
@@ -24,7 +28,8 @@ public partial class ILEmitter
     /// <summary>
     /// Versions a side-effect-free stable-record reduction such as
     /// <c>const { x, y } = point; sum = sum + x + y</c> or the equivalent
-    /// <c>sum = sum + point.x + point.y</c>. V8 speculates this
+    /// <c>sum = sum + point.x + point.y</c>, including when the destructure
+    /// already ran before the loop. V8 speculates this
     /// common integer case; retaining two dependent floating-point additions
     /// otherwise leaves the object-destructure benchmark behind Node even after
     /// its property loads are fully typed.
@@ -62,21 +67,25 @@ public partial class ILEmitter
             || conditionCounter.Name.Lexeme != counterName
             || !_ctx.TryGetParameterType(bound.Name.Lexeme, out var boundType)
             || boundType != _ctx.Types.Double
-            || !TryAnalyzeStableObjectDestructureReduction(
-                loop.Body, bound, out var reduction)
-            || reduction.Accumulator == counterName
-            || reduction.Accumulator == bound.Name.Lexeme
-            || reduction.Accumulator == reduction.Source.Name.Lexeme
-            || _ctx.Locals.GetLocal(reduction.Accumulator) is not { } accumulator
+            || !TryAnalyzeStableReduction(loop.Body, bound, out var plan)
+            || plan.Accumulator == counterName
+            || plan.Accumulator == bound.Name.Lexeme
+            || _ctx.Locals.GetLocal(plan.Accumulator) is not { } accumulator
             || (accumulator.LocalType != _ctx.Types.Double &&
-                (reduction.ArrayParameter == null || accumulator.LocalType != _ctx.Types.Object)))
+                (plan is not StableObjectDestructureReduction { ArrayParameter: not null } ||
+                    accumulator.LocalType != _ctx.Types.Object)))
         {
             return false;
         }
 
-        var sourceLocal = _ctx.Locals.GetLocal(reduction.Source.Name.Lexeme);
-        if (sourceLocal == null && !reduction.ArrayParameter.HasValue) return false;
-        sourceLocal ??= IL.DeclareLocal(_ctx.Types.Object);
+        LocalBuilder? receiver = null;
+        if (plan is StableObjectDestructureReduction record)
+        {
+            if (record.Accumulator == record.Source.Name.Lexeme) return false;
+            receiver = _ctx.Locals.GetLocal(record.Source.Name.Lexeme);
+            if (receiver == null && !record.ArrayParameter.HasValue) return false;
+            receiver ??= IL.DeclareLocal(_ctx.Types.Object);
+        }
         bool boxed = accumulator.LocalType == _ctx.Types.Object;
         var accumulatorDouble = boxed ? IL.DeclareLocal(_ctx.Types.Double) : accumulator;
         _ctx.Locals.EnterScope();
@@ -84,7 +93,6 @@ public partial class ILEmitter
         var counter = _ctx.Locals.GetLocal(counterName)!;
         var boundDouble = IL.DeclareLocal(_ctx.Types.Double);
         var boundInteger = IL.DeclareLocal(_ctx.Types.Int64);
-        var values = reduction.Reads.Properties.Select(_ => IL.DeclareLocal(_ctx.Types.Double)).ToArray();
 
         var slowStart = IL.DefineLabel();
         var fastContinue = IL.DefineLabel();
@@ -93,7 +101,7 @@ public partial class ILEmitter
         _ctx.EnterLoop(end, fastContinue);
 
         EmitCancellationCheck();
-        EmitExpressionAsDouble(reduction.Bound);
+        EmitExpressionAsDouble(bound);
         IL.Emit(OpCodes.Stloc, boundDouble);
         EmitExactIntegerGuard(boundDouble, 0d, MaxSafeInteger, slowStart);
         IL.Emit(OpCodes.Ldloc, boundDouble);
@@ -101,74 +109,89 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Stloc, boundInteger);
         IL.Emit(OpCodes.Ldloc, boundInteger);
         IL.Emit(OpCodes.Brfalse, end);
-        if (reduction.ArrayParameter is { } slot)
+        LocalBuilder[][] snapshots;
+        if (plan is StableLocalReduction locals)
         {
-            // A one-trip loop must not probe the second element. Leave it to
-            // the original body and use the current argument on every call.
-            IL.Emit(OpCodes.Ldloc, boundInteger);
-            IL.Emit(OpCodes.Ldc_I8, 1L);
-            IL.Emit(OpCodes.Beq, slowStart);
-            IL.Emit(OpCodes.Ldarg, slot);
-            IL.Emit(OpCodes.Stloc, sourceLocal);
-            if (boxed)
-            {
-                IL.Emit(OpCodes.Ldloc, accumulator);
-                IL.Emit(OpCodes.Isinst, _ctx.Types.Double);
-                IL.Emit(OpCodes.Brfalse, slowStart);
-                IL.Emit(OpCodes.Ldloc, accumulator);
-                IL.Emit(OpCodes.Unbox_Any, _ctx.Types.Double);
-                IL.Emit(OpCodes.Stloc, accumulatorDouble);
-            }
+            // The original destructure, including any observable reads, has
+            // already executed. These immutable locals are the snapshot.
+            snapshots = [locals.Terms];
         }
-        if (reduction.Store is { } store)
+        else
         {
-            EmitRecordCounterReduction(store);
-            EmitSlowLoopAndExit();
-            return true;
+            var reduction = (StableObjectDestructureReduction)plan;
+            var sourceLocal = receiver!;
+            var values = reduction.Reads.Properties.Select(_ => IL.DeclareLocal(_ctx.Types.Double)).ToArray();
+            if (reduction.Store is { } store)
+            {
+                EmitRecordCounterReduction(reduction, sourceLocal, values, store);
+                EmitSlowLoopAndExit();
+                return true;
+            }
+            if (reduction.ArrayParameter is { } slot)
+            {
+                // A one-trip loop must not probe the second element. Leave it to
+                // the original body and use the current argument on every call.
+                IL.Emit(OpCodes.Ldloc, boundInteger);
+                IL.Emit(OpCodes.Ldc_I8, 1L);
+                IL.Emit(OpCodes.Beq, slowStart);
+                IL.Emit(OpCodes.Ldarg, slot);
+                IL.Emit(OpCodes.Stloc, sourceLocal);
+                if (boxed)
+                {
+                    IL.Emit(OpCodes.Ldloc, accumulator);
+                    IL.Emit(OpCodes.Isinst, _ctx.Types.Double);
+                    IL.Emit(OpCodes.Brfalse, slowStart);
+                    IL.Emit(OpCodes.Ldloc, accumulator);
+                    IL.Emit(OpCodes.Unbox_Any, _ctx.Types.Double);
+                    IL.Emit(OpCodes.Stloc, accumulatorDouble);
+                }
+            }
+            if (reduction.Pair != null || reduction.ArrayParameter.HasValue)
+            {
+                // Probe storage only. A hole, replacement or indexed descriptor must
+                // fall back before either element can invoke guest code.
+                var array = IL.DeclareLocal(runtime.ArrayStorage.Type);
+                IL.Emit(OpCodes.Ldloc, sourceLocal);
+                IL.Emit(OpCodes.Isinst, array.LocalType);
+                IL.Emit(OpCodes.Stloc, array);
+                IL.Emit(OpCodes.Ldloc, array);
+                IL.Emit(OpCodes.Brfalse, slowStart);
+                IL.Emit(OpCodes.Ldloc, array);
+                IL.Emit(OpCodes.Call, runtime.DescriptorStorage.HasPropertyDescriptors);
+                IL.Emit(OpCodes.Brtrue, slowStart);
+                snapshots = [values, reduction.Reads.Properties.Select(_ => IL.DeclareLocal(_ctx.Types.Double)).ToArray()];
+                for (int i = 0; i < snapshots.Length; i++)
+                {
+                    IL.Emit(OpCodes.Ldloc, array);
+                    IL.Emit(OpCodes.Ldc_I8, (long)i);
+                    IL.Emit(OpCodes.Callvirt, runtime.ArrayStorage.GetLong);
+                    LocalBuilder element;
+                    if (reduction.Pair is { } pair)
+                    {
+                        element = i == 0 ? pair.First : pair.Second;
+                        IL.Emit(OpCodes.Ldloc, element);
+                        IL.Emit(OpCodes.Bne_Un, slowStart);
+                    }
+                    else
+                    {
+                        element = IL.DeclareLocal(_ctx.Types.Object);
+                        IL.Emit(OpCodes.Stloc, element);
+                    }
+                    EmitNumericRecordSnapshot(element, reduction.Reads, snapshots[i], slowStart,
+                        checkParameterElement: reduction.ArrayParameter.HasValue);
+                }
+            }
+            else
+            {
+                EmitNumericRecordSnapshot(sourceLocal, reduction.Reads, values, slowStart);
+                snapshots = [values];
+            }
         }
 
         var accumulatorInteger = IL.DeclareLocal(_ctx.Types.Int64);
         var fastStart = IL.DefineLabel();
         var fastEnd = IL.DefineLabel();
         var doubleStart = IL.DefineLabel();
-        LocalBuilder[][] snapshots = [values];
-        if (reduction.Pair != null || reduction.ArrayParameter.HasValue)
-        {
-            // Probe storage only. A hole, replacement or indexed descriptor must
-            // fall back before either element can invoke guest code.
-            var array = IL.DeclareLocal(runtime.ArrayStorage.Type);
-            IL.Emit(OpCodes.Ldloc, sourceLocal);
-            IL.Emit(OpCodes.Isinst, array.LocalType);
-            IL.Emit(OpCodes.Stloc, array);
-            IL.Emit(OpCodes.Ldloc, array);
-            IL.Emit(OpCodes.Brfalse, slowStart);
-            IL.Emit(OpCodes.Ldloc, array);
-            IL.Emit(OpCodes.Call, runtime.DescriptorStorage.HasPropertyDescriptors);
-            IL.Emit(OpCodes.Brtrue, slowStart);
-            snapshots = [values, reduction.Reads.Properties.Select(_ => IL.DeclareLocal(_ctx.Types.Double)).ToArray()];
-            for (int i = 0; i < snapshots.Length; i++)
-            {
-                IL.Emit(OpCodes.Ldloc, array);
-                IL.Emit(OpCodes.Ldc_I8, (long)i);
-                IL.Emit(OpCodes.Callvirt, runtime.ArrayStorage.GetLong);
-                LocalBuilder element;
-                if (reduction.Pair is { } pair)
-                {
-                    element = i == 0 ? pair.First : pair.Second;
-                    IL.Emit(OpCodes.Ldloc, element);
-                    IL.Emit(OpCodes.Bne_Un, slowStart);
-                }
-                else
-                {
-                    element = IL.DeclareLocal(_ctx.Types.Object);
-                    IL.Emit(OpCodes.Stloc, element);
-                }
-                EmitNumericRecordSnapshot(element, reduction.Reads, snapshots[i], slowStart,
-                    checkParameterElement: reduction.ArrayParameter.HasValue);
-            }
-        }
-        else
-            EmitNumericRecordSnapshot(sourceLocal, reduction.Reads, values, slowStart);
 
         EmitExactIntegerGuard(accumulatorDouble, 0d, MaxSafeInteger, doubleStart);
         var accumulatorNotZero = IL.DefineLabel();
@@ -263,7 +286,7 @@ public partial class ILEmitter
                 }
                 else
                 {
-                    EmitSnapshotAddition(reduction.Addition, snapshots[i]);
+                    EmitSnapshotAddition(plan.Addition, snapshots[i]);
                     IL.Emit(OpCodes.Stloc, accumulatorDouble);
                 }
                 IL.Emit(OpCodes.Ldloc, counter);
@@ -277,7 +300,8 @@ public partial class ILEmitter
         // A plain own field assigned the induction variable is live, unlike the
         // other fields in the snapshot. Keep that store in a local until the loop
         // exits. The guarded loop cannot invoke guest code or change the key set.
-        void EmitRecordCounterReduction(RecordCounterStore store)
+        void EmitRecordCounterReduction(
+            StableObjectDestructureReduction reduction, LocalBuilder sourceLocal, LocalBuilder[] values, RecordCounterStore store)
         {
             var dictionary = _ctx.Types.DictionaryStringObject;
             IL.Emit(OpCodes.Ldloc, sourceLocal);
@@ -350,7 +374,7 @@ public partial class ILEmitter
 
         void EmitSnapshotAddition(Expr? expression, LocalBuilder[] snapshot)
         {
-            // Adjacent updates to a private accumulator are a left fold.
+            // Adjacent updates and the proven local reduction are left folds.
             // Round after each addition even when the partial sums cancel.
             if (expression == null)
             {
@@ -363,7 +387,7 @@ public partial class ILEmitter
                 return;
             }
 
-            // Both analyses put the reads in leaf order after the accumulator.
+            // The remaining analyses put the reads in leaf order after the accumulator.
             // Replay the original tree so fractional additions keep their grouping.
             int leaf = 0;
             EmitTerm(expression);
@@ -382,10 +406,10 @@ public partial class ILEmitter
             }
         }
 
-        bool TryAnalyzeStableObjectDestructureReduction(
+        bool TryAnalyzeStableReduction(
             Stmt body,
             Expr.Variable loopBound,
-            out StableObjectDestructureReduction result)
+            out StableReduction result)
         {
             result = null!;
             List<Stmt> statements = body is Stmt.Block block ? block.Statements : [body];
@@ -401,7 +425,7 @@ public partial class ILEmitter
             bool HasPlainBindings(Expr.Variable? index = null) =>
                 !features.UsesWithEnvironment && _ctx.Locals.SymbolSink == null &&
                 _staticEvalCompletionCapture is null && _ctx.TypeMap is { } map &&
-                !counterDeclaration.IsVar && IsPlainParameter(loopBound, _ctx.Types.Double, out _) &&
+                !counterDeclaration.IsVar && IsPlainLoopNumberParameter(loopBound, out _) &&
                 map.GetValueBinding(counterDeclaration.Name) is { } induction &&
                 map.GetValueBinding(conditionCounter.Name) == induction &&
                 map.GetValueBinding(incrementCounter.Name) == induction &&
@@ -428,16 +452,8 @@ public partial class ILEmitter
                     return false;
 
                 array = receiver;
-                if (IsPlainParameter(array, _ctx.Types.Object, out int slot))
-                {
-                    // Mapped arguments can replace the parameter through its cell.
-                    if (_ctx.ParameterCaptureCells.ContainsKey(array.Name.Lexeme) ||
-                        _ctx.ParameterCaptureCells.ContainsKey(loopBound.Name.Lexeme) ||
-                        _ctx.HasLoopBodyBindingAccess(array.Name.Lexeme) ||
-                        _evalVarBindings.ContainsKey(array.Name.Lexeme))
-                        return false;
+                if (IsPlainLoopParameter(array, _ctx.Types.Object, out int slot))
                     parameter = slot;
-                }
                 return true;
             }
 
@@ -457,6 +473,35 @@ public partial class ILEmitter
 
             if (statements.Count == 1)
             {
+                if (terms[1] is Expr.Variable)
+                {
+                    if (terms.Count < 3 || _ctx.TypeMap is not { } types || !HasPlainBindings() ||
+                        !IsPrimitiveNumericStorage(accumulator.Lexeme) || HasRawNumericValue(previous) ||
+                        types.GetValueBinding(accumulator) is not { } destination || types.IsConstCaptureBinding(destination) ||
+                        statements[0] is not Stmt.Expression { Expr: Expr.Assign
+                            { IsVarRedeclaration: false, IsLexicalInitialization: false } })
+                        return false;
+
+                    // Only accept a left fold with invariant native Numbers.
+                    // A repeated binding is a separate addition at each use.
+                    var locals = new LocalBuilder[terms.Count - 1];
+                    var current = addition;
+                    for (int i = locals.Length - 1; i >= 0; i--)
+                    {
+                        if (current is not Expr.Binary { Right: Expr.Variable term } binary ||
+                            term.Name.Lexeme == counterName || !IsPrimitiveNumericStorage(term.Name.Lexeme) ||
+                            HasRawNumericValue(term) ||
+                            types.GetValueBinding(term.Name) is not { } binding ||
+                            !types.IsConstCaptureBinding(binding) ||
+                            GetPrivateLoopLocal(term) is not { } slot || slot.LocalType != _ctx.Types.Double)
+                            return false;
+                        locals[i] = slot;
+                        current = binary.Left;
+                    }
+                    result = new StableLocalReduction(accumulator.Lexeme, locals);
+                    return true;
+                }
+
                 // A single assignment cannot mutate the receiver once all reads
                 // are proven own numeric data. Reject captured or shadowed slots
                 // and leave observable reads to the original loop on a guard miss.
@@ -467,7 +512,7 @@ public partial class ILEmitter
                     !TryGetDirectReads(record, local, out var directReads))
                     return false;
 
-                result = new(record, loopBound, accumulator.Lexeme, addition, directReads, null);
+                result = new StableObjectDestructureReduction(record, accumulator.Lexeme, addition, directReads, null);
                 return true;
             }
 
@@ -478,7 +523,7 @@ public partial class ILEmitter
                     !TryGetDirectReads(read, binding, out var directReads))
                     return false;
 
-                result = new(array, loopBound, accumulator.Lexeme, addition, directReads, null, ArrayParameter: argument);
+                result = new StableObjectDestructureReduction(array, accumulator.Lexeme, addition, directReads, null, ArrayParameter: argument);
                 return true;
             }
 
@@ -498,7 +543,6 @@ public partial class ILEmitter
                 // Only a local literal followed by uninterrupted updates to
                 // the same private Number can elide intermediate stores.
                 if (_ctx.TypeMap is not { } map || !HasPlainBindings() ||
-                    !IsPlainLoopNumberParameter(loopBound, out _) ||
                     initializer is not Expr.Variable record || GetPlainLocal(record) == null ||
                     map.GetConstInitializer(record.Name) is not Expr.ObjectLiteral ||
                     map.GetValueBinding(accumulator) is not { } sum)
@@ -631,7 +675,6 @@ public partial class ILEmitter
 
             result = new StableObjectDestructureReduction(
                 source,
-                loopBound,
                 accumulator.Lexeme,
                 split ? null : addition,
                 reads,
