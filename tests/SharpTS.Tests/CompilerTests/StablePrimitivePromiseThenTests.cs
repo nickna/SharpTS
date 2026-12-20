@@ -70,7 +70,7 @@ public sealed class StablePrimitivePromiseThenTests
             """;
 
         Assembly assembly = Compile(source);
-        foreach (string method in new[] { "PromiseThenPrimitive", "PromiseAllPrimitive" })
+        foreach (string method in new[] { "TryPromiseThenAddNumber", "PromiseThenPrimitive", "PromiseAllPrimitive" })
             Assert.Equal(optimized, FindCallers(assembly, method).Count > 0);
     }
 
@@ -187,6 +187,7 @@ public sealed class StablePrimitivePromiseThenTests
         var compiler = new ILCompiler($"promise_{Guid.NewGuid():N}");
         compiler.CompileModules(resolver.GetRuntimeModulesInOrder(root), resolver, types);
         Assembly assembly = Assembly.Load(compiler.SaveToBytes());
+        Assert.Single(FindCallers(assembly, "TryPromiseThenAddNumber"));
         Assert.Single(FindCallers(assembly, "PromiseThenPrimitive"));
         MethodInfo handler = FindSingleDisplayClassField(assembly, "i").DeclaringType!.GetMethod("Invoke")!;
         Assert.Equal(typeof(double), Assert.Single(handler.GetParameters()).ParameterType);
@@ -377,6 +378,88 @@ public sealed class StablePrimitivePromiseThenTests
     }
 
     [Fact]
+    public async Task StableNumericChain_AppendsSnapshotsBeforeBindingTheFallbackDelegate()
+    {
+        var assembly = Compile(StableSource);
+        var code = ReadInstructions(FindSingleCaller(assembly, "TryPromiseThenAddNumber")).ToArray();
+        int append = Array.FindIndex(code, i => i.Operand?.Name == "TryPromiseThenAddNumber");
+        Assert.Equal(OpCodes.Dup, code[append + 1].OpCode);
+        Assert.Equal(OpCodes.Brtrue, code[append + 2].OpCode);
+        Assert.Contains(code[(append + 3)..], i => i.OpCode == OpCodes.Newobj
+            && i.Operand?.DeclaringType == typeof(Func<double, double>));
+        var run = StableNumericHotPathTests.FindFunction(assembly, "sumChain")
+            .CreateDelegate<Func<object, Task<object>>>();
+        var drain = assembly.GetType("$Runtime")!.GetMethod("ProcessMicrotasks")!.CreateDelegate<Action>();
+
+        async Task<long> Measure(object n, double expected)
+        {
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            var result = run(n);
+            long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.False(result.IsCompleted);
+            drain();
+            Assert.True(result.IsCompletedSuccessfully);
+            Assert.Equal(expected, await result);
+            return bytes;
+        }
+
+        await Measure(1_000d, 499_500d);
+        long small = await Measure(100d, 4_950d);
+        long large = await Measure(1_000d, 499_500d);
+        // Allow geometric growth of List<double> plus fixed call overhead.
+        Assert.True(large <= small + 900 * 24 + 4096, $"Append allocated {small} vs {large} bytes.");
+    }
+
+    [Fact]
+    public async Task NumericAddition_PreservesOneFifoJobAndOneRoundingPerLink()
+    {
+        var runtime = Compile(StableSource).GetType("$Runtime")!;
+        var append = runtime.GetMethod("TryPromiseThenAddNumber")!.CreateDelegate<Func<Task<object>, double, Task<object>>>();
+        var queue = runtime.GetMethod("QueuePromiseJob")!.CreateDelegate<Action<Action>>();
+        var drain = runtime.GetMethod("ProcessMicrotasks")!.CreateDelegate<Action>();
+        var seed = Task.FromResult<object>(9_007_199_254_740_992d);
+        var chain = append(append(seed, 1d), 1d);
+        List<bool> observations = [];
+        queue(() =>
+        {
+            observations.Add(chain.IsCompleted);
+            queue(() => observations.Add(chain.IsCompleted));
+        });
+        drain();
+        Assert.Equal([false, true], observations);
+        Assert.Equal(9_007_199_254_740_992d, await chain);
+
+        var pending = new TaskCompletionSource<object>();
+        Assert.Null(append(pending.Task, 1d));
+        pending.SetException(new InvalidOperationException());
+        Assert.Null(append(pending.Task, 1d));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => pending.Task);
+    }
+
+    [Fact]
+    public void MutableCaptureAndMultipleHandlerSitesKeepOrdinaryCallbacks()
+    {
+        const string source = """
+            async function work(): Promise<void> {
+                let chain: Promise<number> = Promise.resolve(1);
+                for (let i: number = 0; i < 4; i++) {
+                    chain = chain.then((value: number): number => value + i);
+                    i++;
+                }
+                console.log(await chain);
+                let mixed: Promise<number> = Promise.resolve(2);
+                mixed = mixed.then((value: number): number => value + 3);
+                mixed = mixed.then((value: number): number => value * 4);
+                console.log(await mixed);
+            }
+            work();
+            """;
+        var assembly = Compile(source);
+        Assert.Empty(FindCallers(assembly, "TryPromiseThenAddNumber"));
+        Assert.Equal("5\n20\n", TestHarness.RunCompiledWithTimeout(() => assembly, TimeSpan.FromSeconds(30)));
+    }
+
+    [Fact]
     public void StableAsyncLoop_KeepsCounterAndHandlerSnapshotUnboxed()
     {
         Assembly assembly = Compile(StableSource);
@@ -452,6 +535,7 @@ public sealed class StablePrimitivePromiseThenTests
     public void UncertainShapes_RetainGeneralPromiseThen(string source)
     {
         Assembly assembly = Compile(source);
+        Assert.Empty(FindCallers(assembly, "TryPromiseThenAddNumber"));
         Assert.Empty(FindCallers(assembly, "PromiseThenPrimitive"));
         Assert.NotEmpty(FindCallers(assembly, "PromiseThen"));
     }

@@ -2545,6 +2545,47 @@ public abstract partial class ExpressionEmitterBase
         return true;
     }
 
+    // A single-site linear chain can store one Number instead of binding the
+    // same input + snapshot callback on every iteration. Match only direct
+    // reads from the same native storage used by the arrow's display class.
+    private bool TryEmitPromiseAddend(Expr.ArrowFunction handler)
+    {
+        if (Ctx.TypeMap is not { } types || !types.IsSingleSitePromiseHandler(handler)
+            || Ctx.RuntimeFeatures?.UsesWithEnvironment == true
+            || handler.Name != null || !StablePrimitivePromiseThenAnalyzer.HasNumericBody(handler, types)
+            || handler.ExpressionBody is not Expr.Binary
+                { Operator.Type: TokenType.PLUS, Left: Expr.Variable input, Right: var operand }
+            || input.Name.Lexeme != handler.Parameters[0].Name.Lexeme)
+            return false;
+
+        if (operand is Expr.Literal { Value: double literal })
+        {
+            IL.Emit(OpCodes.Ldc_R8, literal);
+            return true;
+        }
+
+        if (operand is not Expr.Variable { Name.Lexeme: var name } || name == input.Name.Lexeme
+            || !types.IsStableNumericCaptureField(handler, name)
+            || Ctx.DisplayClassFields?.GetValueOrDefault(handler) is not { Count: 1 } fields
+            || !fields.TryGetValue(name, out var snapshot) || snapshot.FieldType != Types.Double
+            || Ctx.CellBindingLocals.ContainsKey(name))
+            return false;
+
+        string source = ResolveCaptureSourceName(handler, name);
+        if (GetHoistedVariableField(source) is { } field)
+        {
+            if (field.FieldType != Types.Double) return false;
+            IL.Emit(OpCodes.Ldarg_0);
+            IL.Emit(OpCodes.Ldfld, field);
+        }
+        else
+        {
+            if (!Ctx.Locals.TryGetLocal(source, out var local) || local.LocalType != Types.Double) return false;
+            IL.Emit(OpCodes.Ldloc, local);
+        }
+        return true;
+    }
+
     protected void EmitPromiseInstanceMethodCall(
         Expr.Get methodGet,
         string methodName,
@@ -2673,10 +2714,22 @@ public abstract partial class ExpressionEmitterBase
                 // Return-slot analysis can widen an annotated numeric callback
                 // after the Promise eligibility proof. Bind only its actual ABI.
                 var handlerMethod = Ctx.ArrowMethods?.GetValueOrDefault(handler);
-                if (handlerMethod?.ReturnType == Types.Double
+                bool numeric = handlerMethod?.ReturnType == Types.Double
                     && handlerMethod.GetParameters() is [var handlerParameter]
-                    && handlerParameter.ParameterType == Types.Double
-                    && TryEmitArrowAsDelegate(handler, typeof(Func<double, double>)))
+                    && handlerParameter.ParameterType == Types.Double;
+                Label? appended = null;
+                if (numeric && TryEmitPromiseAddend(handler))
+                {
+                    // A pending or rejected seed needs the regular state machine.
+                    // Bind the original delegate only on that cold path.
+                    appended = IL.DefineLabel();
+                    IL.Emit(OpCodes.Call, Ctx.Runtime!.RequirePromise().TryThenAddNumber);
+                    IL.Emit(OpCodes.Dup);
+                    IL.Emit(OpCodes.Brtrue, appended.Value);
+                    IL.Emit(OpCodes.Pop);
+                    IL.Emit(OpCodes.Ldloc, promiseLocal);
+                }
+                if (numeric && TryEmitArrowAsDelegate(handler, typeof(Func<double, double>)))
                 {
                     IL.Emit(OpCodes.Call, Ctx.Runtime!.RequirePromise().ThenPrimitive);
                 }
@@ -2701,6 +2754,7 @@ public abstract partial class ExpressionEmitterBase
                     IL.Emit(OpCodes.Ldnull);
                     IL.Emit(OpCodes.Call, Ctx.Runtime!.RequirePromise().Then);
                 }
+                if (appended.HasValue) IL.MarkLabel(appended.Value);
             }
             else
             {

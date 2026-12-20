@@ -647,6 +647,18 @@ public partial class RuntimeEmitter
             primitiveChain,
             primitiveThenFallback);
         primitiveChain.Type.CreateType();
+
+        // The callback is exactly input + snapshot. Keep the existing job
+        // schedule but store only one double for each individual reaction.
+        var additionChain = DefinePrimitivePromiseChainClass(
+            moduleBuilder, typeBuilder, runtime, typeof(double), addition: true);
+        var tryThenAddNumber = typeBuilder.DefineMethod(
+            "TryPromiseThenAddNumber", MethodAttributes.Public | MethodAttributes.Static,
+            taskType, [taskType, typeof(double)]);
+        runtime.RequirePromise().TryThenAddNumber = tryThenAddNumber;
+        EmitPrimitivePromiseChainAppend(tryThenAddNumber.GetILGenerator(), additionChain, fallback: null);
+        additionChain.Type.CreateType();
+
         var boxedChain = DefinePrimitivePromiseChainClass(moduleBuilder, typeBuilder, runtime, typeof(object));
         var boxedThen = typeBuilder.DefineMethod(
             "PromiseThenLinearBoxedPrimitive", MethodAttributes.Public | MethodAttributes.Static,

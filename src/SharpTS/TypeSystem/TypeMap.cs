@@ -136,7 +136,7 @@ public class TypeMap
         new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<Expr.Get> _stablePrimitivePromiseThenCalls = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<Expr.Await, IReadOnlyList<Expr.ArrowFunction>> _stablePrimitivePromiseAwaits = new(ReferenceEqualityComparer.Instance);
-    private readonly HashSet<Expr.ArrowFunction> _linearPromiseHandlers = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<Expr.ArrowFunction, int> _linearPromiseHandlerCounts = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<Expr.ArrowFunction> _rawSeedPromiseHandlers = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<Expr.ArrowFunction, HashSet<string>> _stableNumericCaptureFields = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<object, HashSet<string>> _stableNumericFunctionCaptureFields = new(ReferenceEqualityComparer.Instance);
@@ -161,6 +161,7 @@ public class TypeMap
     internal bool IsNativePrimitiveFieldMethodCall(Expr.Get method) => _nativePrimitiveFieldMethodCalls.ContainsKey(method);
     internal bool TryGetNativeMethodDepth(Expr.Get method, out int depth) => _nativePrimitiveFieldMethodCalls.TryGetValue(method, out depth);
     private readonly HashSet<Expr> _stablePrimitivePromiseAllIterables = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<Expr> _transferablePromiseAllInputs = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<Expr.ArrayLiteral> _stablePrimitivePromiseAllInputInitializers = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<Expr.Variable> _stablePrimitivePromiseAllPushReceivers = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<Expr> _stablePrimitivePromiseAllSeedValues = new(ReferenceEqualityComparer.Instance);
@@ -489,10 +490,16 @@ public class TypeMap
     public void MarkStablePrimitivePromiseAwait(Expr.Await expression, IReadOnlyList<Expr.ArrowFunction> handlers)
     {
         _stablePrimitivePromiseAwaits[expression] = handlers;
-        _linearPromiseHandlers.UnionWith(handlers);
+        foreach (var handler in handlers)
+            _linearPromiseHandlerCounts[handler] = handlers.Count;
     }
 
-    internal bool IsLinearPromiseHandler(Expr.ArrowFunction handler) => _linearPromiseHandlers.Contains(handler);
+    internal bool IsLinearPromiseHandler(Expr.ArrowFunction handler) => _linearPromiseHandlerCounts.ContainsKey(handler);
+
+    // A loop can append many reactions from one site. Such a chain never has
+    // to switch between a numeric snapshot and a general callback.
+    internal bool IsSingleSitePromiseHandler(Expr.ArrowFunction handler) =>
+        _linearPromiseHandlerCounts.GetValueOrDefault(handler) == 1;
 
     internal void MarkRawSeedPromiseHandler(Expr.ArrowFunction handler) => _rawSeedPromiseHandlers.Add(handler);
     internal bool IsRawSeedPromiseHandler(Expr.ArrowFunction handler) => _rawSeedPromiseHandlers.Contains(handler);
@@ -587,10 +594,19 @@ public class TypeMap
     /// representation and omit per-element own-<c>then</c> probes.
     /// </summary>
     public void MarkStablePrimitivePromiseAllIterable(Expr iterable) =>
+        MarkStablePrimitivePromiseAllIterable(iterable, transfer: false);
+
+    internal void MarkStablePrimitivePromiseAllIterable(Expr iterable, bool transfer)
+    {
         _stablePrimitivePromiseAllIterables.Add(iterable);
+        if (transfer) _transferablePromiseAllInputs.Add(iterable);
+    }
 
     public bool IsStablePrimitivePromiseAllIterable(Expr iterable) =>
         _stablePrimitivePromiseAllIterables.Contains(iterable);
+
+    internal bool CanTransferPromiseAllInput(Expr iterable) =>
+        _transferablePromiseAllInputs.Contains(iterable);
 
     /// <summary>
     /// Marks the empty literal backing the proven non-escaping Promise.all input.
