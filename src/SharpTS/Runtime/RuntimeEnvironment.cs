@@ -609,6 +609,23 @@ public class RuntimeEnvironment : ScopeChain<RuntimeValue, RuntimeEnvironment>
             value = binding.Read();
             return true;
         }
+        if (!TryReadSlot(name, out value)) return false;
+        CheckInitialized(value, name);
+        return true;
+    }
+
+    // A speculative read must never invoke a getter or throw before falling
+    // back to ordinary evaluation (which reports the original source location).
+    internal bool TryReadPlainLocal(string name, out RuntimeValue value)
+    {
+        value = default;
+        return VmLexicalBindings is null && !HasObjectBinding(name)
+            && TryReadSlot(name, out value) && !IsReserved(value);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool TryReadSlot(string name, out RuntimeValue value)
+    {
         ref var inline = ref InlineBinding(name);
         if (!Unsafe.IsNullRef(ref inline))
             value = inline;
@@ -617,7 +634,6 @@ public class RuntimeEnvironment : ScopeChain<RuntimeValue, RuntimeEnvironment>
             value = default;
             return false;
         }
-        CheckInitialized(value, name);
         return true;
     }
 

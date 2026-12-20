@@ -21,6 +21,26 @@ namespace SharpTS.Tests.SharedTests;
 /// </summary>
 public class ForLoopPerIterationBindingTests
 {
+    [Theory, ModeData]
+    public void AsyncContinuePreservesCapturedCounterAndRereadsBound(ExecutionMode mode)
+    {
+        var source = """
+            async function run() {
+                const reads: any[] = [];
+                let limit = 5;
+                outer: for (let i = 0; i < limit; i++) {
+                    reads.push(() => i);
+                    limit = await Promise.resolve(3);
+                    if (i === 1) continue outer;
+                    console.log(i);
+                }
+                console.log(reads.map((read: any) => read()).join(","));
+            }
+            run();
+            """;
+        Assert.Equal("0\n2\n0,1,2\n", TestHarness.Run(source, mode));
+    }
+
     // ---- Headline repro: arrow capturing the loop `let` ----
 
     [Theory, ModeData]

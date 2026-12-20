@@ -397,6 +397,14 @@ public class SharpTSFunction : ISharpTSCallable, ITypeCategorized
             DestructuredProperties: null, Name.IsGeneratedTemporary: false }
             && parameter.Name.Lexeme is not ("this" or "arguments");
 
+    internal bool TryReturnForwardedNumber(Interpreter interpreter, RuntimeValue input, out RuntimeValue value)
+    {
+        value = default;
+        return GetType() == typeof(SharpTSFunction) && PrivateOwner is null
+            && _declaration.Body is not null && !ArgumentsUsage.UsesArguments(_declaration)
+            && TryReturnWithoutActivation(interpreter, [input], out value);
+    }
+
     // A direct parameter return cannot expose its activation. A numeric guard
     // can also finish the call here, provided no declaration can shadow the
     // parameter. On a miss the ordinary body still runs from its first statement.
@@ -421,6 +429,8 @@ public class SharpTSFunction : ISharpTSCallable, ITypeCategorized
             return false;
 
         var argument = arguments.IsEmpty ? RuntimeValue.Undefined : arguments[0];
+        if (argument.IsNumber && interpreter.TryReuseNumericReturn(this, _closure, argument.AsNumber(), out value))
+            return true;
         Expr? expression;
         Interpreter.NumericReturnGuard? guard = null;
         if (_declaration.Body is [Stmt.Return direct])
@@ -890,6 +900,18 @@ public class SharpTSArrowFunction : ISharpTSCallable, ITypeCategorized
     /// </summary>
     public RuntimeValue CallV2(Interpreter interpreter, ReadOnlySpan<RuntimeValue> arguments)
     {
+        // For () => f(x), neither activation is observable if the live
+        // bindings are plain slots and f can return without running guest code.
+        if (!HasOwnThis && !_hasBoundThis && _declaration is { Name: null, Parameters.Count: 0,
+                ExpressionBody: Expr.Call { Callee: Expr.Variable target, Arguments: [Expr.Variable input],
+                    Optional: false, EvalObjectEnvironments: null, IsCapturedIntrinsicEval: false } }
+            && interpreter.CanOmitSynchronousScope
+            && interpreter.TryReadArrowCapture(_closure, target, out var callee)
+            && callee.TryAsObject<SharpTSFunction>(out var function)
+            && interpreter.TryReadArrowCapture(_closure, input, out var argument) && argument.IsNumber
+            && function.TryReturnForwardedNumber(interpreter, argument, out var forwarded))
+            return forwarded;
+
         bool functionStrict = IsStrict;
         RuntimeEnvironment closure = _closure;
         if (_declaration.Name != null)

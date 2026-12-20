@@ -1313,6 +1313,8 @@ public partial class Interpreter : IDisposable
 
     public void Resolve(Expr expr, int depth)
     {
+        // A previously validated reference can acquire a different depth.
+        _numericReturns = null;
         _locals[expr] = depth;
     }
 

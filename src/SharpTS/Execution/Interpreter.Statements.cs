@@ -2063,6 +2063,14 @@ public partial class Interpreter
         }
     }
 
+    // A literal initializer cannot observe the reserved counter slot.
+    // Keep the normal environment identity for closures and per-step copies.
+    private RuntimeEnvironment CreateForEnvironment(Stmt.For forStmt)
+        => forStmt.Initializer is Stmt.Var { IsVar: false, IsDeclare: false,
+            Initializer: Expr.Literal { Value: double }, Name: { IsGeneratedTemporary: false } counterName }
+            ? RuntimeEnvironment.CreateSingleLexicalScope(_environment, counterName.Lexeme)
+            : new(_environment);
+
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private ExecutionResult ExecuteForSync(
         Stmt.For forStmt,
@@ -2070,7 +2078,7 @@ public partial class Interpreter
         double? suspendedCounter = null)
     {
         var completion = ExecutionResult.Success(RuntimeValue.Undefined);
-        RuntimeEnvironment loopEnv = new(_environment);
+        RuntimeEnvironment loopEnv = CreateForEnvironment(forStmt);
         using (PushScope(loopEnv))
         {
             if (suspendedCounter is double current)
@@ -2130,15 +2138,13 @@ public partial class Interpreter
     }
 
     /// <summary>
-    /// Core C-style for-loop execution logic shared by the sync and async evaluators. The evaluation
-    /// context supplies the per-clause evaluation strategy, so a single body serves both paths.
+    /// Async C-style for loop. Simple counter expressions cannot suspend,
+    /// but still read the live bindings after each await or continue.
     /// </summary>
     private async ValueTask<ExecutionResult> ExecuteForCore(IEvaluationContext ctx, Stmt.For forStmt, IReadOnlyList<string>? labels)
     {
         var completion = ExecutionResult.Success(RuntimeValue.Undefined);
-        // Create scope for loop variables (ES6 let/const block scoping)
-        // Variables declared with let/const in the initializer are scoped to the loop
-        RuntimeEnvironment loopEnv = new(_environment);
+        RuntimeEnvironment loopEnv = CreateForEnvironment(forStmt);
         using (PushScope(loopEnv))
         {
             // Execute initializer once (defines loop variable in loopEnv)
@@ -2155,30 +2161,27 @@ public partial class Interpreter
                 perIterationNames = null;
             if (perIterationNames != null)
                 CreatePerIterationEnvironment(loopEnv, perIterationNames);
-            // Loop with proper continue handling - increment always runs
-            while (forStmt.Condition == null || (await ctx.EvaluateExprAsync(forStmt.Condition)).IsTruthy())
+            var simpleTest = forStmt.Condition as Expr.Binary;
+            if (simpleTest is not { Left: Expr.Variable, Right: Expr.Variable or Expr.Literal })
+                simpleTest = null;
+            while (forStmt.Condition is null || (simpleTest is not null
+                ? EvaluateBinary(simpleTest) : await ctx.EvaluateExprAsync(forStmt.Condition)).IsTruthy())
             {
                 ThrowIfExecutionCancelled();
                 var result = await ctx.ExecuteStmtAsync(forStmt.Body);
                 result = UpdateLoopCompletion(ref completion, result);
-                var (shouldBreak, shouldContinue, abruptResult) = HandleLoopResult(result, labels);
-                if (shouldBreak) break;
-                // On continue (unlabeled or to this loop), execute increment then re-test
-                if (shouldContinue)
+                if (result.IsAbrupt)
                 {
-                    if (perIterationNames != null)
-                        CreatePerIterationEnvironment(loopEnv, perIterationNames);
-                    if (forStmt.Increment != null)
-                        await ctx.EvaluateExprAsync(forStmt.Increment);
-                    if (HasPendingLoopCallbacks)
-                        ProcessPendingCallbacks(processMicrotasks: false);
-                    continue;
+                    var (shouldBreak, _, abruptResult) = HandleLoopResult(result, labels);
+                    if (shouldBreak) break;
+                    if (abruptResult.HasValue) return abruptResult.Value;
                 }
-                if (abruptResult.HasValue) return abruptResult.Value;
-                // Normal completion: fresh per-iteration binding, then increment
+                // Normal completion and continue both create the next binding before incrementing.
                 if (perIterationNames != null)
                     CreatePerIterationEnvironment(loopEnv, perIterationNames);
-                if (forStmt.Increment != null)
+                if (forStmt.Increment is Expr.PostfixIncrement { Operand: Expr.Variable } postfix)
+                    VisitPostfixIncrement(postfix);
+                else if (forStmt.Increment != null)
                     await ctx.EvaluateExprAsync(forStmt.Increment);
                 // Process any pending timer callbacks
                 if (HasPendingLoopCallbacks)
