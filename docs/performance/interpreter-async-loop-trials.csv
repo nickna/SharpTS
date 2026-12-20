@@ -1,0 +1,19 @@
+case,input,round,order,main_ms,original_ms,revised_ms
+num-push,100000,1,main original revised,54.9524267,56.5795067,52.9908312
+num-push,100000,2,revised original main,60.7364714,54.5855067,53.7972133
+num-push,100000,3,original main revised,58.2158357,54.9917867,53.4392267
+num-push,100000,4,revised main original,55.5449667,57.4350714,54.5913067
+num-push,100000,5,main revised original,52.475125,55.8689333,54.5986062
+num-push,100000,6,original revised main,55.9549733,58.3768786,50.8286812
+bounded-arithmetic,100000,1,main original revised,28.1516345,26.73817,24.4491879
+bounded-arithmetic,100000,2,revised original main,27.7262207,26.9342267,25.2715719
+bounded-arithmetic,100000,3,original main revised,27.970631,29.6458444,24.4487364
+bounded-arithmetic,100000,4,revised main original,27.3456933,27.2540067,23.5974735
+bounded-arithmetic,100000,5,main revised original,27.6285966,26.82243,24.3337364
+bounded-arithmetic,100000,6,original revised main,27.6840034,26.9629967,24.298703
+class-field-reuse,100000,1,main original revised,47.7226118,47.1269941,46.5643444
+class-field-reuse,100000,2,revised original main,48.5306176,48.1775882,46.64725
+class-field-reuse,100000,3,original main revised,47.4074765,50.6562875,45.5984056
+class-field-reuse,100000,4,revised main original,47.7213824,49.1838235,46.0828389
+class-field-reuse,100000,5,main revised original,48.7507706,50.1073412,47.3989882
+class-field-reuse,100000,6,original revised main,46.5029611,50.7562,45.4900389
