@@ -27,10 +27,30 @@ public sealed class AsyncLoopIncrementAllocationTests
         }
         """;
 
+    private const string Sum = """
+        async function identity(value: number): Promise<number> { return value; }
+        async function run(n: number): Promise<number> {
+            let sum = 0;
+            for (let i = 0; i < n; i++) sum = sum + await PRODUCER;
+            return sum;
+        }
+        """;
+
     [Theory]
-    [InlineData(Counter, 24)]
+    [InlineData("Promise.resolve(i)")]
+    [InlineData("identity(i)")]
+    [InlineData("Promise.resolve(7)")]
+    public Task PrivateSum_AllocationDoesNotGrowWithJobCount(string producer) =>
+        CheckAllocationAsync(Sum.Replace("PRODUCER", producer), 0,
+            n => producer == "Promise.resolve(7)" ? 7 * n : n * (n - 1) / 2);
+
+    [Theory]
+    [InlineData(Counter, 0)]
     [InlineData(CounterAndMember, 48)]
-    public async Task ReusedPromise_AllocatesAtMostOneNumberBoxPerIncrement(string source, int bytesPerTrip)
+    public Task ReusedPromise_AvoidsTemporaryNumberBoxes(string source, int bytesPerTrip) =>
+        CheckAllocationAsync(source, bytesPerTrip, n => source == Counter ? 7d : n);
+
+    private static async Task CheckAllocationAsync(string source, int bytesPerTrip, Func<double, double> expected)
     {
         Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
         var assembly = Compile(source);
@@ -44,15 +64,14 @@ public sealed class AsyncLoopIncrementAllocationTests
             drain();
             long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
             Assert.True(task.IsCompletedSuccessfully);
-            Assert.Equal(source == Counter ? 7d : n, await task);
+            Assert.Equal(expected((double)n), await task);
             return allocated;
         }
 
         await Measure(1_000d);
         long small = await Measure(100d);
         long large = await Measure(1_000d);
-        // A stored Number takes one box on x64. Neither update should
-        // allocate temporary boxes for converting a value that's already numeric.
+        // Only the general two-increment case needs one stored Number box per update.
         Assert.True(large <= small + 900 * bytesPerTrip + 4_096,
             $"Allocated {small} bytes for 100 iterations and {large} for 1,000.");
     }

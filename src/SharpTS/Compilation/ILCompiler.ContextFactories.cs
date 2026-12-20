@@ -74,6 +74,8 @@ public partial class ILCompiler
                     : null,
             RawObservingPrimitiveMethodCores = _rawObservingPrimitiveMethodCores,
             FunctionGenericParameters = _functions.GenericParameters,
+            StablePromiseIntrinsics = _async.StablePromiseIntrinsics,
+            StableNumericAsyncIdentities = _async.StableNumericAsyncIdentities,
             SuspensionFreePrimitiveAsyncCores =
                 _async.StableSuspensionFreePrimitiveCores.Count > 0
                     ? _async.StableSuspensionFreePrimitiveCores

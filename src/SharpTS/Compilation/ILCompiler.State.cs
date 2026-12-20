@@ -286,6 +286,8 @@ public partial class ILCompiler
         public Dictionary<string, Stmt.Function> SuspensionFreePrimitiveFunctions { get; } = [];
         public Dictionary<string, MethodBuilder> SuspensionFreePrimitiveCores { get; } = [];
         public Dictionary<string, MethodBuilder> StableSuspensionFreePrimitiveCores { get; } = [];
+        public Dictionary<BindingSymbol, MethodBuilder> StableNumericAsyncIdentities { get; } = [];
+        public bool StablePromiseIntrinsics { get; set; }
         public int StateMachineCounter { get; set; }
         public int ArrowCounter { get; set; }
 
