@@ -130,8 +130,9 @@ public partial class RuntimeEmitter
     /// analyzer guarantees a fresh, non-escaping Promise&lt;number&gt;[] whose
     /// elements all come from the intrinsic Promise.resolve(number), so the
     /// fulfilled values are carried directly in its private typed backing list
-    /// and no per-element promise identity or then observation is possible. Copy
-    /// those values into the typed result carrier without constructing input
+    /// and no per-element promise identity or then observation is possible.
+    /// The caller transfers a dead input list or supplies a private snapshot.
+    /// Settle directly with that result carrier without constructing input
     /// Tasks, a Task array, Task.WhenAll state machine, object result array, or
     /// numeric reconversion pass. One FIFO job fulfills the result, preserving
     /// the asynchronous ordering of await/then observation without building the
@@ -142,13 +143,10 @@ public partial class RuntimeEmitter
         EmittedRuntime runtime,
         PrimitiveAllSettlement settlement)
     {
-        var listType = typeof(List<double>);
-        var enumerableType = typeof(IEnumerable<double>);
         var settlementLocal = il.DeclareLocal(settlement.Type);
 
         il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Castclass, listType);
-        il.Emit(OpCodes.Newobj, listType.GetConstructor([enumerableType])!);
+        il.Emit(OpCodes.Castclass, typeof(List<double>));
         il.Emit(OpCodes.Newobj, settlement.Constructor);
         il.Emit(OpCodes.Stloc, settlementLocal);
 

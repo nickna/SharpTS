@@ -131,6 +131,26 @@ public class EmittedPromiseRuntimeTests
     }
 
     [Fact]
+    public void FulfilledPromisesDoNotCreateRejectionTrackers()
+    {
+        var emitted = EmitRuntime("Promise.resolve(1);");
+        using var bytes = new MemoryStream();
+        ((PersistedAssemblyBuilder)emitted.RuntimeClass.Type.Assembly).Save(bytes);
+        var assembly = Assembly.Load(bytes.ToArray());
+        var runtime = assembly.GetType("$Runtime")!;
+        var observe = runtime.GetMethod("ObserveDiscardedPromiseResult")!.CreateDelegate<Action<object>>();
+        var trackers = runtime.GetField("_promiseRejectionTrackers", BindingFlags.NonPublic | BindingFlags.Static)!;
+        observe(Task.FromResult<object>(1));
+        observe(Activator.CreateInstance(assembly.GetType("$Promise")!, Task.FromResult<object>(2))!);
+        Assert.Null(trackers.GetValue(null));
+
+        var pending = new TaskCompletionSource<object>();
+        observe(pending.Task);
+        Assert.NotNull(trackers.GetValue(null));
+        pending.SetResult(3);
+    }
+
+    [Fact]
     public void PromiseMetadataDoesNotIntroduceGuestRuntimeDependencies()
     {
         var runtime = EmitRuntime("Promise.resolve(1);");

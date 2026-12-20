@@ -188,6 +188,14 @@ public sealed class EmittedPromiseRuntime
         internal set => Set(ref _thenPrimitive, value);
     }
 
+    private MethodBuilder? _tryThenAddNumber;
+    /// <summary>Appends a numeric addition snapshot, or returns null for a pending or rejected seed.</summary>
+    public MethodBuilder TryThenAddNumber
+    {
+        get => Require(_tryThenAddNumber);
+        internal set => Set(ref _tryThenAddNumber, value);
+    }
+
     private MethodBuilder? _thenPrimitiveWithRejection;
     /// <summary>$Runtime.PromiseThenPrimitiveWithRejection(Task&lt;object?&gt;, Func&lt;double,double&gt;, Func&lt;object,double&gt;) -> Task&lt;object?&gt; — stable intrinsic numeric continuation with a typed rejection handler and no thenable-result adoption.</summary>
     public MethodBuilder ThenPrimitiveWithRejection
@@ -692,6 +700,7 @@ public sealed class EmittedPromiseRuntime
         _ = ThenObjectPrimitive;
         _ = ThenLinearBoxedPrimitive;
         _ = ThenPrimitive;
+        _ = TryThenAddNumber;
         _ = ThenPrimitiveWithRejection;
         _ = Catch;
         _ = Finally;

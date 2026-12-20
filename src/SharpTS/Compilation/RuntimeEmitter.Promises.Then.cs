@@ -1113,21 +1113,23 @@ public partial class RuntimeEmitter
         ModuleBuilder moduleBuilder,
         TypeBuilder runtimeType,
         EmittedRuntime runtime,
-        Type valueType)
+        Type valueType,
+        bool addition = false)
     {
         bool boxed = valueType == typeof(object);
+        string prefix = addition ? "Additive" : boxed ? "BoxedPrimitive" : "Primitive";
         var chainType = EmitTypeDefinitions.DefineType(moduleBuilder,
-            boxed ? "$BoxedPrimitivePromiseChain" : "$PrimitivePromiseChain",
+            $"${prefix}PromiseChain",
             TypeAttributes.Public | TypeAttributes.Sealed |
                 TypeAttributes.BeforeFieldInit,
             typeof(object));
-        var handlerType = boxed ? typeof(Func<object, object>) : typeof(Func<double, double>);
-        var handlersType = boxed ? typeof(List<Func<object, object>>) : typeof(List<Func<double, double>>);
+        var handlerType = addition ? typeof(double) : boxed ? typeof(Func<object, object>) : typeof(Func<double, double>);
+        var handlersType = addition ? typeof(List<double>) : boxed ? typeof(List<Func<object, object>>) : typeof(List<Func<double, double>>);
         var tcsType = typeof(TaskCompletionSource<object?>);
         var tableType = _types.MakeGenericType(
             typeof(Dictionary<,>), _types.TaskOfObject, chainType);
         var tableField = runtimeType.DefineField(
-            boxed ? "_boxedPrimitivePromiseChains" : "_primitivePromiseChains",
+            addition ? "_additivePromiseChains" : boxed ? "_boxedPrimitivePromiseChains" : "_primitivePromiseChains",
             tableType,
             FieldAttributes.Assembly | FieldAttributes.Static);
         var tableRemove = EmitterTypeHelpers.ResolveMethod(
@@ -1244,15 +1246,25 @@ public partial class RuntimeEmitter
 
             il.BeginExceptionBlock();
             il.Emit(OpCodes.Ldarg_0);
+            if (addition)
+            {
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Ldfld, valueField);
+            }
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Ldfld, handlersField);
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Ldfld, indexField);
             il.Emit(OpCodes.Callvirt,
                 handlersType.GetProperty("Item")!.GetGetMethod()!);
-            il.Emit(OpCodes.Ldarg_0);
-            il.Emit(OpCodes.Ldfld, valueField);
-            il.Emit(OpCodes.Callvirt, handlerType.GetMethod("Invoke")!);
+            if (addition)
+                il.Emit(OpCodes.Add);
+            else
+            {
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Ldfld, valueField);
+                il.Emit(OpCodes.Callvirt, handlerType.GetMethod("Invoke")!);
+            }
             il.Emit(OpCodes.Stfld, valueField);
             il.Emit(OpCodes.Leave, afterHandler);
             il.BeginCatchBlock(typeof(Exception));
@@ -1340,7 +1352,7 @@ public partial class RuntimeEmitter
     private void EmitPrimitivePromiseChainAppend(
         ILGenerator il,
         PrimitivePromiseChainClass chain,
-        MethodBuilder fallback)
+        MethodBuilder? fallback)
     {
         var chainLocal = il.DeclareLocal(chain.Type);
         var tableReady = il.DefineLabel();
@@ -1399,9 +1411,18 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ret);
 
         il.MarkLabel(fallbackLabel);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Call, fallback);
+        if (fallback == null)
+        {
+            // Only the caller knows how to bind the original arrow for an
+            // input that needs the ordinary typed state machine.
+            il.Emit(OpCodes.Ldnull);
+        }
+        else
+        {
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Call, fallback);
+        }
         il.Emit(OpCodes.Ret);
     }
 

@@ -13,6 +13,53 @@ public sealed class AwaitSumTests
     [Theory]
     [InlineData("Promise.resolve(i)")]
     [InlineData("identity(i)")]
+    [InlineData("Promise.resolve(0.5)")]
+    public void TwoFulfilledAwaits_TakeTwoFifoJobs(string producer)
+    {
+        string source = $$"""
+            async function identity(value: number): Promise<number> { return value; }
+            async function total(n: number): Promise<number> {
+                let sum = 0;
+                for (let i = 0; i < n; i++) sum = sum + await {{producer}};
+                return sum;
+            }
+            const result = total(2).then((value) => console.log(value));
+            queueMicrotask(() => {
+                console.log("a");
+                queueMicrotask(() => {
+                    console.log("b");
+                    queueMicrotask(() => console.log("c"));
+                });
+            });
+            console.log("start");
+            """;
+        const string expected = "start\na\nb\n1\nc\n";
+        Assert.Equal(expected, TestHarness.Run(source, ExecutionMode.Interpreted));
+        Assert.Equal(expected, TestHarness.RunCompiledStandalone(source));
+    }
+
+    [Fact]
+    public void ComputedConstructorCanReplaceAnIdentityBeforeTheLoop()
+    {
+        const string source = """
+            class C {}
+            async function identity(x: number): Promise<number> { return x; }
+            async function plus(x: number): Promise<number> { return x + 5; }
+            async function total(n: number): Promise<number> {
+                let sum = 0;
+                for (let i = 0; i < n; i++) sum = sum + await identity(i);
+                return sum;
+            }
+            new ((identity = plus), C)();
+            total(2).then((value) => console.log(value));
+            """;
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("11\n", TestHarness.RunCompiledStandalone(source));
+    }
+
+    [Theory]
+    [InlineData("Promise.resolve(i)")]
+    [InlineData("identity(i)")]
     public void PrivateSum_UsesDoubleAcrossSuspension(string expression)
     {
         string source = $$"""

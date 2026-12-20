@@ -477,7 +477,18 @@ internal static class StableNumericLoopCaptureAnalyzer
         }
     }
 
-    private sealed class AsyncLoopSafetyVisitor(string bindingName) : AstVisitorBase
+    // A computed constructor can change the counter or bound, invoke eval,
+    // or suspend before evaluating any arguments.
+    private abstract class LoopSafetyVisitor : AstVisitorBase
+    {
+        protected override void VisitNew(Expr.New expression)
+        {
+            Visit(expression.Callee);
+            base.VisitNew(expression);
+        }
+    }
+
+    private sealed class AsyncLoopSafetyVisitor(string bindingName) : LoopSafetyVisitor
     {
         public bool Safe { get; private set; } = true;
 
@@ -544,7 +555,7 @@ internal static class StableNumericLoopCaptureAnalyzer
         }
     }
 
-    private sealed class BindingWriteVisitor(string bindingName) : AstVisitorBase
+    private sealed class BindingWriteVisitor(string bindingName) : LoopSafetyVisitor
     {
         public bool Written { get; private set; }
 
@@ -610,7 +621,7 @@ internal static class StableNumericLoopCaptureAnalyzer
         }
     }
 
-    private sealed class DirectEvalVisitor : AstVisitorBase
+    private sealed class DirectEvalVisitor : LoopSafetyVisitor
     {
         public bool ContainsDirectEval { get; private set; }
 

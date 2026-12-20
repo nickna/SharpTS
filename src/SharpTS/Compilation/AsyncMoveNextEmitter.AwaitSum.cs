@@ -9,7 +9,7 @@ public partial class AsyncMoveNextEmitter
     private AwaitSum? _awaitSum;
 
     private sealed record AwaitSum(Expr.Assign Update, Expr.Await Operand, FieldBuilder Boxed,
-        FieldBuilder Number, FieldBuilder UseBoxed);
+        FieldBuilder Number, FieldBuilder? UseBoxed, Expr? FulfilledNumber);
 
     protected override void EmitFor(Stmt.For loop)
     {
@@ -19,6 +19,11 @@ public partial class AsyncMoveNextEmitter
         base.EmitFor(loop);
         _awaitSum = null;
         if (sum is null) return;
+        if (sum.UseBoxed is null)
+        {
+            EmitBoxedSum(sum);
+            return;
+        }
 
         // A non-number already restored the ordinary binding. Otherwise publish just once.
         var done = IL.DefineLabel();
@@ -70,11 +75,12 @@ public partial class AsyncMoveNextEmitter
             return null;
 
         var number = DefineStateMachineField($"<>awaitSum{position}", Types.Double);
-        var useBoxed = DefineStateMachineField($"<>awaitSumBoxed{position}", Types.Boolean);
+        var fulfilled = GetFulfilledNumber(operand, counter);
+        var useBoxed = fulfilled is null ? DefineStateMachineField($"<>awaitSumBoxed{position}", Types.Boolean) : null;
         IL.Emit(OpCodes.Ldarg_0);
         IL.Emit(OpCodes.Ldc_R8, seed);
         IL.Emit(OpCodes.Stfld, number);
-        return new(update, operand, boxed, number, useBoxed);
+        return new(update, operand, boxed, number, useBoxed, fulfilled);
 
         bool Independent(Expr expr) => remaining-- > 0 && expr switch
         {
@@ -88,10 +94,57 @@ public partial class AsyncMoveNextEmitter
         };
     }
 
+    // The promise is consumed immediately, so its identity cannot escape. The only
+    // values we can reload after the job are literals and private native counters
+    // that no guest code can change before the loop's own increment.
+    private Expr? GetFulfilledNumber(Expr.Await operand, Stmt.Var counter)
+    {
+        if (!Ctx.StablePromiseIntrinsics || Ctx.Runtime!.EventLoop.Hosted is not null ||
+            Ctx.TypeMap is not { } types || operand.Expression is not Expr.Call
+            {
+                Optional: false, PreparedEvalStatements: null, IsCapturedIntrinsicEval: false,
+                Arguments: [var argument]
+            } call)
+            return null;
+
+        if (argument is not Expr.Literal { Value: double } &&
+            (argument is not Expr.Variable variable || variable.Name.Lexeme != counter.Name.Lexeme ||
+             types.GetValueBinding(counter.Name) is not { } binding || types.GetValueBinding(variable.Name) != binding ||
+             BlockScopeRenames.ContainsKey(variable) || !_builder.HoistedLocals.TryGetValue(variable.Name.Lexeme, out var field) ||
+             field.FieldType != Types.Double || _builder.GetVariableField(variable.Name.Lexeme) != field))
+            return null;
+
+        return call.Callee switch
+        {
+            Expr.Get { Optional: false, Object: Expr.Variable promise, Name.Lexeme: "resolve" }
+                when StablePrimitivePromiseThenAnalyzer.IsGlobalPromise(promise, types)
+                     && !Resolver.HasVariable("Promise") && !Ctx.HasVisibleValueBinding("Promise") => argument,
+            Expr.Variable callee when types.GetValueBinding(callee.Name) is { } target
+                && Ctx.StableNumericAsyncIdentities?.TryGetValue(target, out var stub) == true
+                && !Resolver.HasVariable(callee.Name.Lexeme)
+                && Ctx.Functions.TryGetValue(Ctx.ResolveFunctionName(callee.Name.Lexeme), out var method)
+                && ReferenceEquals(method, stub) => argument,
+            _ => null
+        };
+    }
+
     protected override bool TryEmitDiscardedExpression(Expr expression)
     {
         if (_awaitSum is not { } sum || !ReferenceEquals(expression, sum.Update))
             return base.TryEmitDiscardedExpression(expression);
+
+        if (sum.UseBoxed is null)
+        {
+            EmitFulfilledAwait();
+            IL.Emit(OpCodes.Ldarg_0);
+            IL.Emit(OpCodes.Ldarg_0);
+            IL.Emit(OpCodes.Ldfld, sum.Number);
+            EmitExpressionAsDouble(sum.FulfilledNumber!);
+            IL.Emit(OpCodes.Add);
+            IL.Emit(OpCodes.Stfld, sum.Number);
+            SetStackUnknown();
+            return true;
+        }
 
         // The private field itself holds the pre-await left operand across suspension.
         // Resume exactly once, and branch on the actual result, never its annotation.

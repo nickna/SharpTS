@@ -74,10 +74,19 @@ public sealed class PromiseStaticEmitter : IStaticTypeEmitterStrategy
 
             case "all":
                 // Promise.all(iterable) - returns Task<object?> directly
+                bool primitive = arguments.Count > 0
+                    && ctx.TypeMap?.IsStablePrimitivePromiseAllIterable(arguments[0]) == true;
                 if (arguments.Count > 0)
                 {
                     emitter.EmitExpression(arguments[0]);
                     emitter.EmitBoxIfNeeded(arguments[0]);
+                    if (primitive && !ctx.TypeMap!.CanTransferPromiseAllInput(arguments[0]))
+                    {
+                        // The input is private but still live. Snapshot it before
+                        // settlement so later pushes cannot change this result.
+                        il.Emit(OpCodes.Castclass, ctx.Types.ListOfDouble);
+                        il.Emit(OpCodes.Newobj, typeof(List<double>).GetConstructor([typeof(IEnumerable<double>)])!);
+                    }
                 }
                 else
                 {
@@ -85,11 +94,9 @@ public sealed class PromiseStaticEmitter : IStaticTypeEmitterStrategy
                 }
                 EmitBasePromiseConstructor(ctx);
                 il.Emit(OpCodes.Ldnull); // no materialized capability on intrinsic Promise.all
-                il.Emit(OpCodes.Call,
-                    arguments.Count > 0
-                    && ctx.TypeMap?.IsStablePrimitivePromiseAllIterable(arguments[0]) == true
-                        ? ctx.Runtime!.RequirePromise().AllPrimitive
-                        : ctx.Runtime!.RequirePromise().All);
+                il.Emit(OpCodes.Call, primitive
+                    ? ctx.Runtime!.RequirePromise().AllPrimitive
+                    : ctx.Runtime!.RequirePromise().All);
                 return true;
 
             case "allKeyed":

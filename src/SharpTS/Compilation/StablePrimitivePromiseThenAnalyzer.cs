@@ -186,7 +186,7 @@ internal static class StablePrimitivePromiseThenAnalyzer
             } && IsGlobalPromise(inner, types);
     }
 
-    private static bool IsGlobalPromise(Expr.Variable promise, TypeMap types) =>
+    internal static bool IsGlobalPromise(Expr.Variable promise, TypeMap types) =>
         // The CLI resolves the built-in constructor from the standard library.
         // With libraries disabled the same intrinsic has no source binding.
         promise.Name.Lexeme == "Promise" && (types.GetValueBinding(promise.Name) is null

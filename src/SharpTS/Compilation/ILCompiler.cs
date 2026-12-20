@@ -690,8 +690,10 @@ public partial class ILCompiler
         StableCustomIteratorAnalyzer.Analyze(
             statements, _typeMap, _closures.Analyzer, _features);
         NumericMapLocalPromotionAnalyzer.Analyze(statements, _typeMap, _closures.Analyzer);
-        bool hasObservablePromiseMutation = _typeMap is not null
-            && PromiseMutationAnalyzer.HasObservableMutation(statements, _typeMap);
+        bool hasObservablePromiseMutation = _features?.UsesPromisePrototypeMutation == true ||
+            _typeMap is not null && PromiseMutationAnalyzer.HasObservableMutation(statements, _typeMap);
+        _async.StablePromiseIntrinsics = !hasObservablePromiseMutation
+            && _features is { UsesWithEnvironment: false };
         StablePrimitivePromiseThenAnalyzer.Analyze(
             statements, _typeMap, _closures.Analyzer, hasObservablePromiseMutation);
         StablePrimitivePromiseAllAnalyzer.Analyze(

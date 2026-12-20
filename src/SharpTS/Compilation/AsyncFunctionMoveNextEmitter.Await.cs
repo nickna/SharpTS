@@ -191,6 +191,24 @@ public abstract partial class AsyncFunctionMoveNextEmitter
 
         // 6. Suspend
         IL.MarkLabel(suspend);
+        EmitAwaitSuspension(stateNumber, () => EmitTaskContinuation(awaiterField, enqueue, publicRoot));
+
+        IL.MarkLabel(continueLabel);
+        EmitAwaitGetResult(() =>
+        {
+            IL.Emit(OpCodes.Ldarg_0);
+            IL.Emit(OpCodes.Ldflda, awaiterField);
+            IL.Emit(OpCodes.Call, AsyncBuilder.GetAwaiterGetResultMethod());
+        });
+
+        SetStackUnknown();
+    }
+
+    // A fresh, unobservable fulfilled Promise needs a job, but no Task or GetResult.
+    protected void EmitFulfilledAwait() => EmitAwaitSuspension(NextAwaitState(), EmitPromiseJob);
+
+    private void EmitAwaitSuspension(int stateNumber, Action schedule)
+    {
         IL.Emit(OpCodes.Ldarg_0);
         IL.Emit(OpCodes.Ldc_I4, stateNumber);
         IL.Emit(OpCodes.Stfld, AsyncStateField);
@@ -201,6 +219,32 @@ public abstract partial class AsyncFunctionMoveNextEmitter
         _helpers.PersistLiveSpillsBeforeSuspend();
 
         int yieldOffset = IL.ILOffset;
+        schedule();
+        IL.Emit(OpCodes.Leave, AwaitExitLabel);
+
+        MarkAwaitResumeLabel(stateNumber);
+        if (Ctx.DebugScope is { } debugScope && Ctx.CurrentMethod is { } currentMethod)
+            debugScope.RecordAsyncStep(currentMethod, yieldOffset, IL.ILOffset);
+        IL.Emit(OpCodes.Ldarg_0);
+        IL.Emit(OpCodes.Ldc_I4_M1);
+        IL.Emit(OpCodes.Stfld, AsyncStateField);
+        _helpers.RehydrateLiveSpillsAfterResume();
+    }
+
+    private void EmitPromiseJob()
+    {
+        var job = IL.DeclareLocal(Ctx.Runtime!.RequirePromise().JobAwaiterType);
+        IL.Emit(OpCodes.Ldloca, job);
+        IL.Emit(OpCodes.Initobj, job.LocalType);
+        IL.Emit(OpCodes.Ldarg_0);
+        IL.Emit(OpCodes.Ldflda, AsyncBuilderField);
+        IL.Emit(OpCodes.Ldloca, job);
+        IL.Emit(OpCodes.Ldarg_0);
+        IL.Emit(OpCodes.Call, AsyncBuilder.GetBuilderAwaitUnsafeOnCompletedMethod(job.LocalType));
+    }
+
+    private void EmitTaskContinuation(FieldBuilder awaiterField, LocalBuilder? enqueue, LocalBuilder? publicRoot)
+    {
         var scheduled = IL.DefineLabel();
         if (enqueue is not null)
         {
@@ -209,14 +253,7 @@ public abstract partial class AsyncFunctionMoveNextEmitter
             var awaitTask = IL.DefineLabel();
             IL.Emit(OpCodes.Ldloc, enqueue);
             IL.Emit(OpCodes.Brfalse, awaitTask);
-            var job = IL.DeclareLocal(Ctx.Runtime.RequirePromise().JobAwaiterType);
-            IL.Emit(OpCodes.Ldloca, job);
-            IL.Emit(OpCodes.Initobj, job.LocalType);
-            IL.Emit(OpCodes.Ldarg_0);
-            IL.Emit(OpCodes.Ldflda, AsyncBuilderField);
-            IL.Emit(OpCodes.Ldloca, job);
-            IL.Emit(OpCodes.Ldarg_0);
-            IL.Emit(OpCodes.Call, AsyncBuilder.GetBuilderAwaitUnsafeOnCompletedMethod(job.LocalType));
+            EmitPromiseJob();
             IL.Emit(OpCodes.Br, scheduled);
             IL.MarkLabel(awaitTask);
         }
@@ -238,39 +275,5 @@ public abstract partial class AsyncFunctionMoveNextEmitter
             IL.Emit(OpCodes.Call, AsyncBuilder.GetBuilderTaskGetter());
             IL.Emit(OpCodes.Stfld, Types.GetField(publicRoot.LocalType, "Value"));
         }
-
-        IL.Emit(OpCodes.Leave, AwaitExitLabel);
-
-        // 7. Resume point (jumped to from the state switch)
-        MarkAwaitResumeLabel(stateNumber);
-        if (Ctx.DebugScope is { } debugScope &&
-            Ctx.CurrentMethod is { } currentMethod)
-        {
-            debugScope.RecordAsyncStep(
-                currentMethod,
-                yieldOffset,
-                IL.ILOffset);
-        }
-        IL.Emit(OpCodes.Ldarg_0);
-        IL.Emit(OpCodes.Ldc_I4_M1);
-        IL.Emit(OpCodes.Stfld, AsyncStateField);
-
-        // Restore spill temps from their fields — only on the resumed path; the
-        // synchronously-completed path (below) never persisted and keeps its locals.
-        _helpers.RehydrateLiveSpillsAfterResume();
-
-        // 8. Continue point
-        IL.MarkLabel(continueLabel);
-
-        // 9. Get result — wrapped in the flag-based exception capture when inside a try-with-awaits
-        // (see EmitAwaitGetResult).
-        EmitAwaitGetResult(() =>
-        {
-            IL.Emit(OpCodes.Ldarg_0);
-            IL.Emit(OpCodes.Ldflda, awaiterField);
-            IL.Emit(OpCodes.Call, AsyncBuilder.GetAwaiterGetResultMethod());
-        });
-
-        SetStackUnknown();
     }
 }

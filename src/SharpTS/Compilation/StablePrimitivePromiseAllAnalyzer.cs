@@ -22,6 +22,8 @@ internal static class StablePrimitivePromiseAllAnalyzer
     {
         if (typeMap is null
             || features?.UsesArrayPrototypeMutation == true
+            || features?.UsesPromisePrototypeMutation == true
+            || features?.UsesWithEnvironment == true
             || features?.UsesDynamicPropertyDescriptors == true)
             return;
 
@@ -35,7 +37,9 @@ internal static class StablePrimitivePromiseAllAnalyzer
         foreach (var (resultKey, candidate) in visitor.Results)
         {
             var inputKey = candidate.InputKey;
-            if (visitor.Disqualified.Contains(resultKey)
+            if (!visitor.InputInitializers.TryGetValue(inputKey, out var input)
+                || visitor.UnsafeScopes.Contains(inputKey.Scope)
+                || visitor.Disqualified.Contains(resultKey)
                 || visitor.Disqualified.Contains(inputKey)
                 || visitor.DeclarationCounts.GetValueOrDefault(resultKey) != 1
                 || visitor.DeclarationCounts.GetValueOrDefault(inputKey) != 1
@@ -48,10 +52,24 @@ internal static class StablePrimitivePromiseAllAnalyzer
                 continue;
             }
 
-            typeMap.MarkStablePrimitivePromiseAllIterable(candidate.Iterable);
-            typeMap.MarkStablePrimitivePromiseAllInputInitializer(
-                visitor.InputInitializers[inputKey]);
-            foreach (var receiver in visitor.InputPushReceivers.GetValueOrDefault(inputKey, []))
+            var pushes = visitor.InputPushReceivers.GetValueOrDefault(inputKey, []);
+            // A block-local array may shadow a same-named function parameter.
+            // Only the binding initialized here owns a private numeric list.
+            if (typeMap.GetValueBinding(input.Name) is not { } binding
+                || typeMap.GetValueBinding(candidate.Iterable.Name) != binding
+                || pushes.Exists(receiver => typeMap.GetValueBinding(receiver.Name) != binding))
+                continue;
+
+            // A declaration directly in the function body executes at most once.
+            // All earlier producers have finished, even when one is a loop. Keep
+            // a snapshot for a terminal inside a loop, or any later push.
+            bool transfer = candidate.DirectDeclaration && candidate.EarlierPushes == pushes.Count
+                && ReferenceEquals(typeMap.GetConstInitializer(candidate.Iterable.Name), input.Initializer)
+                && closures?.IsUncapturedFunctionBinding(candidate.Iterable, binding, typeMap) == true;
+
+            typeMap.MarkStablePrimitivePromiseAllIterable(candidate.Iterable, transfer);
+            typeMap.MarkStablePrimitivePromiseAllInputInitializer(input.Initializer);
+            foreach (var receiver in pushes)
                 typeMap.MarkStablePrimitivePromiseAllPushReceiver(receiver);
             foreach (var seed in visitor.InputSeeds.GetValueOrDefault(inputKey, []))
                 typeMap.MarkStablePrimitivePromiseAllSeedValue(seed);
@@ -76,11 +94,12 @@ internal static class StablePrimitivePromiseAllAnalyzer
             Callee: Expr.Get
             {
                 Optional: false,
-                Object: Expr.Variable { Name.Lexeme: "Promise" },
+                Object: Expr.Variable promise,
                 Name.Lexeme: "resolve"
             },
             Arguments: [var resolvedValue]
-        } || !IsNumber(typeMap.Get(resolvedValue)))
+        } || !StablePrimitivePromiseThenAnalyzer.IsGlobalPromise(promise, typeMap)
+            || !IsNumber(typeMap.Get(resolvedValue)))
         {
             return false;
         }
@@ -91,6 +110,7 @@ internal static class StablePrimitivePromiseAllAnalyzer
 
     private static bool TryGetIntrinsicAll(
         Expr? expression,
+        TypeMap typeMap,
         out Expr.Variable iterable)
     {
         iterable = null!;
@@ -108,11 +128,11 @@ internal static class StablePrimitivePromiseAllAnalyzer
                 Callee: Expr.Get
                 {
                     Optional: false,
-                    Object: Expr.Variable { Name.Lexeme: "Promise" },
+                    Object: Expr.Variable promise,
                     Name.Lexeme: "all"
                 },
                 Arguments: [Expr.Variable source]
-            })
+            } || !StablePrimitivePromiseThenAnalyzer.IsGlobalPromise(promise, typeMap))
         {
             return false;
         }
@@ -126,12 +146,13 @@ internal static class StablePrimitivePromiseAllAnalyzer
         private readonly TypeMap _typeMap = typeMap;
         private int _scope;
         private int _nextScope;
+        private List<Stmt>? _functionBody;
         private readonly Stack<int> _enclosingScopes = [];
 
         public Dictionary<(int Scope, string Name), int> DeclarationCounts { get; } = [];
         public Dictionary<(int Scope, string Name), int> TerminalCounts { get; } = [];
-        public HashSet<(int Scope, string Name)> Inputs { get; } = [];
-        public Dictionary<(int Scope, string Name), Expr.ArrayLiteral> InputInitializers { get; } = [];
+        public HashSet<int> UnsafeScopes { get; } = [];
+        public Dictionary<(int Scope, string Name), (Token Name, Expr.ArrayLiteral Initializer)> InputInitializers { get; } = [];
         public Dictionary<(int Scope, string Name), List<Expr.Variable>> InputPushReceivers { get; } = [];
         public Dictionary<(int Scope, string Name), ResultCandidate> Results { get; } = [];
         public Dictionary<(int Scope, string Name), List<Expr.Variable>> ResultUses { get; } = [];
@@ -143,14 +164,16 @@ internal static class StablePrimitivePromiseAllAnalyzer
         public HashSet<(int Scope, string Name)> Disqualified { get; } = [];
 
         protected override void VisitFunction(Stmt.Function statement) =>
-            InScope(() => base.VisitFunction(statement));
+            InScope(statement.Body, () => base.VisitFunction(statement));
 
         protected override void VisitArrowFunction(Expr.ArrowFunction expression) =>
-            InScope(() => base.VisitArrowFunction(expression));
+            InScope(expression.BlockBody, () => base.VisitArrowFunction(expression));
 
-        private void InScope(Action visit)
+        private void InScope(List<Stmt>? body, Action visit)
         {
             int saved = _scope;
+            var previous = _functionBody;
+            _functionBody = body;
             if (saved != 0)
                 _enclosingScopes.Push(saved);
             _scope = ++_nextScope;
@@ -160,6 +183,7 @@ internal static class StablePrimitivePromiseAllAnalyzer
             }
             finally
             {
+                _functionBody = previous;
                 _scope = saved;
                 if (saved != 0)
                     _enclosingScopes.Pop();
@@ -167,12 +191,12 @@ internal static class StablePrimitivePromiseAllAnalyzer
         }
 
         protected override void VisitVar(Stmt.Var statement) =>
-            HandleDeclaration(statement.Name, statement.TypeAnnotation, statement.Initializer);
+            HandleDeclaration(statement, statement.Name, statement.TypeAnnotation, statement.Initializer);
 
         protected override void VisitConst(Stmt.Const statement) =>
-            HandleDeclaration(statement.Name, statement.TypeAnnotation, statement.Initializer);
+            HandleDeclaration(statement, statement.Name, statement.TypeAnnotation, statement.Initializer);
 
-        private void HandleDeclaration(Token name, string? annotation, Expr? initializer)
+        private void HandleDeclaration(Stmt declaration, Token name, string? annotation, Expr? initializer)
         {
             var key = (_scope, name.Lexeme);
             DeclarationCounts[key] = DeclarationCounts.GetValueOrDefault(key) + 1;
@@ -189,16 +213,17 @@ internal static class StablePrimitivePromiseAllAnalyzer
                 && annotation?.Replace(" ", "", StringComparison.Ordinal) == "Promise<number>[]"
                 && initializer is Expr.ArrayLiteral { Elements.Count: 0 } emptyArray)
             {
-                Inputs.Add(key);
-                InputInitializers[key] = emptyArray;
+                InputInitializers[key] = (name, emptyArray);
             }
 
             if (_scope != 0
                 && annotation?.Replace(" ", "", StringComparison.Ordinal) == "number[]"
-            && TryGetIntrinsicAll(initializer, out var iterable))
+                && TryGetIntrinsicAll(initializer, _typeMap, out var iterable))
             {
                 var inputKey = (_scope, iterable.Name.Lexeme);
-                Results[key] = new ResultCandidate(inputKey, iterable);
+                Results[key] = new ResultCandidate(inputKey, iterable,
+                    _functionBody?.Exists(s => ReferenceEquals(s, declaration)) == true,
+                    InputPushReceivers.GetValueOrDefault(inputKey)?.Count ?? 0);
                 TerminalCounts[inputKey] = TerminalCounts.GetValueOrDefault(inputKey) + 1;
                 return;
             }
@@ -207,8 +232,37 @@ internal static class StablePrimitivePromiseAllAnalyzer
                 Visit(initializer);
         }
 
+        // Constructor evaluation and class initializers can observe an alias.
+        // The base visitor skips the callee and some class evaluation sites.
+        protected override void VisitNew(Expr.New expression)
+        {
+            Visit(expression.Callee);
+            base.VisitNew(expression);
+        }
+
+        protected override void VisitClass(Stmt.Class statement)
+        {
+            ExcludeVisibleScopes();
+            base.VisitClass(statement);
+        }
+
+        protected override void VisitClassExpr(Expr.ClassExpr expression)
+        {
+            ExcludeVisibleScopes();
+            base.VisitClassExpr(expression);
+        }
+
+        private void ExcludeVisibleScopes()
+        {
+            UnsafeScopes.Add(_scope);
+            UnsafeScopes.UnionWith(_enclosingScopes);
+        }
+
         protected override void VisitCall(Expr.Call expression)
         {
+            if (ExpressionUnwrapper.Unwrap(expression.Callee) is Expr.Variable { Name.Lexeme: "eval" })
+                ExcludeVisibleScopes();
+
             if (!expression.Optional
                 && expression.Callee is Expr.Get
                 {
@@ -218,7 +272,7 @@ internal static class StablePrimitivePromiseAllAnalyzer
                 })
             {
                 var key = (_scope, receiver.Name.Lexeme);
-                if (Inputs.Contains(key)
+                if (InputInitializers.ContainsKey(key)
                     && expression.Arguments is [var argument]
                     && TryGetIntrinsicNumberResolve(argument, _typeMap, out var value))
                 {
@@ -277,31 +331,47 @@ internal static class StablePrimitivePromiseAllAnalyzer
         {
             MarkPotentialCapture(expression.Name.Lexeme);
             var key = (_scope, expression.Name.Lexeme);
-            if (Inputs.Contains(key) || Results.ContainsKey(key))
+            if (InputInitializers.ContainsKey(key) || Results.ContainsKey(key))
                 Disqualified.Add(key);
+        }
+
+        private void RecordWrite(Token target)
+        {
+            MarkPotentialCapture(target.Lexeme);
+            MutatedNumericLocals.Add((_scope, target.Lexeme));
+            Disqualified.Add((_scope, target.Lexeme));
+        }
+
+        // Iteration targets are tokens, so the ordinary variable visitor
+        // misses them. A loop can replace the input, a seed or the result.
+        // A shadow with the same spelling also defeats this name-based proof.
+        protected override void VisitForOf(Stmt.ForOf statement)
+        {
+            RecordWrite(statement.Variable);
+            base.VisitForOf(statement);
+        }
+
+        protected override void VisitForIn(Stmt.ForIn statement)
+        {
+            RecordWrite(statement.Variable);
+            base.VisitForIn(statement);
         }
 
         protected override void VisitAssign(Expr.Assign expression)
         {
-            MarkPotentialCapture(expression.Name.Lexeme);
-            MutatedNumericLocals.Add((_scope, expression.Name.Lexeme));
-            Disqualified.Add((_scope, expression.Name.Lexeme));
+            RecordWrite(expression.Name);
             base.VisitAssign(expression);
         }
 
         protected override void VisitCompoundAssign(Expr.CompoundAssign expression)
         {
-            MarkPotentialCapture(expression.Name.Lexeme);
-            MutatedNumericLocals.Add((_scope, expression.Name.Lexeme));
-            Disqualified.Add((_scope, expression.Name.Lexeme));
+            RecordWrite(expression.Name);
             base.VisitCompoundAssign(expression);
         }
 
         protected override void VisitLogicalAssign(Expr.LogicalAssign expression)
         {
-            MarkPotentialCapture(expression.Name.Lexeme);
-            MutatedNumericLocals.Add((_scope, expression.Name.Lexeme));
-            Disqualified.Add((_scope, expression.Name.Lexeme));
+            RecordWrite(expression.Name);
             base.VisitLogicalAssign(expression);
         }
 
@@ -332,6 +402,8 @@ internal static class StablePrimitivePromiseAllAnalyzer
 
         public sealed record ResultCandidate(
             (int Scope, string Name) InputKey,
-            Expr.Variable Iterable);
+            Expr.Variable Iterable,
+            bool DirectDeclaration,
+            int EarlierPushes);
     }
 }

@@ -46,7 +46,10 @@ public partial class ILCompiler
         analysis = AddAsyncReturnCompletionState(analysis);
 
         // Create state machine builder
-        var smBuilder = new AsyncStateMachineBuilder(_moduleBuilder, _types, _async.StateMachineCounter++);
+        var smBuilder = new AsyncStateMachineBuilder(_moduleBuilder, _types, _async.StateMachineCounter++)
+        {
+            NativeLocalTypes = GetAsyncCounterFieldTypes(funcStmt, bodyAnalysis)
+        };
         ConfigureDebugStateMachineOwner(smBuilder, _programType, qualifiedFunctionName);
         ConfigureDebugHoistedBindings(smBuilder, funcStmt.Parameters, funcStmt.Body, analysis.BlockScopeRenames);
         var hasAsyncArrows = analysis.AsyncArrows.Count > 0;
@@ -214,6 +217,11 @@ public partial class ILCompiler
             && _typeMap?.GetValueBinding(parameter.Name) is { } binding
             && _typeMap.GetValueBinding(value.Name) == binding)
         {
+            // Only this exact stub forwards a double unchanged without running any guest code.
+            if (coreReturnType == _types.Double && _stableSelfCallFunctions.Contains(function)
+                && _typeMap.GetValueBinding(function.Name) is { } identity)
+                _async.StableNumericAsyncIdentities[identity] = stubMethod;
+
             var il = stubMethod.GetILGenerator();
             var resolve = il.DefineLabel();
             il.Emit(OpCodes.Ldarg_0);

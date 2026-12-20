@@ -20,6 +20,9 @@ public partial class CompilationContext
 
     public Dictionary<string, MethodBuilder> Functions { get; }
 
+    internal bool StablePromiseIntrinsics { get; set; }
+    internal IReadOnlyDictionary<BindingSymbol, MethodBuilder>? StableNumericAsyncIdentities { get; set; }
+
     /// <summary>
     /// Legacy metadata for assembly-internal primitive async cores, retained for compiler-context
     /// compatibility. Explicit awaits retain the public Promise wrapper and ordinary Promise-job

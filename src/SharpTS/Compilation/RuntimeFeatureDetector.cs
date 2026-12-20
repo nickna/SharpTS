@@ -72,7 +72,7 @@ public sealed partial class RuntimeFeatureDetector
     private readonly HashSet<(string Fingerprint, int Index)> _invalidCompactRecordSelfFields = [];
     private readonly Dictionary<string, JsonSerializationShape.Record> _canonicalCompactRecordShapes = [];
     private TypeMap? _typeMap;
-    private int _dateConstructorReceiverReads;
+    private int _constructorReceiverReads;
     private bool _hasPossibleGlobalObjectSource;
     private bool _readsBufferBacking;
     private bool _hasComputedIntlCandidate;
@@ -1044,8 +1044,10 @@ public sealed partial class RuntimeFeatureDetector
                 _set.UsesNewTarget = true;
                 break;
             case Expr.Variable v:
-                if (_dateConstructorReceiverReads == 0 && IsDateConstructor(v))
+                if (_constructorReceiverReads == 0 && IsDateConstructor(v))
                     _set.UsesDateConstructorMutation = true;
+                if (_constructorReceiverReads == 0 && IsPromiseConstructor(v))
+                    _set.UsesPromisePrototypeMutation = true;
                 HandleIdentifier(v.Name.Lexeme);
                 break;
 
@@ -1067,8 +1069,10 @@ public sealed partial class RuntimeFeatureDetector
             case Expr.Get g:
                 _readsBufferBacking |= g.Name.Lexeme == "buffer";
                 MarkProcessStreamRead(g.Object, g.Name.Lexeme);
-                if (_dateConstructorReceiverReads == 0 && IsDateConstructorEscape(g))
+                if (_constructorReceiverReads == 0 && IsDateConstructorEscape(g))
                     _set.UsesDateConstructorMutation = true;
+                if (_constructorReceiverReads == 0 && IsPromiseConstructor(g))
+                    _set.UsesPromisePrototypeMutation = true;
                 // A held constructor or definition method can be reached without
                 // a literal Object reference, including through a native receiver.
                 if (g.Name.Lexeme is "Object" or "Reflect" or "constructor"
@@ -1199,7 +1203,7 @@ public sealed partial class RuntimeFeatureDetector
                         _set.UsesSet = true;
                         break;
                 }
-                VisitDateConstructorReceiver(g.Object);
+                VisitConstructorReceiver(g.Object);
                 break;
 
             case Expr.SetSuper superSet:
@@ -1257,8 +1261,10 @@ public sealed partial class RuntimeFeatureDetector
 
             case Expr.GetIndex gi:
                 _readsBufferBacking |= gi.Index is Expr.Literal { Value: "buffer" } or not Expr.Literal;
-                if (_dateConstructorReceiverReads == 0 && IsDateConstructorEscape(gi))
+                if (_constructorReceiverReads == 0 && IsDateConstructorEscape(gi))
                     _set.UsesDateConstructorMutation = true;
+                if (_constructorReceiverReads == 0 && IsPromiseConstructor(gi))
+                    _set.UsesPromisePrototypeMutation = true;
                 // Opaque keys can select a constructor or descriptor mutator.
                 _set.UsesObjectDefinitionRuntime = true;
                 if (gi.Index is Expr.Literal { Value: "prototype" or "__proto__" or "setPrototypeOf" })
@@ -1278,6 +1284,8 @@ public sealed partial class RuntimeFeatureDetector
                     _set.UsesDate = true;
                 if (IsDatePrototype(gi))
                     _set.UsesDatePrototypeMutation = true;
+                if (IsPromisePrototype(gi))
+                    _set.UsesPromisePrototypeMutation = true;
                 if (IsArrayPrototype(gi) || gi.Index is Expr.Literal { Value: "__proto__" })
                     _set.UsesArrayPrototypeMutation = true;
                 if (IsStringPrototype(gi))
@@ -1315,7 +1323,7 @@ public sealed partial class RuntimeFeatureDetector
                     _set.UsesArrayPrototypeMutation = true;
                     _set.UsesClassPrototypeMutation = true;
                 }
-                VisitDateConstructorReceiver(gi.Object);
+                VisitConstructorReceiver(gi.Object);
                 VisitExpr(gi.Index);
                 break;
             case Expr.SetIndex si:
@@ -1518,7 +1526,8 @@ public sealed partial class RuntimeFeatureDetector
             case Expr.New n:
                 foreach (var argument in n.Arguments)
                     MarkPotentiallyMaterialized(argument);
-                VisitExpr(n.Callee);
+                if (IsPromiseConstructor(n.Callee)) VisitConstructorReceiver(n.Callee);
+                else VisitExpr(n.Callee);
                 foreach (var argument in n.Arguments) VisitArgument(argument);
                 break;
 
@@ -2078,18 +2087,19 @@ public sealed partial class RuntimeFeatureDetector
         }
     }
 
-    // Reading a constructor as a value can hide writes behind an alias or
-    // callback. A direct member receiver alone does not escape.
-    private void VisitDateConstructorReceiver(Expr receiver)
+    // A constructor used as a value may reach a write via an alias or callback
+    // declared earlier in the program. Direct member reads and new Promise(...)
+    // do not themselves expose the constructor.
+    private void VisitConstructorReceiver(Expr receiver)
     {
-        if (!IsDateConstructor(receiver))
+        if (!IsDateConstructor(receiver) && !IsPromiseConstructor(receiver))
         {
             VisitExpr(receiver);
             return;
         }
-        _dateConstructorReceiverReads++;
+        _constructorReceiverReads++;
         try { VisitExpr(receiver); }
-        finally { _dateConstructorReceiverReads--; }
+        finally { _constructorReceiverReads--; }
     }
 
     private bool IsDateConstructorEscape(Expr expr) => IsDateConstructor(expr) || expr switch
@@ -2418,10 +2428,19 @@ public sealed partial class RuntimeFeatureDetector
     private bool IsClassInstance(Expr receiver) =>
         _typeMap?.Get(receiver) is TypeInfo.Instance;
 
-    private static bool IsPromisePrototype(Expr expr) => expr is Expr.Get
+    private bool IsPromiseConstructor(Expr expr) => ExpressionUnwrapper.Unwrap(expr) switch
     {
-        Object: Expr.Variable { Name.Lexeme: "Promise" },
-        Name.Lexeme: "prototype"
+        Expr.Variable { Name.Lexeme: "Promise" } => true,
+        Expr.Get { Name.Lexeme: "Promise" } member => IsGlobalObject(member.Object),
+        Expr.GetIndex { Index: Expr.Literal { Value: "Promise" } } member => IsGlobalObject(member.Object),
+        _ => false
+    };
+
+    private bool IsPromisePrototype(Expr expr) => expr switch
+    {
+        Expr.Get { Name.Lexeme: "prototype" } member => IsPromiseConstructor(member.Object),
+        Expr.GetIndex { Index: Expr.Literal { Value: "prototype" } } member => IsPromiseConstructor(member.Object),
+        _ => false
     };
 
     private bool IsPromiseMutationTarget(Expr expr)
@@ -2446,7 +2465,7 @@ public sealed partial class RuntimeFeatureDetector
             break;
         }
 
-        return expr is Expr.Variable { Name.Lexeme: "Promise" }
+        return IsPromiseConstructor(expr)
             || IsPromisePrototype(expr)
             || _typeMap?.Get(expr) is TypeInfo.Promise;
     }

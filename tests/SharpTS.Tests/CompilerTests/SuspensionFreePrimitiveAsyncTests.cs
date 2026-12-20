@@ -386,7 +386,7 @@ public sealed class SuspensionFreePrimitiveAsyncTests
     };
 
     [Fact]
-    public void PrimitiveLocalsAndDirectCoreAwaits_ElideOuterStateMachine()
+    public void PrivateCounter_QueuesJobWithoutCallingIdentityStub()
     {
         const string source = """
             async function identity(value: number): Promise<number> {
@@ -406,8 +406,7 @@ public sealed class SuspensionFreePrimitiveAsyncTests
         MethodInfo moveNext = assembly.GetTypes()
             .Single(type => type.Name.Contains("<sum>d__", StringComparison.Ordinal))
             .GetMethod("MoveNext")!;
-        Assert.Contains(ReadInstructions(moveNext).Select(instruction => instruction.Operand)
-            .OfType<MethodBase>(), method => method.Name == "AwaitValueToTask");
+        AssertDirectNumberJob(moveNext);
         Assert.DoesNotContain(assembly.GetType("$Program")!.GetMethods(
             BindingFlags.NonPublic | BindingFlags.Static), method =>
             method.Name.Contains("$asyncCore$sum", StringComparison.Ordinal));
@@ -416,7 +415,7 @@ public sealed class SuspensionFreePrimitiveAsyncTests
     }
 
     [Fact]
-    public void ImmediatelyAwaitedPrimitiveResolve_ElidesStateMachineAndCompletedTasks()
+    public void PrivateCounter_QueuesJobWithoutCompletedTask()
     {
         const string source = """
             async function sum(count: number): Promise<number> {
@@ -456,17 +455,20 @@ public sealed class SuspensionFreePrimitiveAsyncTests
         MethodInfo moveNext = assembly.GetTypes()
             .Single(type => type.Name.Contains("<sum>d__", StringComparison.Ordinal))
             .GetMethod("MoveNext")!;
-        var calls = ReadInstructions(moveNext)
-            .Select(instruction => instruction.Operand)
-            .OfType<MethodBase>()
-            .ToArray();
-
-        Assert.Contains(calls, method => method.Name == "AwaitValueToTask");
+        AssertDirectNumberJob(moveNext);
         Assert.DoesNotContain(assembly.GetType("$Program")!.GetMethods(
             BindingFlags.NonPublic | BindingFlags.Static), method =>
             method.Name.Contains("$asyncCore$sum", StringComparison.Ordinal));
         Assert.Equal("10\n", TestHarness.RunCompiled(source));
         Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+    }
+
+    private static void AssertDirectNumberJob(MethodInfo moveNext)
+    {
+        var calls = ReadInstructions(moveNext).Select(i => i.Operand).OfType<MethodInfo>().ToArray();
+        Assert.DoesNotContain(calls, m => m.Name is "AwaitValueToTask" or "FromResult" or "identity");
+        Assert.Single(calls, m => m.Name == "AwaitUnsafeOnCompleted"
+            && m.GetGenericArguments()[0].Name == "$PromiseJobAwaiter");
     }
 
     [Fact]

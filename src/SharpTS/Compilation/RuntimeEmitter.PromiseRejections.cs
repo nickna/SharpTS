@@ -232,6 +232,15 @@ public partial class RuntimeEmitter
         EmittedRuntime runtime,
         MethodBuilder report)
     {
+        // Report only inspects faults. A successful continuation has no guest
+        // event to dispatch and must not keep the loop alive for an empty report.
+        var faulted = il.DefineLabel();
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Callvirt, _types.GetPropertyGetter(_types.TaskOfObject, "IsFaulted"));
+        il.Emit(OpCodes.Brtrue_S, faulted);
+        il.Emit(OpCodes.Ret);
+        il.MarkLabel(faulted);
+
         // Task continuations never invoke guest code on their worker thread.
         // Only the actual report job owns a ref; an unsettled promise alone
         // cannot keep the process alive.
@@ -290,6 +299,11 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Callvirt, runtime.RequirePromise().TaskGetter);
         il.Emit(OpCodes.Stloc, task);
         il.MarkLabel(haveTask);
+
+        // Fulfillment is final. This covers both raw tasks and $Promise wrappers.
+        il.Emit(OpCodes.Ldloc, task);
+        il.Emit(OpCodes.Callvirt, _types.GetPropertyGetter(_types.TaskOfObject, "IsCompletedSuccessfully"));
+        il.Emit(OpCodes.Brtrue, ret);
 
         // Lazily initialize because $Runtime's type initializer has already been
         // emitted by the time promise helpers are filled.

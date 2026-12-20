@@ -211,6 +211,9 @@ public class RuntimeFeatureDetectorTests
 
     [Theory]
     [InlineData("const p = Promise.resolve(1); p.then(x => x + 1);", false)]
+    [InlineData("const p = new Promise<number>(resolve => resolve(1));", false)]
+    [InlineData("let P: any; P = Promise; P.resolve = () => 2;", true)]
+    [InlineData("(globalThis as any)['Promise'].resolve = () => 2;", true)]
     [InlineData("const prototype = Promise.prototype;", true)]
     [InlineData("const p: any = Promise.resolve(1); p.then = () => Promise.resolve(2);", true)]
     [InlineData("Promise[Symbol.species] = Promise;", true)]
