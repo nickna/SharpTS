@@ -128,6 +128,8 @@ public sealed class ReturnValueAllocationTests
 
     [Theory]
     [InlineData("if (n <= 1) return n; return f(n - 1) - f(n - 2);", 4, -1)]
+    [InlineData("if (n <= 0.5) return n; return f(n - 1.25) - f(n - 0.5);", 1.5, 1)]
+    [InlineData("if (n > 2) return 5; return f(n + 1) - f(n + 2);", 1, -5)]
     [InlineData("if (n >= 3) return 2; return f(n + 1) * f(n + 2);", 0, 32)]
     [InlineData("if (n < 1) return 1; return f(n - 1) * n;", 5, 120)]
     [InlineData("if (n > 2) return n; return n - f(n + 0.5);", 1, -1)]

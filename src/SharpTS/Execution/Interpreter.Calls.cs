@@ -1028,14 +1028,18 @@ public partial class Interpreter
     /// <summary>
     /// Evaluates comparison operators (&lt;, &gt;, &lt;=, &gt;=).
     /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool EvaluateComparison(TokenType op, double left, double right) => op switch
     {
         TokenType.LESS => left < right,
         TokenType.GREATER => left > right,
         TokenType.LESS_EQUAL => left <= right,
         TokenType.GREATER_EQUAL => left >= right,
-        _ => throw new InterpreterException($"Unknown comparison operator: {op}")
+        _ => ThrowUnknownComparison(op)
     };
+
+    private static bool ThrowUnknownComparison(TokenType op) =>
+        throw new InterpreterException($"Unknown comparison operator: {op}");
 
     /// <summary>
     /// Evaluates string relational comparison using lexicographic ordering

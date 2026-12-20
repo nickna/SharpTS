@@ -120,11 +120,20 @@ public partial class Interpreter
     private readonly record struct NumericRecurrence(
         NumericReturnGuard Guard, TokenType Operator, double? LeftOffset, double? RightOffset)
     {
+        // Let each operand check the base case before entering another recursive frame.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal double Evaluate(double input, int depth)
         {
             if (EvaluateComparison(Guard.Test, input, Guard.Bound))
                 return Guard.Constant ?? input;
 
+            return EvaluateBody(input, depth);
+        }
+
+        // One guest call can visit thousands of nodes before tier promotion.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private double EvaluateBody(double input, int depth)
+        {
             // Both calls are made from the same frame at the same depth.
             CheckNumericCallDepth(depth);
             double left = LeftOffset is double l ? Evaluate(input + l, depth + 1) : input;
@@ -133,6 +142,7 @@ public partial class Interpreter
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void CheckNumericCallDepth(int depth)
     {
         // The optimizing JIT can turn a tail call into a jump. Bound guest
