@@ -118,4 +118,28 @@ public sealed class PromiseChainFulfillmentTests
     {
         Assert.Equal("-42\ns01\n", TestHarness.Run(ConstructorCallee, mode));
     }
+
+    [Theory]
+    [InlineData("i = i + 1")]
+    [InlineData("++i")]
+    public void ConstructorCalleeUpdatesTheLiveIterationBinding(string update)
+    {
+        string source = $$"""
+            class C {}
+            async function run(): Promise<void> {
+                let chain: Promise<number> = Promise.resolve(1);
+                for (let i: number = 0; i < 4; i++) {
+                    chain = chain.then((value: number): number => value + i);
+                    new (({{update}}), C)();
+                }
+                console.log(await chain);
+            }
+            run();
+            """;
+        var (errors, output) = TestHarness.CompileVerifyAndRun(source);
+        Assert.Empty(errors);
+        // The two handlers observe 1 and 3 after the writes in their iterations.
+        Assert.Equal("5\n", output);
+        Assert.Equal(output, TestHarness.Run(source, ExecutionMode.Interpreted));
+    }
 }

@@ -66,6 +66,13 @@ internal static class StableFunctionBindingAnalyzer
         public HashSet<string> Names { get; } = [];
         public bool MayWriteUnknownBinding { get; private set; }
 
+        protected override void VisitNew(Expr.New expression)
+        {
+            // A computed callee can reassign a function before construction.
+            if (expression.Callee is not Expr.Variable) Visit(expression.Callee);
+            base.VisitNew(expression);
+        }
+
         protected override void VisitClass(Stmt.Class stmt)
         {
             base.VisitClass(stmt);

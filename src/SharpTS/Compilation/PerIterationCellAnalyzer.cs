@@ -237,6 +237,14 @@ public sealed class PerIterationCellAnalyzer : AstVisitorBase
         RecordReference(expr.Name.Lexeme);
     }
 
+    // Evaluating the constructor can update a captured binding before the
+    // iteration ends. The base visitor visits only the arguments.
+    protected override void VisitNew(Expr.New expr)
+    {
+        Visit(expr.Callee);
+        base.VisitNew(expr);
+    }
+
     protected override void VisitAssign(Expr.Assign expr)
     {
         RecordAssignment(expr.Name.Lexeme);
@@ -333,6 +341,12 @@ public sealed class PerIterationCellAnalyzer : AstVisitorBase
 
         protected override void VisitAwait(Expr.Await expr) => Found = true;
         protected override void VisitYield(Expr.Yield expr) => Found = true;
+
+        protected override void VisitNew(Expr.New expr)
+        {
+            Visit(expr.Callee);
+            base.VisitNew(expr);
+        }
 
         // Do not descend into nested closures: their await/yield suspends THEM, not the
         // loop's enclosing state machine.
