@@ -435,7 +435,7 @@ public sealed class EmittedPromiseRuntime
     }
 
     private MethodBuilder? _prepareAwait;
-    /// <summary>Returns the normalized task and reports whether the caller must queue the resume job.</summary>
+    /// <summary>Returns the normalized source task. The caller queues one resume job either immediately (true) or upon settlement (false).</summary>
     public MethodBuilder PrepareAwait
     {
         get => Require(_prepareAwait);

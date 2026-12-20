@@ -64,7 +64,7 @@ public partial class RuntimeEmitter
         il.MarkLabel(thenCallableLabel);
         // Internal adoption transfers must settle within this Promise checkpoint.
         // Thenable invocation and guest reactions still have their own queued jobs;
-        // AwaitValueToTask also gives a pending guest await a reaction-job facade.
+        // pending awaits register a continuation that queues the reaction.
         CreateTaskSource(_types.GetDefaultConstructor(tcsType), null);
 
         // Recursive jobs retain the public Promise.resolve task. A fresh entry

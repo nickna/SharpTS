@@ -86,8 +86,6 @@ internal class PrimitivePromiseChainClass
 {
     public required TypeBuilder Type { get; init; }
     public required Type ValueType { get; init; }
-    public required Type TableType { get; init; }
-    public required FieldBuilder TableField { get; init; }
     public required ConstructorBuilder Constructor { get; init; }
     public required MethodBuilder AppendMethod { get; init; }
     public required MethodBuilder TaskGetter { get; init; }
@@ -201,7 +199,9 @@ public partial class RuntimeEmitter
         var promiseJobAwaiterType = DefinePromiseJobAwaiter(moduleBuilder, runtime);
         runtime.RequirePromise().JobAwaiterType = promiseJobAwaiterType;
         EmitTrackTopLevelPromiseReaction(typeBuilder, runtime);
-        EmitPromiseRejectionTracking(moduleBuilder, typeBuilder, runtime);
+        var fulfillmentOnly = typeBuilder.DefineMethod(
+            "IsFulfillmentOnly", MethodAttributes.Private | MethodAttributes.Static, _types.Boolean, [taskType]);
+        EmitPromiseRejectionTracking(moduleBuilder, typeBuilder, runtime, fulfillmentOnly);
 
         // Static value-form methods need NewPromiseCapability before the
         // executor-support bodies are filled at the end of this emitter.
@@ -411,8 +411,7 @@ public partial class RuntimeEmitter
             [_types.Object, _types.Object, _types.Object]
         );
         runtime.RequirePromise().AllPrimitive = allPrimitive;
-        var primitiveAllSettlement = DefineCompletedPrimitivePromiseAllSettlement(
-            moduleBuilder);
+        var primitiveAllSettlement = DefineCompletedPrimitivePromiseAllSettlement(moduleBuilder);
         EmitCompletedPrimitivePromiseAll(
             allPrimitive.GetILGenerator(), runtime, primitiveAllSettlement);
         primitiveAllSettlement.Type.CreateType();
@@ -633,8 +632,7 @@ public partial class RuntimeEmitter
             unboxInput: true,
             boxResult: true);
 
-        var primitiveChain = DefinePrimitivePromiseChainClass(
-            moduleBuilder, typeBuilder, runtime, typeof(double));
+        var primitiveChain = DefinePrimitivePromiseChainClass(moduleBuilder, runtime, typeof(double));
         var primitiveThen = typeBuilder.DefineMethod(
             "PromiseThenPrimitive",
             MethodAttributes.Public | MethodAttributes.Static,
@@ -651,7 +649,8 @@ public partial class RuntimeEmitter
         // The callback is exactly input + snapshot. Keep the existing job
         // schedule but store only one double for each individual reaction.
         var additionChain = DefinePrimitivePromiseChainClass(
-            moduleBuilder, typeBuilder, runtime, typeof(double), addition: true);
+            moduleBuilder, runtime, typeof(double), addition: true);
+        EmitFulfillmentOnly(fulfillmentOnly.GetILGenerator(), primitiveAllSettlement, additionChain);
         var tryThenAddNumber = typeBuilder.DefineMethod(
             "TryPromiseThenAddNumber", MethodAttributes.Public | MethodAttributes.Static,
             taskType, [taskType, typeof(double)]);
@@ -659,7 +658,7 @@ public partial class RuntimeEmitter
         EmitPrimitivePromiseChainAppend(tryThenAddNumber.GetILGenerator(), additionChain, fallback: null);
         additionChain.Type.CreateType();
 
-        var boxedChain = DefinePrimitivePromiseChainClass(moduleBuilder, typeBuilder, runtime, typeof(object));
+        var boxedChain = DefinePrimitivePromiseChainClass(moduleBuilder, runtime, typeof(object));
         var boxedThen = typeBuilder.DefineMethod(
             "PromiseThenLinearBoxedPrimitive", MethodAttributes.Public | MethodAttributes.Static,
             taskType, [taskType, objectPrimitiveHandlerType]);

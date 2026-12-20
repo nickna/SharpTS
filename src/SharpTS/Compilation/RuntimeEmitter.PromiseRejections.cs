@@ -15,7 +15,8 @@ public partial class RuntimeEmitter
     private void EmitPromiseRejectionTracking(
         ModuleBuilder moduleBuilder,
         TypeBuilder runtimeType,
-        EmittedRuntime runtime)
+        EmittedRuntime runtime,
+        MethodBuilder fulfillmentOnly)
     {
         var taskType = _types.TaskOfObject;
         var trackerType = EmitTypeDefinitions.DefineType(
@@ -90,15 +91,107 @@ public partial class RuntimeEmitter
         EmitPromiseRejectionCompletion(
             onCompleted.GetILGenerator(), runtime, report);
 
+        var earlyHandler = !_emitHosted && runtime.Vm is null
+            ? EmitEarlyHandlerSlot(runtimeType)
+            : null;
         EmitObserveDiscardedPromiseResult(
             runtimeType, runtime, trackerType, ctor, report, onCompleted,
-            trackersField, cwtCtor, cwtTryGet, cwtAdd);
+            trackersField, cwtCtor, cwtTryGet, cwtAdd, earlyHandler, fulfillmentOnly);
         EmitNotifyPromiseRejectionHandler(
-            runtimeType, runtime, trackerType, ctor, emitHandled,
+            runtimeType, runtime, trackerType, emitHandled,
             handledField, reportedField, trackersField,
-            cwtCtor, cwtTryGet, cwtAdd);
+            cwtCtor, cwtTryGet, cwtAdd, earlyHandler, fulfillmentOnly);
 
         trackerType.CreateType();
+    }
+
+    // Only a private list awaiting publication and a chain of native
+    // double additions have no possible guest rejection. Check task identity
+    // as well as the carrier because a CLR caller can reuse an AsyncState.
+    private void EmitFulfillmentOnly(ILGenerator il, PrimitiveAllSettlement all, PrimitivePromiseChainClass addition)
+    {
+        var state = il.DeclareLocal(_types.Object);
+        var tryAll = il.DefineLabel();
+        var other = il.DefineLabel();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Callvirt, _types.GetPropertyGetter(_types.TaskOfObject, "AsyncState"));
+        il.Emit(OpCodes.Stloc, state);
+        il.Emit(OpCodes.Ldloc, state);
+        il.Emit(OpCodes.Isinst, addition.Type);
+        il.Emit(OpCodes.Dup);
+        il.Emit(OpCodes.Brfalse, tryAll);
+        il.Emit(OpCodes.Callvirt, addition.TaskGetter);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ceq);
+        il.Emit(OpCodes.Ret);
+        il.MarkLabel(tryAll);
+        il.Emit(OpCodes.Pop);
+        il.Emit(OpCodes.Ldloc, state);
+        il.Emit(OpCodes.Isinst, all.Type);
+        il.Emit(OpCodes.Dup);
+        il.Emit(OpCodes.Brfalse, other);
+        il.Emit(OpCodes.Ldfld, all.CompletionField);
+        il.Emit(OpCodes.Callvirt, _types.GetPropertyGetter(_types.TaskCompletionSourceOfObject, "Task"));
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ceq);
+        il.Emit(OpCodes.Ret);
+        il.MarkLabel(other);
+        il.Emit(OpCodes.Pop);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Ret);
+    }
+
+    // Serial awaits normally finish the previous task before handling another.
+    // Reuse one weak handle instead of inserting every such task into the table.
+    // Never evict a live pending or rejected task: it may still be observed.
+    private MethodBuilder EmitEarlyHandlerSlot(TypeBuilder runtimeType)
+    {
+        var weak = _types.WeakReferenceObject;
+        var slot = runtimeType.DefineField("_earlyHandler", weak, FieldAttributes.Private | FieldAttributes.Static);
+        var method = runtimeType.DefineMethod("TryEarlyHandler", MethodAttributes.Private | MethodAttributes.Static,
+            _types.Boolean, [_types.TaskOfObject, _types.Boolean]);
+        method.SetImplementationFlags(MethodImplAttributes.Synchronized);
+        var il = method.GetILGenerator();
+        var previous = il.DeclareLocal(_types.Object);
+        var existing = il.DefineLabel();
+        var replace = il.DefineLabel();
+        var hit = il.DefineLabel();
+        var miss = il.DefineLabel();
+
+        il.Emit(OpCodes.Ldsfld, slot);
+        il.Emit(OpCodes.Brtrue, existing);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Brfalse, miss);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Newobj, _types.GetConstructor(weak, [_types.Object]));
+        il.Emit(OpCodes.Stsfld, slot);
+        il.Emit(OpCodes.Br, hit);
+
+        il.MarkLabel(existing);
+        il.Emit(OpCodes.Ldsfld, slot);
+        il.Emit(OpCodes.Ldloca, previous);
+        il.Emit(OpCodes.Callvirt, _types.GetMethod(weak, "TryGetTarget", [_types.Object.MakeByRefType()]));
+        il.Emit(OpCodes.Brfalse, replace);
+        il.Emit(OpCodes.Ldloc, previous);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Beq, hit);
+        il.Emit(OpCodes.Ldloc, previous);
+        il.Emit(OpCodes.Castclass, _types.TaskOfObject);
+        il.Emit(OpCodes.Callvirt, _types.GetPropertyGetter(_types.TaskOfObject, "IsCompletedSuccessfully"));
+        il.Emit(OpCodes.Brfalse, miss);
+        il.MarkLabel(replace);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Brfalse, miss);
+        il.Emit(OpCodes.Ldsfld, slot);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Callvirt, _types.GetMethod(weak, "SetTarget", [_types.Object]));
+        il.MarkLabel(hit);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Ret);
+        il.MarkLabel(miss);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Ret);
+        return method;
     }
 
     private void EmitPromiseRejectionReport(
@@ -265,7 +358,9 @@ public partial class RuntimeEmitter
         FieldBuilder trackersField,
         ConstructorInfo cwtCtor,
         MethodInfo cwtTryGet,
-        MethodInfo cwtAdd)
+        MethodInfo cwtAdd,
+        MethodBuilder? earlyHandler,
+        MethodBuilder fulfillmentOnly)
     {
         var method = runtimeType.DefineMethod(
             "ObserveDiscardedPromiseResult",
@@ -304,6 +399,16 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldloc, task);
         il.Emit(OpCodes.Callvirt, _types.GetPropertyGetter(_types.TaskOfObject, "IsCompletedSuccessfully"));
         il.Emit(OpCodes.Brtrue, ret);
+        il.Emit(OpCodes.Ldloc, task);
+        il.Emit(OpCodes.Call, fulfillmentOnly);
+        il.Emit(OpCodes.Brtrue, ret);
+        if (earlyHandler is not null)
+        {
+            il.Emit(OpCodes.Ldloc, task);
+            il.Emit(OpCodes.Ldc_I4_0);
+            il.Emit(OpCodes.Call, earlyHandler);
+            il.Emit(OpCodes.Brtrue, ret);
+        }
 
         // Lazily initialize because $Runtime's type initializer has already been
         // emitted by the time promise helpers are filled.
@@ -373,14 +478,15 @@ public partial class RuntimeEmitter
         TypeBuilder runtimeType,
         EmittedRuntime runtime,
         TypeBuilder trackerType,
-        ConstructorBuilder trackerCtor,
         MethodBuilder emitHandled,
         FieldBuilder handledField,
         FieldBuilder reportedField,
         FieldBuilder trackersField,
         ConstructorInfo cwtCtor,
         MethodInfo cwtTryGet,
-        MethodInfo cwtAdd)
+        MethodInfo cwtAdd,
+        MethodBuilder? earlyHandler,
+        MethodBuilder fulfillmentOnly)
     {
         var method = runtimeType.DefineMethod(
             "NotifyPromiseRejectionHandler",
@@ -395,6 +501,10 @@ public partial class RuntimeEmitter
         var haveTracker = il.DefineLabel();
         var ret = il.DefineLabel();
 
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Call, fulfillmentOnly);
+        il.Emit(OpCodes.Brtrue, ret);
+
         il.Emit(OpCodes.Ldsfld, trackersField);
         il.Emit(OpCodes.Brtrue, haveTable);
         il.Emit(OpCodes.Newobj, cwtCtor);
@@ -407,21 +517,24 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Callvirt, cwtTryGet);
         il.Emit(OpCodes.Brtrue, haveTracker);
 
-        // Remember early handler attachment without observing/reporting the task.
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Newobj, trackerCtor);
-        il.Emit(OpCodes.Stloc, tracker);
-        il.Emit(OpCodes.Ldloc, tracker);
-        il.Emit(OpCodes.Ldc_I4_1);
-        il.Emit(OpCodes.Stfld, handledField);
+        if (earlyHandler is not null)
+        {
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldc_I4_1);
+            il.Emit(OpCodes.Call, earlyHandler);
+            il.Emit(OpCodes.Brtrue, ret);
+        }
+
+        // A present key with a null value records an early handler. This task
+        // can never be reported, so it needs neither an identity nor a tracker.
+        // ObserveDiscardedPromiseResult tests key presence even for null values.
         il.Emit(OpCodes.Ldsfld, trackersField);
         il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldloc, tracker);
+        il.Emit(OpCodes.Ldnull);
         il.Emit(OpCodes.Callvirt, cwtAdd);
         if (runtime.Vm is { } earlyVm)
         {
-            // Publish the handled tracker before calling Core: its monotonic
+            // Publish the handled marker before calling Core: its monotonic
             // notification may reenter this method for the same mirror Task.
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Call, earlyVm.MarkPromiseRejectionHandled);
@@ -429,6 +542,8 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Br, ret);
 
         il.MarkLabel(haveTracker);
+        il.Emit(OpCodes.Ldloc, tracker);
+        il.Emit(OpCodes.Brfalse, ret);
         il.Emit(OpCodes.Ldloc, tracker);
         il.Emit(OpCodes.Ldfld, handledField);
         il.Emit(OpCodes.Brtrue, ret);
