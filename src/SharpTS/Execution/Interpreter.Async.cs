@@ -82,7 +82,7 @@ public partial class Interpreter
         }
     }
 
-    internal async Task<ExecutionResult> ExecuteBlockAsync(List<Stmt> statements, RuntimeEnvironment environment)
+    internal async ValueTask<ExecutionResult> ExecuteBlockAsync(List<Stmt> statements, RuntimeEnvironment environment)
     {
         if (statements.Any(statement => statement is Stmt.Using))
             return await ExecuteUsingHandlerBlockCore(new AsyncEvaluationContext(this), statements, environment);
@@ -580,9 +580,13 @@ public partial class Interpreter
     // These methods return ValueTask<ExecutionResult> for use with DispatchStmtAsync.
     // They wrap the existing async execution logic in ValueTask.
 
-    internal async ValueTask<ExecutionResult> ExecuteBlockAsyncVT(Stmt.Block block)
+    internal ValueTask<ExecutionResult> ExecuteBlockAsyncVT(Stmt.Block block)
     {
-        return await ExecuteBlockAsync(block.Statements, GetBlockEnvironment(block));
+        // A single expression introduces no bindings or cleanup. Still dispatch the
+        // statement so debuggers see it and a nested await suspends normally.
+        if (block.Statements is [Stmt.Expression expression])
+            return ExecuteStatementAsync(expression);
+        return ExecuteBlockAsync(block.Statements, GetBlockEnvironment(block));
     }
 
     internal async ValueTask<ExecutionResult> ExecuteSequenceAsyncVT(Stmt.Sequence seq)
@@ -745,7 +749,7 @@ public partial class Interpreter
 
     // ===================== Async Expression Helpers =====================
 
-    private async Task<RuntimeValue> EvaluateBinaryAsync(Expr.Binary binary)
+    private async ValueTask<RuntimeValue> EvaluateBinaryAsync(Expr.Binary binary)
     {
         var leftRV = await EvaluateAsync(binary.Left);
         var rightRV = await EvaluateAsync(binary.Right);
@@ -830,7 +834,7 @@ public partial class Interpreter
         return rv;
     }
 
-    private async Task<RuntimeValue> EvaluateCallAsync(Expr.Call call)
+    private async ValueTask<RuntimeValue> EvaluateCallAsync(Expr.Call call)
     {
         // Use async context with unified core - handles all special cases
         return RuntimeValue.FromBoxed(await EvaluateCallCore(_asyncContext, call));

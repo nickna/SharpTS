@@ -1936,7 +1936,7 @@ public partial class Interpreter
     /// </summary>
     /// <param name="stmt">The statement to execute.</param>
     /// <returns>A task containing the execution result.</returns>
-    internal async Task<ExecutionResult> ExecuteStatementAsync(Stmt stmt)
+    internal async ValueTask<ExecutionResult> ExecuteStatementAsync(Stmt stmt)
     {
         DebugController?.OnSafePoint(this, stmt, _environment, _currentModule);
         return await DispatchStmtAsync(stmt);
@@ -2092,6 +2092,14 @@ public partial class Interpreter
                 perIterationNames = null;
             if (perIterationNames is not null)
                 CreatePerIterationEnvironment(loopEnv, perIterationNames);
+            else if (suspendedCounter is null)
+            {
+                // Do not pass completion by reference here. It needs to stay
+                // enregisterable throughout the ordinary loop below.
+                bool finished = TryExecuteTypedArrayLoop(forStmt, out var last);
+                completion = ExecutionResult.Success(last);
+                if (finished) return completion;
+            }
 
             while (forStmt.Condition is null
                 || EvaluateRV(forStmt.Condition).IsTruthy())
@@ -2107,8 +2115,12 @@ public partial class Interpreter
 
                 if (perIterationNames is not null)
                     CreatePerIterationEnvironment(loopEnv, perIterationNames);
-                if (forStmt.Increment is not null)
-                    EvaluateRV(forStmt.Increment);
+                // Route the common i++ / i-- step directly to its normal visitor.
+                // It still resolves the live operand after the per-iteration scope change.
+                if (forStmt.Increment is Expr.PostfixIncrement postfix)
+                    VisitPostfixIncrement(postfix);
+                else if (forStmt.Increment is { } increment)
+                    EvaluateRV(increment);
                 if (HasPendingLoopCallbacks)
                     ProcessPendingCallbacks(processMicrotasks: false);
             }
