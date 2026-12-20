@@ -1398,6 +1398,15 @@ public partial class RuntimeEmitter
             _types.Object, [_types.Object]);
         numeric.ToNumeric = method;
         var il = method.GetILGenerator();
+        // A boxed Number is already a ToNumeric result. Reuse it across the
+        // read and update of ++/--, including hoisted locals and properties.
+        var convert = il.DefineLabel();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Isinst, _types.Double);
+        il.Emit(OpCodes.Brfalse, convert);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ret);
+        il.MarkLabel(convert);
         var primitive = il.DeclareLocal(_types.Object);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Stloc, primitive);
