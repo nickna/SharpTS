@@ -6,6 +6,68 @@ namespace SharpTS.Tests.SharedTests;
 public class IntegerCounterPrecisionTests
 {
     [Theory, ModeData]
+    public void StrictLimitsKeepZeroTripsFractionalTailsAndStalledCounters(ExecutionMode mode)
+    {
+        const string source = """
+            function count(limit: number): number {
+                let trips = 0;
+                for (let i = 0; i < limit; ++i) trips++;
+                return trips;
+            }
+            function end(limit: number): number {
+                let total = 0;
+                for (let i = 9007199254740991; i < limit; i++) {
+                    total += i === 9007199254740992 ? 10 : 1;
+                    if (total === 11) continue;
+                    if (total > 11) break;
+                }
+                return total;
+            }
+            console.log(count(NaN), count(-Infinity), count(-0), count(-0.1), count(0.1), count(2.01));
+            console.log(end(9007199254740992), end(9007199254740994), end(Infinity));
+            """;
+        Assert.Equal("0 0 0 0 1 3\n1 21 21\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void LoopTestsObserveParameterWritesAndDynamicCoercions(ExecutionMode mode)
+    {
+        const string source = """
+            function captured(n: number) {
+                const stop = () => { n = 1; };
+                let calls = 0;
+                for (let i = 0; i < n; ++i) { calls++; stop(); }
+                return calls;
+            }
+            function evaluated(n: number) {
+                let calls = 0;
+                for (let i = 0; i < n; ++i) { calls++; eval("n = 2"); }
+                return calls;
+            }
+            function mapped(n: number) {
+                let calls = 0;
+                for (let i = 0; i < n; ++i) { calls++; arguments[0] = 3; }
+                return calls;
+            }
+            class C {}
+            function construct(n: number) {
+                let calls = 0;
+                for (let i = 0; i < n; ++i) { calls++; new ((n = 1), C)(); }
+                return calls;
+            }
+            function live(n: any) {
+                let calls = 0;
+                for (let i = 0; i < n; ++i) calls++;
+                return calls;
+            }
+            let reads = 0;
+            const limit = { valueOf() { reads++; return reads < 3 ? 5 : 0; } };
+            console.log(captured(6), evaluated(6), mapped(6), construct(6), live(limit), reads);
+            """;
+        Assert.Equal("1 2 3 1 2 3\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
     public void UnitStepsRoundAfterEveryUpdateInBothDirections(ExecutionMode mode)
     {
         // The counters stall at either end of the consecutive Number integers.

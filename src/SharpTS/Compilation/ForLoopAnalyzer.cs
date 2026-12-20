@@ -97,7 +97,7 @@ public static class ForLoopAnalyzer
             || (forLoop.Condition != null && CounterMutatedInExpr(forLoop.Condition, varName)))
             return null;
 
-        mask = body.HasDirectEval ? null : body.Mask;
+        mask = body.Mask;
         return varName;
     }
 
@@ -129,6 +129,17 @@ public static class ForLoopAnalyzer
         var v = new CounterMutationVisitor(varName);
         v.Visit(body);
         return v.Mutated;
+    }
+
+    internal static bool CanHoistLoopLimit(Stmt body, string name)
+    {
+        // Keep declarations, nested loops and exception regions on the ordinary
+        // path. A branch to break/continue does not introduce a new binding.
+        static bool Simple(Stmt statement) => statement is Stmt.Expression or
+            Stmt.If { ThenBranch: Stmt.Break or Stmt.Continue, ElseBranch: null };
+        if (body is Stmt.Block block ? !block.Statements.TrueForAll(Simple) : !Simple(body))
+            return false;
+        return !CounterMutatedInBody(body, name);
     }
 
     private static bool CounterMutatedInExpr(Expr expr, string varName)
@@ -481,17 +492,28 @@ public static class ForLoopAnalyzer
         private readonly string _varName;
         public bool Mutated { get; private set; }
         public Expr.Binary? Mask { get; private set; }
-        public bool HasDirectEval { get; private set; }
 
         public CounterMutationVisitor(string varName) => _varName = varName;
 
         public void VisitExpr(Expr expr) => Visit(expr);
 
-        // An eval program can change the mask without a visible assignment.
+        // The constructor expression itself can write a binding before the
+        // arguments run. AstVisitorBase visits only the arguments.
+        protected override void VisitNew(Expr.New expr)
+        {
+            Visit(expr.Callee);
+            base.VisitNew(expr);
+        }
+
+        // Computed class keys and static initialization can run arbitrary
+        // expressions that the default class visitor does not traverse.
+        protected override void VisitClassExpr(Expr.ClassExpr expr) => Mutated = true;
+
+        // Direct eval can write a fractional value without a visible assignment.
         protected override void VisitCall(Expr.Call expr)
         {
             if (ExpressionUnwrapper.Unwrap(expr.Callee) is Expr.Variable { Name.Lexeme: "eval" })
-                HasDirectEval = true;
+                Mutated = true;
             base.VisitCall(expr);
         }
 
@@ -537,13 +559,13 @@ public static class ForLoopAnalyzer
 
         protected override void VisitPrefixIncrement(Expr.PrefixIncrement expr)
         {
-            if (IsVariableReference(expr.Operand, _varName)) Mutated = true;
+            if (IsVariableReference(ExpressionUnwrapper.Unwrap(expr.Operand), _varName)) Mutated = true;
             base.VisitPrefixIncrement(expr);
         }
 
         protected override void VisitPostfixIncrement(Expr.PostfixIncrement expr)
         {
-            if (IsVariableReference(expr.Operand, _varName)) Mutated = true;
+            if (IsVariableReference(ExpressionUnwrapper.Unwrap(expr.Operand), _varName)) Mutated = true;
             base.VisitPostfixIncrement(expr);
         }
 

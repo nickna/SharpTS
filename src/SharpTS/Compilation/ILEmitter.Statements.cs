@@ -932,7 +932,7 @@ public partial class ILEmitter
         type is TypeSystem.TypeInfo.Primitive { Type: TokenType.TYPE_NUMBER }
             or TypeSystem.TypeInfo.NumberLiteral;
 
-    private readonly record struct AscendingIntegerLoop(LocalBuilder Counter, int From, Expr Bound, int? FixedLimit)
+    private readonly record struct AscendingIntegerLoop(LocalBuilder Counter, long From, Expr Bound, int? FixedLimit)
     {
         public long? TripCount => (long?)FixedLimit - From;
     }
@@ -954,7 +954,7 @@ public partial class ILEmitter
         if (name is null || !IsIntegerCounterLocal(name) || _ctx.TypeMap is not { } types ||
             loop.Initializer is not Stmt.Var { IsVar: false, Initializer: { } initial } induction ||
             loop.Condition is not Expr.Binary { Operator.Type: TokenType.LESS, Left: Expr.Variable index } condition ||
-            !TryGetInt32Literal(initial, out int from))
+            !ForLoopAnalyzer.TryGetExactIntegerLiteral(initial, out long from))
             return null;
 
         var increment = loop.Increment switch
@@ -1065,7 +1065,9 @@ public partial class ILEmitter
 
             // Array hoist preamble: emit isinst checks for loop-invariant arrays
             var hoisted = EmitArrayHoistPreamble(f.Body, f.Condition, f.Increment);
-            var ascending = GetAscendingIntegerLoop(f, activeIntCounter);
+            var integerLoop = GetAscendingIntegerLoop(f, activeIntCounter);
+            // Existing trip-count and reduction proofs assume an Int32 start.
+            var ascending = integerLoop is { From: >= int.MinValue and <= int.MaxValue } ? integerLoop : null;
             if (mask != null && ascending is { } range)
                 _counterMask = EmitCounterMaskPreamble(f, range, mask);
             if (ascending is { } numericLoop)
@@ -1084,6 +1086,8 @@ public partial class ILEmitter
             var boolSpanHoisted = EmitPromotedBooleanSpanHoistPreamble(
                 f.Body, f.Condition, f.Increment);
             packedLoopComplete ??= EmitGuardedBooleanStride(f);
+            var dynamicLimit = integerLoop is { From: >= 0, Bound: Expr.Variable parameter }
+                ? EmitIntegerLoopLimit(f, parameter) : null;
 
             var builder = _ctx.ILBuilder;
             var startLabel = builder.DefineLabel("for_start");
@@ -1100,6 +1104,10 @@ public partial class ILEmitter
                 IL.Emit(OpCodes.Ldloc, counted.Counter);
                 IL.Emit(OpCodes.Ldc_I8, (long)limit);
                 builder.Emit_Bge(endLabel);
+            }
+            else if (dynamicLimit != null && integerLoop is { } dynamicRange)
+            {
+                EmitIntegerLoopTest(dynamicRange.Counter, dynamicLimit, endLabel);
             }
             else if (f.Condition != null)
             {
@@ -1118,7 +1126,16 @@ public partial class ILEmitter
             if (activeCells != null)
                 EmitForLoopCellCopyForward(activeCells);
 
-            if (f.Increment != null)
+            if (dynamicLimit != null && integerLoop is { } native)
+            {
+                // Only the store is observable. The next test handles saturation.
+                IL.Emit(OpCodes.Ldloc, native.Counter);
+                IL.Emit(OpCodes.Ldc_I4_1);
+                IL.Emit(OpCodes.Conv_I8);
+                IL.Emit(OpCodes.Add);
+                IL.Emit(OpCodes.Stloc, native.Counter);
+            }
+            else if (f.Increment != null)
             {
                 // Fixed Int32 ranges and zero-based projected traversals (at most
                 // uint.MaxValue rows) cannot reach either precision boundary.
@@ -1173,6 +1190,57 @@ public partial class ILEmitter
     private static bool IsAscendingUnitStep(Expr? increment) =>
         increment is Expr.PostfixIncrement { Operator.Type: TokenType.PLUS_PLUS }
             or Expr.PrefixIncrement { Operator.Type: TokenType.PLUS_PLUS };
+
+    // For nonnegative integer i, i < n is exactly i < ceil(n). Reserve the
+    // first unreachable Number integer as a sentinel for limits above 2^53.
+    private LocalBuilder? EmitIntegerLoopLimit(Stmt.For loop, Expr.Variable parameter)
+    {
+        if (_ctx.RuntimeFeatures is not { UsesWithEnvironment: false } ||
+            _ctx.Locals.SymbolSink != null || _staticEvalCompletionCapture != null ||
+            !IsPlainLoopNumberParameter(parameter, out int slot) ||
+            !ForLoopAnalyzer.CanHoistLoopLimit(loop.Body, parameter.Name.Lexeme))
+            return null;
+
+        var limit = IL.DeclareLocal(_ctx.Types.Int64);
+        var empty = IL.DefineLabel();
+        var oversized = IL.DefineLabel();
+        var ready = IL.DefineLabel();
+        IL.Emit(OpCodes.Ldarg, slot);
+        IL.Emit(OpCodes.Ldc_R8, 0d);
+        IL.Emit(OpCodes.Ble_Un, empty);
+        IL.Emit(OpCodes.Ldarg, slot);
+        IL.Emit(OpCodes.Ldc_R8, (double)ForLoopAnalyzer.UnitStepLimit);
+        IL.Emit(OpCodes.Bgt, oversized);
+        IL.Emit(OpCodes.Ldarg, slot);
+        IL.Emit(OpCodes.Call, _ctx.Types.GetMethod(_ctx.Types.Math, "Ceiling", _ctx.Types.Double));
+        IL.Emit(OpCodes.Conv_I8);
+        IL.Emit(OpCodes.Br, ready);
+        IL.MarkLabel(empty);
+        IL.Emit(OpCodes.Ldc_I4_0);
+        IL.Emit(OpCodes.Conv_I8);
+        IL.Emit(OpCodes.Br, ready);
+        IL.MarkLabel(oversized);
+        IL.Emit(OpCodes.Ldc_I8, ForLoopAnalyzer.UnitStepLimit + 1);
+        IL.MarkLabel(ready);
+        IL.Emit(OpCodes.Stloc, limit);
+        return limit;
+    }
+
+    private void EmitIntegerLoopTest(LocalBuilder counter, LocalBuilder limit, Label end)
+    {
+        var body = IL.DefineLabel();
+        IL.Emit(OpCodes.Ldloc, counter);
+        IL.Emit(OpCodes.Ldloc, limit);
+        IL.Emit(OpCodes.Blt, body);
+        // Only an oversized bound can let the discarded ++ step past 2^53.
+        // Restore the rounded value before any guest use, even after continue.
+        IL.Emit(OpCodes.Ldloc, limit);
+        IL.Emit(OpCodes.Ldc_I8, ForLoopAnalyzer.UnitStepLimit + 1);
+        IL.Emit(OpCodes.Bne_Un, end);
+        IL.Emit(OpCodes.Ldc_I8, ForLoopAnalyzer.UnitStepLimit);
+        IL.Emit(OpCodes.Stloc, counter);
+        IL.MarkLabel(body);
+    }
 
     private void EmitForIncrement(Expr increment, Label start, LocalBuilder? unboundedCounter)
     {
