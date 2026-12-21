@@ -535,6 +535,61 @@ public class TsConfigLoaderTests
     }
 
     [Fact]
+    public void TypeScript71OptionsAreIgnoredAcrossExtendsAndReportedAtTheirSource()
+    {
+        using var dir = CliTestHelper.CreateTempDirectory();
+        var entry = dir.CreateFile("main.ts", "const value = 1;");
+        dir.CreateFile("input.widget", "not TypeScript");
+        var basePath = dir.CreateFile("base.json", """
+            {
+              "contentMappers": [{ "package": "nonexistent-sharpts-mapper", "extensions": [".widget"] }],
+              "compilerOptions": { "rewriteRelativeImportExtensions": true }
+            }
+            """);
+        var path = dir.CreateFile("tsconfig.json", """
+            {
+              "extends": "./base.json",
+              "compilerOptions": { "disableDynamicImportExtensionRewriting": true }
+            }
+            """);
+
+        var quiet = TsConfigLoader.Load(path);
+        Assert.Empty(quiet.Warnings);
+        Assert.Equal(entry, Assert.Single(quiet.RootFiles));
+        var verbose = TsConfigLoader.Load(path, showConfig: true);
+        Assert.Equal(quiet.RootFiles, verbose.RootFiles);
+        Assert.Equal(3, verbose.Warnings.Count);
+        Assert.Contains(verbose.Warnings, note => note.Contains(basePath) &&
+            note.Contains("'contentMappers' is a recognized TypeScript option"));
+        Assert.Contains(verbose.Warnings, note => note.Contains(basePath) &&
+            note.Contains("'rewriteRelativeImportExtensions' is a TypeScript emit option"));
+        Assert.Contains(verbose.Warnings, note => note.Contains(path) &&
+            note.Contains("'disableDynamicImportExtensionRewriting' is a TypeScript emit option"));
+    }
+
+    [Fact]
+    public void TypeScript71MisspellingsSuggestOnlyKeysInTheCorrectScope()
+    {
+        using var dir = CliTestHelper.CreateTempDirectory();
+        var path = dir.CreateFile("tsconfig.json", """
+            {
+              "contentMapper": [],
+              "compilerOptions": {
+                "rewriteRelativeImportExtension": true,
+                "disableDynamicImportExtensionRewritting": true
+              }
+            }
+            """);
+
+        var warnings = TsConfigLoader.Load(path).Warnings;
+
+        Assert.Equal(3, warnings.Count);
+        Assert.Contains(warnings, warning => warning.Contains("Did you mean 'contentMappers'?"));
+        Assert.Contains(warnings, warning => warning.Contains("Did you mean 'rewriteRelativeImportExtensions'?"));
+        Assert.Contains(warnings, warning => warning.Contains("Did you mean 'disableDynamicImportExtensionRewriting'?"));
+    }
+
+    [Fact]
     public void UnknownTopLevelKey_Warns()
     {
         using var dir = CliTestHelper.CreateTempDirectory();

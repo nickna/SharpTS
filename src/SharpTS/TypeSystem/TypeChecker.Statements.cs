@@ -2106,6 +2106,12 @@ public partial class TypeChecker
     {
         if (_currentModule == null)
         {
+            if (stmt.IsSourcePhase)
+            {
+                BindSourcePhaseImport(stmt, _environment, reportErrors: true);
+                return VoidResult.Instance;
+            }
+
             // dotnet: imports need no module graph — they resolve via reflection, so
             // single-file checking (and the language server, which checks buffers in
             // isolation) can bind them here. Module mode binds them in BindModuleImports

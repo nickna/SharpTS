@@ -43,8 +43,10 @@ rules—must be documented and tested rather than described as unconditional equ
 | Decorators | ✅ | TC39 Stage 3 and legacy experimental decorators; metadata is opt-in. |
 | Modules | ✅ | ESM imports/exports, re-exports, dynamic import, CommonJS `require`, `export =`/`import =`, namespaces, ambient modules, augmentation |
 | [Import attributes](docs/execution-modes.md#ambient-modules-and-import-attributes) | ⚠️ | Ambient patterns select types by attribute. Declaration output preserves `with` clauses. Both engines diagnose unsupported value loads. |
+| [Source-phase imports](docs/execution-modes.md#source-phase-imports) | ⚠️ | Check `import source` and `import.source()` with `esnext.modulesource` and emit declarations. Both engines reject execution. |
 | JSX/TSX | ✅ | Automatic and classic runtimes, pragmas, intrinsic/component prop checking; SharpTS defaults to `react-jsx`. |
 | Projects | ✅ | `tsconfig` discovery/extends, files/include/exclude, references/build mode, incremental/watch, paths/baseUrl, declaration inputs |
+| [Shared TypeScript configuration](docs/execution-modes.md#shared-typescript-configuration) | ⚠️ | SharpTS recognizes `contentMappers` and JavaScript import extension options. It skips mapper execution and preserves import paths. |
 | Declaration output | ✅ | `.d.ts`, declaration-only output, declaration directories, root/out directory mapping |
 | Standard libraries | ✅ | [ES2026 and ESNext library selection](docs/execution-modes.md#standard-libraries) uses embedded TypeScript 7.1.2 declarations. The default remains ES5-rooted. |
 

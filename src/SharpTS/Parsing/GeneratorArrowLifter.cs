@@ -800,7 +800,9 @@ internal sealed class GeneratorArrowLifter
             case Expr.DynamicImport di:
             {
                 var inner = RewriteExpr(di.PathExpression);
-                return ReferenceEquals(inner, di.PathExpression) ? di : new Expr.DynamicImport(di.Keyword, inner);
+                var options = di.Options is null ? null : RewriteExpr(di.Options);
+                return ReferenceEquals(inner, di.PathExpression) && ReferenceEquals(options, di.Options)
+                    ? di : di with { PathExpression = inner, Options = options };
             }
             case Expr.Yield y:
             {

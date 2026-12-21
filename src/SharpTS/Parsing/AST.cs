@@ -278,8 +278,12 @@ public abstract record Expr
     public record Satisfies(Expr Expression, string ConstraintType, TypeNode? ConstraintTypeNode = null) : Expr;
     // Await expression: await expr (only valid inside async functions)
     public record Await(Token Keyword, Expr Expression) : Expr;
-    // Dynamic import: import(pathExpr) - returns Promise of module namespace
-    public record DynamicImport(Token Keyword, Expr PathExpression) : Expr;
+    // Dynamic import of a module namespace or an uninstantiated module source.
+    public record DynamicImport(Token Keyword, Expr PathExpression) : Expr
+    {
+        public bool IsSourcePhase { get; init; }
+        public Expr? Options { get; init; }
+    }
     // import.meta expression - provides module metadata (url, etc.)
     public record ImportMeta(Token Keyword, bool IsInvalidProperty = false) : Expr;
     // Yield expression: yield expr or yield* expr (only valid inside generator functions)
@@ -690,6 +694,9 @@ public abstract record Stmt
         /// buffers (tests, LSP hover) still check .tsx content.
         /// </summary>
         public bool IsSynthesizedJsxRuntime { get; init; } = false;
+
+        /// <summary>True for import source binding from "path".</summary>
+        public bool IsSourcePhase { get; init; }
 
         // Both "import type { T }" and "import { type T }" erase the
         // dependency. Keep the original syntax for declaration emission.

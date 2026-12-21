@@ -802,6 +802,31 @@ public partial class Parser
         finally { if (recovery) _editorArgumentDepth--; }
     }
 
+    private Expr ParseSourceImportCall(Token keyword)
+    {
+        if (Check(TokenType.QUESTION_DOT) && CheckNext(TokenType.LEFT_PAREN))
+            throw new ParseError("Optional chaining cannot be used with 'import.source'.", "TS18114");
+        if (Check(TokenType.LESS))
+            throw new ParseError("This use of 'import' is invalid. 'import()' calls can be written, but they must have parentheses and cannot have type arguments.", "TS1326");
+        if (!Match(TokenType.LEFT_PAREN))
+            throw new ParseError("'(' expected.", "TS1005");
+        if (Check(TokenType.COMMA))
+            throw new ParseError("Argument expression expected.", "TS1135");
+
+        List<Expr> arguments = [];
+        ParseInvocationArguments(arguments, commas: null);
+        if (arguments.Count is < 1 or > 2)
+            throw new ParseError("Dynamic imports can only accept a module specifier and an optional set of attributes as arguments", "TS1450");
+        if (arguments.Any(argument => argument is Expr.Spread))
+            throw new ParseError("Argument of dynamic import cannot be spread element.", "TS1325");
+        FirstDynamicSourceImport ??= keyword;
+        return new Expr.DynamicImport(keyword, arguments[0])
+        {
+            IsSourcePhase = true,
+            Options = arguments.Count == 2 ? arguments[1] : null,
+        };
+    }
+
     /// <summary>
     /// Parses the callee expression for a 'new' expression — a MemberExpression per
     /// ECMA-262 §13.3. Accepts any PrimaryExpression (identifier, literal, function/class
@@ -813,6 +838,12 @@ public partial class Parser
     {
         int start = CurrentSourceStart();
         Expr callee;
+
+        if (Check(TokenType.IMPORT) && CheckNext(TokenType.DOT) && PeekAt(2).Lexeme == "source")
+        {
+            Advance();
+            throw new ParseError("Expression expected.", "TS1109");
+        }
 
         // Nested `new`: `new new X()` parses as `new (new X())` — the inner `new X()`
         // is itself a MemberExpression callee.
@@ -940,22 +971,28 @@ public partial class Parser
             return superMember;
         }
 
-        // Dynamic import: import(pathExpr) or import.meta
+        // Dynamic imports and import.meta
         if (Match(TokenType.IMPORT))
         {
             Token keyword = Previous();
 
-            // Check for import.meta
             if (Match(TokenType.DOT))
             {
                 Token meta = ConsumePropertyName("Expect property name after 'import.'.");
                 if (meta.Lexeme == "meta")
                     return new Expr.ImportMeta(keyword);
+                if (meta.Lexeme == "source")
+                    return ParseSourceImportCall(keyword);
 
                 // Invalid `import.foo` forms are syntactically recoverable.
                 // Record tsc's dedicated diagnostic and retain import.meta's
                 // object shape so any following access is checked normally.
-                RecordErrorAt(meta.Line, "Import meta-property must be 'meta'.", "TS17012");
+                bool call = Check(TokenType.LEFT_PAREN) || Check(TokenType.LESS) ||
+                    (Check(TokenType.QUESTION_DOT) && CheckNext(TokenType.LEFT_PAREN));
+                string suggestion = call ? "'meta', 'defer', or 'source'" : "'meta'";
+                RecordErrorAt(meta.Line,
+                    $"'{meta.Lexeme}' is not a valid meta-property for keyword 'import'. Did you mean {suggestion}?",
+                    call ? "TS18061" : "TS17012");
                 return new Expr.ImportMeta(keyword, IsInvalidProperty: true);
             }
 

@@ -2886,9 +2886,11 @@ public partial class Interpreter
     }
 
     internal ExecutionResult VisitImport(Stmt.Import import) =>
-        // Imports are handled in BindModuleImports before execution
-        // In single-file mode, imports are a no-op (type checker would have errored)
-        ExecutionResult.Success();
+        // Ordinary imports were handled in BindModuleImports. A standalone
+        // statement must not silently discard an unsupported source import.
+        import.IsSourcePhase
+            ? throw ParsedModule.UnsupportedSourceImport(_environment.ModulePath, import.Keyword)
+            : ExecutionResult.Success();
 
     internal ExecutionResult VisitImportRequire(Stmt.ImportRequire importReq) => ExecuteImportRequire(importReq);
 

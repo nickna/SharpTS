@@ -189,7 +189,8 @@ public partial class Interpreter
     internal ValueTask<RuntimeValue> VisitSatisfiesAsync(Expr.Satisfies sat) => EvaluateAsync(sat.Expression);
     internal ValueTask<RuntimeValue> VisitNonNullAssertionAsync(Expr.NonNullAssertion nna) => EvaluateAsync(nna.Expression);
     internal ValueTask<RuntimeValue> VisitAwaitAsync(Expr.Await awaitExpr) => new(EvaluateAwaitAsync(awaitExpr));
-    internal ValueTask<RuntimeValue> VisitDynamicImportAsync(Expr.DynamicImport di) => new(EvaluateDynamicImport(di));
+    internal ValueTask<RuntimeValue> VisitDynamicImportAsync(Expr.DynamicImport di) =>
+        new(EvaluateDynamicImport(di, asyncPath: true));
     internal ValueTask<RuntimeValue> VisitImportMetaAsync(Expr.ImportMeta im) => new(EvaluateImportMeta(im));
     internal ValueTask<RuntimeValue> VisitYieldAsync(Expr.Yield yieldExpr) => new(EvaluateYieldAsync(yieldExpr));
     internal ValueTask<RuntimeValue> VisitRegexLiteralAsync(Expr.RegexLiteral regex) => new(RuntimeValue.FromObject(new SharpTSRegExp(regex.Pattern, regex.Flags)));
@@ -2214,9 +2215,13 @@ public partial class Interpreter
     /// The returned Promise resolves to an object containing all module exports.
     /// </remarks>
     /// <seealso href="https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Operators/import">MDN Dynamic Import</seealso>
-    private RuntimeValue EvaluateDynamicImport(Expr.DynamicImport di)
+    private RuntimeValue EvaluateDynamicImport(Expr.DynamicImport di, bool asyncPath = false)
     {
-        return RuntimeValue.FromObject(new SharpTSPromise(DynamicImportAsync(di)));
+        // Direct evaluation can bypass module preflight. Do not evaluate even
+        // the specifier or invoke a host's ordinary dynamic import hook.
+        if (di.IsSourcePhase)
+            throw ParsedModule.UnsupportedSourceImport(_environment.ModulePath, di.Keyword);
+        return RuntimeValue.FromObject(new SharpTSPromise(DynamicImportAsync(di, asyncPath)));
     }
 
     /// <summary>
@@ -2250,10 +2255,10 @@ public partial class Interpreter
     /// <summary>
     /// Asynchronously loads a module dynamically.
     /// </summary>
-    private async Task<object?> DynamicImportAsync(Expr.DynamicImport di)
+    private async Task<object?> DynamicImportAsync(Expr.DynamicImport di, bool asyncPath)
     {
         // Evaluate the path expression
-        object? pathValue = IsHostedExecution
+        object? pathValue = asyncPath || IsHostedExecution
             ? (await EvaluateAsync(di.PathExpression)).ToObject()
             : Evaluate(di.PathExpression);
         string specifier = pathValue?.ToString()
@@ -2297,9 +2302,11 @@ public partial class Interpreter
         if (IsHostedExecution && TryGetHostedDynamicImport(absolutePath, out Task<object?> pending))
             return await pending;
 
-        // Load and execute the module
+        // Ordinary import() can bring a new static dependency graph into the
+        // interpreter. Check it before binding or executing any of its modules.
         ParsedModule module = _moduleResolver.LoadModule(absolutePath);
-        module.EnsureRuntimeImportsSupported();
+        foreach (var dependency in _moduleResolver.GetRuntimeModulesInOrder(module))
+            dependency.EnsureRuntimeImportsSupported();
 
         // Type check the new module (optional - errors become Promise rejections)
         // Note: Skipping type checking for dynamic imports for flexibility

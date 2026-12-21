@@ -33,6 +33,9 @@ public partial class Parser(List<Token> tokens, DecoratorMode decoratorMode = De
 {
     private readonly List<Token> _tokens = tokens;
     private readonly DecoratorMode _decoratorMode = decoratorMode;
+    // Keep the first import.source() site for execution preflight, including
+    // calls nested in function bodies, without walking every module again.
+    private Token? FirstDynamicSourceImport { get; set; }
     private int _current = 0;
     private int _tempVarCounter = 0;
     // Cover literals may contain a trailing comma, but their assignment-pattern
@@ -247,7 +250,8 @@ public partial class Parser(List<Token> tokens, DecoratorMode decoratorMode = De
 
         _cancellationToken.ThrowIfCancellationRequested();
         PublishEditorSyntax(statements);
-        return new ParseDiagnosticResult(statements, _diagnostics.Diagnostics);
+        return new ParseDiagnosticResult(statements, _diagnostics.Diagnostics)
+            { FirstDynamicSourceImport = FirstDynamicSourceImport };
     }
 
     /// <summary>

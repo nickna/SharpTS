@@ -141,6 +141,20 @@ public class SourceExecutionServiceTests
     }
 
     [Theory]
+    [InlineData("import source program from './module.wasm';")]
+    [InlineData("import.source('./module.wasm');")]
+    public void Execution_DiagnosesUnsupportedSourcePhaseBeforeRunningUserCode(string source)
+    {
+        source = "console.log('unexpected'); " + source;
+        foreach (var result in new[] { SourceExecutionService.Interpret(source), SourceExecutionService.CompileAndExecute(source) })
+        {
+            Assert.False(result.Success);
+            Assert.Empty(result.Output);
+            Assert.Contains(result.Errors, error => error.Contains("Source-phase imports are not supported"));
+        }
+    }
+
+    [Theory]
     [InlineData(false, "import { readFileSync } from 'fs';")]
     [InlineData(true, "import { readFileSync } from 'fs';")]
     [InlineData(false, "import fs = require('fs');")]

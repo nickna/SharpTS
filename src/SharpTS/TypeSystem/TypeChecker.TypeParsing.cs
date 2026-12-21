@@ -305,6 +305,10 @@ public partial class TypeChecker
         }
         if (type is TypeInfo.Interface itfType)
         {
+            if (IsSourceImportBinding(typeName))
+                throw new TypeCheckException(
+                    $"'{typeName}' refers to a value, but is being used as a type here. Did you mean 'typeof {typeName}'?",
+                    tsCode: "TS2749");
             return itfType;
         }
         if (type is TypeInfo.Enum enumType)

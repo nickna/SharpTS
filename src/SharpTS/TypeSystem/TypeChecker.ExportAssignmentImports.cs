@@ -156,6 +156,7 @@ public partial class TypeChecker
 
         private ExportAssignmentDeclarationKind ResolveImport(Scope scope, Stmt.Import import, string name, string[] remainder)
         {
+            if (import.IsSourcePhase) return ExportAssignmentDeclarationKind.Unknown;
             if (Dependency(scope, import.ModulePath, import.ImportAttributes) is not { } module) return ExportAssignmentDeclarationKind.Unknown;
             if (import.NamespaceImport?.Lexeme == name) return ResolveModule(module, remainder);
             if (import.DefaultImport?.Lexeme == name)

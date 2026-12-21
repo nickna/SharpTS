@@ -29,6 +29,14 @@ public class ParsedModule
     /// </summary>
     public List<Stmt> Statements { get; }
 
+    internal Token? FirstDynamicSourceImport { get; init; }
+    internal const string SourcePhaseImportMessage =
+        "Source-phase imports are not supported at runtime or in .NET IL. " +
+        "Use --noEmit for type checking or --emitDeclarationOnly for declarations.";
+
+    internal static NotSupportedException UnsupportedSourceImport(string? path, Token keyword) =>
+        new($"Module Error at {path ?? "<source>"}:{keyword.Line}: {SourcePhaseImportMessage}");
+
     // Ambient declarations provide types, but no loader. Check the entire
     // executable graph before evaluating dependencies or emitting any IL.
     internal void EnsureRuntimeImportsSupported()
@@ -38,6 +46,8 @@ public class ParsedModule
         {
             switch (statement)
             {
+                case Stmt.Import { IsSourcePhase: true } source:
+                    throw UnsupportedSourceImport(Path, source.Keyword);
                 case Stmt.Import { ImportAttributes.Count: > 0, HasRuntimeBinding: true } import:
                     Reject(import.ModulePath, import.Keyword.Line);
                     break;
@@ -46,6 +56,9 @@ public class ParsedModule
                     break;
             }
         }
+
+        if (FirstDynamicSourceImport is { } keyword)
+            throw UnsupportedSourceImport(Path, keyword);
 
         void Reject(string specifier, int line) =>
             throw new NotSupportedException(

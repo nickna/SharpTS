@@ -214,7 +214,7 @@ public static class SourceDeclarationEmitter
         {
             switch (statement)
             {
-                case Stmt.Import import when !import.ModulePath.StartsWith("dotnet:", StringComparison.Ordinal):
+                case Stmt.Import import when import.IsSourcePhase || !import.ModulePath.StartsWith("dotnet:", StringComparison.Ordinal):
                     WriteLine(RenderImport(import));
                     break;
                 case Stmt.ImportAlias alias:
@@ -234,9 +234,11 @@ public static class SourceDeclarationEmitter
 
         private void EmitExport(Stmt.Export export)
         {
-            // Inside an ambient module, the local binding already carries the
-            // declaration's type. A synthetic top-level default would lose it.
-            if (_indent > 0 && (export.DefaultExpr ?? export.ExportAssignment) is Expr.Variable local)
+            // Ambient and source import bindings already carry their declaration's
+            // type. Preserve the binding instead of synthesizing a second one.
+            if ((export.DefaultExpr ?? export.ExportAssignment) is Expr.Variable local &&
+                (_indent > 0 || module?.Statements.Any(statement => statement is Stmt.Import
+                    { IsSourcePhase: true, DefaultImport: { } name } && name.Lexeme == local.Name.Lexeme) == true))
             {
                 WriteLine($"export {(export.DefaultExpr is null ? "=" : "default")} {local.Name.Lexeme};");
                 return;
@@ -633,7 +635,7 @@ public static class SourceDeclarationEmitter
         private static string RenderImport(Stmt.Import import)
         {
             string reference = RenderModuleReference(import.ModulePath, import.ImportAttributes);
-            string typePrefix = import.IsTypeOnly ? "type " : "";
+            string modifier = import.IsSourcePhase ? "source " : import.IsTypeOnly ? "type " : "";
             var bindings = new List<string>();
             if (import.DefaultImport is not null)
                 bindings.Add(import.DefaultImport.Lexeme);
@@ -648,7 +650,7 @@ public static class SourceDeclarationEmitter
             }
             return bindings.Count == 0
                 ? $"import {reference};"
-                : $"import {typePrefix}{string.Join(", ", bindings)} from {reference};";
+                : $"import {modifier}{string.Join(", ", bindings)} from {reference};";
         }
 
         private static string RenderModuleReference(string path, IReadOnlyDictionary<string, string>? attributes)

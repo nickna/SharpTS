@@ -137,9 +137,32 @@ resolution.
 | `--no-tsconfig` | Skip configuration discovery for a script/compile command. |
 | `--showConfig` | Print the resolved configuration and value sources as JSON, then exit. |
 
-Command-line settings win over configuration. `target` and `module` are accepted configuration
-keys but do not select .NET IL output. Set `SHARPTS_TSCONFIG_VERBOSE=1` to report every ignored
-configuration option.
+Command-line settings win over configuration. SharpTS accepts `target` and `module` in
+`tsconfig.json` and uses the CLI's `--target` option to select .NET output.
+
+### Shared TypeScript configuration
+
+A shared `tsconfig.json` can include these TypeScript 7.1 settings.
+
+```json
+{
+  "contentMappers": [],
+  "compilerOptions": {
+    "rewriteRelativeImportExtensions": true,
+    "disableDynamicImportExtensionRewriting": true
+  }
+}
+```
+
+SharpTS recognizes top-level `contentMappers` and skips mapper package resolution and
+execution. Both extension options control JavaScript emit. SharpTS ignores them for
+.NET IL and preserves the original paths in static imports, dynamic imports and
+emitted declarations. For example, `"./dep.ts"` keeps its `.ts` extension.
+
+Normal runs stay quiet about these settings. Misspelled keys and keys in the wrong
+section still produce warnings. Run `sharpts --showConfig -p .` to see ignored options
+and their source files in `sharpts.notes`, including settings inherited through
+`extends`. Set `SHARPTS_TSCONFIG_VERBOSE=1` to print the notes during a regular run.
 
 ### Standard libraries
 
@@ -240,6 +263,35 @@ declaration. An ordinary import first tries an exact module or a physical file.
 declarations. Type-only bindings disappear at runtime. Both engines report an error
 before executing a value import or re-export with nonempty attributes. Ambient
 declarations provide types only. SharpTS includes no text, CSS or binary asset loader.
+
+### Source-phase imports
+
+Use `--lib esnext` or add `esnext.modulesource` to a library set such as `es2026`
+to check imports of uninstantiated module sources. The static binding has type
+`AbstractModuleSource`. The dynamic call returns `Promise<AbstractModuleSource>`.
+
+```ts
+import source program from "./module.wasm";
+export { program };
+export const pending = import.source("./module.wasm");
+```
+
+```bash
+sharpts --no-tsconfig --noEmit --lib esnext library.ts
+sharpts --no-tsconfig --compile library.ts --lib esnext --emitDeclarationOnly --declarationDir types
+```
+
+These standalone commands skip project discovery and work without `module.wasm`
+on disk. In a project, include `library.ts` in the root files. The emitted declaration preserves
+`import source` and the inferred promise type. In `import source from "./dep"`,
+`source` is an ordinary default binding. The usual rules for loading `./dep` apply.
+
+TypeScript 7.1 allows source-phase imports with `module` set to `esnext`, `nodenext`
+or `preserve`. Static source imports also require an ES module when using `nodenext`.
+SharpTS ignores JavaScript module emit settings when checking .NET projects, so it
+does not enforce those output restrictions. The interpreter and IL compiler reject
+source-phase imports before evaluating the program. SharpTS never loads or
+instantiates the source-phase target and provides no WebAssembly engine.
 
 ## Declaration output
 

@@ -19,6 +19,9 @@ public partial class ILEmitter
     /// </summary>
     private void EmitImport(Stmt.Import import)
     {
+        if (import.IsSourcePhase)
+            throw ParsedModule.UnsupportedSourceImport(_ctx.CurrentModulePath, import.Keyword);
+
         // Skip type-only imports entirely - they have no runtime code
         if (!import.HasRuntimeBinding)
             return;

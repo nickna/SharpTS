@@ -10,7 +10,7 @@ namespace SharpTS.Configuration;
 /// <item>Keys tsc defines that SharpTS deliberately does not implement (emit options, unbuilt
 /// strictness flags). These fire on essentially every real-world tsconfig, so they are
 /// <b>suppressed by default</b> and surface only under <c>--showConfig</c> or
-/// <c>SHARPTS_TSCONFIG_VERBOSE=1</c>. Warning on `target`/`module`/`lib` every single run
+/// <c>SHARPTS_TSCONFIG_VERBOSE=1</c>. Warning on `target`/`module` every single run
 /// would just train users to ignore SharpTS warnings.</item>
 /// <item>Keys nobody defines — almost always a typo. Always shown, with a suggestion.</item>
 /// <item>Unknown top-level keys, same treatment.</item>
@@ -51,6 +51,7 @@ internal static class TsConfigKeyCatalog
         "noEmitOnError", "noEmitHelpers", "newLine", "pretty", "plugins", "noResolve",
         "preserveSymlinks", "forceConsistentCasingInFileNames", "useDefineForClassFields",
         "emitBOM", "charset", "watchOptions", "allowImportingTsExtensions", "allowArbitraryExtensions",
+        "rewriteRelativeImportExtensions", "disableDynamicImportExtensionRewriting",
     };
 
     /// <summary>Strictness-family options SharpTS recognizes but does not yet enforce.</summary>
@@ -67,10 +68,10 @@ internal static class TsConfigKeyCatalog
         ["compilerOptions", "files", "include", "exclude", "extends", "references"];
 
     private static readonly HashSet<string> KnownTopLevel = new(StringComparer.OrdinalIgnoreCase)
-        { "compileOnSave", "typeAcquisition", "ts-node", "watchOptions", "$schema" };
+        { "compileOnSave", "typeAcquisition", "ts-node", "watchOptions", "$schema", "contentMappers" };
 
     /// <summary>Formats every note for one file in an extends chain.</summary>
-    public static IEnumerable<string> Diagnose(string configPath, TsConfigJson json)
+    public static IEnumerable<string> Diagnose(string configPath, TsConfigJson json, bool verbose)
     {
         string file = $"{TsConfigLoader.FileName} ('{configPath}')";
 
@@ -78,7 +79,7 @@ internal static class TsConfigKeyCatalog
         {
             if (KnownTopLevel.Contains(key))
             {
-                if (Verbose)
+                if (verbose)
                     yield return $"Note: {file}: '{key}' is a recognized TypeScript option that SharpTS does not implement; ignored.";
                 continue;
             }
@@ -90,14 +91,14 @@ internal static class TsConfigKeyCatalog
         {
             if (EmitOptions.Contains(key))
             {
-                if (Verbose)
+                if (verbose)
                     yield return $"Note: {file}: '{key}' is a TypeScript emit option; SharpTS compiles to .NET IL and ignores it.";
                 continue;
             }
 
             if (UnimplementedChecks.Contains(key))
             {
-                if (Verbose)
+                if (verbose)
                     yield return $"Note: {file}: '{key}' is recognized but not yet enforced by SharpTS; ignored.";
                 continue;
             }
