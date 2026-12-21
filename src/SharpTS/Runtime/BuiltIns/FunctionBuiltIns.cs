@@ -251,11 +251,11 @@ public static class FunctionBuiltIns
     private static object? DefaultThisArgument(ISharpTSCallable callable)
         => callable is IUndefinedThisDefault
             or SharpTSFunction { PrivateOwner: not null }
-            or SharpTSAsyncFunction { PrivateOwner: not null }
+            or SharpTSAsyncFunction
+            or SharpTSAsyncArrowFunction { HasOwnThis: true }
             or SharpTSGeneratorFunction { PrivateOwner: not null }
             or SharpTSAsyncGeneratorFunction { PrivateOwner: not null }
             or SharpTSFunction { IsStaticMethod: true }
-            or SharpTSAsyncFunction { IsStaticMethod: true }
             or SharpTSGeneratorFunction { IsStaticMethod: true }
             or SharpTSAsyncGeneratorFunction { IsStaticMethod: true }
                 ? SharpTSUndefined.Instance : null;
@@ -328,21 +328,8 @@ public static class FunctionBuiltIns
             return bound.Call(interp, args);
         }
 
-        // Async function expressions / async arrows with their own 'this' rebind
-        // the receiver; true async arrows ignore thisArg (lexical this). A null
-        // thisArg leaves the captured 'this' unchanged (mirrors the sync path).
-        if (callable is SharpTSAsyncArrowFunction asyncArrow)
-        {
-            if (asyncArrow.HasOwnThis && thisArg != null)
-                return asyncArrow.Bind(thisArg).Call(interp, args);
-            return asyncArrow.Call(interp, args);
-        }
-        if (callable is SharpTSAsyncFunction asyncFn)
-        {
-            return thisArg != null
-                ? asyncFn.BindThisValue(thisArg).Call(interp, args)
-                : asyncFn.Call(interp, args);
-        }
+        if (BoundFunction.BindAsyncReceiver(callable, thisArg, interp) is { } asyncFunction)
+            return asyncFunction.Call(interp, args);
 
         // Generator / async-generator function values (declarations and `function*` expressions) have
         // their own dynamic `this`; .call/.apply rebind the receiver (#775). A null thisArg leaves the
@@ -593,21 +580,12 @@ public class BoundFunction : ISharpTSCallable
             return boundArrow.CallV2(interpreter, combined);
         }
 
+        if (!_ignoreThisArg && BindAsyncReceiver(_target, _thisArg, interpreter) is { } asyncFunction)
+            return asyncFunction.CallV2(interpreter, combined);
+
         // Other callable kinds retain their existing receiver protocol.
         if (!_ignoreThisArg && _thisArg != null)
         {
-            // Async function expressions (HasOwnThis) and async function
-            // declarations rebind 'this'; true async arrows capture lexically
-            // and fall through to the unbound target call below.
-            if (_target is SharpTSAsyncArrowFunction asyncArrow && asyncArrow.HasOwnThis)
-            {
-                return ((ISharpTSCallable)asyncArrow.Bind(_thisArg)).CallV2(interpreter, combined);
-            }
-            if (_target is SharpTSAsyncFunction asyncFn)
-            {
-                return ((ISharpTSCallable)asyncFn.BindThisValue(_thisArg)).CallV2(interpreter, combined);
-            }
-
             // Generator / async-generator function values rebind their dynamic `this` (#775).
             if (_target is SharpTSGeneratorFunction or SharpTSAsyncGeneratorFunction
                 or SharpTSArrowGeneratorFunction or SharpTSAsyncArrowGeneratorFunction)
@@ -658,20 +636,11 @@ public class BoundFunction : ISharpTSCallable
             return boundArrow.Call(interpreter, combinedArgs);
         }
 
+        if (!_ignoreThisArg && BindAsyncReceiver(_target, _thisArg, interpreter) is { } asyncFunction)
+            return asyncFunction.Call(interpreter, combinedArgs);
+
         if (!_ignoreThisArg && _thisArg != null)
         {
-            // Async function expressions (HasOwnThis) and async function
-            // declarations rebind 'this'; true async arrows capture lexically
-            // and fall through to the unbound target call below.
-            if (_target is SharpTSAsyncArrowFunction asyncArrow && asyncArrow.HasOwnThis)
-            {
-                return asyncArrow.Bind(_thisArg).Call(interpreter, combinedArgs);
-            }
-            if (_target is SharpTSAsyncFunction asyncFn)
-            {
-                return asyncFn.BindThisValue(_thisArg).Call(interpreter, combinedArgs);
-            }
-
             // Generator / async-generator function values rebind their dynamic `this` (#775).
             if (_target is SharpTSGeneratorFunction or SharpTSAsyncGeneratorFunction
                 or SharpTSArrowGeneratorFunction or SharpTSAsyncArrowGeneratorFunction)
@@ -695,6 +664,18 @@ public class BoundFunction : ISharpTSCallable
     {
         return fn.BindThis(NormalizeBoundThis(fn.IsStrict, thisArg, interpreter));
     }
+
+    // Ordinary async functions have dynamic this even when null was supplied
+    // explicitly. True async arrows keep lexical this in every invocation path.
+    internal static ISharpTSCallable? BindAsyncReceiver(
+        ISharpTSCallable target, object? receiver, Interpreter interpreter) => target switch
+    {
+        SharpTSAsyncArrowFunction { HasOwnThis: true } arrow =>
+            arrow.Bind(NormalizeBoundThis(arrow.IsStrict, receiver, interpreter)),
+        SharpTSAsyncFunction fn =>
+            fn.BindThisValue(NormalizeBoundThis(fn.IsStrict, receiver, interpreter)),
+        _ => null,
+    };
 
     private static object? NormalizeBoundThis(bool strict, object? receiver, Interpreter interpreter)
     {

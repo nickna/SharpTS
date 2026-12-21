@@ -22,29 +22,12 @@ public sealed class JSONStaticEmitter : IStaticTypeEmitterStrategy
         switch (methodName)
         {
             case "parse":
-                // Arg 0: text — coerce via ECMA-262 ToString (JS-style "true"/"false")
-                // before parsing. Without this, `JSON.parse(false)` round-trips through
-                // CLR ToString → "False" → SyntaxError. Also throw TypeError early for
-                // Symbol arguments (ToString throws on Symbol per spec).
+                // Evaluate both arguments before ToString. The reviver entry
+                // point also serves value-form calls, so it owns that coercion.
                 if (arguments.Count > 0)
                 {
                     emitter.EmitExpression(arguments[0]);
                     emitter.EmitBoxIfNeeded(arguments[0]);
-                    var argLocal = il.DeclareLocal(ctx.Types.Object);
-                    il.Emit(OpCodes.Stloc, argLocal);
-                    // if (arg is $TSSymbol) throw TypeError
-                    var notSymbolLabel = il.DefineLabel();
-                    il.Emit(OpCodes.Ldloc, argLocal);
-                    il.Emit(OpCodes.Isinst, ctx.Runtime!.Symbols.Type);
-                    il.Emit(OpCodes.Brfalse, notSymbolLabel);
-                    GuestErrorEmitter.ThrowTypeError(il, ctx.Runtime!, "Cannot convert a Symbol value to a string");
-                    il.MarkLabel(notSymbolLabel);
-                    il.Emit(OpCodes.Ldloc, argLocal);
-                    // Use ToJsString (ECMA-262 ToString protocol) rather than
-                    // Stringify so user-defined toString/valueOf on Dictionary/$Object
-                    // receivers fires. JSON.parse({toString: () => '"x"'}) must
-                    // coerce via the protocol then parse the resulting string.
-                    il.Emit(OpCodes.Call, ctx.Runtime!.StringCoercion.ToJsString);
                 }
                 else
                 {
@@ -60,6 +43,7 @@ public sealed class JSONStaticEmitter : IStaticTypeEmitterStrategy
                 }
                 else
                 {
+                    il.Emit(OpCodes.Call, ctx.Runtime!.StringCoercion.ToJsString);
                     il.Emit(OpCodes.Call, ctx.Runtime!.Json.RequireImplementation().Parse);
                 }
                 return true;
@@ -152,7 +136,7 @@ public sealed class JSONStaticEmitter : IStaticTypeEmitterStrategy
         if (runtime.Json.Implementation is not { } json) return false;
         MethodInfo? method = propertyName switch
         {
-            "parse"     => json.Parse,
+            "parse"     => json.ParseWithReviver,
             "stringify" => json.Stringify,
             "rawJSON"   => json.RawJson,
             "isRawJSON" => json.IsRawJson,
@@ -184,7 +168,7 @@ public sealed class JSONStaticEmitter : IStaticTypeEmitterStrategy
     /// </summary>
     internal static IEnumerable<(string Name, MethodInfo? Method, int Length)> EnumerateValueFormMethods(EmittedJsonImplementation? json)
     {
-        yield return ("parse",     json?.Parse, 2);
+        yield return ("parse",     json?.ParseWithReviver, 2);
         yield return ("stringify", json?.Stringify, 3);
         yield return ("rawJSON",   json?.RawJson, 1);
         yield return ("isRawJSON", json?.IsRawJson, 1);

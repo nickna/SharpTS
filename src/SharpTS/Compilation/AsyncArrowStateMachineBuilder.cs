@@ -450,7 +450,7 @@ public class AsyncArrowStateMachineBuilder : AsyncBuilderBase
     }
 
     public void DefineStubMethod(TypeBuilder programType, EmittedRuntime? runtime = null,
-        Action<ILGenerator, LocalBuilder, int>? initializeArguments = null)
+        Action<ILGenerator, LocalBuilder, int>? initializeArguments = null, bool strict = false)
     {
         // Build parameter types list
         var paramTypes = new List<Type>();
@@ -560,19 +560,28 @@ public class AsyncArrowStateMachineBuilder : AsyncBuilderBase
         // in the thread-local `_currentFunctionThis` before dispatching here, so
         // snapshot it into the dedicated OwnThisField. Snapshotting at stub entry
         // (synchronously, before any await) is what makes it survive state-machine
-        // suspension/resume on another thread. A null thread-local means a plain
-        // call → sloppy `this` (globalThis sentinel), matching
-        // LocalVariableResolver.LoadThis.
+        // suspension/resume on another thread. OrdinaryCallBindThis preserves
+        // even null in strict mode and boxes sloppy primitives exactly once.
         if (Arrow.HasOwnThis && runtime != null && OwnThisField != null)
         {
             il.Emit(OpCodes.Ldloca, smLocal);
             il.Emit(OpCodes.Ldsfld, runtime.FunctionValues.CurrentThisField);
-            var thisNotNull = il.DefineLabel();
-            il.Emit(OpCodes.Dup);
-            il.Emit(OpCodes.Brtrue, thisNotNull);
-            il.Emit(OpCodes.Pop);
-            il.Emit(OpCodes.Ldsfld, runtime.GlobalObject.SingletonField);
-            il.MarkLabel(thisNotNull);
+            if (!strict)
+            {
+                var useGlobal = il.DefineLabel();
+                var ready = il.DefineLabel();
+                il.Emit(OpCodes.Dup);
+                il.Emit(OpCodes.Brfalse, useGlobal);
+                il.Emit(OpCodes.Dup);
+                il.Emit(OpCodes.Isinst, runtime.Sentinels.UndefinedType);
+                il.Emit(OpCodes.Brtrue, useGlobal);
+                il.Emit(OpCodes.Call, runtime.BoxedPrimitives.ToObject);
+                il.Emit(OpCodes.Br, ready);
+                il.MarkLabel(useGlobal);
+                il.Emit(OpCodes.Pop);
+                il.Emit(OpCodes.Ldsfld, runtime.GlobalObject.SingletonField);
+                il.MarkLabel(ready);
+            }
             il.Emit(OpCodes.Stfld, OwnThisField);
         }
 

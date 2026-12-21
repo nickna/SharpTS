@@ -16,11 +16,27 @@ internal static class RuntimeJson
     private const int MaxCachedPropertyNames = 64;
 
     /// <summary>
+    /// Optional per-parse records for InternalizeJSONProperty. These remain
+    /// separate from the mutable guest objects visited by the reviver.
+    /// </summary>
+    internal sealed class ParseRecord
+    {
+        private Dictionary<string, ParseRecord>? _children;
+        public object? Value { get; set; }
+        public string? Source { get; set; }
+
+        public ParseRecord AddChild(string key) =>
+            (_children ??= [])[key] = new ParseRecord();
+
+        public ParseRecord? GetChild(string key) => _children?.GetValueOrDefault(key);
+    }
+
+    /// <summary>
     /// Parses JSON text into SharpTS runtime values. Throws
     /// <see cref="JsonException"/> on invalid input.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    public static object? Parse(string text)
+    public static object? Parse(string text, ParseRecord? record = null)
     {
         int byteCount = Encoding.UTF8.GetByteCount(text);
         byte[] rented = ArrayPool<byte>.Shared.Rent(Math.Max(byteCount, 1));
@@ -36,7 +52,7 @@ internal static class RuntimeJson
                 throw new JsonException("Expected a JSON value.");
 
             var propertyNames = new List<string>(8);
-            object? result = ParseValue(ref reader, propertyNames);
+            object? result = ParseValue(ref reader, propertyNames, record);
             if (reader.Read())
                 throw new JsonException("Additional text follows the JSON value.");
             return result;
@@ -52,12 +68,13 @@ internal static class RuntimeJson
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static object? ParseValue(
         ref Utf8JsonReader reader,
-        List<string> propertyNames)
+        List<string> propertyNames,
+        ParseRecord? record)
     {
-        return reader.TokenType switch
+        object? value = reader.TokenType switch
         {
-            JsonTokenType.StartObject => ParseObject(ref reader, propertyNames),
-            JsonTokenType.StartArray => ParseArray(ref reader, propertyNames),
+            JsonTokenType.StartObject => ParseObject(ref reader, propertyNames, record),
+            JsonTokenType.StartArray => ParseArray(ref reader, propertyNames, record),
             JsonTokenType.String => reader.GetString(),
             JsonTokenType.Number => reader.GetDouble(),
             JsonTokenType.True => true,
@@ -66,12 +83,28 @@ internal static class RuntimeJson
             _ => throw new JsonException(
                 $"Unexpected JSON token {reader.TokenType}.")
         };
+        if (record != null)
+        {
+            record.Value = value;
+            // ValueSpan retains escapes and number spelling, but omits quotes.
+            record.Source = reader.TokenType switch
+            {
+                JsonTokenType.String => "\"" + Encoding.UTF8.GetString(reader.ValueSpan) + "\"",
+                JsonTokenType.Number => Encoding.UTF8.GetString(reader.ValueSpan),
+                JsonTokenType.True => "true",
+                JsonTokenType.False => "false",
+                JsonTokenType.Null => "null",
+                _ => null
+            };
+        }
+        return value;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static SharpTSObject ParseObject(
         ref Utf8JsonReader reader,
-        List<string> propertyNames)
+        List<string> propertyNames,
+        ParseRecord? record)
     {
         var fields = new Dictionary<string, object?>();
         while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
@@ -87,7 +120,7 @@ internal static class RuntimeJson
             // Duplicate names overwrite the value but retain the first
             // insertion position, matching JSON.parse and the previous DOM
             // conversion path. "__proto__" remains an ordinary data property.
-            fields[propertyName] = ParseValue(ref reader, propertyNames);
+            fields[propertyName] = ParseValue(ref reader, propertyNames, record?.AddChild(propertyName));
         }
 
         if (reader.TokenType != JsonTokenType.EndObject)
@@ -98,11 +131,13 @@ internal static class RuntimeJson
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static SharpTSArray ParseArray(
         ref Utf8JsonReader reader,
-        List<string> propertyNames)
+        List<string> propertyNames,
+        ParseRecord? record)
     {
         var result = new SharpTSArray();
         while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
-            result.Add(ParseValue(ref reader, propertyNames));
+            result.Add(ParseValue(ref reader, propertyNames,
+                record?.AddChild(result.Length.ToString(System.Globalization.CultureInfo.InvariantCulture))));
 
         if (reader.TokenType != JsonTokenType.EndArray)
             throw new JsonException("Unexpected end of JSON array.");

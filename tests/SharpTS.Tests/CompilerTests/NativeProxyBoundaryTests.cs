@@ -74,8 +74,8 @@ public sealed class NativeProxyBoundaryTests
             AssertRejected(runtime, () => Call("InvokeValue", wrapper, new object?[] { empty, Array.Empty<object>() }), name);
         }
         var reviver = Activator.CreateInstance(assembly.GetType("$TSFunction")!, [null, typeof(NativeProxyBoundaryTests).GetMethod(nameof(Reviver))])!;
-        AssertRejected(runtime, () => Call("ApplyReviver", new Dictionary<string, object?> { ["value"] = proxy }, "value", reviver), "reviver proxy value");
-        AssertRejected(runtime, () => Call("ApplyReviver", proxy, "value", reviver), "reviver proxy holder");
+        AssertRejected(runtime, () => Call("ApplyReviver", new Dictionary<string, object?> { ["value"] = proxy }, "value", reviver, null), "reviver proxy value");
+        AssertRejected(runtime, () => Call("ApplyReviver", proxy, "value", reviver, null), "reviver proxy holder");
         proxy.Revoke();
         AssertRejected(runtime, () => Call("GetProperty", proxy, "value"), "revoked proxy");
         Assert.Equal(0, counters.Reads);
