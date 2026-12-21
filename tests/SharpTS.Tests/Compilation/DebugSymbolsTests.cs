@@ -516,17 +516,20 @@ public partial class DebugSymbolsTests
     {
         const string source = """
             function unpack(pair: number[]): number {
+              const _dest0 = pair.length;
               const [first, second] = pair;
-              return first + second;
+              return _dest0 + first + second;
             }
             unpack([1, 2]);
             """;
 
         var locals = AllLocals(CompileTypeScript(source, emitDebugSymbols: true));
 
+        Assert.Contains(locals, local => local.Name == "_dest0" && !local.Hidden);
         Assert.Contains(locals, local => local.Name == "first" && !local.Hidden);
         Assert.Contains(locals, local => local.Name == "second" && !local.Hidden);
-        Assert.All(locals.Where(local => local.Name.StartsWith("_dest")), local => Assert.True(local.Hidden));
+        var temporary = Assert.Single(locals, local => local.Name.StartsWith(Token.DestructuringTemporaryPrefix, StringComparison.Ordinal));
+        Assert.True(temporary.Hidden);
     }
 
     /// <summary>

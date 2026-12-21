@@ -9,6 +9,111 @@ namespace SharpTS.Tests.SharedTests;
 /// </summary>
 public class DestructuringTests
 {
+    [Theory, ModeData]
+    public void ArrayBinding_PreservesOuterName(ExecutionMode mode)
+    {
+        const string source = """
+            function run() {
+                const _dest0 = 7;
+                {
+                    const [a, b] = [1, 2];
+                    console.log(_dest0, a, b);
+                }
+            }
+            run();
+            """;
+
+        Assert.Equal("7 1 2\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void ArrayBinding_PreservesSameBlockNameAndWrites(ExecutionMode mode)
+    {
+        const string source = """
+            function run() {
+                let _dest0 = 7;
+                const [a, b] = [1, 2];
+                _dest0 += a;
+                console.log(_dest0, a, b);
+            }
+            run();
+            """;
+
+        Assert.Equal("8 1 2\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void ArrayBinding_ClosureReadsOuterBindingAfterBlockExit(ExecutionMode mode)
+    {
+        const string source = """
+            function capture() {
+                let _dest0 = 7;
+                let read = () => 0;
+                {
+                    const [a] = [2];
+                    read = () => _dest0 + a;
+                }
+                _dest0 = 10;
+                return read;
+            }
+            console.log(capture()());
+            """;
+
+        Assert.Equal("12\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void ObjectBinding_ComputedKeyAndDefaultPreserveSourceNames(ExecutionMode mode)
+    {
+        const string source = """
+            function run() {
+                const _dest0 = 7;
+                const _dest1 = "missing";
+                {
+                    const source: any = { present: 2 };
+                    const { [_dest1]: value = _dest0, ...rest } = source;
+                    console.log(value, rest.present, _dest0, _dest1);
+                }
+            }
+            run();
+            """;
+
+        Assert.Equal("7 2 7 missing\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void DestructuredLoop_PreservesSourceNamesAndPerIterationCaptures(ExecutionMode mode)
+    {
+        const string source = """
+            function run() {
+                const _dest0 = 7;
+                const reads: (() => number)[] = [];
+                for (const [_dest1] of [[1], [2]]) {
+                    reads.push(() => _dest0 + _dest1);
+                }
+                console.log(reads[0](), reads[1]());
+            }
+            run();
+            """;
+
+        Assert.Equal("8 9\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void DestructuringAssignment_CanWriteToSourceName(ExecutionMode mode)
+    {
+        const string source = """
+            function run() {
+                let _dest0 = 0, _dest1 = 0;
+                const pair = [_dest0, _dest1] = [3, 4];
+                console.log(_dest0, _dest1, pair[0], pair[1]);
+            }
+            run();
+            """;
+
+        Assert.Equal("3 4 3 4\n", TestHarness.Run(source, mode));
+    }
+
     #region Array Destructuring
 
     [Theory, ModeData]

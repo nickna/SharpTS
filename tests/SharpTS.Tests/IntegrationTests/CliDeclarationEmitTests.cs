@@ -5,6 +5,26 @@ namespace SharpTS.Tests.IntegrationTests;
 public class CliDeclarationEmitTests
 {
     [Fact]
+    public void DeclarationEmitKeepsSourceNamesResemblingDestructuringTemporaries()
+    {
+        using var dir = CliTestHelper.CreateTempDirectory();
+        dir.CreateFile("library.ts", """
+            export let _dest0: number = 7;
+            export var _destination: string = "home";
+            const [a, b] = [1, 2];
+            """);
+
+        var result = CliTestHelper.RunCli(
+            "--no-tsconfig --compile library.ts --emitDeclarationOnly --declarationDir types", dir.Path);
+
+        Assert.Equal(0, result.ExitCode);
+        var declaration = File.ReadAllText(dir.GetPath("types/library.d.ts"));
+        Assert.Contains("export declare let _dest0: number;", declaration);
+        Assert.Contains("export declare var _destination: string;", declaration);
+        Assert.DoesNotContain("<dest:", declaration);
+    }
+
+    [Fact]
     public void CompileEmitDeclarationOnlyWritesDtsWithoutAssembly()
     {
         using var dir = CliTestHelper.CreateTempDirectory();

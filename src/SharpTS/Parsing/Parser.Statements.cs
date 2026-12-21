@@ -331,7 +331,7 @@ public partial class Parser
     /// <summary>
     /// Parses a for...of loop with destructuring pattern in the variable position.
     /// Desugars: for (const [a, b] of iterable) { body }
-    /// Into: for (const _dest0 of iterable) { const [a, b] = _dest0; body }
+    /// Into: for (const temp of iterable) { const [a, b] = temp; body }
     /// </summary>
     private Stmt ParseDestructuringForOf(bool isAsync, bool isVar, bool isConst)
     {

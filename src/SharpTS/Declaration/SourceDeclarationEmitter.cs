@@ -326,12 +326,12 @@ public static class SourceDeclarationEmitter
                 case Stmt.Namespace @namespace:
                     EmitNamespace(@namespace, exportKind);
                     break;
-                case Stmt.Var variable when !variable.Name.Lexeme.StartsWith("_dest", StringComparison.Ordinal):
+                case Stmt.Var variable when !variable.Name.IsGeneratedTemporary:
                     EmitVariable(variable.Name.Lexeme, variable.TypeAnnotation,
                         variable.Initializer ?? variable.HoistTypeInferenceInitializer,
                         exportKind, isConst: false, isVar: variable.IsVar, resolvedType);
                     break;
-                case Stmt.Const constant:
+                case Stmt.Const constant when !constant.Name.IsGeneratedTemporary:
                     EmitVariable(constant.Name.Lexeme, constant.TypeAnnotation, constant.Initializer,
                         exportKind, isConst: true, isVar: false, resolvedType);
                     break;
