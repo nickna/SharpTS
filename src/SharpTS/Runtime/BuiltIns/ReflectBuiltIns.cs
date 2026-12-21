@@ -356,7 +356,7 @@ public static class ReflectBuiltIns
                     return RuntimeValue.FromBoxed(ObjectBuiltIns.PrototypeOf(interpreter, target));
                 if (target is SharpTSProxy or ISharpTSGeneratorFunctionValue or SharpTSGenerator or SharpTSAsyncGenerator
                     or SharpTSClassPrototype or SharpTSArrayGlobal or SharpTSClass or SharpTSFunctionPrototype
-                    or SharpTSArrayBuffer or SharpTSSharedArrayBuffer or SharpTSDomException)
+                    or SharpTSArrayBuffer or SharpTSSharedArrayBuffer or SharpTSDomException or SharpTSRegExp)
                     return RuntimeValue.FromBoxed(ObjectBuiltIns.PrototypeOf(interpreter, target));
                 return RuntimeValue.FromBoxed(target switch
                 {
@@ -398,6 +398,7 @@ public static class ReflectBuiltIns
                     SharpTSObject obj => obj.IsExtensible,
                     SharpTSInstance inst => inst.IsExtensible,
                     SharpTSArray arr => arr.IsExtensible,
+                    SharpTSRegExp regex => regex.IsExtensible,
                     SharpTSObjectPrototype objectPrototype => PropertyDescriptorStore.IsExtensible(objectPrototype),
                     SharpTSClassPrototype prototype => PropertyDescriptorStore.IsExtensible(prototype),
                     SharpTSStringPrototype or SharpTSNumberPrototype or SharpTSBooleanPrototype or SharpTSArrayPrototype
@@ -436,6 +437,9 @@ public static class ReflectBuiltIns
                         break;
                     case SharpTSInstance inst:
                         inst.PreventExtensions();
+                        break;
+                    case SharpTSRegExp regex:
+                        regex.PreventExtensions();
                         break;
                     case SharpTSArray arr:
                         arr.PreventExtensions();

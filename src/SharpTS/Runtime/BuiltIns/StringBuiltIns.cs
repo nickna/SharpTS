@@ -225,7 +225,7 @@ public static class StringBuiltIns
 
         object? splitter = interpreter.GetSymbolPropertyValue(
             separator, SharpTSSymbol.Split);
-        if (separator is SharpTSRegExp && splitter is BuiltInMethod)
+        if (separator is SharpTSRegExp { HasExplicitPrototype: false } && splitter is BuiltInMethod)
         {
             result = null;
             return false;
@@ -429,7 +429,7 @@ public static class StringBuiltIns
             object? splitter = interpreter.GetSymbolPropertyValue(
                 separatorValue, SharpTSSymbol.Split);
             if (splitter is not (null or SharpTSUndefined)
-                && !(separatorValue is SharpTSRegExp && splitter is BuiltInMethod))
+                && !(separatorValue is SharpTSRegExp { HasExplicitPrototype: false } && splitter is BuiltInMethod))
             {
                 if (splitter is not ISharpTSCallable callable)
                 {
@@ -454,7 +454,9 @@ public static class StringBuiltIns
                 : new SharpTSArray([(object?)str]));
         }
 
-        if (separatorValue is SharpTSRegExp regex)
+        // A replaced prototype can remove @@split entirely. In that case the
+        // separator follows ordinary string coercion despite its RegExp slots.
+        if (separatorValue is SharpTSRegExp { HasExplicitPrototype: false } regex)
         {
             if (limit == 0)
                 return RuntimeValue.FromObject(new SharpTSArray());

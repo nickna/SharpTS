@@ -1683,6 +1683,7 @@ public partial class RuntimeEmitter
                 runtime.Sentinels.UndefinedType,
                 runtime.FunctionValues.Type,
                 DateType: runtime.Dates.Implementation?.Type,
+                RegExpType: runtime.RegExps.Implementation?.Type,
                 Uint8ArrayType: runtime.TypedArrays.Implementation?.Uint8ArrayType,
                 NativeProxyRejection: runtime.ReflectedMethods.NativeProxyRejection
             )
@@ -1776,6 +1777,7 @@ public partial class RuntimeEmitter
                 runtime.ObjectPrototypes,
                 runtime.ObjectRead,
                 runtime.Promise,
+                runtime.RegExps,
                 runtime.Symbols,
                 runtime.FunctionValues.Type,
                 runtime.Sentinels.UndefinedType

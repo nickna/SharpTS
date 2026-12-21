@@ -1353,7 +1353,7 @@ public partial class Interpreter
                 "WeakMap" => left is SharpTSWeakMap,
                 "WeakSet" => left is SharpTSWeakSet,
                 "Date" => left is SharpTSDate,
-                "RegExp" => left is SharpTSRegExp,
+                "RegExp" => InstanceOfByPrototype(left, ctor),
                 "TextEncoder" => left is SharpTSTextEncoder,
                 "TextDecoder" => left is SharpTSTextDecoder,
                 "Promise" => left is SharpTSPromise || left is System.Threading.Tasks.Task,

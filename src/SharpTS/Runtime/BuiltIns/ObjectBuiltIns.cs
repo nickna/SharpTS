@@ -1425,8 +1425,9 @@ public static partial class ObjectBuiltIns
             SharpTSPromisePrototype promisePrototype
                 => promisePrototype.GetOwnPropertyDescriptor(propertyKey)
                     ?? GetBuiltInOwnPropertyDescriptor(interpreter, target, propertyKey),
-            SharpTSRegExp regex => regex.GetOwnPropertyDescriptor(propertyKey)
-                ?? GetBuiltInOwnPropertyDescriptor(interpreter, target, propertyKey),
+            // Method and flag lookups belong to the live prototype chain. An
+            // own-descriptor query must never invoke an inherited getter.
+            SharpTSRegExp regex => regex.GetOwnPropertyDescriptor(propertyKey),
             SharpTSError error => error.GetOwnPropertyDescriptor(propertyKey)
                 ?? GetBuiltInOwnPropertyDescriptor(interpreter, target, propertyKey),
             SharpTSGlobalThis globalThis => globalThis.IsDeletedProperty(propertyKey) ? null
@@ -2777,9 +2778,7 @@ public static partial class ObjectBuiltIns
         SharpTSPromiseSubclassInstance promiseSub => promiseSub.Klass.Prototype,
         SharpTSPromise promise => promise.IntrinsicConstructor?.PromiseRealm?.Prototype
             ?? interp?.GetPromisePrototype(),
-        // ECMA-262 §22.2.6: a RegExp instance's [[Prototype]] is the
-        // per-realm RegExp.prototype object, so `Object.getPrototypeOf(/x/)
-        // === RegExp.prototype` (the from-regexp-like tests assert this).
+        SharpTSRegExp { HasExplicitPrototype: true } regex => regex.ExplicitPrototype,
         SharpTSRegExp => interp?.GetRegExpPrototype(),
         SharpTSDate { IsPrototype: true } => interp?.GetObjectPrototype(),
         SharpTSDate => interp?.GetDatePrototype(),
@@ -2952,6 +2951,12 @@ public static partial class ObjectBuiltIns
                 array.SetExplicitPrototype(proto);
                 return true;
 
+            case SharpTSRegExp regex:
+                if (ReferenceEquals(PrototypeOf(interpreter, regex), proto)) return true;
+                if (!regex.IsExtensible || WouldCreatePrototypeCycle(interpreter, regex, proto)) return false;
+                regex.SetExplicitPrototype(proto);
+                return true;
+
             case SharpTSTypedArray typedArray:
                 if (ReferenceEquals(PrototypeOf(interpreter, typedArray), proto)) return true;
                 if (!PropertyDescriptorStore.IsExtensible(typedArray)) return false;
@@ -3056,7 +3061,7 @@ public static partial class ObjectBuiltIns
             candidate = candidate switch
             {
                 SharpTSObject or SharpTSArray or SharpTSTypedArray or SharpTSClassPrototype or SharpTSInstance or SharpTSArrayGlobal or SharpTSClass or SharpTSPromise
-                    or SharpTSFunctionPrototype or SharpTSNumberPrototype or SharpTSBooleanPrototype
+                    or SharpTSFunctionPrototype or SharpTSNumberPrototype or SharpTSBooleanPrototype or SharpTSRegExp
                     or SharpTSArrayIterator or SharpTSGenerator or SharpTSAsyncGenerator
                     or Dictionary<string, object?>
                     => PrototypeOf(interpreter, candidate),

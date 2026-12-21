@@ -66,6 +66,20 @@ public class SharpTSRegExp : ITypeCategorized
     private SharpTSObject Properties => _properties ??= CreateInitialProperties();
     private static readonly object InitialLastIndex = 0d;
     internal bool HasUnmaterializedLastIndex => _properties is null;
+
+    // Keep an explicit [[Prototype]] in the same lazy store as own properties.
+    // A null link differs from the implicit realm RegExp.prototype.
+    internal bool HasExplicitPrototype => _properties is { } properties
+        && (properties.Prototype is not null || properties.IsNullPrototype);
+    internal object? ExplicitPrototype => _properties?.Prototype;
+
+    internal void SetExplicitPrototype(object? prototype)
+    {
+        var properties = Properties;
+        properties.Prototype = prototype;
+        properties.IsNullPrototype = prototype is null;
+    }
+
     // ECMA-262 §22.2 defines `flags`/`global`/`unicode` as configurable
     // getters on RegExp.prototype — user code can override them
     // via `Object.defineProperty(rx, "flags", {get: ...})`. Without per-

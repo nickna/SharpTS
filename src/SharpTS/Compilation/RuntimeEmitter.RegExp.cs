@@ -59,8 +59,10 @@ public partial class RuntimeEmitter
 
     private readonly record struct RegExpExecInputs(
         MethodBuilder CreateException,
+        EmittedDescriptorStorageRuntime DescriptorStorage,
         MethodBuilder GetProperty,
         EmittedSymbolRuntime Symbols,
+        MethodBuilder TSFunctionGetMethodInfo,
         MethodBuilder TSFunctionInvokeWithThis,
         TypeBuilder TSFunctionType,
         ConstructorBuilder TSTypeErrorCtor,
@@ -206,11 +208,13 @@ public partial class RuntimeEmitter
         EmitRegExpTest(typeBuilder, regExp);
         EmitRegExpExec(
             typeBuilder,
-            regExp,
+            regExps,
             new RegExpExecInputs(
                 inputs.CreateException,
+                inputs.DescriptorStorage,
                 inputs.GetProperty,
                 inputs.Symbols,
+                inputs.TSFunctionGetMethodInfo,
                 inputs.TSFunctionInvokeWithThis,
                 inputs.TSFunctionType,
                 inputs.TSTypeErrorCtor,
@@ -852,8 +856,9 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ret);
     }
 
-    private void EmitRegExpExec(TypeBuilder typeBuilder, EmittedRegExpImplementation regExp, RegExpExecInputs inputs)
+    private void EmitRegExpExec(TypeBuilder typeBuilder, EmittedRegExpRuntime regExps, RegExpExecInputs inputs)
     {
+        var regExp = regExps.RequireImplementation();
         var method = typeBuilder.DefineMethod(
             "RegExpExec",
             MethodAttributes.Public | MethodAttributes.Static,
@@ -863,7 +868,8 @@ public partial class RuntimeEmitter
         regExp.Exec = method;
 
         var il = method.GetILGenerator();
-        var notRegExpLabel = il.DefineLabel();
+        var useIntrinsic = il.DefineLabel();
+        var ordinaryExec = il.DefineLabel();
         var regexpLocal = il.DeclareLocal(regExp.Type);
         var receiverLocal = il.DeclareLocal(_types.Object);
         var inputLocal = il.DeclareLocal(_types.String);
@@ -874,27 +880,27 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Stloc, inputLocal);
 
-        // var regexp = regex as $RegExp
+        // A species-created splitter can be a native RegExp inheriting a
+        // custom exec just as easily as an ordinary object.
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Isinst, regExp.Type);
         il.Emit(OpCodes.Stloc, regexpLocal);
-
-        // A non-$RegExp receiver still participates in the abstract
-        // RegExpExec operation: Get(exec), call it with the receiver as this,
-        // and validate the returned value. RegExp symbol protocols species-
-        // construct precisely these ordinary splitter objects.
         il.Emit(OpCodes.Ldloc, regexpLocal);
-        il.Emit(OpCodes.Brfalse, notRegExpLabel);
+        il.Emit(OpCodes.Brfalse, ordinaryExec);
+        EmitBranchIfIntrinsicRegExpExec(il, regExps,
+            new BranchIfIntrinsicRegExpExecInputs(inputs.DescriptorStorage, inputs.TSFunctionGetMethodInfo, inputs.TSFunctionType),
+            regexpLocal, useIntrinsic, ordinaryExec);
 
-        // return regexp.Exec(input)
+        il.MarkLabel(useIntrinsic);
         il.Emit(OpCodes.Ldloc, regexpLocal);
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Callvirt, regExp.InstanceExec);
         il.Emit(OpCodes.Ret);
 
-        il.MarkLabel(notRegExpLabel);
+        il.MarkLabel(ordinaryExec);
         EmitRegExpExecSlow(
             il,
+            regExp,
             new RegExpExecSlowInputs(
                 inputs.CreateException,
                 inputs.GetProperty,
@@ -1526,6 +1532,11 @@ public partial class RuntimeEmitter
             var intrinsicLabel = il.DefineLabel();
             il.Emit(OpCodes.Ldloc, regexpLocal);
             il.Emit(OpCodes.Brfalse, doneLabel);
+            // GetIndex already used the actual chain. A replacement prototype
+            // may supply the original function even after the default changed.
+            il.Emit(OpCodes.Ldloc, regexpLocal);
+            il.Emit(OpCodes.Call, inputs.DescriptorStorage.HasPrototypeEntry);
+            il.Emit(OpCodes.Brtrue, doneLabel);
             EmitBranchIfMatcherWraps(intrinsic, intrinsicLabel);
             il.Emit(OpCodes.Br, doneLabel);
 

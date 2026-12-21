@@ -510,6 +510,11 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Isinst, inputs.RegExps.RequireImplementation().Type);
             il.Emit(OpCodes.Brfalse, notRegExpForSymbolLabel);
+            // The ordinary walk already searched the chosen chain. Do not
+            // synthesize RegExp.prototype symbols after a miss on that chain.
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Call, inputs.DescriptorStorage.HasPrototypeEntry);
+            il.Emit(OpCodes.Brtrue, notRegExpForSymbolLabel);
 
             // Ordinary inherited symbol lookup precedes the intrinsic fallback.
             // This observes replacements such as

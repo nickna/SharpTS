@@ -1319,7 +1319,7 @@ public partial class Interpreter
         }
 
         if (obj is ISharpTSOwnPropertyObject or SharpTSObjectNamespace or SharpTSObjectPrototype
-            or SharpTSPromise { HasExplicitPrototype: true } || UsesPrimitivePrototypePropertyReads(obj))
+            or SharpTSRegExp or SharpTSPromise { HasExplicitPrototype: true } || UsesPrimitivePrototypePropertyReads(obj))
         {
             object key = ToPropertyKey(index);
             return RuntimeValue.FromBoxed(key is SharpTSSymbol symbol
@@ -1470,39 +1470,6 @@ public partial class Interpreter
 
         if (obj is ISharpTSSymbolPropertyBag && index is SharpTSSymbol)
             return RuntimeValue.Undefined;
-
-        // ECMA-262 §22.2.5: RegExp.prototype has well-known-symbol-keyed methods
-        // (@@match, @@matchAll, @@replace, @@search, @@split). These are bracket-only
-        // and don't appear in ResolveIndexTarget — dispatch them here.
-        if (obj is SharpTSRegExp regexObj && index is SharpTSSymbol regexSym)
-        {
-            // A user-set own symbol property (`re[Symbol.match] = false`) shadows
-            // the inherited RegExp.prototype well-known-symbol method — IsRegExp
-            // depends on this override winning.
-            if (regexObj.TryGetSymbolAccessor(regexSym, out var ownGetter, out _))
-            {
-                return ownGetter is null
-                    ? RuntimeValue.Undefined
-                    : RuntimeValue.FromBoxed(
-                        BindAccessorToObject(ownGetter, regexObj).Call(this, []));
-            }
-            if (regexObj.TryGetSymbolProperty(regexSym, out var ownSym))
-                return RuntimeValue.FromBoxed(ownSym);
-            var prototype = GetRegExpPrototype();
-            if (prototype.TryGetSymbolAccessor(regexSym, out var getter, out _))
-            {
-                return getter is null
-                    ? RuntimeValue.Undefined
-                    : RuntimeValue.FromBoxed(
-                        BindAccessorToObject(getter, regexObj).Call(this, []));
-            }
-            // Property Get returns the exact data-property value. Method-call
-            // evaluation binds the receiver later; binding here creates a new
-            // wrapper and breaks observable function identity.
-            return prototype.TryGetSymbolDataProperty(regexSym, out var member)
-                ? RuntimeValue.FromBoxed(member)
-                : RuntimeValue.Undefined;
-        }
 
         return RuntimeValue.FromBoxed(ResolveIndexTarget(obj, index) switch
         {

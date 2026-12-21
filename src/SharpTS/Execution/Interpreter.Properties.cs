@@ -486,6 +486,19 @@ public partial class Interpreter
             if (current is SharpTSProxy proxy)
                 return proxy.TrapGet(name, this, receiver);
 
+            if (current is SharpTSRegExp regex)
+            {
+                if (regex.TryGetProperty(name, out var ownValue))
+                    return ownValue;
+                if (regex.TryGetAccessor(name, out var getter, out _))
+                    return getter is null ? SharpTSUndefined.Instance
+                        : FunctionBuiltIns.CallWithThis(this, getter, receiver, []);
+                if (name == "flags" && !regex.HasExplicitPrototype && ReferenceEquals(receiver, regex))
+                    return RegExpBuiltIns.GetInheritedFlags(this, regex);
+                current = ObjectBuiltIns.PrototypeOf(this, regex);
+                continue;
+            }
+
             if (current is SharpTSDate date)
             {
                 if (TryReadDescriptor(date.GetOwnPropertyDescriptor(name), receiver, out var ownValue))
@@ -830,6 +843,8 @@ public partial class Interpreter
 
             if (current is SharpTSBuiltInConstructor nativeConstructor)
             {
+                if (name == "prototype" && nativeConstructor.Name == BuiltInNames.RegExp)
+                    return GetRegExpPrototype();
                 if (name == "prototype" && nativeConstructor.Name is BuiltInNames.Map or BuiltInNames.WeakMap)
                     return GetMapPrototype(nativeConstructor.Name == BuiltInNames.WeakMap);
                 if (TryReadDescriptor(GetBuiltInConstructorOverlayDescriptor(nativeConstructor, name),
@@ -1072,8 +1087,16 @@ public partial class Interpreter
             }
             if (current is SharpTSInstance instance)
                 return GetInstanceSymbolValue(instance, symbol);
-            if (current is SharpTSRegExp)
-                return PerformIndexGet(null!, current, symbol).ToObject();
+            if (current is SharpTSRegExp regex)
+            {
+                if (regex.TryGetSymbolAccessor(symbol, out var getter, out _))
+                    return getter is null ? SharpTSUndefined.Instance
+                        : FunctionBuiltIns.CallWithThis(this, getter, receiver, []);
+                if (regex.TryGetSymbolProperty(symbol, out var ownValue))
+                    return ownValue;
+                current = ObjectBuiltIns.PrototypeOf(this, regex);
+                continue;
+            }
             if (current is SharpTSArrayGlobal arrayGlobal)
             {
                 current = ObjectBuiltIns.PrototypeOf(this, arrayGlobal);
@@ -1150,6 +1173,12 @@ public partial class Interpreter
             {
                 if (array.HasOwnProperty(name)) return true;
                 obj = ObjectBuiltIns.PrototypeOf(this, array);
+                continue;
+            }
+            if (obj is SharpTSRegExp regex)
+            {
+                if (regex.HasOwnProperty(name)) return true;
+                obj = ObjectBuiltIns.PrototypeOf(this, regex);
                 continue;
             }
             if (obj is SharpTSDate date)
@@ -1246,8 +1275,7 @@ public partial class Interpreter
             }
             if (obj is SharpTSBuiltInConstructor nativeConstructor && nativeConstructor.GetMember(name) is not null)
                 return true;
-            // Non-record receivers (instances, built-ins like RegExp, boxed
-            // primitives): defer to Get semantics over the full chain from here.
+            // Remaining non-record receivers defer to Get over the full chain.
             // A defined result means present; this misses only a setter-only
             // accessor whose Get yields undefined, which does not arise for these
             // receiver kinds in practice.
@@ -1267,6 +1295,12 @@ public partial class Interpreter
         {
             if (current is SharpTSProxy prototypeProxy)
                 return prototypeProxy.TrapHas(symbol, this);
+            if (current is SharpTSRegExp regex)
+            {
+                if (regex.HasSymbolProperty(symbol)) return true;
+                current = ObjectBuiltIns.PrototypeOf(this, regex);
+                continue;
+            }
             if (current is SharpTSTypedArray typedArray)
             {
                 if (typedArray.GetOwnPropertyDescriptor(symbol) is not null) return true;
@@ -1547,7 +1581,7 @@ public partial class Interpreter
 
         if (obj is ISharpTSGeneratorFunctionValue or SharpTSGenerator or SharpTSAsyncGenerator
             or SharpTSArrayIterator or SharpTSMap or SharpTSWeakMap or SharpTSSet or SharpTSSuppressedError or SharpTSArrayBuffer
-            or SharpTSSharedArrayBuffer or SharpTSDomException or SharpTSDate)
+            or SharpTSSharedArrayBuffer or SharpTSDomException or SharpTSDate or SharpTSRegExp)
             return RuntimeValue.FromBoxed(GetPropertyValue(obj, get.Name.Lexeme));
 
         if (NeedsLiveFunctionPrototypeRead(obj, get.Name.Lexeme))
@@ -1768,47 +1802,6 @@ public partial class Interpreter
                 return RuntimeValue.FromBoxed(inheritedJsonValue);
         }
 
-        // RegExp instance: user-installed accessor (Object.defineProperty)
-        // wins over the built-in slot. ECMA-262 §22.2 declares
-        // flags/global/unicode configurable, so a throwing getter
-        // must fire and propagate. Has to live above the category-handler
-        // dispatch because the registered handler's `(obj, name) => member`
-        // shape can't reach the interpreter to invoke the user callable.
-        // Same channel handles `flags`, which by spec dynamically reads
-        // each individual flag accessor via Get — we route through the
-        // interpreter-aware overload of GetMember so user data-property
-        // overrides (`r.global = false`) propagate.
-        if (obj is SharpTSRegExp regex)
-        {
-            if (regex.TryGetAccessor(memberName, out var rxGetter, out _))
-                return rxGetter is null
-                    ? RuntimeValue.Undefined
-                    : RuntimeValue.FromBoxed(FunctionBuiltIns.CallWithThis(this, rxGetter, regex, []));
-            if (regex.TryGetProperty(memberName, out var ownValue))
-                return RuntimeValue.FromBoxed(ownValue);
-            if (memberName is "test" or "exec" or "hasIndices" or "global" or "ignoreCase"
-                or "multiline" or "dotAll" or "unicode" or "unicodeSets" or "sticky")
-            {
-                // Use the live method or accessor, including replacements inherited after deletion.
-                return RuntimeValue.FromBoxed(GetPropertyValue(GetRegExpPrototype(), memberName, regex));
-            }
-            if (memberName == "flags")
-                return RuntimeValue.FromBoxed(RegExpBuiltIns.GetInheritedFlags(this, regex));
-            // ECMA-262 §22.2.6.1: `constructor` is inherited from
-            // RegExp.prototype and must be the RegExp constructor itself, so
-            // `(/x/).constructor === RegExp` and the §22.2.4.1 IsRegExp
-            // brand check (`SameValue(newTarget, Get(O, "constructor"))`)
-            // hold. Return the singleton directly — faster than a prototype
-            // dictionary walk, and matches the compiled `$RegExp` behavior.
-            // An own `constructor` set by user code (`re.constructor = fn`,
-            // as RegExp.prototype[@@split]'s SpeciesConstructor test exercises)
-            // shadows the inherited one, so yield to it when present. The
-            // TryGetProperty probe is a cheap null check for the common case
-            // (no own properties) and only hits the dict when one was set.
-            if (memberName == "constructor")
-                return RuntimeValue.FromBoxed(RegExpConstructorObject);
-        }
-
         // Promise data methods and getters come from the live descriptor chain.
         // Member invocation supplies this; reading a method preserves its identity.
         if (obj is SharpTSPromise)
@@ -1846,27 +1839,6 @@ public partial class Interpreter
             if (member is BuiltInMethod { IsConstant: true } constantMember)
                 return RuntimeValue.FromBoxed(constantMember.CallBoxed(this, []));
             return RuntimeValue.FromBoxed(BindBuiltInMember(member, obj));
-        }
-
-        // RegExp instances inherit user-set properties from the realm
-        // RegExp.prototype (built-in prototype mutability, #801/#474-adjacent).
-        // Own properties/accessors and built-in members were already resolved
-        // above; this final fallback reaches user assignments such as
-        // `RegExp.prototype.enumerable = true` and user-defined prototype getters,
-        // so they are visible on `new RegExp()` (and on descriptor reads, which
-        // route through this same path). Built-in prototype accessors/methods are
-        // handled earlier, so they take precedence and are never shadowed here.
-        if (obj is SharpTSRegExp)
-        {
-            var rxProto = GetRegExpPrototype();
-            var rxProtoGetter = rxProto.GetGetter(memberName);
-            if (rxProtoGetter != null)
-            {
-                var bound = rxProtoGetter is SharpTSFunction rxFn ? rxFn.BindThis(obj) : rxProtoGetter;
-                return RuntimeValue.FromBoxed(bound.CallBoxed(this, []));
-            }
-            if (rxProto.Fields.ContainsKey(memberName))
-                return RuntimeValue.FromBoxed(rxProto.GetProperty(memberName));
         }
 
         // Every non-nullish built-in object ultimately inherits Object.prototype.
@@ -3405,7 +3377,7 @@ public partial class Interpreter
         if (TryAssignThroughDescriptor(own, regex, name, value, strictMode)) return;
         if (own is null)
         {
-            object? current = GetRegExpPrototype();
+            object? current = ObjectBuiltIns.PrototypeOf(this, regex);
             for (int depth = 0; depth < 64 && current is not (null or SharpTSUndefined); depth++)
             {
                 if (current is SharpTSProxy proxy)

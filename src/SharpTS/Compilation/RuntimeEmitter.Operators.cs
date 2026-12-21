@@ -46,6 +46,7 @@ public partial class RuntimeEmitter
         EmittedObjectPrototypeRuntime ObjectPrototypes,
         EmittedObjectReadRuntime ObjectRead,
         EmittedPromiseRuntime? Promise,
+        EmittedRegExpRuntime RegExps,
         EmittedSymbolRuntime Symbols,
         TypeBuilder TSFunctionType,
         Type UndefinedType
@@ -71,6 +72,7 @@ public partial class RuntimeEmitter
         Type UndefinedType,
         TypeBuilder TSFunctionType,
         Type? DateType,
+        Type? RegExpType,
         Type? Uint8ArrayType,
         MethodInfo? NativeProxyRejection
     );
@@ -1036,6 +1038,21 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Br, validPrototypeLabel);
         il.MarkLabel(notArrayClassLabel);
 
+        // A RegExp keeps its internal slots even after losing RegExp.prototype.
+        // Only the actual prototype chain determines instanceof membership.
+        if (inputs.RegExps.Implementation is { } regExp)
+        {
+            var notRegExpClass = il.DefineLabel();
+            il.Emit(OpCodes.Ldloc, classTypeLocal);
+            il.Emit(OpCodes.Ldtoken, regExp.Type);
+            il.Emit(OpCodes.Call, _types.TypeGetTypeFromHandle);
+            il.Emit(OpCodes.Bne_Un, notRegExpClass);
+            il.Emit(OpCodes.Ldsfld, inputs.RegExps.Prototype);
+            il.Emit(OpCodes.Stloc, targetProtoLocal);
+            il.Emit(OpCodes.Br, validPrototypeLabel);
+            il.MarkLabel(notRegExpClass);
+        }
+
         // User-class membership follows the guest chain, including changes to
         // a class prototype's parent when the instance itself was not mutated.
         // Failure to find the prototype is terminal for user classes.
@@ -1338,12 +1355,18 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Isinst, inputs.ArrayStorage.Type);
         il.Emit(OpCodes.Brtrue, ordinaryPrototypeHas);
-        // Date methods live on the mutable prototype. A deleted method
-        // must not reappear through the CLR method lookup below.
+        // Date and RegExp methods live on mutable prototypes. A missing
+        // method must not reappear through the CLR method lookup below.
         if (inputs.DateType is { } dateType)
         {
             il.Emit(OpCodes.Ldarg_1);
             il.Emit(OpCodes.Isinst, dateType);
+            il.Emit(OpCodes.Brtrue, ordinaryPrototypeHas);
+        }
+        if (inputs.RegExpType is { } regExpType)
+        {
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Isinst, regExpType);
             il.Emit(OpCodes.Brtrue, ordinaryPrototypeHas);
         }
         il.Emit(OpCodes.Ldarg_1);
