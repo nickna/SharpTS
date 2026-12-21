@@ -81,6 +81,16 @@ public sealed class EmittedArrayOperationsRuntime
         internal set => SetHandle(ref _fromAdapter, value);
     }
 
+    private MethodBuilder? _fromAsync;
+    internal MethodBuilder? FromAsync
+    {
+        get => _fromAsync;
+        set => SetHandle(ref _fromAsync, value!);
+    }
+
+    internal MethodBuilder RequireFromAsync() => _fromAsync
+        ?? throw new InvalidOperationException("Array.fromAsync was not enabled for this compilation.");
+
     private MethodBuilder? _of;
     public MethodBuilder Of
     {

@@ -550,6 +550,13 @@ public partial class TypeChecker
     private TypeInfo ResolveAwaitedType(TypeInfo type) => type switch
     {
         TypeInfo.Promise p => ResolveAwaitedType(p.ValueType),
+        TypeInfo.InstantiatedGeneric
+        {
+            GenericDefinition: TypeInfo.GenericInterface { Name: "PromiseLike" } definition,
+            TypeArguments: [var value]
+        } when _hasDefaultLibraries &&
+            ReferenceEquals(definition, _globalDeclarationEnvironment?.GetTypeBinding("PromiseLike")) =>
+            ResolveAwaitedType(value),
         TypeInfo.Instance instance when TryGetDefaultLibraryPromiseType(instance, out var promise) =>
             ResolveAwaitedType(promise.ValueType),
         TypeInfo.Union u => new TypeInfo.Union(

@@ -63,6 +63,8 @@ the constraint for each member. An invalid argument produces TS2344.
 | Operators and destructuring | ✅ | Optional chaining, nullish and logical assignment, spread/rest, array/object patterns |
 | Iterator helpers | ✅ | Both engines support `Iterator.from` and lazy `Iterator.concat` with early close. ESNext `zip` and `zipKeyed` have no runtime implementation. |
 | Core objects | ✅ | Object/Array/String/Number/Boolean/BigInt/Symbol/Math/JSON/Reflect APIs used by the maintained suite |
+| JSON source and raw values | ✅ | Both engines preserve primitive token text for revivers and support exact round trips with `JSON.rawJSON` and `JSON.isRawJSON`. [Library availability](docs/execution-modes.md#json-source-text-and-raw-values) |
+| `Array.fromAsync` | ✅ | Both engines collect async iterables, sync iterables and array-like inputs sequentially. [Ordering and compiled limitations](docs/execution-modes.md#collecting-values-with-arrayfromasync) |
 | Collections | ✅ | Map, Set, WeakMap, WeakSet, iterators, and async iterators. Map and WeakMap support `getOrInsert` and `getOrInsertComputed`. |
 | Date, RegExp, and Intl | ✅ | Broad current surface; locale results follow the host .NET globalization data. |
 | Binary data | ✅ | ArrayBuffer, SharedArrayBuffer, DataView, typed arrays, Atomics |

@@ -296,14 +296,18 @@ public static class BuiltInTypes
         };
     }
 
-    /// <summary>
-    /// Type signatures for static methods on the JSON namespace
-    /// </summary>
+    private static readonly TypeInfo.Record JsonParseContext = new(
+        new Dictionary<string, TypeInfo> { ["source"] = StringType }.ToFrozenDictionary(),
+        OptionalFields: new[] { "source" }.ToFrozenSet());
+
+    /// <summary>Type signatures for static methods on the JSON namespace.</summary>
     public static TypeInfo? GetJSONStaticMethodType(string name)
     {
         return name switch
         {
-            "parse" => new TypeInfo.Function([StringType], AnyType),
+            "parse" => new TypeInfo.Function(
+                [StringType, new TypeInfo.Function([StringType, AnyType, JsonParseContext], AnyType, ThisType: AnyType)],
+                AnyType, RequiredParams: 1),
             "stringify" => new TypeInfo.Function([AnyType], StringType),
             _ => null
         };

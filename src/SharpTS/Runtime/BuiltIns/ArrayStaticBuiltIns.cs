@@ -110,6 +110,16 @@ public static class ArrayStaticBuiltIns
                     : interpreter.ReadArrayLikeElements(iterable);
                 return RuntimeValue.FromObject(new SharpTSArray(elements) { IntrinsicPrototype = interpreter.GetArrayPrototype() });
             })
+            .MethodV2("fromAsync", 0, 3, 1, static (interpreter, receiver, args) =>
+            {
+                object? items = args.Length > 0 ? args[0].ToObject() : SharpTSUndefined.Instance;
+                object? mapper = args.Length > 1 ? args[1].ToObject() : SharpTSUndefined.Instance;
+                object? thisArg = args.Length > 2 ? args[2].ToObject() : SharpTSUndefined.Instance;
+                // Validation and iterator acquisition run inside the async function so even
+                // a throwing getter before the first await rejects the returned promise.
+                return RuntimeValue.FromObject(SharpTSAsyncFunction.StartInvocation(interpreter,
+                    () => interpreter.ArrayFromAsync(receiver.ToObject(), items, mapper, thisArg)));
+            })
             .MethodV2("of", 0, int.MaxValue, static (interpreter, _, args) =>
             {
                 // Array.of() creates an array from all arguments

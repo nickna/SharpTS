@@ -51,7 +51,7 @@ public partial class RuntimeEmitter
         IReadOnlyDictionary<string, JsonSerializationShape.Record> JsonScalarRecordShapes
     );
 
-    private void EmitJsonParse(TypeBuilder typeBuilder, EmittedJsonImplementation json, JsonParseInputs inputs)
+    private MethodBuilder EmitJsonParse(TypeBuilder typeBuilder, EmittedJsonImplementation json, JsonParseInputs inputs)
     {
         var method = typeBuilder.DefineMethod(
             "JsonParse",
@@ -61,17 +61,29 @@ public partial class RuntimeEmitter
         );
         json.Parse = method;
 
-        var il = method.GetILGenerator();
+        // Only a callable reviver requests a parse record tree. Ordinary parses
+        // retain their shape fast path and allocate no source-tracking state.
+        var core = typeBuilder.DefineMethod("JsonParseCore",
+            MethodAttributes.Private | MethodAttributes.Static,
+            _types.Object, [_types.Object, _types.DictionaryStringObject]);
+        var entry = method.GetILGenerator();
+        entry.Emit(OpCodes.Ldarg_0);
+        entry.Emit(OpCodes.Ldnull);
+        entry.Emit(OpCodes.Call, core);
+        entry.Emit(OpCodes.Ret);
+
+        var il = core.GetILGenerator();
         var resultLocal = il.DeclareLocal(_types.Object);
         var endLabel = il.DefineLabel();
 
-        // try { return JsonParseHelper(arg); }
+        // try { return JsonParseHelper(arg, records); }
         // catch (Exception ex) {
         //   if (ex is $ThrownValueException || ex.Data.Contains("__tsValue")) rethrow;
         //   throw $SyntaxError(ex.Message); // ECMA-262 24.5.1.1: parse failures throw SyntaxError
         // }
         il.BeginExceptionBlock();
         il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Call, EmitJsonParseHelper(
             typeBuilder,
             json,
@@ -115,6 +127,7 @@ public partial class RuntimeEmitter
         il.MarkLabel(endLabel);
         il.Emit(OpCodes.Ldloc, resultLocal);
         il.Emit(OpCodes.Ret);
+        return core;
     }
 
     private MethodBuilder EmitJsonParseHelper(TypeBuilder typeBuilder, EmittedJsonImplementation json, JsonParseHelperInputs inputs)
@@ -124,7 +137,7 @@ public partial class RuntimeEmitter
             "JsonParseHelper",
             MethodAttributes.Private | MethodAttributes.Static,
             _types.Object,
-            [_types.Object]
+            [_types.Object, _types.DictionaryStringObject]
         );
 
         var il = method.GetILGenerator();
@@ -132,13 +145,19 @@ public partial class RuntimeEmitter
         var (_, tryGetShape) = EmitJsonShapeAssociationHelpers(typeBuilder, json);
 
         // Carry a weakly associated closed shape only when the exact string
-        // instance came from the guarded shaped serializer.
+        // instance came from the guarded shaped serializer. Revivers require
+        // ordinary mutable containers even for those strings.
+        var skipShape = il.DefineLabel();
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Brtrue, skipShape);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldloca, shapeLocal);
         il.Emit(OpCodes.Call, tryGetShape);
         il.Emit(OpCodes.Pop);
+        il.MarkLabel(skipShape);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldloc, shapeLocal);
+        il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Call, EmitJsonParseStaticHelper(
             typeBuilder,
             new JsonParseStaticHelperInputs(
@@ -183,7 +202,7 @@ public partial class RuntimeEmitter
             "ParseJsonValue",
             MethodAttributes.Private | MethodAttributes.Static,
             _types.Object,
-            [_types.Object, _types.Object]
+            [_types.Object, _types.Object, _types.DictionaryStringObject]
         );
         method.SetImplementationFlags(MethodImplAttributes.AggressiveOptimization);
 
@@ -327,10 +346,12 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Throw);
 
         il.MarkLabel(gotTokenLabel);
-        // result = ParseValueFromReader(ref reader, propertyNames)
+        // The synthetic root holder uses the empty string as its sole key.
         il.Emit(OpCodes.Ldloca, readerLocal);
         il.Emit(OpCodes.Ldloc, propertyNamesLocal);
         il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Ldarg_2);
+        il.Emit(OpCodes.Ldstr, "");
         il.Emit(OpCodes.Call, parseValue);
         il.Emit(OpCodes.Stloc, resultLocal);
 
@@ -539,7 +560,7 @@ public partial class RuntimeEmitter
             "ParseValueFromReader",
             MethodAttributes.Private | MethodAttributes.Static,
             _types.Object,
-            [readerType.MakeByRefType(), propertyNamesType, _types.Object]
+            [readerType.MakeByRefType(), propertyNamesType, _types.Object, _types.DictionaryStringObject, _types.String]
         );
         method.SetImplementationFlags(MethodImplAttributes.AggressiveOptimization);
 
@@ -566,6 +587,9 @@ public partial class RuntimeEmitter
         var shapeLocal = il.DeclareLocal(_types.ObjectArray);
         var childShapeLocal = il.DeclareLocal(_types.Object);
         var parsedValueLocal = il.DeclareLocal(_types.Object);
+        var children = il.DeclareLocal(_types.DictionaryStringObject);
+        var finishContainer = il.DefineLabel();
+        var finishPrimitive = il.DefineLabel();
         var shapeIndexLocal = il.DeclareLocal(_types.Int32);
         var valueIndexLocal = il.DeclareLocal(_types.Int32);
         var valueCountLocal = il.DeclareLocal(_types.Int32);
@@ -634,6 +658,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Brtrue, shapedObjectLabel);
 
         il.MarkLabel(genericObjectLabel);
+        EmitBeginContainer();
         il.Emit(OpCodes.Newobj, _types.GetDefaultConstructor(_types.DictionaryStringObject));
         il.Emit(OpCodes.Stloc, dictLocal);
 
@@ -663,13 +688,15 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Ldnull);
+        il.Emit(OpCodes.Ldloc, children);
+        il.Emit(OpCodes.Ldloc, nameLocal);
         il.Emit(OpCodes.Call, method); // recursive
         il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.DictionaryStringObject, "set_Item", [_types.String, _types.Object]));
         il.Emit(OpCodes.Br, objLoop);
 
         il.MarkLabel(objEnd);
         il.Emit(OpCodes.Ldloc, dictLocal);
-        il.Emit(OpCodes.Ret);
+        il.Emit(OpCodes.Br, finishContainer);
 
         // --- Closed shaped object: parse directly into fixed scalar slots. ---
         il.MarkLabel(shapedObjectLabel);
@@ -738,6 +765,8 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldc_I4_1);
         il.Emit(OpCodes.Add);
         il.Emit(OpCodes.Ldelem_Ref);
+        il.Emit(OpCodes.Ldnull);
+        il.Emit(OpCodes.Ldnull);
         il.Emit(OpCodes.Call, method);
         il.Emit(OpCodes.Stloc, parsedValueLocal);
 
@@ -826,6 +855,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldelem_Ref);
         il.Emit(OpCodes.Stloc, childShapeLocal);
         il.MarkLabel(arrayShapeReady);
+        EmitBeginContainer();
         EmitNewJsonArray(il, inputs.ArrayCtor);
         il.Emit(OpCodes.Stloc, listLocal);
 
@@ -845,20 +875,37 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Ldloc, childShapeLocal);
+        il.Emit(OpCodes.Ldloc, children);
+        var indexReady = il.DefineLabel();
+        il.Emit(OpCodes.Ldloc, children);
+        il.Emit(OpCodes.Brfalse, indexReady);
+        il.Emit(OpCodes.Ldloc, listLocal);
+        il.Emit(OpCodes.Callvirt, _types.GetProperty(_types.ListOfObject, "Count").GetGetMethod()!);
+        il.Emit(OpCodes.Call, typeof(Convert).GetMethod(nameof(Convert.ToString), [typeof(int)])!);
+        il.Emit(OpCodes.Stloc, nameLocal);
+        il.MarkLabel(indexReady);
+        il.Emit(OpCodes.Ldloc, nameLocal);
         il.Emit(OpCodes.Call, method); // recursive
         il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.ListOfObject, "Add", [_types.Object]));
         il.Emit(OpCodes.Br, arrLoop);
 
         il.MarkLabel(arrEnd);
         il.Emit(OpCodes.Ldloc, listLocal);
-        il.Emit(OpCodes.Ret);
+        il.MarkLabel(finishContainer);
+        il.Emit(OpCodes.Stloc, parsedValueLocal);
+        var returnValue = il.DefineLabel();
+        il.Emit(OpCodes.Ldarg_3);
+        il.Emit(OpCodes.Brfalse, returnValue);
+        il.Emit(OpCodes.Ldloc, children);
+        var saveRecord = il.DefineLabel();
+        il.Emit(OpCodes.Br, saveRecord);
 
         // --- String ---
         il.MarkLabel(stringLabel);
         il.Emit(OpCodes.Pop);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Call, getStringMethod);
-        il.Emit(OpCodes.Ret);
+        il.Emit(OpCodes.Br, finishPrimitive);
 
         // --- Number → boxed double ---
         il.MarkLabel(numberLabel);
@@ -866,25 +913,75 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Call, getDoubleMethod);
         il.Emit(OpCodes.Box, _types.Double);
-        il.Emit(OpCodes.Ret);
+        il.Emit(OpCodes.Br, finishPrimitive);
 
         // --- True / False → boxed bool ---
         il.MarkLabel(trueLabel);
         il.Emit(OpCodes.Pop);
         il.Emit(OpCodes.Ldc_I4_1);
         il.Emit(OpCodes.Box, _types.Boolean);
-        il.Emit(OpCodes.Ret);
+        il.Emit(OpCodes.Br, finishPrimitive);
 
         il.MarkLabel(falseLabel);
         il.Emit(OpCodes.Pop);
         il.Emit(OpCodes.Ldc_I4_0);
         il.Emit(OpCodes.Box, _types.Boolean);
-        il.Emit(OpCodes.Ret);
+        il.Emit(OpCodes.Br, finishPrimitive);
 
         // --- Null / None / unhandled ---
         il.MarkLabel(nullLabel);
         il.Emit(OpCodes.Ldnull);
+
+        il.MarkLabel(finishPrimitive);
+        il.Emit(OpCodes.Stloc, parsedValueLocal);
+        il.Emit(OpCodes.Ldarg_3);
+        il.Emit(OpCodes.Brfalse, returnValue);
+
+        // ValueSpan is the original UTF-8 token, still escaped. For strings
+        // only, Utf8JsonReader excludes the two enclosing quotation marks.
+        var encoding = typeof(System.Text.Encoding);
+        var source = il.DeclareLocal(_types.String);
+        il.Emit(OpCodes.Call, encoding.GetProperty("UTF8")!.GetMethod!);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Call, readerType.GetProperty("ValueSpan")!.GetMethod!);
+        il.Emit(OpCodes.Callvirt, encoding.GetMethod("GetString", [typeof(ReadOnlySpan<byte>)])!);
+        il.Emit(OpCodes.Stloc, source);
+        var unquoted = il.DefineLabel();
+        il.Emit(OpCodes.Ldloc, parsedValueLocal);
+        il.Emit(OpCodes.Isinst, _types.String);
+        il.Emit(OpCodes.Brfalse, unquoted);
+        il.Emit(OpCodes.Ldstr, "\"");
+        il.Emit(OpCodes.Ldloc, source);
+        il.Emit(OpCodes.Ldstr, "\"");
+        il.Emit(OpCodes.Call, _types.GetMethod(_types.String, "Concat", _types.String, _types.String, _types.String));
+        il.Emit(OpCodes.Stloc, source);
+        il.MarkLabel(unquoted);
+        il.Emit(OpCodes.Ldloc, source);
+
+        // Each entry pairs the original value with its source or its child
+        // records. Assignment makes duplicate keys follow last-value-wins.
+        il.MarkLabel(saveRecord);
+        var detail = il.DeclareLocal(_types.Object);
+        il.Emit(OpCodes.Stloc, detail);
+        il.Emit(OpCodes.Ldarg_3);
+        il.Emit(OpCodes.Ldarg_S, (byte)4);
+        il.Emit(OpCodes.Ldloc, parsedValueLocal);
+        il.Emit(OpCodes.Ldloc, detail);
+        il.Emit(OpCodes.Newobj, typeof(Tuple<object, object>).GetConstructor([typeof(object), typeof(object)])!);
+        il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.DictionaryStringObject, "set_Item", _types.String, _types.Object));
+        il.MarkLabel(returnValue);
+        il.Emit(OpCodes.Ldloc, parsedValueLocal);
         il.Emit(OpCodes.Ret);
+
+        void EmitBeginContainer()
+        {
+            var noRecords = il.DefineLabel();
+            il.Emit(OpCodes.Ldarg_3);
+            il.Emit(OpCodes.Brfalse, noRecords);
+            il.Emit(OpCodes.Newobj, _types.DictionaryStringObjectCtor);
+            il.Emit(OpCodes.Stloc, children);
+            il.MarkLabel(noRecords);
+        }
 
         foreach (var parser in typedRecordParsers)
             EmitTypedRecordParser(parser.Fingerprint, parser.Shape, parser.Method);
@@ -1039,6 +1136,8 @@ public partial class RuntimeEmitter
                         parserIl.Emit(OpCodes.Ldloc, descriptorLocal);
                         parserIl.Emit(OpCodes.Ldc_I4, 2 + index * 2);
                         parserIl.Emit(OpCodes.Ldelem_Ref);
+                        parserIl.Emit(OpCodes.Ldnull);
+                        parserIl.Emit(OpCodes.Ldnull);
                         parserIl.Emit(OpCodes.Call, method);
                         parserIl.Emit(OpCodes.Stloc, fieldLocals[index]);
                         break;

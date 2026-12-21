@@ -79,11 +79,14 @@ public static class JSONBuiltIns
             : SharpTSUndefined.Instance;
         var text = interp.ToStringForBuiltInArgument(input);
         var reviver = args.Length > 1 ? args[1].ToObject() as ISharpTSCallable : null;
+        if (reviver is SharpTSProxy { IsCallable: false })
+            reviver = null;
+        var record = reviver != null ? new RuntimeJson.ParseRecord() : null;
 
         object? parsed;
         try
         {
-            parsed = RuntimeJson.Parse(text);
+            parsed = RuntimeJson.Parse(text, record);
         }
         catch (JsonException ex)
         {
@@ -101,7 +104,7 @@ public static class JSONBuiltIns
             // root through `this` and any in-place mutations the reviver makes
             // on `this` are visible to the surrounding walk.
             var root = new SharpTSObject(new Dictionary<string, object?> { [""] = parsed });
-            return RuntimeValue.FromBoxed(InternalizeJSONProperty(interp, root, "", reviver));
+            return RuntimeValue.FromBoxed(InternalizeJSONProperty(interp, root, "", reviver, record));
         }
 
         return RuntimeValue.FromBoxed(parsed);
@@ -114,9 +117,15 @@ public static class JSONBuiltIns
     /// with <c>this</c> = holder. When the value being walked is a Proxy,
     /// Get / OwnKeys / Set / Delete dispatch to the corresponding traps.
     /// </summary>
-    private static object? InternalizeJSONProperty(Interpreter interp, object? holder, string key, ISharpTSCallable reviver)
+    private static object? InternalizeJSONProperty(
+        Interpreter interp, object holder, string key, ISharpTSCallable reviver,
+        RuntimeJson.ParseRecord? record = null)
     {
         var val = HolderGet(holder, key, interp);
+        // An earlier callback can replace a sibling before its turn. A
+        // replacement container loses the original subtree's records too.
+        if (record != null && !PropertySemantics.SameValue(val, record.Value))
+            record = null;
 
         if (val is SharpTSArray arr)
         {
@@ -125,7 +134,7 @@ public static class JSONBuiltIns
             for (long i = 0; i < len; i++)
             {
                 var prop = i.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                var newElement = InternalizeJSONProperty(interp, val, prop, reviver);
+                var newElement = InternalizeJSONProperty(interp, val, prop, reviver, record?.GetChild(prop));
                 if (IsUndefinedRevive(newElement))
                     arr.DeletePropertyStrict(prop, strictMode: false);
                 else
@@ -187,7 +196,7 @@ public static class JSONBuiltIns
             var keys = obj.OwnEnumerableKeys().ToList();
             foreach (var prop in keys)
             {
-                var newElement = InternalizeJSONProperty(interp, val, prop, reviver);
+                var newElement = InternalizeJSONProperty(interp, val, prop, reviver, record?.GetChild(prop));
                 if (IsUndefinedRevive(newElement))
                     obj.DeleteProperty(prop);
                 else
@@ -207,8 +216,10 @@ public static class JSONBuiltIns
             }
         }
 
-        // Step 3: Call reviver with `this` = holder, args = (key, val).
-        return InvokeReviverWithHolder(interp, reviver, holder, key, val);
+        var context = new SharpTSObject(record?.Source is { } source
+            ? new Dictionary<string, object?> { ["source"] = source }
+            : []);
+        return FunctionBuiltIns.CallWithThis(interp, reviver, holder, [key, val, context]);
     }
 
     private static object? HolderGet(object? holder, string key, Interpreter interp)
@@ -226,13 +237,7 @@ public static class JSONBuiltIns
         }
     }
 
-    /// <summary>
-    /// JS undefined removes the property; JS null is preserved. In our
-    /// representation a function with no explicit return yields C# null,
-    /// which we conservatively also treat as "remove" to match the
-    /// pre-existing behavior of this path (an explicit <c>return null</c>
-    /// is indistinguishable from no return here — out of scope to refine).
-    /// </summary>
+    /// <summary>Only JS undefined removes the property. A null result is preserved.</summary>
     private static bool IsUndefinedRevive(object? v) => v is SharpTSUndefined;
 
     private static SharpTSPropertyDescriptor CreateDataPropertyDescriptor(object? value)
@@ -247,24 +252,6 @@ public static class JSONBuiltIns
             Configurable = true,
             HasConfigurable = true,
         };
-
-    private static object? InvokeReviverWithHolder(Interpreter interp, ISharpTSCallable reviver, object? holder, string key, object? val)
-    {
-        // Bind `this` = holder for the reviver call. The interpreter models
-        // both classic <c>function</c> declarations and function expressions
-        // through two related types:
-        //   - SharpTSFunction: <c>function name() {}</c> declarations.
-        //   - SharpTSArrowFunction: arrow functions AND function expressions
-        //     (the latter has <c>HasOwnThis=true</c>, the former false).
-        // True arrow functions capture <c>this</c> lexically and ignore any
-        // bind attempt; we forward to their plain Call. Both other shapes
-        // honor an explicit binding via their respective Bind helpers.
-        if (reviver is SharpTSFunction fn)
-            return fn.BindThis(holder).Call(interp, [key, val]);
-        if (reviver is SharpTSArrowFunction arrow && arrow.HasOwnThis && holder != null)
-            return arrow.Bind(holder).Call(interp, [key, val]);
-        return reviver.Call(interp, [key, val]);
-    }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static RuntimeValue StringifyJson(Interpreter interp, RuntimeValue _, ReadOnlySpan<RuntimeValue> args)

@@ -123,6 +123,11 @@ public partial class AsyncGeneratorMoveNextEmitter
         if (y.Value != null)
         {
             EmitSuspensionOperand(y.Value, valueTemp);
+            // AsyncGeneratorYield awaits its operand. Consumers of ordinary
+            // async iterators must preserve a promise-valued result.value.
+            _il.Emit(OpCodes.Ldloc, valueTemp);
+            EmitAwaitFromValueOnStack(_currentSuspensionState++);
+            _il.Emit(OpCodes.Stloc, valueTemp);
         }
         else
         {

@@ -53,6 +53,67 @@ public partial class TypeChecker
         }
     }
 
+    // The overloads combine three different input protocols in a generic
+    // union. Infer the element before contextualizing the mapper so the
+    // PromiseLike arm doesn't erase the index or the mapper return type.
+    private TypeInfo CheckArrayFromAsync(Expr.Call call)
+    {
+        var source = CheckExpr(call.Arguments[0]);
+        var element = FromAsyncElement(source);
+        if (call.Arguments[0] is Expr.ArrayLiteral or Expr.ObjectLiteral)
+            element = WidenLiteralType(element);
+        if (call.Arguments.Count > 1)
+        {
+            var callback = new TypeInfo.Function(
+                [ResolveAwaitedType(element), TypeInfo.Primitive.Number], TypeInfo.Any.Shared);
+            var mapper = CheckExprWithContext(call.Arguments[1], callback);
+            if (mapper is not TypeInfo.Undefined)
+            {
+                if (!IsCompatible(callback, mapper))
+                    throw new TypeCheckException($"Argument of type '{mapper}' is not assignable to parameter of type '{callback}'.",
+                        tsCode: "TS2345");
+                element = ResolveAwaitedType(GetCallableReturnType(mapper) ?? TypeInfo.Any.Shared);
+            }
+            if (call.Arguments.Count == 3)
+                CheckExpr(call.Arguments[2]);
+        }
+        return new TypeInfo.Promise(new TypeInfo.Array(element));
+    }
+
+    private TypeInfo FromAsyncElement(TypeInfo source)
+    {
+        if (source is TypeInfo.TypeParameter { Constraint: { } constraint })
+            source = constraint;
+        if (source is TypeInfo.Union union)
+            return CollapseOrCreateUnion(union.FlattenedTypes.Select(FromAsyncElement).ToList());
+        if (source is TypeInfo.InstantiatedGeneric generic &&
+            FlattenInstantiatedInterface(generic) is { } flattened)
+            source = flattened;
+        if (TryGetAsyncIterableElementType(source, out var asyncElement))
+            return asyncElement;
+        if (TryGetIterableElementType(source, out var syncElement))
+            return ResolveAwaitedType(syncElement);
+        if (source is TypeInfo.Tuple tuple)
+            return ResolveAwaitedType(Elements(tuple.ElementTypes));
+
+        if (GetMemberType(source, "length") is { } length && IsNumber(length))
+        {
+            var indexed = source switch
+            {
+                TypeInfo.Interface iface => iface.NumberIndexType ?? iface.StringIndexType,
+                TypeInfo.Record record => record.NumberIndexType ?? record.StringIndexType ?? Elements(
+                    record.Fields.Where(field => uint.TryParse(field.Key, out _)).Select(field => field.Value).ToList()),
+                TypeInfo.Instance => GetClassIndexType(source, TokenType.TYPE_NUMBER),
+                _ => null
+            };
+            return ResolveAwaitedType(indexed ?? TypeInfo.Unknown.Shared);
+        }
+        throw new TypeCheckException($"Argument of type '{source}' is not iterable or array-like.", tsCode: "TS2345");
+
+        static TypeInfo Elements(List<TypeInfo> types) =>
+            types.Count == 0 ? TypeInfo.Unknown.Shared : CollapseOrCreateUnion(types);
+    }
+
     /// <summary>
     /// Builds the structural shape of <c>IteratorResult&lt;T&gt;</c>: <c>{ value: T; done?: boolean }</c>.
     /// IteratorResult is a structural type in TS (a yield/return union); SharpTS keeps a single element

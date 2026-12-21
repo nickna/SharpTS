@@ -98,35 +98,24 @@ public partial class RuntimeEmitter
         }
     }
 
-    /// <summary>
-    /// Emits a collection consumer's incremental iterator loop. Acquisition and
-    /// stepping remain outside the consumer's catch; only processing an obtained
-    /// value owns IteratorClose. This is compiler construction code, not a guest
-    /// callback or a new emitted runtime metadata owner.
-    /// </summary>
-    private void EmitCollectionConsumerLoop(ILGenerator il, CollectionConsumerInputs inputs,
-        Action emitSource, Action<LocalBuilder, LocalBuilder> emitConsumer,
-        Label? arrayLikeFallback = null, Action<LocalBuilder>? convertValue = null)
+    // Keep acquisition independent of the loop so a suspending consumer can
+    // save the selected iterator record without repeating observable getters.
+    private (LocalBuilder Source, LocalBuilder Iterator, LocalBuilder Next, LocalBuilder Enumerator,
+        LocalBuilder Indexed, LocalBuilder IndexedLength) EmitAcquireCollectionIterator(
+        ILGenerator il, CollectionConsumerInputs inputs, Action emitSource, Label? arrayLikeFallback)
     {
         var source = il.DeclareLocal(_types.Object);
         var iteratorMethod = il.DeclareLocal(_types.Object);
         var iterator = il.DeclareLocal(_types.Object);
         var next = il.DeclareLocal(_types.Object);
-        var result = il.DeclareLocal(_types.Object);
         var enumerator = il.DeclareLocal(_types.IEnumerator);
         var indexedLength = il.DeclareLocal(_types.Int32);
         var indexed = il.DeclareLocal(_types.Boolean);
-        var value = il.DeclareLocal(_types.Object);
-        var index = il.DeclareLocal(_types.Int32);
         var absentMethod = il.DefineLabel();
         var invalidSource = il.DefineLabel();
         var nativeIterator = il.DefineLabel();
         var prepareIterator = il.DefineLabel();
         var loop = il.DefineLabel();
-        var nativeStep = il.DefineLabel();
-        var indexedStep = il.DefineLabel();
-        var consume = il.DefineLabel();
-        var done = il.DefineLabel();
 
         emitSource();
         il.Emit(OpCodes.Stloc, source);
@@ -244,6 +233,45 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Stloc, enumerator);
 
         il.MarkLabel(loop);
+        return (source, iterator, next, enumerator, indexed, indexedLength);
+
+        void EmitIndexedCarrier(Type type, MethodInfo length)
+        {
+            var nextCarrier = il.DefineLabel();
+            il.Emit(OpCodes.Ldloc, source);
+            il.Emit(OpCodes.Isinst, type);
+            il.Emit(OpCodes.Brfalse, nextCarrier);
+            il.Emit(OpCodes.Ldloc, source);
+            il.Emit(OpCodes.Castclass, type);
+            il.Emit(OpCodes.Callvirt, length);
+            il.Emit(OpCodes.Stloc, indexedLength);
+            il.Emit(OpCodes.Ldc_I4_1);
+            il.Emit(OpCodes.Stloc, indexed);
+            il.Emit(OpCodes.Br, loop);
+            il.MarkLabel(nextCarrier);
+        }
+    }
+
+    /// <summary>
+    /// Emits a collection consumer's incremental iterator loop. Acquisition and
+    /// stepping remain outside the consumer's catch; only processing an obtained
+    /// value owns IteratorClose.
+    /// </summary>
+    private void EmitCollectionConsumerLoop(ILGenerator il, CollectionConsumerInputs inputs,
+        Action emitSource, Action<LocalBuilder, LocalBuilder> emitConsumer,
+        Label? arrayLikeFallback = null, Action<LocalBuilder>? convertValue = null)
+    {
+        var (source, iterator, next, enumerator, indexed, indexedLength) =
+            EmitAcquireCollectionIterator(il, inputs, emitSource, arrayLikeFallback);
+        var result = il.DeclareLocal(_types.Object);
+        var value = il.DeclareLocal(_types.Object);
+        var index = il.DeclareLocal(_types.Int32);
+        var loop = il.DefineLabel();
+        var nativeStep = il.DefineLabel();
+        var indexedStep = il.DefineLabel();
+        var consume = il.DefineLabel();
+        var done = il.DefineLabel();
+        il.MarkLabel(loop);
         il.Emit(OpCodes.Ldloc, indexed);
         il.Emit(OpCodes.Brtrue, indexedStep);
         il.Emit(OpCodes.Ldloc, enumerator);
@@ -301,21 +329,5 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Stloc, index);
         il.Emit(OpCodes.Br, loop);
         il.MarkLabel(done);
-
-        void EmitIndexedCarrier(Type type, MethodInfo length)
-        {
-            var nextCarrier = il.DefineLabel();
-            il.Emit(OpCodes.Ldloc, source);
-            il.Emit(OpCodes.Isinst, type);
-            il.Emit(OpCodes.Brfalse, nextCarrier);
-            il.Emit(OpCodes.Ldloc, source);
-            il.Emit(OpCodes.Castclass, type);
-            il.Emit(OpCodes.Callvirt, length);
-            il.Emit(OpCodes.Stloc, indexedLength);
-            il.Emit(OpCodes.Ldc_I4_1);
-            il.Emit(OpCodes.Stloc, indexed);
-            il.Emit(OpCodes.Br, loop);
-            il.MarkLabel(nextCarrier);
-        }
     }
 }

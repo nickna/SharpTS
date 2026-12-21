@@ -6,6 +6,8 @@ namespace SharpTS.Compilation;
 public partial class RuntimeEmitter
 {
     private readonly record struct JsonParseWithReviverInputs(
+        MethodBuilder ParseCore,
+        MethodBuilder ObjectIs,
         MethodBuilder DeleteProperty,
         EmittedDescriptorStorageRuntime DescriptorStorage,
         MethodBuilder InvokeMethodUnwrapped,
@@ -16,8 +18,9 @@ public partial class RuntimeEmitter
         EmittedNumericCoercionRuntime NumericCoercion,
         MethodBuilder ObjectDefineProperty,
         MethodBuilder SetArrayElement,
-        MethodBuilder TSFunctionInvokeWithThis,
-        TypeBuilder TSFunctionType,
+        MethodBuilder InvokeMethod,
+        MethodBuilder TypeOf,
+        MethodBuilder ToJsString,
         Type UndefinedType,
         MethodInfo? NativeProxyRejection
     );
@@ -52,33 +55,27 @@ public partial class RuntimeEmitter
         var noReviverLabel = il.DefineLabel();
         var endLabel = il.DefineLabel();
 
-        // if (reviver == null) goto noReviverLabel
+        // The same entry point backs detached and direct two-argument calls.
+        // Coercion happens after argument evaluation and outside the parser's
+        // SyntaxError boundary, so a user toString can throw its own error.
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Call, inputs.ToJsString);
+        il.Emit(OpCodes.Starg_S, (byte)0);
+        // Non-callable revivers (including undefined) use the ordinary parser.
         il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Call, inputs.TypeOf);
+        il.Emit(OpCodes.Ldstr, "function");
+        il.Emit(OpCodes.Call, _types.StringOpEquality);
         il.Emit(OpCodes.Brfalse, noReviverLabel);
 
-        // parsed = JsonParse(unassociatedCopy(text)). A reviver must walk the
-        // ordinary Dictionary/List graph. Breaking string identity here keeps
-        // the closed-shape fast path exclusive to the no-reviver overload.
+        var records = il.DeclareLocal(_types.DictionaryStringObject);
+        il.Emit(OpCodes.Newobj, _types.DictionaryStringObjectCtor);
+        il.Emit(OpCodes.Stloc, records);
         var parsedLocal = il.DeclareLocal(_types.Object);
-        var parseNormallyLabel = il.DefineLabel();
-        var parsedReadyLabel = il.DefineLabel();
         il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Brfalse, parseNormallyLabel);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Callvirt, _types.GetMethodNoParams(_types.Object, "ToString"));
-        il.Emit(OpCodes.Callvirt,
-            _types.GetMethod(_types.String, "ToCharArray", Type.EmptyTypes));
-        il.Emit(OpCodes.Newobj,
-            _types.GetConstructor(_types.String, _types.MakeArrayType(_types.Char)));
-        il.Emit(OpCodes.Call, json.Parse);
+        il.Emit(OpCodes.Ldloc, records);
+        il.Emit(OpCodes.Call, inputs.ParseCore);
         il.Emit(OpCodes.Stloc, parsedLocal);
-        il.Emit(OpCodes.Br, parsedReadyLabel);
-
-        il.MarkLabel(parseNormallyLabel);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Call, json.Parse);
-        il.Emit(OpCodes.Stloc, parsedLocal);
-        il.MarkLabel(parsedReadyLabel);
 
         // root = new Dictionary<string, object?> { [""] = parsed };
         var rootLocal = il.DeclareLocal(_types.DictionaryStringObject);
@@ -89,10 +86,11 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldloc, parsedLocal);
         il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.DictionaryStringObject, "set_Item", [_types.String, _types.Object]));
 
-        // return ApplyReviver(root, "", reviver)
+        // return ApplyReviver(root, "", reviver, records)
         il.Emit(OpCodes.Ldloc, rootLocal);
         il.Emit(OpCodes.Ldstr, "");
         il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Ldloc, records);
         il.Emit(OpCodes.Call, applyReviver);
         il.Emit(OpCodes.Br, endLabel);
 
@@ -106,14 +104,14 @@ public partial class RuntimeEmitter
     }
 
     /// <summary>
-    /// Emits the recursive <c>ApplyReviver(holder, key, reviver) -&gt; object?</c>
+    /// Emits the recursive <c>ApplyReviver(holder, key, reviver, records) -&gt; object?</c>
     /// helper. Implements ECMA-262 25.5.1.1.1 InternalizeJSONProperty:
     /// <list type="number">
     ///   <item>val = Get(holder, key) — Proxy <c>get</c> trap when holder is a Proxy.</item>
     ///   <item>If val is iterable (Dictionary / List / Proxy), iterate own keys
     ///     (Proxy <c>ownKeys</c> trap when val is a Proxy). For each key,
     ///     recurse and either Set or Delete on val (Proxy traps when applicable).</item>
-    ///   <item>Call reviver with <c>this</c> = holder, args = (key, val).</item>
+    ///   <item>Call reviver with <c>this</c> = holder, args = (key, val, context).</item>
     /// </list>
     /// All Proxy interactions go through <see cref="EmitProxyTypeCheck"/> and
     /// reflection on the proxy's runtime type — no compile-time SharpTS.dll
@@ -125,7 +123,7 @@ public partial class RuntimeEmitter
             "ApplyReviver",
             MethodAttributes.Private | MethodAttributes.Static,
             _types.Object,
-            [_types.Object, _types.Object, _types.Object]
+            [_types.Object, _types.String, _types.Object, _types.DictionaryStringObject]
         );
 
         var il = method.GetILGenerator();
@@ -139,6 +137,48 @@ public partial class RuntimeEmitter
             ldKey: () => il.Emit(OpCodes.Ldarg_1)
         );
         il.Emit(OpCodes.Stloc, valLocal);
+
+        // A previous callback can change a later property. SameValue also
+        // distinguishes signed zeros and checks identity for containers.
+        // Do not propagate child records through a replacement container.
+        var context = il.DeclareLocal(_types.DictionaryStringObject);
+        il.Emit(OpCodes.Newobj, _types.DictionaryStringObjectCtor);
+        il.Emit(OpCodes.Stloc, context);
+        var entry = il.DeclareLocal(_types.Object);
+        var pairType = typeof(Tuple<object, object>);
+        var pair = il.DeclareLocal(pairType);
+        var detail = il.DeclareLocal(_types.Object);
+        var readChildren = il.DefineLabel();
+        il.Emit(OpCodes.Ldarg_3);
+        il.Emit(OpCodes.Brfalse, readChildren);
+        il.Emit(OpCodes.Ldarg_3);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Ldloca, entry);
+        il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.DictionaryStringObject, "TryGetValue",
+            _types.String, _types.Object.MakeByRefType()));
+        il.Emit(OpCodes.Brfalse, readChildren);
+        il.Emit(OpCodes.Ldloc, entry);
+        il.Emit(OpCodes.Castclass, pairType);
+        il.Emit(OpCodes.Stloc, pair);
+        il.Emit(OpCodes.Ldloc, pair);
+        il.Emit(OpCodes.Callvirt, pairType.GetProperty("Item1")!.GetMethod!);
+        il.Emit(OpCodes.Ldloc, valLocal);
+        il.Emit(OpCodes.Call, inputs.ObjectIs);
+        il.Emit(OpCodes.Brfalse, readChildren);
+        il.Emit(OpCodes.Ldloc, pair);
+        il.Emit(OpCodes.Callvirt, pairType.GetProperty("Item2")!.GetMethod!);
+        il.Emit(OpCodes.Stloc, detail);
+        il.Emit(OpCodes.Ldloc, detail);
+        il.Emit(OpCodes.Isinst, _types.String);
+        il.Emit(OpCodes.Brfalse, readChildren);
+        il.Emit(OpCodes.Ldloc, context);
+        il.Emit(OpCodes.Ldstr, "source");
+        il.Emit(OpCodes.Ldloc, detail);
+        il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.DictionaryStringObject, "set_Item", _types.String, _types.Object));
+        il.MarkLabel(readChildren);
+        il.Emit(OpCodes.Ldloc, detail);
+        il.Emit(OpCodes.Isinst, _types.DictionaryStringObject);
+        il.Emit(OpCodes.Starg_S, (byte)3);
 
         var afterIterLabel = il.DefineLabel();
 
@@ -165,15 +205,11 @@ public partial class RuntimeEmitter
 
         il.MarkLabel(afterIterLabel);
 
-        // ECMA-262 step 3: Call reviver with `this` = holder, args = (key, val).
-        // Function expressions emit a leading `__this` parameter; raw Invoke
-        // would shift the args. InvokeWithThis takes (thisArg, args) and
-        // handles the prepend correctly (see SharpTSProxy.InvokeTrap and
-        // $TSFunction.InvokeWithThis for the parameter-name detection).
+        // Call reviver with `this` = holder, args = (key, val, context).
+        // Ordinary calls, bound functions and callable proxies share dispatch.
+        il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldarg_2);
-        il.Emit(OpCodes.Castclass, inputs.TSFunctionType);
-        il.Emit(OpCodes.Ldarg_0);   // thisArg = holder
-        il.Emit(OpCodes.Ldc_I4_2);
+        il.Emit(OpCodes.Ldc_I4_3);
         il.Emit(OpCodes.Newarr, _types.Object);
         il.Emit(OpCodes.Dup);
         il.Emit(OpCodes.Ldc_I4_0);
@@ -183,7 +219,11 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldc_I4_1);
         il.Emit(OpCodes.Ldloc, valLocal);
         il.Emit(OpCodes.Stelem_Ref);
-        il.Emit(OpCodes.Callvirt, inputs.TSFunctionInvokeWithThis);
+        il.Emit(OpCodes.Dup);
+        il.Emit(OpCodes.Ldc_I4_2);
+        il.Emit(OpCodes.Ldloc, context);
+        il.Emit(OpCodes.Stelem_Ref);
+        il.Emit(OpCodes.Call, inputs.InvokeMethod);
         il.Emit(OpCodes.Ret);
 
         return method;
@@ -279,6 +319,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldloc, valLocal);
         il.Emit(OpCodes.Ldloc, arrayProp);
         il.Emit(OpCodes.Ldarg_2);
+        il.Emit(OpCodes.Ldarg_3);
         il.Emit(OpCodes.Call, applyReviverMethod);
         il.Emit(OpCodes.Stloc, arrayElement);
 
@@ -288,7 +329,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Isinst, inputs.UndefinedType);
         il.Emit(OpCodes.Brtrue, arrayDeleteLabel);
 
-        var arrayDescriptor = EmitReviverDataDescriptor(il, inputs.DescriptorStorage, arrayElement);
+        var arrayDescriptor = EmitWritableDataDescriptor(il, inputs.DescriptorStorage, arrayElement);
         il.Emit(OpCodes.Ldloc, valLocal);
         il.Emit(OpCodes.Ldloc, arrayProp);
         il.Emit(OpCodes.Ldloc, arrayDescriptor);
@@ -365,6 +406,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldloc, valLocal);
         il.Emit(OpCodes.Ldloc, propLocal);
         il.Emit(OpCodes.Ldarg_2);
+        il.Emit(OpCodes.Ldarg_3);
         il.Emit(OpCodes.Call, applyReviverMethod);
         il.Emit(OpCodes.Stloc, newElemLocal);
 
@@ -383,7 +425,7 @@ public partial class RuntimeEmitter
         // CreateDataProperty uses [[DefineOwnProperty]], not [[Set]]. Route
         // through ObjectDefineProperty so Proxy defineProperty traps observe
         // each revived child. All CreateDataProperty attributes are true.
-        var createDescLocal = EmitReviverDataDescriptor(il, inputs.DescriptorStorage, newElemLocal);
+        var createDescLocal = EmitWritableDataDescriptor(il, inputs.DescriptorStorage, newElemLocal);
         il.Emit(OpCodes.Ldloc, valLocal);
         il.Emit(OpCodes.Ldloc, propLocal);
         il.Emit(OpCodes.Ldloc, createDescLocal);
@@ -468,6 +510,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldloc, valLocal);
         il.Emit(OpCodes.Ldloc, propLocal);
         il.Emit(OpCodes.Ldarg_2);
+        il.Emit(OpCodes.Ldarg_3);
         il.Emit(OpCodes.Call, applyReviverMethod);
         il.Emit(OpCodes.Stloc, newElemLocal);
 
@@ -522,7 +565,7 @@ public partial class RuntimeEmitter
         // CreateDataProperty ignores a refusal from an ordinary object.
         // The descriptor has only data fields, so this cannot invoke a setter.
         il.BeginExceptionBlock();
-        var descriptor = EmitReviverDataDescriptor(il, inputs.DescriptorStorage, newElemLocal);
+        var descriptor = EmitWritableDataDescriptor(il, inputs.DescriptorStorage, newElemLocal);
         il.Emit(OpCodes.Ldloc, valLocal);
         il.Emit(OpCodes.Ldloc, propLocal);
         il.Emit(OpCodes.Ldloc, descriptor);
@@ -531,33 +574,6 @@ public partial class RuntimeEmitter
         il.BeginCatchBlock(inputs.ThrownValueType);
         il.Emit(OpCodes.Pop);
         il.EndExceptionBlock();
-    }
-
-    private LocalBuilder EmitReviverDataDescriptor(
-        ILGenerator il, EmittedDescriptorStorageRuntime descriptors, LocalBuilder value)
-    {
-        var descriptor = il.DeclareLocal(_types.DictionaryStringObject);
-        il.Emit(OpCodes.Newobj, _types.DictionaryStringObjectCtor);
-        il.Emit(OpCodes.Stloc, descriptor);
-        // CreateDataProperty has no observable descriptor conversion. Keep
-        // omitted fields absent even if a reviver modified Object.prototype.
-        il.Emit(OpCodes.Ldloc, descriptor);
-        il.Emit(OpCodes.Ldnull);
-        il.Emit(OpCodes.Call, descriptors.SetPrototype);
-        var setItem = _types.GetMethod(_types.DictionaryStringObject, "set_Item", _types.String, _types.Object);
-        il.Emit(OpCodes.Ldloc, descriptor);
-        il.Emit(OpCodes.Ldstr, "value");
-        il.Emit(OpCodes.Ldloc, value);
-        il.Emit(OpCodes.Callvirt, setItem);
-        foreach (var attribute in new[] { "writable", "enumerable", "configurable" })
-        {
-            il.Emit(OpCodes.Ldloc, descriptor);
-            il.Emit(OpCodes.Ldstr, attribute);
-            il.Emit(OpCodes.Ldc_I4_1);
-            il.Emit(OpCodes.Box, _types.Boolean);
-            il.Emit(OpCodes.Callvirt, setItem);
-        }
-        return descriptor;
     }
 
     /// <summary>Revives the enumerable own keys of parsed objects and replacement instances.</summary>
@@ -606,6 +622,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldloc, valLocal);
         il.Emit(OpCodes.Ldloc, propLocal);
         il.Emit(OpCodes.Ldarg_2);
+        il.Emit(OpCodes.Ldarg_3);
         il.Emit(OpCodes.Call, applyReviverMethod);
         il.Emit(OpCodes.Stloc, newElemLocal);
 

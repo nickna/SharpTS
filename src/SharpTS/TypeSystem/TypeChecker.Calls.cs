@@ -816,11 +816,20 @@ public partial class TypeChecker
             }
         }
 
-        // Handle Array.isArray()
+        // Handle Array static methods.
         if (call.Callee is Expr.Get arrGet &&
             arrGet.Object is Expr.Variable arrVar &&
             arrVar.Name.Lexeme == "Array")
         {
+            if (arrGet.Name.Lexeme == "fromAsync" && call.TypeArgs is not { Count: > 0 } &&
+                call.Arguments.Count is >= 1 and <= 3 && !call.Arguments.Any(arg => arg is Expr.Spread) &&
+                ReferenceEquals(_environment.GetValueBinding("Array"), _defaultLibraryArrayBinding) &&
+                (!_hasDefaultLibraries || _environment.GetTypeBinding("ArrayConstructor") is TypeInfo.Interface ctor &&
+                    ctor.Members.ContainsKey("fromAsync")))
+            {
+                result = CheckArrayFromAsync(call);
+                return true;
+            }
             var methodType = BuiltInTypes.GetArrayStaticMethodType(arrGet.Name.Lexeme);
             if (methodType is TypeInfo.Function arrMethodType)
             {
@@ -845,12 +854,19 @@ public partial class TypeChecker
         // Handle JSON.parse(), JSON.stringify()
         if (call.Callee is Expr.Get jsonGet &&
             jsonGet.Object is Expr.Variable jsonVar &&
-            jsonVar.Name.Lexeme == "JSON")
+            jsonVar.Name.Lexeme == "JSON" &&
+            ReferenceEquals(_environment.GetValueBinding("JSON"), _defaultLibraryJsonBinding))
         {
             var methodType = BuiltInTypes.GetJSONStaticMethodType(jsonGet.Name.Lexeme);
             if (methodType is TypeInfo.Function jsonMethodType)
             {
-                foreach (var arg in call.Arguments) CheckExpr(arg);
+                for (int i = 0; i < call.Arguments.Count; i++)
+                {
+                    if (i == 1 && jsonGet.Name.Lexeme == "parse" && (!_hasDefaultLibraries || _hasJsonSourceLibrary))
+                        CheckExprWithContext(call.Arguments[i], jsonMethodType.ParamTypes[i]);
+                    else
+                        CheckExpr(call.Arguments[i]);
+                }
                 { result = jsonMethodType.ReturnType; return true; }
             }
         }
