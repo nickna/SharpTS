@@ -290,6 +290,9 @@ public class SharpTSAsyncGenerator : ITypeCategorized, ISharpTSOwnPropertyObject
 
     private async Task<object?> PlainYieldAsync(object? value)
     {
+        // AsyncGeneratorYield adopts the operand before exposing the step. An
+        // arbitrary async iterator may instead put a Promise directly in value.
+        value = await _interpreter.AwaitQueuedIterationValue(value);
         GeneratorResume resume = await SuspendAtYieldAsync(value);
         // The resumed yield evaluates to the sent value; an abrupt resume (return/throw) is realized as
         // the control-flow exception that unwinds the body's own try/finally blocks (§27.5.3.4).

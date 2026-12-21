@@ -34,6 +34,7 @@ rules—must be documented and tested rather than described as unconditional equ
 | Primitive and special types | ✅ | `string`, `number`, `boolean`, `bigint`, `symbol`, `null`, `undefined`, `void`, `any`, `unknown`, `never`, `object` |
 | Structured types | ✅ | Objects, arrays, tuples, readonly forms, index signatures, optional properties, call and construct signatures |
 | Type composition | ✅ | Unions, intersections, aliases, literal types, `keyof`, indexed access, mapped/conditional types, `typeof` in type position |
+| Template literal types | ⚠️ | Each expansion supports up to 10,000 combinations (TS2590), 1,048,576 UTF-16 code units of aggregate text and 100,000 placeholders (TS2589). See [limits and measurements](docs/performance/typescript-checker-4194-4195.md). |
 | Generics | ✅ | Generic functions, classes, interfaces, constraints, inference, variance annotations, and variadic tuples |
 | Narrowing | ✅ | `typeof`, `instanceof`, discriminants, property checks, user predicates, assertion functions, and control-flow narrowing |
 | Classes and interfaces | ✅ | Inheritance, structural compatibility, private/protected branding, abstract members, accessors, static blocks, `#private`, parameter properties |
@@ -49,6 +50,10 @@ SharpTS deliberately keeps its own defaults where .NET output makes TypeScript e
 irrelevant: `strictNullChecks` defaults on, most other strictness flags default off,
 `strictFunctionTypes` defaults off, and `target`/`module` do not select IL behavior.
 
+In distributive conditional types, SharpTS follows TypeScript 7.1 when checking dependent
+constraints. A bound on the original union alone cannot prove that a type argument satisfies
+the constraint for each member. An invalid argument produces TS2344.
+
 ## 3. JavaScript runtime APIs
 
 | Area | Status | Notes |
@@ -56,6 +61,8 @@ irrelevant: `strictNullChecks` defaults on, most other strictness flags default 
 | Control flow and exceptions | ✅ | Loops, labels, switch, `try`/`catch`/`finally`, guest `throw`, optional catch binding |
 | Operators and destructuring | ✅ | Optional chaining, nullish and logical assignment, spread/rest, array/object patterns |
 | Core objects | ✅ | Object/Array/String/Number/Boolean/BigInt/Symbol/Math/JSON/Reflect APIs used by the maintained suite |
+| JSON source and raw values | ✅ | Both engines preserve primitive token text for revivers and support exact round trips with `JSON.rawJSON` and `JSON.isRawJSON`. [Library availability](docs/execution-modes.md#json-source-text-and-raw-values) |
+| `Array.fromAsync` | ✅ | Both engines collect async iterables, sync iterables and array-like inputs sequentially. [Ordering and compiled limitations](docs/execution-modes.md#collecting-values-with-arrayfromasync) |
 | Collections | ✅ | Map, Set, WeakMap, WeakSet, iterators, and async iterators. Map and WeakMap support `getOrInsert` and `getOrInsertComputed`. |
 | Date, RegExp, and Intl | ✅ | Broad current surface; locale results follow the host .NET globalization data. |
 | Binary data | ✅ | ArrayBuffer, SharedArrayBuffer, DataView, typed arrays, Atomics |
@@ -164,11 +171,10 @@ ongoing harness and coverage work is tracked in
 
 ### TypeScript conformance
 
-The pinned TypeScript 6.0.3 subset contains 514 entries: 151 `Pass`, 214 `Fail`, 141
-`ParseError`, and 8 `Skipped`. That is 29.38% of all selected entries or 29.84% excluding skips.
-The result is subset-relative, not whole-language coverage. Work and corpus growth are tracked on
-[#1281](https://github.com/nickna/SharpTS/issues/1281); see the
-[runner guide](tests/conformance/SharpTS.TypeScriptConformance/README.md).
+The [pinned TypeScript 6.0.3 baseline](tests/conformance/SharpTS.TypeScriptConformance/baselines/interpreted.txt)
+covers 534 cases, including the 32 cases in the CI smoke check. All 534 match their expected
+diagnostics. See the [runner guide](tests/conformance/SharpTS.TypeScriptConformance/README.md)
+for the comparison rules. Separate tests cover [intentional TypeScript 7.1 differences](docs/performance/typescript-checker-4194-4195.md).
 
 ## 8. Performance
 

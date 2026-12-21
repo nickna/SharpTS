@@ -277,6 +277,8 @@ public partial class TypeChecker
     // execution-oriented built-in fallbacks used by standalone checking.
     private bool _hasDefaultLibraries;
     private BindingSymbol? _defaultLibraryArrayBinding;
+    private BindingSymbol? _defaultLibraryJsonBinding;
+    private bool _hasJsonSourceLibrary;
     private TypeInfo.Interface? _defaultLibraryObjectType;
     private readonly Dictionary<string, BindingSymbol> _defaultLibraryErrorBindings = new(StringComparer.Ordinal);
     private bool _hasEs2023IntlLibrary;
@@ -1442,6 +1444,8 @@ public partial class TypeChecker
         _hasDefaultLibraries = false;
         _hasEs2023IntlLibrary = false;
         _defaultLibraryArrayBinding = null;
+        _defaultLibraryJsonBinding = null;
+        _hasJsonSourceLibrary = false;
         _defaultLibraryObjectType = null;
         _defaultLibraryErrorBindings.Clear();
         ResetDefaultLibraryPromiseHeritage();
@@ -1754,14 +1758,12 @@ public partial class TypeChecker
 
         if (typeAlias.TypeParameters != null && typeAlias.TypeParameters.Count > 0)
         {
-            var typeParamNames = typeAlias.TypeParameters.Select(tp => tp.Name.Lexeme).ToList();
-            _environment.DefineGenericTypeAlias(typeAlias.Name.Lexeme, typeAlias.TypeDefinition, typeParamNames, typeAlias.TypeDefinitionNode);
+            _environment.DefineGenericTypeAlias(typeAlias);
         }
         else
         {
             _environment.DefineTypeAlias(typeAlias.Name.Lexeme, typeAlias.TypeDefinition, typeAlias.TypeDefinitionNode);
         }
-        RecordAliasParamConstraints(typeAlias);
     }
 
     /// <summary>
@@ -1814,6 +1816,9 @@ public partial class TypeChecker
         _standaloneSourceDocument = null;
         _moduleResolver = resolver;
         _hasDefaultLibraries = modules.Any(module => module.IsDefaultLibrary);
+        _hasJsonSourceLibrary = modules.Any(module => module.IsDefaultLibrary &&
+            (module.Path.EndsWith("lib.esnext.d.ts", StringComparison.OrdinalIgnoreCase) ||
+             module.Path.EndsWith("lib.es2026.json.d.ts", StringComparison.OrdinalIgnoreCase)));
         _hasEs2023IntlLibrary = modules.Any(module =>
             module.IsDefaultLibrary &&
             module.Path.Contains("lib.es2023.intl.d.ts", StringComparison.OrdinalIgnoreCase));
@@ -1891,6 +1896,7 @@ public partial class TypeChecker
             foreach (var module in modules.Where(module => module.IsDefaultLibrary))
                 PrepareModule(module);
             _defaultLibraryArrayBinding = scriptEnv.GetValueBinding("Array");
+            _defaultLibraryJsonBinding = scriptEnv.GetValueBinding("JSON");
             _defaultLibraryObjectType = scriptEnv.GetTypeBinding("Object") as TypeInfo.Interface;
             _defaultLibraryPromiseBinding = scriptEnv.GetValueBinding("Promise");
             CaptureDefaultLibraryErrorBindings(scriptEnv);

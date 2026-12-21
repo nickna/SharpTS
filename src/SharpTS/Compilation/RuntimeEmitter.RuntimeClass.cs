@@ -2847,6 +2847,8 @@ public partial class RuntimeEmitter
         EmitArrayFlat(typeBuilder, runtime);
         EmitArrayFlatMap(typeBuilder, runtime);
         EmitArrayFrom(typeBuilder, runtime);
+        if (_features.UsesArrayFromAsync && _features.UsesPromise)
+            EmitArrayFromAsync(moduleBuilder, typeBuilder, runtime);
         EmitArrayOf(typeBuilder, runtime);
         EmitArrayFromAdapter(typeBuilder, runtime);
         // EmitArrayConstructor is emitted earlier (before InvokeValue) so its
@@ -3109,7 +3111,7 @@ public partial class RuntimeEmitter
         // JSON methods — gated on UsesJSON (also implied by UsesHttp).
         if (runtime.Json.Implementation is not null)
         {
-            EmitJsonParse(
+            var parseCore = EmitJsonParse(
                 typeBuilder,
                 runtime.Json.RequireImplementation(),
                 new JsonParseInputs(
@@ -3128,6 +3130,8 @@ public partial class RuntimeEmitter
                 typeBuilder,
                 runtime.Json.RequireImplementation(),
                 new JsonParseWithReviverInputs(
+                    parseCore,
+                    runtime.ObjectOperations.Is,
                     runtime.ObjectDeletion.Property,
                     runtime.DescriptorStorage,
                     runtime.ReflectedMethods.InvokeUnwrapped,
@@ -3138,8 +3142,9 @@ public partial class RuntimeEmitter
                     runtime.NumericCoercion,
                     runtime.ObjectDescriptors.DefineProperty,
                     runtime.ArrayOperations.SetElement,
-                    runtime.FunctionValues.InvokeWithThis,
-                    runtime.FunctionValues.Type,
+                    runtime.Invocation.Method,
+                    runtime.Operators.TypeOf,
+                    runtime.StringCoercion.ToJsString,
                     runtime.Sentinels.UndefinedType,
                     NativeProxyRejection: runtime.ReflectedMethods.NativeProxyRejection
                 )
@@ -3225,9 +3230,8 @@ public partial class RuntimeEmitter
                 typeBuilder,
                 runtime.Json.RequireImplementation(),
                 new JsonRawJsonMethodsInputs(
-                    runtime.ArrayStorage,
                     runtime.Errors.CreateException,
-                    runtime.ObjectStorage,
+                    runtime.ObjectState.Freeze,
                     runtime.StringCoercion,
                     runtime.Errors.SyntaxErrorConstructor
                 )

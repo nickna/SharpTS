@@ -404,25 +404,30 @@ public partial class Interpreter
 
         return completion;
 
-        async Task Close(bool preserveThrow)
-        {
-            if (!fromSync)
-            {
-                await CloseAsyncIteratorOnEarlyExit(asyncIterator, preserveThrow);
-                return;
-            }
-            try
-            {
-                object? method = GetPropertyValue(asyncIterator, "return");
-                if (method is null or SharpTSUndefined) return;
-                await AwaitSyncIteratorResult(asyncIterator,
-                    InvokeAsyncIteratorMethod(asyncIterator, method, "return", []), closeOnRejection: false);
-            }
-            catch when (preserveThrow) { }
-        }
+        Task Close(bool preserveThrow) => fromSync
+            ? CloseAsyncFromSyncIterator(asyncIterator, preserveThrow)
+            : CloseAsyncIteratorOnEarlyExit(asyncIterator, preserveThrow);
     }
 
-    internal async Task<object?> AwaitSyncIteratorResult(object iterator, object? result, bool closeOnRejection)
+    private async Task CloseAsyncFromSyncIterator(object iterator, bool preserveThrow)
+    {
+        try
+        {
+            object? method = GetPropertyValue(iterator, "return");
+            if (method is null or SharpTSUndefined) return;
+            await AwaitSyncIteratorResult(iterator,
+                InvokeAsyncIteratorMethod(iterator, method, "return", []), closeOnRejection: false);
+        }
+        catch when (preserveThrow) { }
+    }
+
+    // Even a fulfilled value resumes in a later promise job for AsyncGeneratorYield
+    // and Array.fromAsync. Keep the existing for-await fast path separate.
+    internal Task<object?> AwaitQueuedIterationValue(object? value)
+        => AwaitPreservingEnvironment(QueueNativeAwait(ResolveAsyncIteratorResult(value)));
+
+    internal async Task<object?> AwaitSyncIteratorResult(
+        object iterator, object? result, bool closeOnRejection, bool queueAdoption = false)
     {
         if (!RuntimeValue.FromBoxed(result).IsObject)
             throw new ThrowException(new SharpTSTypeError("Iterator result must be an object."));
@@ -430,7 +435,9 @@ public partial class Interpreter
         object? value = GetPropertyValue(result, "value");
         try
         {
-            value = await AwaitAsyncIterationValue(value);
+            value = queueAdoption
+                ? await AwaitQueuedIterationValue(value)
+                : await AwaitAsyncIterationValue(value);
         }
         catch (Exception error) when (!done && closeOnRejection &&
             error is not (OperationCanceledException or WorkerTerminatedException or ThreadInterruptedException))

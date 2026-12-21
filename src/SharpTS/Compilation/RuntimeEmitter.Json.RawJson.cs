@@ -11,9 +11,8 @@ public partial class RuntimeEmitter
     );
 
     private readonly record struct JsonRawJsonMethodsInputs(
-        EmittedArrayStorageRuntime ArrayStorage,
         MethodBuilder CreateException,
-        EmittedObjectStorageRuntime ObjectStorage,
+        MethodBuilder Freeze,
         EmittedStringCoercionRuntime StringCoercion,
         ConstructorBuilder TSSyntaxErrorCtor
     );
@@ -47,12 +46,10 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Stfld, textField);
 
-        // Raw JSON objects have a null prototype and are frozen.
+        // Install the null prototype before the factory freezes this object.
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldnull);
         il.Emit(OpCodes.Call, inputs.DescriptorStorage.SetPrototype);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Callvirt, inputs.ObjectStorage.Freeze);
         il.Emit(OpCodes.Ret);
 
         var getter = type.DefineMethod("get_RawText",
@@ -93,27 +90,30 @@ public partial class RuntimeEmitter
         GuestErrorEmitter.ThrowError(il, inputs.CreateException, inputs.TSSyntaxErrorCtor, "Invalid raw JSON text");
         il.MarkLabel(boundaryOk);
 
-        // Reuse the real JSON parser for grammar validation. Raw JSON may only
-        // contain a primitive JSON value, never an object or array.
-        var parsed = il.DeclareLocal(_types.Object);
+        // Reject containers by syntax. Parsed objects may be dictionaries,
+        // compact records or ordinary objects depending on the input's origin.
+        var first = il.DeclareLocal(_types.Char);
+        il.Emit(OpCodes.Ldloc, text);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.String, "get_Chars", _types.Int32));
+        il.Emit(OpCodes.Stloc, first);
+        foreach (var opener in new[] { '{', '[' })
+        {
+            il.Emit(OpCodes.Ldloc, first);
+            il.Emit(OpCodes.Ldc_I4, (int)opener);
+            il.Emit(OpCodes.Beq, invalidBoundary);
+        }
+
+        // Validate the entire token but retain the original spelling.
         il.Emit(OpCodes.Ldloc, text);
         il.Emit(OpCodes.Call, json.Parse);
-        il.Emit(OpCodes.Stloc, parsed);
-        var primitive = il.DefineLabel();
-        il.Emit(OpCodes.Ldloc, parsed);
-        il.Emit(OpCodes.Isinst, inputs.ArrayStorage.Type);
-        il.Emit(OpCodes.Brtrue, invalidBoundary);
-        il.Emit(OpCodes.Ldloc, parsed);
-        il.Emit(OpCodes.Isinst, _types.ListOfObject);
-        il.Emit(OpCodes.Brtrue, invalidBoundary);
-        il.Emit(OpCodes.Ldloc, parsed);
-        il.Emit(OpCodes.Isinst, inputs.ObjectStorage.Type);
-        il.Emit(OpCodes.Brfalse, primitive);
-        GuestErrorEmitter.ThrowError(il, inputs.CreateException, inputs.TSSyntaxErrorCtor, "Raw JSON text must be a primitive value");
-        il.MarkLabel(primitive);
+        il.Emit(OpCodes.Pop);
 
         il.Emit(OpCodes.Ldloc, text);
         il.Emit(OpCodes.Newobj, json.RawJsonConstructor);
+        // Update the ordinary object integrity tables as well as the storage
+        // flags so descriptors, mutation checks and Object.isFrozen agree.
+        il.Emit(OpCodes.Call, inputs.Freeze);
         il.Emit(OpCodes.Ret);
 
         var isRaw = typeBuilder.DefineMethod("JsonIsRawJSON",

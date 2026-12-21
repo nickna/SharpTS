@@ -75,20 +75,17 @@ public partial class TypeChecker
     /// chains (<c>T extends U extends V</c>) link fully — each pass deepens the captured chain by one
     /// level, so <c>decls.Count</c> passes suffice for any depth.
     /// </summary>
-    private List<TypeInfo.TypeParameter> BuildGenericTypeParameters(List<TypeParam> decls, TypeEnvironment env)
+    private List<TypeInfo.TypeParameter> BuildGenericTypeParameters(
+        List<TypeParam> decls, TypeEnvironment env, bool validatingAlias = false)
     {
+        TypeInfo.TypeParameter Parameter(TypeParam tp, TypeInfo? constraint = null, TypeInfo? defaultType = null) =>
+            validatingAlias
+                ? new AliasParameter(tp.Name) { Constraint = constraint, Default = defaultType,
+                    IsConst = tp.IsConst, Variance = tp.Variance }
+                : new TypeInfo.TypeParameter(tp.Name.Lexeme, constraint, defaultType, tp.IsConst, tp.Variance);
+
         foreach (var tp in decls)
-        {
-            DefineSourceTypeParameter(
-                env,
-                tp,
-                new TypeInfo.TypeParameter(
-                    tp.Name.Lexeme,
-                    null,
-                    null,
-                    tp.IsConst,
-                    tp.Variance));
-        }
+            DefineSourceTypeParameter(env, tp, Parameter(tp));
 
         List<TypeInfo.TypeParameter> result = [];
         for (int pass = 0; pass < decls.Count; pass++)
@@ -98,7 +95,7 @@ public partial class TypeChecker
             {
                 TypeInfo? constraint = ResolveAnnotation(tp.Constraint, tp.ConstraintNode, tp, EditorAnnotationSlot.Constraint);
                 TypeInfo? defaultType = ResolveAnnotation(tp.Default, tp.DefaultNode, tp, EditorAnnotationSlot.Default);
-                var typeParam = new TypeInfo.TypeParameter(tp.Name.Lexeme, constraint, defaultType, tp.IsConst, tp.Variance);
+                var typeParam = Parameter(tp, constraint, defaultType);
                 result.Add(typeParam);
                 DefineSourceTypeParameter(env, tp, typeParam);
             }

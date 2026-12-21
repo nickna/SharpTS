@@ -77,7 +77,10 @@ public sealed class ArrayStaticEmitter : IStaticTypeEmitterStrategy
 
                 il.Emit(OpCodes.Call, ctx.Runtime!.ArrayOperations.From);
                 return true;
+            case "fromAsync":
             case "of":
+                if (methodName == "fromAsync")
+                    il.Emit(OpCodes.Ldnull); // intrinsic Array construction
                 // Create an object[] from all arguments
                 il.Emit(OpCodes.Ldc_I4, arguments.Count);
                 il.Emit(OpCodes.Newarr, ctx.Types.Object);
@@ -91,7 +94,9 @@ public sealed class ArrayStaticEmitter : IStaticTypeEmitterStrategy
                     il.Emit(OpCodes.Stelem_Ref);
                 }
 
-                il.Emit(OpCodes.Call, ctx.Runtime!.ArrayOperations.Of);
+                il.Emit(OpCodes.Call, methodName == "fromAsync"
+                    ? ctx.Runtime!.ArrayOperations.RequireFromAsync()
+                    : ctx.Runtime!.ArrayOperations.Of);
                 return true;
             default:
                 return false;
@@ -122,12 +127,6 @@ public sealed class ArrayStaticEmitter : IStaticTypeEmitterStrategy
         var ctx = emitter.Context;
         var runtime = ctx.Runtime!;
 
-        // Only isArray wraps cleanly today — its signature `bool IsArray(object)`
-        // matches what TSFunction.Invoke can dispatch to via MethodInfo.Invoke
-        // (AdjustArgs pads/trims to the method's parameter count, and bool
-        // return values auto-box). Array.from / Array.of take variadic or
-        // runtime-specific trailing args and need adapter methods before they
-        // can be exposed as values the same way.
         // Stage 4z5: route through the WithCache ctor so .name reports the
         // JS-spec name ("isArray" / "from" / "of") instead of the .NET method
         // name ("IsArray" / "ArrayFromAdapter" / "ArrayOf"), and .length
@@ -165,6 +164,7 @@ public sealed class ArrayStaticEmitter : IStaticTypeEmitterStrategy
         {
             "isArray" => (runtime.ArrayOperations.IsArray, "isArray", 1),
             "from"    => (runtime.ArrayOperations.FromAdapter, "from", 1),
+            "fromAsync" => (runtime.ArrayOperations.RequireFromAsync(), "fromAsync", 1),
             "of"      => (runtime.ArrayOperations.Of, "of", 0),
             _ => (null, "", 0)
         };

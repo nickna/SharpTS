@@ -12970,7 +12970,19 @@ public partial class StandaloneDllTests
         {
             "raw",
             "const value:any=JSON.rawJSON('123');console.log(JSON.isRawJSON(value),JSON.isRawJSON({rawJSON:'123'}));console.log(JSON.stringify({value:value}));let count=0;for(const s of ['', ' 1', '{}', '[]']){try{JSON.rawJSON(s);}catch(e){count++;}}console.log(count);",
-            "true false\n{\"value\":123}\n3\n",
+            "true false\n{\"value\":123}\n4\n",
+            true,
+            ""
+        },
+        new object[]
+        {
+            "reviver_source",
+            """
+            const parsed = JSON.parse('{"id":9007199254740993}', (key, value, context) =>
+                key === "id" ? JSON.rawJSON(context.source) : value);
+            console.log(JSON.isRawJSON(parsed.id), JSON.stringify(parsed));
+            """,
+            "true {\"id\":9007199254740993}\n",
             true,
             ""
         },
@@ -13005,7 +13017,6 @@ public partial class StandaloneDllTests
     public void Isolated_JsonMetadata_PreservesSerializationShapesAndDeployment(
         string name, string source, string expected, bool standalone, string options)
     {
-        // The rawJSON baseline retains its existing object-input limitation.
         // This suite verifies ownership parity, including mutable shapes and Proxy deployment.
         using var tempDir = IntegrationTests.CliTestHelper.CreateTempDirectory();
         var sourcePath = tempDir.CreateFile("main.ts", source);
