@@ -64,6 +64,20 @@ public class InterfaceExtendsCompatibilityTests
     }
 
     [Fact]
+    public void DirectAndTransitiveBase_SharesOneMemberInStructuralComparisons()
+    {
+        // The TypeScript 7.1 DOM libraries use this shape for HTMLElement and SVGElement.
+        TestHarness.RunInterpreted("""
+            interface Focusable { autofocus: boolean; }
+            interface LegacyFocusable extends Focusable {}
+            interface ElementLike extends LegacyFocusable, Focusable {}
+            interface Props { autofocus: boolean; }
+            function read(element: ElementLike): Props { return element; }
+            function write(props: Props): ElementLike { return props; }
+            """);
+    }
+
+    [Fact]
     public void MemberNotRedeclared_IsInheritedWithoutCheck()
     {
         var source = """

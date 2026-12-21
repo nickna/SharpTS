@@ -459,6 +459,16 @@ public partial class TypeChecker
         return reduced.Count == members.Count ? members : reduced; // never reduce to empty
     }
 
+    private static bool IsStringLiteralSubset(List<TypeInfo> expected, List<TypeInfo> actual)
+    {
+        var values = new HashSet<string>(expected.Count, StringComparer.Ordinal);
+        foreach (TypeInfo.StringLiteral literal in expected)
+            values.Add(literal.Value);
+        foreach (TypeInfo.StringLiteral literal in actual)
+            if (!values.Contains(literal.Value)) return false;
+        return true;
+    }
+
     private static bool AreEnumsCompatible(TypeInfo.Enum expected, TypeInfo.Enum actual)
     {
         if (expected.IsScalar != actual.IsScalar)
@@ -600,7 +610,7 @@ public partial class TypeChecker
             if (expected is TypeInfo.ConditionalType expPair && actual is TypeInfo.ConditionalType actPair &&
                 TypeInfoEqualityComparer.Instance.Equals(expPair.ExtendsType, actPair.ExtendsType) &&
                 (IsCompatible(expPair.CheckType, actPair.CheckType) || IsCompatible(actPair.CheckType, expPair.CheckType)) &&
-                IsCompatible(expPair.TrueType, actPair.TrueType) &&
+                AreConditionalTrueBranchesCompatible(expPair, actPair) &&
                 IsCompatible(expPair.FalseType, actPair.FalseType))
             {
                 return true;
@@ -668,6 +678,14 @@ public partial class TypeChecker
             var expectedTypes = expectedUnion.FlattenedTypes;
             // Same enum-absorbed-by-primitive reduction as the union-as-actual branch below (#894).
             var actualTypes = ReduceEnumMembersAbsorbedByPrimitive(actualUnion.FlattenedTypes);
+            // For large unions made entirely of string literals, the only relation
+            // is ordinal equality. Avoid caching a quadratic number of literal pairs.
+            // Keep the general relation's fallback at the recursion depth limit.
+            if (_compatibilityCheckDepth < MaxCompatibilityCheckDepth &&
+                expectedTypes.Count >= 16 && actualTypes.Count >= 16 &&
+                expectedTypes.TrueForAll(static t => t is TypeInfo.StringLiteral) &&
+                actualTypes.TrueForAll(static t => t is TypeInfo.StringLiteral))
+                return IsStringLiteralSubset(expectedTypes, actualTypes);
             // Per source constituent: some-target-constituent first, then the discriminated
             // path (a constituent may relate only through its discriminant combinations).
             return actualTypes.All(actualType =>

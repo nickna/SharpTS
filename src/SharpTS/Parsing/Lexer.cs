@@ -481,6 +481,21 @@ public class Lexer(string source)
             case '"': StringLiteral('"'); break;
             case '\'': StringLiteral('\''); break;
             case '`': TemplateLiteral(); break;
+            case '\\' when JsxTolerant && Peek() == 'u' && PeekNext() == '{':
+                // Keep a braced Unicode escape intact for the JSX name scanner.
+                // Otherwise a suffix such as 6e is lexed as a broken exponent.
+                int end = _current + 2;
+                while (end < _source.Length && char.IsAsciiHexDigit(_source[end]))
+                {
+                    CheckCancellation();
+                    end++;
+                }
+                if (end > _current + 2 && end < _source.Length && _source[end] == '}')
+                {
+                    _current = end + 1;
+                    AddToken(TokenType.IDENTIFIER);
+                }
+                break;
             default:
                 if (char.IsDigit(c))
                 {

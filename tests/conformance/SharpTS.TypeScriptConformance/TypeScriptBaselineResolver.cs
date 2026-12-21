@@ -63,8 +63,8 @@ public static class TypeScriptBaselineResolver
         if (!Directory.Exists(baselinesDir))
             return TypeScriptBaselineResolution.NoBaseline(plain);
 
-        string selectedTarget = SelectHarnessValue(metadata.Target, "es5");
-        string selectedModule = SelectHarnessValue(metadata.Module, "esnext");
+        string selectedTarget = SelectTarget(metadata.Target);
+        string selectedModule = SelectHarnessValue(metadata.Module, "esnext", "amd", "umd", "system");
         int bestSpecificity = -1;
         var best = new List<string>();
 
@@ -126,11 +126,17 @@ public static class TypeScriptBaselineResolver
         return parsed.Count > 0;
     }
 
-    private static string SelectHarnessValue(string? values, string defaultValue)
+    // The Go harness omits removed emit modes from variant matrices, even
+    // when an upstream directive still lists them. A lone ES5 directive
+    // still selects our ES5 declarations for legacy library tests.
+    internal static string SelectTarget(string? values) =>
+        SelectHarnessValue(values, "es5", "es3", "es5");
+
+    private static string SelectHarnessValue(string? values, string defaultValue, params string[] removed)
     {
         string selected = values?
             .Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
-            .LastOrDefault()?
+            .LastOrDefault(value => !value.StartsWith('-') && !removed.Contains(value, StringComparer.OrdinalIgnoreCase))?
             .ToLowerInvariant() ?? defaultValue;
         return selected == "*" ? "esnext" : selected;
     }

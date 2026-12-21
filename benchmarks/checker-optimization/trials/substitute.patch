@@ -1,0 +1,49 @@
+diff --git a/src/SharpTS/TypeSystem/TypeChecker.Generics.Substitution.cs b/src/SharpTS/TypeSystem/TypeChecker.Generics.Substitution.cs
+index 64abeaa77..e76703e0c 100644
+--- a/src/SharpTS/TypeSystem/TypeChecker.Generics.Substitution.cs
++++ b/src/SharpTS/TypeSystem/TypeChecker.Generics.Substitution.cs
+@@ -120,9 +120,7 @@ public partial class TypeChecker
+             TypeInfo.Record rec =>
+                 evalConditionals
+                     ? new TypeInfo.Record(
+-                        rec.Fields.ToDictionary(
+-                            kvp => kvp.Key,
+-                            kvp => Sub(kvp.Value)).ToFrozenDictionary(),
++                        SubstituteFields(rec.Fields, Sub),
+                         StringIndexType: rec.StringIndexType is { } stringIndex ? Sub(stringIndex) : null,
+                         NumberIndexType: rec.NumberIndexType is { } numberIndex ? Sub(numberIndex) : null,
+                         SymbolIndexType: rec.SymbolIndexType is { } symbolIndex ? Sub(symbolIndex) : null,
+@@ -345,6 +343,24 @@ public partial class TypeChecker
+             new TypeInfo.IndexedAccess(objectType, indexType), new Dictionary<string, TypeInfo>());
+     }
+
++    private static FrozenDictionary<string, TypeInfo> SubstituteFields(
++        FrozenDictionary<string, TypeInfo> fields, Func<TypeInfo, TypeInfo> sub)
++    {
++        // The old ToDictionary call always selected the default comparer.
++        Dictionary<string, TypeInfo>? copy = fields.Comparer == EqualityComparer<string>.Default ||
++            fields.Comparer == StringComparer.Ordinal ? null : new(fields);
++        foreach (var (name, type) in fields)
++        {
++            var result = sub(type);
++            if (!ReferenceEquals(type, result))
++            {
++                copy ??= new(fields);
++                copy[name] = result;
++            }
++        }
++        return copy?.ToFrozenDictionary() ?? fields;
++    }
++
+     /// <summary>
+     /// Rebuilds a record applying <paramref name="sub"/> to every type-carrying member — fields,
+     /// index signatures, and the parameter/return types of call and construct signatures — while
+@@ -355,7 +371,7 @@ public partial class TypeChecker
+     /// </summary>
+     private TypeInfo.Record SubstituteRecordMembers(TypeInfo.Record rec, Func<TypeInfo, TypeInfo> sub) =>
+         new(
+-            rec.Fields.ToDictionary(kvp => kvp.Key, kvp => sub(kvp.Value)).ToFrozenDictionary(),
++            SubstituteFields(rec.Fields, sub),
+             rec.StringIndexType is { } sit ? sub(sit) : null,
+             rec.NumberIndexType is { } nit ? sub(nit) : null,
+             rec.SymbolIndexType is { } yit ? sub(yit) : null,

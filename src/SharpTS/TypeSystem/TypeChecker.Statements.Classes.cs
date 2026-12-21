@@ -486,7 +486,7 @@ public partial class TypeChecker
     }
 
     // Requires method signatures to be registered for duplicate detection; keeps pair validation in the same class environment.
-    private void CheckDuplicateClassAccessorName(Stmt.Accessor accessor, TypeInfo.MutableClass owner,
+    private void CheckDuplicateClassAccessorName(List<Stmt.Function> methods, Stmt.Accessor accessor, TypeInfo.MutableClass owner,
         Dictionary<(bool IsStatic, string Name), int> seenGetters,
         Dictionary<(bool IsStatic, string Name), int> seenSetters)
     {
@@ -506,6 +506,16 @@ public partial class TypeChecker
             !IsLiteralComputedClassMemberKey(accessor.ComputedKey) &&
             name.StartsWith("@@", StringComparison.Ordinal)
                 ? $"[Symbol.{name["@@".Length..]}]" : name;
+        if (accessor.ComputedKey is not null && name.StartsWith("@@", StringComparison.Ordinal))
+        {
+            // For a well-known symbol, report the first declaration too.
+            int? firstLine = hasMethod
+                ? methods.FirstOrDefault(m => m.IsStatic == accessor.IsStatic &&
+                    TryGetComputedClassMemberName(m.ComputedKey) == name)?.Name.Line
+                : seen[(accessor.IsStatic, name)];
+            if (firstLine is int previous)
+                RecordTypeError(new TypeCheckException($"Duplicate identifier '{display}'.", previous, tsCode: "TS2300"));
+        }
         RecordTypeError(new TypeCheckException(
             $" Duplicate identifier '{display}'.", line: line, tsCode: "TS2300"));
     }
@@ -530,7 +540,7 @@ public partial class TypeChecker
                     : DecoratorTarget.Setter;
                 CheckDecorators(accessor.Decorators, accessorTarget);
 
-                CheckDuplicateClassAccessorName(accessor, mutableClass, seenGetters, seenSetters);
+                CheckDuplicateClassAccessorName(classStmt.Methods, accessor, mutableClass, seenGetters, seenSetters);
 
                 string? canonicalName = accessor.ComputedKey != null
                     ? TryGetWellKnownSymbolMemberName(accessor.ComputedKey)
@@ -577,6 +587,8 @@ public partial class TypeChecker
             // Validate that getter/setter pairs have matching types
             foreach (var propName in mutableClass.Getters.Keys.Intersect(mutableClass.Setters.Keys))
             {
+                // Accessors colliding with a method do not form a valid pair.
+                if (mutableClass.Methods.ContainsKey(propName)) continue;
                 TypeInfo getterType = mutableClass.Getters[propName];
                 TypeInfo setterType = mutableClass.Setters[propName];
                 if (getterType is TypeInfo.Inferred && setterType is not TypeInfo.Inferred)

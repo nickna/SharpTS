@@ -1,0 +1,37 @@
+diff --git a/src/SharpTS/TypeSystem/TypeInfo.cs b/src/SharpTS/TypeSystem/TypeInfo.cs
+index 42100aa01..e2ccb79a2 100644
+--- a/src/SharpTS/TypeSystem/TypeInfo.cs
++++ b/src/SharpTS/TypeSystem/TypeInfo.cs
+@@ -1504,10 +1504,28 @@ public abstract record TypeInfo
+         // Cached flattened types to avoid repeated computation
+         private List<TypeInfo>? _flattenedTypes;
+
+-        public List<TypeInfo> FlattenedTypes => _flattenedTypes ??= Types
+-            .SelectMany(t => t is Union u ? u.FlattenedTypes : [t])
+-            .Distinct(TypeInfoEqualityComparer.Instance)
+-            .ToList();
++        public List<TypeInfo> FlattenedTypes => _flattenedTypes ??= Flatten();
++
++        private List<TypeInfo> Flatten()
++        {
++            // Preserve the first occurrence of each member without allocating a
++            // singleton list and enumerator for every non-union constituent.
++            var seen = new HashSet<TypeInfo>(Types.Count, TypeInfoEqualityComparer.Instance);
++            var flattened = new List<TypeInfo>(Types.Count);
++            foreach (var type in Types)
++            {
++                if (type is Union nested)
++                {
++                    foreach (var member in nested.FlattenedTypes)
++                        if (seen.Add(member)) flattened.Add(member);
++                }
++                else if (seen.Add(type))
++                {
++                    flattened.Add(type);
++                }
++            }
++            return flattened;
++        }
+
+         // Cache these boolean properties since they depend on FlattenedTypes
+         private bool? _containsNull;

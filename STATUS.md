@@ -176,12 +176,17 @@ ongoing harness and coverage work is tracked in
 
 ### TypeScript conformance
 
-The [pinned TypeScript 6.0.3 baseline](tests/conformance/SharpTS.TypeScriptConformance/baselines/interpreted.txt)
-covers 534 cases, including the 32 cases in the CI smoke check. All 534 match their expected
-diagnostics. See the [runner guide](tests/conformance/SharpTS.TypeScriptConformance/README.md)
+The [pinned TypeScript 7.1.2 baseline](tests/conformance/SharpTS.TypeScriptConformance/baselines/interpreted.txt)
+covers 545 cases, including the 36 cases in the CI smoke check. All 545 match the configured
+diagnostics. The [migration report](tests/conformance/SharpTS.TypeScriptConformance/migration-7.1.2.md)
+compares both corpora and describes six uncovered JSX variants and the separate 12-file inferred-type pilot.
+See the [runner guide](tests/conformance/SharpTS.TypeScriptConformance/README.md)
 for the comparison rules. Separate tests cover [intentional TypeScript 7.1 differences](docs/performance/typescript-checker-4194-4195.md).
 
 ## 8. Performance
+
+The [checker experiments](benchmarks/checker-optimization/README.md) isolate type checking
+and compare diagnostics, inferred types and editor results across four independent trials.
 
 SharpTS maintains two complementary suites: an external whole-program comparison against Node/Bun
 and managed BenchmarkDotNet microbenchmarks against C# ceilings. Current measurements and exact

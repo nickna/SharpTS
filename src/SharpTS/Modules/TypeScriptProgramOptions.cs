@@ -23,8 +23,7 @@ public sealed record TypeScriptProgramOptions
     public IReadOnlyList<string>? TypeRoots { get; init; }
     public bool PreferDeclarationFiles { get; init; }
 
-    // A conformance run can select its pinned declarations without changing
-    // other programs in the process or the package resolution contract.
+    // Historical comparisons can override either input for a single program.
     internal TypeScriptLibProvider Libraries { get; init; } = TypeScriptLibProvider.Current;
     internal Version TypesVersionsCompilerVersion { get; init; } = TypeScriptLibProvider.CompilerVersion;
 }

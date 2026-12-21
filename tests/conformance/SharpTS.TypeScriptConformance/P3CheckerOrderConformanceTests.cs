@@ -9,7 +9,7 @@ public sealed class P3CheckerOrderConformanceTests
     {
         string root = TypeScriptConformancePaths.TryFindRoot()
             ?? throw new DirectoryNotFoundException("The pinned TypeScript corpus is required.");
-        string path = Path.Combine(root, "tests/cases/conformance/types/literal/literalTypes1.ts");
+        string path = Path.Combine(TypeScriptConformancePaths.DataRoot(root), "tests/cases/conformance/types/literal/literalTypes1.ts");
         var runner = new TypeScriptConformanceRunner(root);
         var first = Observe();
         Assert.Equal(TypeScriptConformanceOutcome.Pass, runner.RunOne(path).Outcome);

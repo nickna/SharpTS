@@ -328,7 +328,7 @@ public class CliProjectTests
         dir.CreateFile("types/example/package.json", """
             {
               "types": "index.d.ts",
-              "typesVersions": { ">=5.0": { "*": ["versioned/*"] } }
+              "typesVersions": { ">=7.1.2 <7.1.3": { "*": ["versioned/*"] } }
             }
             """);
         dir.CreateFile("types/example/index.d.ts", """/// <reference path="missing.d.ts" />""");

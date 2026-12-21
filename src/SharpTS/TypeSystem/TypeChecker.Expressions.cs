@@ -2985,7 +2985,7 @@ public partial class TypeChecker
                 var seenSetters = new Dictionary<(bool IsStatic, string Name), int>();
                 foreach (var accessor in classExpr.Accessors)
                 {
-                    CheckDuplicateClassAccessorName(accessor, mutableClass, seenGetters, seenSetters);
+                    CheckDuplicateClassAccessorName(classExpr.Methods, accessor, mutableClass, seenGetters, seenSetters);
                     string? propName = accessor.ComputedKey != null
                         ? TryGetWellKnownSymbolMemberName(accessor.ComputedKey)
                         : accessor.Name.Lexeme;

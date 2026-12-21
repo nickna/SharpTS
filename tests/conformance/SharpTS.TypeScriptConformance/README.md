@@ -8,15 +8,12 @@ is complete. Per-node inferred-type baseline work is tracked separately in
 
 ## Pinned TypeScript version
 
-The corpus is vendored as a git submodule at `external/typescript/`, pinned to **`v6.0.3`**. TypeScript rewords its diagnostic messages between versions, so the pin is load-bearing for baseline stability — bumping it is intentional, not incidental.
-
-The exact revision is **`050880ce59e30b356b686bd3144efe24f875ebc8`**. The gate
-acquires only this submodule, verifies its HEAD against the repository gitlink and
-the committed baseline header, rejects modified/missing tracked or untracked input
-files, and checks the reference package version is `6.0.3`. Reference diagnostics
-are TypeScript's checked-in `tests/baselines/reference/*.errors.txt` at that same
-revision. No live `tsc`, npm installation, or Node runtime is needed; CI must not
-regenerate those reference outputs. .NET is selected through the root `global.json`.
+The `external/typescript` submodule pins [v7.1.2](https://github.com/microsoft/TypeScript/tree/v7.1.2)
+at `715a8bf8d11b6ffac48be74167ea8caefa09e7a7`. The gate compares the index gitlink,
+submodule HEAD and baseline header, verifies `tsc/internal/core/version.go` and rejects
+missing, modified or untracked inputs. It reads checked-in references directly.
+There is no live `tsc` invocation or Node dependency. See the
+[6.0.3 to 7.1.2 review](migration-7.1.2.md) for the report and case selection.
 
 ## Bounded CI gate
 
@@ -41,7 +38,7 @@ retain their existing routes and skip this job; the classifier and push path
 filters are unchanged. Harness/config/baseline/script/workflow changes select
 the full route. Test262 execution remains owned by #1280.
 
-`config/smoke.json` explicitly selects **32 files** from the existing
+`config/smoke.json` explicitly selects **36 files** from the existing
 `baselines/interpreted.txt`; there is no separate smoke baseline. Selected paths
 must exist and appear in the committed baseline. Coverage includes:
 
@@ -49,9 +46,9 @@ must exist and appear in the committed baseline. Coverage includes:
 |---|---|
 | Parser and recovery diagnostics | `invalidTaggedTemplateEscapeSequences`, `inferTypesInvalidExtendsDeclaration`, `jsxParsingError1`, `jsxUnclosedParserRecovery` |
 | Type relationships and inference | tuple/array and optional call signatures, conditional and mapped types, `keyof`/indexed-access valid and error cases, union/intersection/literal/`this` types |
-| Declarations and control flow | classes, functions, interfaces with call/construct signatures, generic base types, aliases, enums, decorators, assignment narrowing and `if` flow |
-| Libraries and modern syntax | symbols, Object values/entries, Promise finally, bigint library selection, logical assignment |
-| JSX and programs | tuple children, generic tag inference, ambient global modules and multi-file export-as-namespace |
+| Declarations and control flow | classes, functions, interfaces with call/construct signatures, generic base types, aliases, enums, decorators, assignment narrowing, `if` flow and constrained switches |
+| Libraries and modern syntax | symbols, Object values/entries, Promise finally, bigint library selection, logical assignment, ES2026 Math and Array APIs |
+| JSX and programs | tuple children, generic tag inference, ambient global modules and multi-file export-as-namespace and source-phase imports |
 
 Every case retains the harness's `(line, TSnnnn)` diagnostic matching policy.
 The gate fails on regressions, new passes, any other bucket/skip-reason changes,
@@ -67,10 +64,10 @@ without memory dumps, the acquisition/build/test step has an **8-minute ceiling*
 and the job has **10 minutes** including artifact upload. These are ceilings, not
 performance assertions; normal runs should finish well below them.
 
-Local verification on Windows with .NET 10.0.400 (2026-09-07) measured the smoke
-comparison at 6.7 seconds and the broader 534-case comparison at 73.5 seconds;
-both matched the committed baseline. The smoke includes 21 expected-diagnostic
-inputs and 11 valid inputs. Hosted-runner timings will differ.
+The smoke selection includes 22 expected-error inputs and 14 valid inputs. The
+gate also checks that `globalThisAmbientModules.ts` loads both TS2339 errors at
+lines 8 and 11. CI verifies the embedded declarations and compiler version
+with `./scripts/sync-typescript-libs.ps1` after the smoke comparison.
 
 CI always uploads the `typescript-conformance` artifact for seven days. Each run
 has its own directory containing:
@@ -84,34 +81,13 @@ has its own directory containing:
 An interrupted run may have only partial artifacts. Absence of a fresh completed
 summary is itself a gate failure; stale artifacts cannot satisfy a later run.
 
-### Deliberate regression proof
+### Investigating a failed gate
 
-The gate was verified against an actual checker mutation, with the committed
-corpus and baseline untouched. In a disposable checkout, temporarily change
-`TypeChecker.GetDiagnostics()` in `src/SharpTS/TypeSystem/TypeChecker.cs` to return
-`[]`, then run:
-
-```powershell
-pwsh -NoProfile -File scripts/test-typescript-conformance.ps1 -NoAcquire `
-  -ResultsDirectory artifacts/typescript-regression
-$LASTEXITCODE # 1
-```
-
-The measured result was **12 Pass, 20 Fail**, with the baseline fact failing and
-all 16 gate-policy test cases passing. `summary.json` recorded `passed: false`
-and 20 `NewRegressions`. One excerpt from `diagnostic-diff.txt`:
-
-```text
-tests/cases/conformance/es2019/globalThisAmbientModules.ts: Pass -> Fail
-baseline expected 2, got 0; missing: [TS2339@L8, TS2339@L11]
-  expected: [{"Line":8,"TsCode":"TS2339"},{"Line":11,"TsCode":"TS2339"}]
-  actual:   []
-```
-
-That entry also contains the missing `(line, TSnnnn)` tuples and empty actual
-diagnostics. Restore the original checker and rebuild before running again;
-`-NoBuild` must not be used after changing or restoring the checker. The normal
-32- and 534-case baselines pass without changing any committed expectations.
+Check `inputs.json` first to confirm the selected profile and reference revision.
+For a diagnostic regression, look up the stable case ID in `cases.jsonl` or
+`diagnostic-diff.txt`. The latter shows missing and extra codes with line numbers.
+A missing reference directory or a broken resolver should fail the policy test for
+`globalThisAmbientModules.ts` before any baseline update is considered.
 
 ## Broader manual baseline run
 
@@ -119,7 +95,7 @@ diagnostics. Restore the original checker and rebuild before running again;
 ./scripts/test-typescript-conformance.ps1 -Profile full
 ```
 
-This uses `config/subset.json` and compares all **534 committed cases**, including
+This uses `config/subset.json` and compares all **545 committed cases**, including
 selection additions/removals, with the same acquisition, reporting and baseline
 policy. Its fact budget is ten minutes, per-case timeout five seconds, and VSTest
 hang timeout twelve minutes. Run it before broad checker refactors, corpus or
@@ -129,14 +105,10 @@ unit and inferred-type infrastructure tests as well.
 
 ## Initial setup
 
-```bash
-git submodule update --init external/typescript
-```
-
-The TypeScript repo contains paths that exceed Windows' default 260-character `MAX_PATH`. On Windows you'll need long-path support enabled globally before initializing the submodule:
+The script handles acquisition. To initialize just the reference checkout manually, run
 
 ```bash
-git config --global core.longpaths true
+git -c core.longpaths=true submodule update --init --depth 1 external/typescript
 ```
 
 ## Running locally
@@ -157,13 +129,12 @@ It builds each multi-file test as a program, diffs SharpTS diagnostics against
 `tsc`'s `*.errors.txt` baseline, and compares the bucket distribution against the
 committed baseline at `baselines/interpreted.txt`.
 
-### Verified snapshot (2026-08-27)
-
-At TypeScript `050880ce59e30b356b686bd3144efe24f875ebc8`, the selected
-subset contains 534 tests, all `Pass`, with zero parser failures,
-checker/harness errors, failures, or skips. The pass rate is **100.00%**. Fourteen of the
-tests are explicit high-signal files used to expand coverage without pulling an
-entire large corpus directory into one untriaged rollout.
+The 545 selected files all match the configured expectations, including
+357 expected-error cases and 188 with empty expected sets. The latter include
+[six JSX cases](migration-7.1.2.md#coverage-limits) whose additional `jsx=`
+variants the runner does not compare. The 7.1 test data lives under `tsc/testdata`. Paths in configs,
+skip lists, reports and the baseline stay relative to that directory, starting
+with `tests/cases/conformance/`.
 
 Set `SHARPTS_TSCONFORMANCE_DUMP_FAILURES=1` to print every failing test's
 missing and extra `(line, TSnnnn)` tuples. Use this before implementing a
@@ -237,6 +208,9 @@ executes a guest program, invokes `tsc`, or regenerates upstream references.
 
 - `TypeScriptBaselineResolver` selects plain or target/module-configured
   `.errors.txt` and `.types` files through the same deterministic algorithm.
+  In multi-value directives the last supported target and module win. The
+  resolver drops removed ES3/ES5 and AMD/UMD/System variants, ignores negative
+  exclusions and maps a wildcard to ESNext. An ES5-only case retains ES5 declarations.
   A missing compatible file is a typed `NoBaseline` result; unsupported
   harness axes are not guessed, and equally specific matches are reported as
   ambiguous.
@@ -312,17 +286,17 @@ specific semantic gaps remain visible as `Fail` instead of being skipped.
 ## Library selection
 
 The runner loads the compiler's embedded copy of the pinned TypeScript
-distribution's `lib.*.d.ts` graph from `src/SharpTS/Modules/TypeScriptLibResources`,
+distribution's `lib.*.d.ts` graph from `src/SharpTS/Modules/TypeScriptLibResources71`,
 including triple-slash library references. `@lib`, `@target`, `@noLib`,
 declaration-file roots, and visible `@types` packages flow through the same
 program resolver as the CLI. Missing-surface diagnostic differences are
 measured as `Fail`; the pinned lib graph makes them actionable checker or
 resolver gaps rather than harness skips.
 
-The runner explicitly selects the 6.0.3 bundle. The CLI's
-[7.1.2 declarations](../../../src/SharpTS/Modules/TypeScriptLibResources71/README.md)
-have a separate manifest and parser cache. Refreshing them leaves the conformance
-submodule, reference libraries and baselines unchanged.
+The runner and CLI use the same [7.1.2 declaration bundle](../../../src/SharpTS/Modules/TypeScriptLibResources71/README.md)
+and compiler version for `typesVersions`. A fixture with `@target: es2026` selects
+`lib.es2026.full.d.ts` unless `@lib` or `@noLib` overrides it. The SharpTS CLI's
+`--target` still selects .NET output.
 
 ## Configuration
 
@@ -330,16 +304,17 @@ submodule, reference libraries and baselines unchanged.
 |---|---|
 | `config/subset.json` | Folders and explicit files to enumerate, per-test timeout, paths to skip-files. Explicit files support small, reviewable coverage rollouts. |
 | `config/skip-directives.txt` | Directive names (lower-cased) whose presence in a test's `// @<key>: <value>` header short-circuits the run as `Skipped:directive:<name>`. |
-| `config/skip-tests.txt` | Test paths (relative to the conformance corpus root) to wholesale skip. Escape hatch for tests that crash the runner. |
+| `config/skip-tests.txt` | Stable case IDs relative to `tsc/testdata` for explicitly skipped tests. |
 
 ## Layout
 
 | Path | Purpose |
 |---|---|
-| `external/typescript/` | Vendored TS repo (submodule, pinned to v6.0.3) |
-| `external/typescript/tests/cases/conformance/` | The conformance corpus (~10–15k `.ts` files) |
-| `external/typescript/tests/baselines/reference/` | `tsc`'s `*.errors.txt` / `*.js` / `*.types` baselines |
-| `external/typescript/src/lib/` | Embedded `lib.es*.d.ts`, `lib.dom.d.ts`, and WebWorker declaration inputs |
+| `external/typescript/` | Vendored TS repo (submodule, pinned to v7.1.2) |
+| `external/typescript/tsc/testdata/tests/cases/conformance/` | Upstream conformance fixtures |
+| `external/typescript/tsc/testdata/baselines/reference/conformance/` | `tsc`'s `*.errors.txt` / `*.js` / `*.types` baselines |
+| `external/typescript/tsc/testdata/tests/lib/` | Support fixtures exposed under `/.lib/` |
+| `external/typescript/tsc/internal/bundled/libs/` | Embedded `lib.es*.d.ts`, `lib.dom.d.ts`, and WebWorker declaration inputs |
 | `tests/conformance/SharpTS.TypeScriptConformance/baselines/interpreted.txt` | Our committed baseline |
 
 ## See also

@@ -53,10 +53,9 @@ public class TypesBaselineIntegrationTests
             parsedCount++;
         }
 
-        // 531 current diagnostic passes have a basename-matching .types family. Thirteen expose
-        // only a configuration variant outside the runner's selected target/module world, so the
-        // strict resolver correctly leaves those as NoBaseline rather than guessing.
-        Assert.Equal(518, parsedCount);
+        // Of 545 passing cases, three have no .types family and thirteen only
+        // have variants outside the selected target/module combination.
+        Assert.Equal(529, parsedCount);
     }
 
     [Theory]

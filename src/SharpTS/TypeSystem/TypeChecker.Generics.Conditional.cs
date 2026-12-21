@@ -738,6 +738,21 @@ public partial class TypeChecker
         }
     }
 
+    // Once the two extends patterns match, their local infer variables describe the
+    // same binding. Relate both true branches with shared parameters. Unrelated
+    // unresolved infer variables remain incompatible outside this comparison.
+    private bool AreConditionalTrueBranchesCompatible(TypeInfo.ConditionalType target, TypeInfo.ConditionalType source)
+    {
+        if (IsCompatible(target.TrueType, source.TrueType)) return true;
+        Dictionary<string, TypeInfo> bindings = [];
+        CollectInferSubstitutions(target.ExtendsType, bindings);
+        if (bindings.Count == 0) return false;
+        foreach (var (name, constraint) in bindings)
+            bindings[name] = new TypeInfo.TypeParameter($"#infer:{name}", constraint);
+        return IsCompatible(SubstituteWithoutConditionalEval(target.TrueType, bindings),
+            SubstituteWithoutConditionalEval(source.TrueType, bindings));
+    }
+
     /// <summary>
     /// Maps every <c>infer</c> placeholder in an extends clause to its declared constraint (or
     /// unknown), so branch types referencing them can be used as a constraint approximation.

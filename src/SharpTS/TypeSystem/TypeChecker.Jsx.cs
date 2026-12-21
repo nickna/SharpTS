@@ -1938,6 +1938,9 @@ public partial class TypeChecker
         };
         if (expectedMembers is not null)
         {
+            // For a derived JSX.Element the missing members are reported on its
+            // base type, under the general assignment diagnostic.
+            if (actual is TypeInfo.Interface { Extends.Count: > 0 }) return "TS2322";
             IReadOnlyDictionary<string, TypeInfo> actualMembers = actual switch
             {
                 TypeInfo.Instance { ResolvedClassType: TypeInfo.Class cls } => CollectPublicInstanceMembers(cls),

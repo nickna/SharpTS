@@ -799,8 +799,8 @@ public partial class Parser
         {
             CheckCancellation();
             string digits = match.Groups[1].Success ? match.Groups[1].Value : match.Groups[2].Value;
-            int codePoint = int.Parse(digits, NumberStyles.HexNumber, CultureInfo.InvariantCulture);
-            return char.ConvertFromUtf32(codePoint);
+            return int.TryParse(digits, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int codePoint)
+                && System.Text.Rune.IsValid(codePoint) ? char.ConvertFromUtf32(codePoint) : match.Value;
         });
         return true;
     }

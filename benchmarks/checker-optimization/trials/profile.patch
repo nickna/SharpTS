@@ -1,0 +1,199 @@
+diff --git a/src/SharpTS/TypeSystem/TypeChecker.Calls.cs b/src/SharpTS/TypeSystem/TypeChecker.Calls.cs
+index f6fe2111a..5f6ab95a7 100644
+--- a/src/SharpTS/TypeSystem/TypeChecker.Calls.cs
++++ b/src/SharpTS/TypeSystem/TypeChecker.Calls.cs
+@@ -18,6 +18,7 @@ public partial class TypeChecker
+         Expr.Call call,
+         TypeInfo? contextualResultType = null)
+     {
++        using var probe = new CheckerProfile(CheckerProfile.Op.CheckCall);
+         using var invocationAttempt = BeginEditorInvocation(call, EditorInvocationKind.Call, call.Arguments);
+         ForgetSourceMemberCall(call);
+         TypeInfo result = CheckCallCore(call, contextualResultType);
+diff --git a/src/SharpTS/TypeSystem/TypeChecker.Compatibility.TypeGuards.cs b/src/SharpTS/TypeSystem/TypeChecker.Compatibility.TypeGuards.cs
+index ffedb2f62..429a01a9c 100644
+--- a/src/SharpTS/TypeSystem/TypeChecker.Compatibility.TypeGuards.cs
++++ b/src/SharpTS/TypeSystem/TypeChecker.Compatibility.TypeGuards.cs
+@@ -1429,6 +1429,7 @@ public partial class TypeChecker
+     private static (TypeInfo? Matching, TypeInfo? NonMatching) SplitDiscriminatedUnion(
+         TypeInfo.Union union, string discriminantProp, string literalValue)
+     {
++        using var probe = new CheckerProfile(CheckerProfile.Op.Split);
+         List<TypeInfo> matching = [], nonMatching = [];
+         foreach (var t in union.FlattenedTypes)
+         {
+diff --git a/src/SharpTS/TypeSystem/TypeChecker.Compatibility.cs b/src/SharpTS/TypeSystem/TypeChecker.Compatibility.cs
+index 939378034..aecf838ee 100644
+--- a/src/SharpTS/TypeSystem/TypeChecker.Compatibility.cs
++++ b/src/SharpTS/TypeSystem/TypeChecker.Compatibility.cs
+@@ -123,6 +123,7 @@ public partial class TypeChecker
+     /// </summary>
+     private bool IsCompatible(TypeInfo expected, TypeInfo actual)
+     {
++        using var probe = new CheckerProfile(CheckerProfile.Op.IsCompatible);
+         expected = RefreshForwardClassConstructor(expected);
+         actual = RefreshForwardClassConstructor(actual);
+         // Under strictFunctionTypes the verdict for a function-typed pair depends on whether the
+diff --git a/src/SharpTS/TypeSystem/TypeChecker.Expressions.cs b/src/SharpTS/TypeSystem/TypeChecker.Expressions.cs
+index cd843f98f..23e2f70b6 100644
+--- a/src/SharpTS/TypeSystem/TypeChecker.Expressions.cs
++++ b/src/SharpTS/TypeSystem/TypeChecker.Expressions.cs
+@@ -24,6 +24,7 @@ public partial class TypeChecker
+     /// <returns>The resolved TypeInfo for the expression.</returns>
+     private TypeInfo CheckExpr(Expr expr)
+     {
++        using var probe = new CheckerProfile(CheckerProfile.Op.CheckExpr);
+         var immediateArguments = ActiveImmediateArgumentCache;
+         if (immediateArguments is { Capturing: false } && !immediateArguments.Refresh.Contains(expr) &&
+             immediateArguments.Types.TryGetValue(expr, out var checkedArgument)) return checkedArgument;
+diff --git a/src/SharpTS/TypeSystem/TypeChecker.Generics.Conditional.cs b/src/SharpTS/TypeSystem/TypeChecker.Generics.Conditional.cs
+index af4f20972..50407a067 100644
+--- a/src/SharpTS/TypeSystem/TypeChecker.Generics.Conditional.cs
++++ b/src/SharpTS/TypeSystem/TypeChecker.Generics.Conditional.cs
+@@ -39,6 +39,7 @@ public partial class TypeChecker
+         TypeInfo.ConditionalType conditional,
+         Dictionary<string, TypeInfo>? substitutions = null)
+     {
++        using var probe = new CheckerProfile(CheckerProfile.Op.Conditional);
+         substitutions ??= [];
+
+         // Check recursion depth
+diff --git a/src/SharpTS/TypeSystem/TypeChecker.Generics.Inference.cs b/src/SharpTS/TypeSystem/TypeChecker.Generics.Inference.cs
+index b653b50ed..9793c14c4 100644
+--- a/src/SharpTS/TypeSystem/TypeChecker.Generics.Inference.cs
++++ b/src/SharpTS/TypeSystem/TypeChecker.Generics.Inference.cs
+@@ -22,6 +22,7 @@ public partial class TypeChecker
+         bool combineCandidates = false,
+         TypeInfo.Tuple? tupleRestArguments = null)
+     {
++        using var probe = new CheckerProfile(CheckerProfile.Op.Infer);
+         Dictionary<string, TypeInfo> inferred = [];
+         HashSet<string> contextualOnly = [];
+
+diff --git a/src/SharpTS/TypeSystem/TypeChecker.Generics.Substitution.cs b/src/SharpTS/TypeSystem/TypeChecker.Generics.Substitution.cs
+index 64abeaa77..ceeedd5eb 100644
+--- a/src/SharpTS/TypeSystem/TypeChecker.Generics.Substitution.cs
++++ b/src/SharpTS/TypeSystem/TypeChecker.Generics.Substitution.cs
+@@ -69,6 +69,7 @@ public partial class TypeChecker
+     /// </summary>
+     private TypeInfo Substitute(TypeInfo type, Dictionary<string, TypeInfo> substitutions, bool evalConditionals)
+     {
++        using var probe = new CheckerProfile(CheckerProfile.Op.Substitute);
+         TypeInfo Sub(TypeInfo t) => Substitute(t, substitutions, evalConditionals);
+         TypeInfo result = type switch
+         {
+diff --git a/src/SharpTS/TypeSystem/TypeChecker.Statements.ControlFlow.cs b/src/SharpTS/TypeSystem/TypeChecker.Statements.ControlFlow.cs
+index 4b69b89cf..b6bf421cd 100644
+--- a/src/SharpTS/TypeSystem/TypeChecker.Statements.ControlFlow.cs
++++ b/src/SharpTS/TypeSystem/TypeChecker.Statements.ControlFlow.cs
+@@ -29,6 +29,7 @@ public partial class TypeChecker
+
+     private void CheckSwitch(Stmt.Switch switchStmt)
+     {
++        using var probe = new CheckerProfile(CheckerProfile.Op.CheckSwitch);
+         var subjectType = CheckExpr(switchStmt.Subject);
+         using var editorScope = EnterEditorLexicalScope(switchStmt);
+         var enclosingEnvironment = _environment;
+diff --git a/src/SharpTS/TypeSystem/TypeChecker.Statements.cs b/src/SharpTS/TypeSystem/TypeChecker.Statements.cs
+index 28d58be21..4ab99679f 100644
+--- a/src/SharpTS/TypeSystem/TypeChecker.Statements.cs
++++ b/src/SharpTS/TypeSystem/TypeChecker.Statements.cs
+@@ -136,6 +136,7 @@ public partial class TypeChecker
+
+     internal VoidResult VisitTypeAlias(Stmt.TypeAlias stmt)
+     {
++        using var probe = new CheckerProfile(CheckerProfile.Op.Alias);
+         if (stmt.TypeParameters != null && stmt.TypeParameters.Count > 0)
+         {
+             ValidateTypeAliasSpreadConstraints(stmt);
+diff --git a/src/SharpTS/TypeSystem/TypeChecker.cs b/src/SharpTS/TypeSystem/TypeChecker.cs
+index 48a9bb5fa..791e8b120 100644
+--- a/src/SharpTS/TypeSystem/TypeChecker.cs
++++ b/src/SharpTS/TypeSystem/TypeChecker.cs
+@@ -1827,6 +1827,7 @@ public partial class TypeChecker
+     /// <returns>A TypeMap containing resolved types for all expressions across all modules</returns>
+     public TypeMap CheckModules(List<ParsedModule> modules, ModuleResolver resolver)
+     {
++        using var probe = new CheckerProfile(CheckerProfile.Op.CheckModules);
+         _diagnostics.Clear();
+         _matchedModuleExpectErrors.Clear();
+         ResetCheckState(modules.SelectMany(module => module.Statements));
+diff --git a/src/SharpTS/TypeSystem/TypeInfo.cs b/src/SharpTS/TypeSystem/TypeInfo.cs
+index 42100aa01..890cb8f6f 100644
+--- a/src/SharpTS/TypeSystem/TypeInfo.cs
++++ b/src/SharpTS/TypeSystem/TypeInfo.cs
+@@ -4,6 +4,54 @@ using SharpTS.Parsing;
+
+ namespace SharpTS.TypeSystem;
+
++// Exclusive attribution for single-threaded CheckModules benchmark calls.
++internal readonly struct CheckerProfile : IDisposable
++{
++    public enum Op { None, CheckModules, CheckCall, CheckExpr, Conditional, IsCompatible, Substitute, Infer, CheckSwitch, Split, Alias, Flatten }
++    private static readonly Op[] operations = Enum.GetValues<Op>();
++    private static readonly long[] ticks = new long[operations.Length];
++    private static readonly long[] bytes = new long[operations.Length];
++    private static readonly int[] counts = new int[operations.Length];
++    private static long lastTime, lastBytes;
++    private static Op current;
++    private readonly Op parent;
++    private readonly bool active;
++
++    public CheckerProfile(Op operation)
++    {
++        parent = current;
++        active = current != Op.None || operation == Op.CheckModules;
++        if (!active) return;
++        Charge();
++        current = operation;
++        counts[(int)operation]++;
++    }
++
++    private static void Charge()
++    {
++        long now = System.Diagnostics.Stopwatch.GetTimestamp();
++        long allocated = GC.GetAllocatedBytesForCurrentThread();
++        ticks[(int)current] += now - lastTime;
++        bytes[(int)current] += allocated - lastBytes;
++        lastTime = now;
++        lastBytes = allocated;
++    }
++
++    public void Dispose()
++    {
++        if (!active) return;
++        Charge();
++        current = parent;
++        if (parent != Op.None) return;
++        if (Environment.GetEnvironmentVariable("CHECKER_PROFILE") is { } file)
++            File.AppendAllLines(file, operations.Skip(1).Select(op =>
++                $"{op},{counts[(int)op]},{ticks[(int)op]},{bytes[(int)op]}"));
++        Array.Clear(counts);
++        Array.Clear(ticks);
++        Array.Clear(bytes);
++    }
++}
++
+ /// <summary>
+ /// Categorizes enum types by their member value types.
+ /// </summary>
+@@ -1504,10 +1552,15 @@ public abstract record TypeInfo
+         // Cached flattened types to avoid repeated computation
+         private List<TypeInfo>? _flattenedTypes;
+
+-        public List<TypeInfo> FlattenedTypes => _flattenedTypes ??= Types
+-            .SelectMany(t => t is Union u ? u.FlattenedTypes : [t])
+-            .Distinct(TypeInfoEqualityComparer.Instance)
+-            .ToList();
++        public List<TypeInfo> FlattenedTypes => _flattenedTypes ??= Flatten();
++
++        private List<TypeInfo> Flatten()
++        {
++            using var probe = new CheckerProfile(CheckerProfile.Op.Flatten);
++            return Types.SelectMany(t => t is Union u ? u.FlattenedTypes : [t])
++                .Distinct(TypeInfoEqualityComparer.Instance)
++                .ToList();
++        }
+
+         // Cache these boolean properties since they depend on FlattenedTypes
+         private bool? _containsNull;

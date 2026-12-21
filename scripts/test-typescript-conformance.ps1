@@ -24,19 +24,32 @@ try {
     if ($env:SHARPTS_TSCONFORMANCE_UPDATE_BASELINE -in @('1', 'true')) {
         throw 'Baseline updates are forbidden in this gate. Unset SHARPTS_TSCONFORMANCE_UPDATE_BASELINE.'
     }
-    $gitlink = & git ls-tree HEAD external/typescript
-    if ($LASTEXITCODE -ne 0 -or $gitlink -notmatch '^160000 commit ([0-9a-f]{40})\s+external/typescript$') {
+    # submodule update reads the index, including during a staged corpus migration.
+    $gitlink = & git ls-files --stage -- external/typescript
+    if ($LASTEXITCODE -ne 0 -or @($gitlink).Count -ne 1 -or $gitlink -notmatch '^160000 ([0-9a-f]{40}) 0\s+external/typescript$') {
         throw 'Cannot resolve the pinned TypeScript corpus gitlink.'
     }
     $revision = $Matches[1]
+    if ($revision -cne '715a8bf8d11b6ffac48be74167ea8caefa09e7a7') {
+        throw "Unexpected TypeScript 7.1.2 gitlink: $revision."
+    }
     if (-not $NoAcquire) {
         & git -c core.longpaths=true submodule update --init --depth 1 external/typescript
         if ($LASTEXITCODE -ne 0) { throw 'Cannot acquire the pinned TypeScript corpus (network/submodule failure).' }
     }
     $corpus = Join-Path $repositoryRoot 'external/typescript'
-    foreach ($required in @('src/compiler/checker.ts', 'tests/cases/conformance', 'tests/baselines/reference', 'tests/lib', 'package.json')) {
-        if (-not (Test-Path -LiteralPath (Join-Path $corpus $required))) {
-            throw "TypeScript corpus is unavailable/incomplete: missing $required. Run without -NoAcquire."
+    $versionFile = Join-Path $corpus 'tsc/internal/core/version.go'
+    if (-not (Test-Path -LiteralPath $versionFile -PathType Leaf) -or
+        (Get-Content -LiteralPath $versionFile -Raw) -cnotmatch '(?m)^var version = "([^"]+)"\s*$' -or
+        $Matches[1] -cne '7.1.2') {
+        throw 'Expected TypeScript 7.1.2 in tsc/internal/core/version.go. Run without -NoAcquire.'
+    }
+    $version = $Matches[1]
+    foreach ($required in @('tsc/testdata/tests/cases/conformance', 'tsc/testdata/baselines/reference/conformance', 'tsc/testdata/tests/lib')) {
+        $directory = Join-Path $corpus $required
+        if (-not (Test-Path -LiteralPath $directory -PathType Container) -or
+            -not (Get-ChildItem -LiteralPath $directory | Select-Object -First 1)) {
+            throw "TypeScript corpus is unavailable/incomplete: missing or empty $required. Run without -NoAcquire."
         }
     }
     $actualRevision = & git -C $corpus rev-parse HEAD
@@ -47,11 +60,9 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'TypeScript corpus has modified/missing tracked files; use a clean pinned checkout.' }
     $untracked = & git -C $corpus ls-files --others --exclude-standard
     if ($LASTEXITCODE -ne 0 -or $untracked) { throw 'TypeScript corpus must not contain untracked reference inputs.' }
-    $version = (Get-Content -LiteralPath (Join-Path $corpus 'package.json') -Raw | ConvertFrom-Json).version
-    if ($version -cne '6.0.3') { throw "Expected TypeScript reference version 6.0.3, got $version. Update the pin deliberately." }
     @{
         profile = $Profile; corpus = $revision; referenceVersion = $version
-        reference = 'Checked-in tsc diagnostics at tests/baselines/reference; no live tsc invocation'
+        reference = 'Checked-in tsc diagnostics at tsc/testdata/baselines/reference/conformance'
         dotnet = (& dotnet --version)
     } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $runDirectory 'inputs.json')
     if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve the .NET SDK from global.json.' }

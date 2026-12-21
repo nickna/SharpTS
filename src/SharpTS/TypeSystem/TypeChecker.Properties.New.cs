@@ -776,7 +776,7 @@ public partial class TypeChecker
                         GetPropertyKeyNameForTypeCheck(property.Key) == "type"))
                     throw new TypeCheckException(
                         "Property 'type' is missing in type '{}' but required in type 'DisplayNamesOptions'.",
-                        tsCode: "TS2345");
+                        tsCode: "TS2741");
             }
 
             if (intlName == "NumberFormat" && newExpr.Arguments.Count >= 2 &&

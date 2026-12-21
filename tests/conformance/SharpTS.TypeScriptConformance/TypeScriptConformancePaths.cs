@@ -7,6 +7,8 @@ namespace SharpTS.TypeScriptConformance;
 /// </summary>
 public static class TypeScriptConformancePaths
 {
+    public const string Revision = "715a8bf8d11b6ffac48be74167ea8caefa09e7a7";
+
     public static string GetCorpusRevision(string root)
     {
         var startInfo = new System.Diagnostics.ProcessStartInfo("git", "rev-parse HEAD")
@@ -29,9 +31,8 @@ public static class TypeScriptConformancePaths
 
     /// <summary>
     /// Walks up from <see cref="AppContext.BaseDirectory"/> looking for
-    /// <c>external/typescript/src/compiler/checker.ts</c> (a TS-repo-unique
-    /// sentinel). Returns null when the submodule hasn't been initialized —
-    /// callers should skip rather than fail.
+    /// <c>external/typescript/tsc/internal/core/version.go</c>.
+    /// The gate and type pilot require an initialized submodule.
     /// </summary>
     public static string? TryFindRoot()
     {
@@ -39,16 +40,18 @@ public static class TypeScriptConformancePaths
         while (dir is not null)
         {
             var candidate = Path.Combine(dir.FullName, "external", "typescript");
-            if (File.Exists(Path.Combine(candidate, "src", "compiler", "checker.ts")))
+            if (File.Exists(Path.Combine(candidate, "tsc", "internal", "core", "version.go")))
                 return candidate;
             dir = dir.Parent;
         }
         return null;
     }
 
-    public static string ConformanceDir(string root) => Path.Combine(root, "tests", "cases", "conformance");
-    public static string BaselinesDir(string root) => Path.Combine(root, "tests", "baselines", "reference");
-    public static string LibDir(string root) => Path.Combine(root, "src", "lib");
+    // Keep identifiers relative to testdata so configs, skips and reports retain tests/cases/...
+    public static string DataRoot(string root) => Path.Combine(root, "tsc", "testdata");
+    public static string ConformanceDir(string root) => Path.Combine(DataRoot(root), "tests", "cases", "conformance");
+    public static string BaselinesDir(string root) => Path.Combine(DataRoot(root), "baselines", "reference", "conformance");
+    public static string LibDir(string root) => Path.Combine(DataRoot(root), "tests", "lib");
 
     /// <summary>
     /// Locates the <c>tests/conformance/SharpTS.TypeScriptConformance/</c> project source

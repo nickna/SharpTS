@@ -6,26 +6,32 @@ at commit `715a8bf8d11b6ffac48be74167ea8caefa09e7a7`. TypeScript is copyright
 Microsoft Corporation and licensed under Apache-2.0. See [LICENSE.txt](LICENSE.txt)
 and [NOTICE.txt](NOTICE.txt) for the upstream license and notices.
 
-SharpTS embeds this bundle for ES2026 library selection. Normal builds and
-published binaries use the checked-in files. The [6.0.3 bundle](../TypeScriptLibResources/README.md),
-conformance submodule and package `typesVersions` selection have separate pins.
+Programs and the conformance suite use this embedded bundle by default.
+Package `typesVersions` resolution also targets 7.1.2. Builds and published
+binaries use the checked-in files without the TypeScript submodule.
 
 Run these commands from the repository root with PowerShell 7.2 or later.
 
 ```powershell
-# Check the pinned SHA256SUMS and the complete file set offline.
+# Verify both embedded bundles offline.
 ./scripts/sync-typescript-libs71.ps1
 
-# Compare the files with the tagged release.
-./scripts/sync-typescript-libs71.ps1 -VerifyUpstream
+# Compare against the same checkout used by the conformance gate.
+git submodule update --init --depth 1 external/typescript
+./scripts/sync-typescript-libs.ps1
 
-# Restore the pinned files and SHA256SUMS, then verify them.
-./scripts/sync-typescript-libs71.ps1 -Update
+# Restore the current bundle from that checkout and verify again.
+./scripts/sync-typescript-libs.ps1 -Update
 ```
 
-The last two commands use Git to fetch a shallow clone into
-`obj/typescript-v7.1.2-source` on first use. The script checks the release tag's
-commit and reads the compiler version in `tsc/internal/core/version.go`. The
-root `package.json` has the placeholder version `0.0.0`. The script archives
-the declarations, license and notices directly from the commit and verifies
-their SHA-256 manifest before writing any resources.
+The gate checks the staged gitlink and checkout against the release commit.
+It verifies the compiler version in `tsc/internal/core/version.go` and
+`TypeScriptLibProvider.CompilerVersion`. The root `package.json` has the
+placeholder version `0.0.0`. Git archives the declarations, license and
+notices directly from the commit so checkout line endings cannot affect the
+hashes. The release manifest must match before the script writes any files.
+
+Without the submodule, use `./scripts/sync-typescript-libs71.ps1 -VerifyUpstream`
+or `-Update` to fetch the tag into `obj/typescript-v7.1.2-source` on first use.
+All checks also verify the [legacy 6.0.3 bundle](../TypeScriptLibResources/README.md)
+against its own pinned manifest.

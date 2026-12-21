@@ -6,7 +6,7 @@ using Xunit;
 namespace SharpTS.Tests.TypeCheckerTests;
 
 /// <summary>
-/// #895: a type-argument constraint violation (TS2344) in an <c>extends</c>/superclass clause must be
+/// #895: a type-argument constraint violation in an <c>extends</c>/superclass clause must be
 /// RECORDED at the declaration's line and let checking continue — not throw line-less and abort the
 /// enclosing <c>module</c>/block. Mirrors the <c>subtypingWith{Numeric,String}Indexer2/3/4</c>
 /// conformance cluster. Also covers the interface-extends index-signature TS2430 check that those
@@ -31,12 +31,22 @@ public class Ts2344ExtendsConstraintTests
     private static void AssertHasCodeAtLine(IReadOnlyList<Diagnostic> diags, string tsCode, int line) =>
         Assert.Contains(diags, d => d.TsCode == tsCode && d.Line == line);
 
-    // ---- TS2344 in a generic class `extends` clause inside a module ----
+    [Fact]
+    public void PrimitiveConstraintViolationStillReportsTS2344()
+    {
+        var diagnostics = Check("""
+            class A<T extends string> {}
+            class B extends A<number> {}
+            """);
+        AssertHasCodeAtLine(diagnostics, "TS2344", 2);
+    }
+
+    // ---- Missing member in a generic class `extends` clause inside a module ----
 
     [Fact]
-    public void GenericClassExtendsConstraintViolationInModule_RecordsTS2344AtDeclLine_AndChecksSiblings()
+    public void GenericClassExtendsConstraintViolationInModule_RecordsTS2741AtDeclLine_AndChecksSiblings()
     {
-        // The TS2344 must land on `class B` (line 5), NOT line 1, and the throw must not abort the
+        // The missing property (TS2741) must land on `class B` (line 5), NOT line 1, and the throw must not abort the
         // module — so `B3`'s incompatible index signature (TS2415) is still reported (line 6).
         var diags = Check("""
             interface Base { foo: string; }
@@ -47,7 +57,7 @@ public class Ts2344ExtendsConstraintTests
                 class B3<T extends Derived> extends A<T> { [x: number]: Base; }
             }
             """);
-        AssertHasCodeAtLine(diags, "TS2344", 5);
+        AssertHasCodeAtLine(diags, "TS2741", 5);
         AssertHasCodeAtLine(diags, "TS2415", 6);
     }
 
@@ -64,23 +74,23 @@ public class Ts2344ExtendsConstraintTests
                 class B3<T extends Derived> extends A<T> { [x: number]: Base; }
             }
             """);
-        AssertHasCodeAtLine(diags, "TS2344", 5);
+        AssertHasCodeAtLine(diags, "TS2741", 5);
         AssertHasCodeAtLine(diags, "TS2415", 6); // sibling B3 still checked
-        Assert.DoesNotContain(diags, d => d.TsCode == "TS2344" && d.Line == 1);
+        Assert.DoesNotContain(diags, d => d.TsCode == "TS2741" && d.Line == 1);
     }
 
     [Fact]
     public void ClassExtendsConstraintViolation_StillRunsOwnIndexSigCheck_BothCodesAtDeclLine()
     {
         // indexer4-style: `B`'s own index signature (string) is also incompatible with the base's.
-        // Because the TS2344 no longer aborts B's check, BOTH TS2344 and TS2415 surface, at line 4.
+        // Both TS2741 and TS2415 surface at line 4.
         var diags = Check("""
             interface Base { foo: string; }
             interface Derived extends Base { bar: string; }
             class A<T extends Derived> { [x: number]: T; }
             class B extends A<Base> { [x: number]: string; }
             """);
-        AssertHasCodeAtLine(diags, "TS2344", 4);
+        AssertHasCodeAtLine(diags, "TS2741", 4);
         AssertHasCodeAtLine(diags, "TS2415", 4);
     }
 
@@ -94,12 +104,13 @@ public class Ts2344ExtendsConstraintTests
             class B extends A<Derived> { }
             """);
         AssertNoCode(diags, "TS2344");
+        AssertNoCode(diags, "TS2741");
     }
 
-    // ---- TS2344 in a generic interface `extends` clause inside a module ----
+    // ---- Missing member in a generic interface `extends` clause inside a module ----
 
     [Fact]
-    public void GenericInterfaceExtendsConstraintViolationInModule_RecordsTS2344_AndChecksSiblings()
+    public void GenericInterfaceExtendsConstraintViolationInModule_RecordsTS2741_AndChecksSiblings()
     {
         var diags = Check("""
             interface Base { foo: string; }
@@ -110,9 +121,9 @@ public class Ts2344ExtendsConstraintTests
                 interface B3<T extends Derived> extends A<T> { [x: number]: Base; }
             }
             """);
-        AssertHasCodeAtLine(diags, "TS2344", 5);
+        AssertHasCodeAtLine(diags, "TS2741", 5);
         AssertHasCodeAtLine(diags, "TS2430", 6); // sibling B3 index-sig still checked
-        Assert.DoesNotContain(diags, d => d.TsCode == "TS2344" && d.Line == 1);
+        Assert.DoesNotContain(diags, d => d.TsCode == "TS2741" && d.Line == 1);
     }
 
     // ---- TS2430 interface-extends index-signature compatibility (Part B) ----
@@ -141,6 +152,7 @@ public class Ts2344ExtendsConstraintTests
             """);
         AssertHasCode(diags, "TS2430");
         AssertNoCode(diags, "TS2344");
+        AssertNoCode(diags, "TS2741");
     }
 
     [Fact]

@@ -86,6 +86,7 @@ public static class TypesBaselineParser
             if (section.CurrentSourceLine == 0)
                 throw Error("Type observation appears before its source line.", baselineLine);
 
+            string observationBody = line[1..];
             int delimiterIndex;
             string? underline = null;
             if (index + 1 < baselineLines.Length &&
@@ -97,12 +98,18 @@ public static class TypesBaselineParser
             }
             else
             {
-                // The upstream writer omits underlines only for intrinsic any/error displays.
-                // Use the final delimiter so source expressions containing ` : ` remain intact.
-                delimiterIndex = line[1..].LastIndexOf(Delimiter, StringComparison.Ordinal);
+                // 7.1 also omits underlines for conditional types. Either side may
+                // contain " : ". Prefer the longest prefix present in the source.
+                delimiterIndex = observationBody.IndexOf(Delimiter, StringComparison.Ordinal);
+                if (delimiterIndex >= 0)
+                {
+                    for (int next = observationBody.IndexOf(Delimiter, delimiterIndex + Delimiter.Length, StringComparison.Ordinal);
+                         next >= 0 && section.CurrentSourceLineText.Contains(observationBody[..next], StringComparison.Ordinal);
+                         next = observationBody.IndexOf(Delimiter, next + Delimiter.Length, StringComparison.Ordinal))
+                        delimiterIndex = next;
+                }
             }
 
-            string observationBody = line[1..];
             if (delimiterIndex < 0 ||
                 delimiterIndex + Delimiter.Length > observationBody.Length ||
                 !observationBody.AsSpan(delimiterIndex, Delimiter.Length).SequenceEqual(Delimiter))

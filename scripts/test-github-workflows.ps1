@@ -257,7 +257,7 @@ if ($ciGateJob -notmatch '(?m)^    needs: \[[^\r\n]*\bnative-aot-custom-host-smo
     -not $ciGateJob.Contains("'native-aot-custom-host-smoke'", [StringComparison]::Ordinal)) {
     $errors.Add('CI Gate must require the independent native host smoke in the full route.')
 }
-foreach ($requiredText in @('./scripts/test-typescript-conformance.ps1', 'if: always()',
+foreach ($requiredText in @('./scripts/test-typescript-conformance.ps1', './scripts/sync-typescript-libs.ps1', 'if: always()',
     'path: artifacts/typescript-conformance/', 'if-no-files-found: error', 'timeout-minutes: 10')) {
     if (-not $typeScriptJob.Contains($requiredText, [StringComparison]::Ordinal)) {
         $errors.Add("ci.yml TypeScript gate is missing execution/artifact budget contract: $requiredText")

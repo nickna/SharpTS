@@ -504,10 +504,14 @@ jobs:
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: global.json
-      - name: Acquire pinned TypeScript and compare smoke baseline
+      - name: Acquire TypeScript 7.1.2 and compare smoke baseline
         shell: pwsh
         run: ./scripts/test-typescript-conformance.ps1
         timeout-minutes: 8
+      - name: Verify compiler version and embedded TypeScript libraries
+        shell: pwsh
+        run: ./scripts/sync-typescript-libs.ps1
+        timeout-minutes: 1
       - name: Upload TypeScript per-case diagnostic diff
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

@@ -62,7 +62,7 @@ public class TypeScriptConformanceTests
         var skipDirectives = config.LoadSkipDirectives(configDir);
         var skipTests = config.LoadSkipTests(configDir);
 
-        var files = EnumerateTestFiles(root, config.Folders, config.Files ?? []);
+        var files = EnumerateTestFiles(TypeScriptConformancePaths.DataRoot(root), config.Folders, config.Files ?? []);
         if (files.Count == 0)
             throw new InvalidDataException("TypeScript conformance selection contains no tests.");
         var baselinePath = Path.Combine(projectDir, "baselines", "interpreted.txt");

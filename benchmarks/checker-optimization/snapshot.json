@@ -1,0 +1,232 @@
+[
+  {
+    "Name": "union",
+    "Diagnostics": "[]",
+    "TypedExpressions": 4,
+    "Types": "0dd839b4511a684226c67c42e01769f61cce15f4c2a73a2fe28a1308f3729db8",
+    "Occurrences": 4,
+    "Invocations": 0,
+    "Members": 0,
+    "Editor": "5648304414f942481afa05b4824a782362a138f5f6ffe9fd17ac769977fc94bb"
+  },
+  {
+    "Name": "switch",
+    "Diagnostics": "[]",
+    "TypedExpressions": 194,
+    "Types": "c66c621ad770d41fac99df831cf76fd3b8614209e4049fe5ecbce444543e1ee3",
+    "Occurrences": 194,
+    "Invocations": 0,
+    "Members": 96,
+    "Editor": "eec8d3feefa78ee8875763ab478dfb01bff0a58f0b0d8a0e23f99353c79ee50a"
+  },
+  {
+    "Name": "equality",
+    "Diagnostics": "[]",
+    "TypedExpressions": 336,
+    "Types": "334e8e1b54b689c317cdd03c54b7ebaef2633a6a3e5f6a5c687e4acd7bf0fd1d",
+    "Occurrences": 336,
+    "Invocations": 0,
+    "Members": 160,
+    "Editor": "92ac647f726e3980beab61330be3a056bbb8fb209a41966676e649fdf94925e5"
+  },
+  {
+    "Name": "conditional",
+    "Diagnostics": "[]",
+    "TypedExpressions": 180,
+    "Types": "9b9a268941db2627da4ce7525f8510d8e8b570e576f01777e64099c1cdb97584",
+    "Occurrences": 180,
+    "Invocations": 0,
+    "Members": 0,
+    "Editor": "aa0fb9d20b2048c6db50e3aa892cdf13fe2a9ce522bced89a362027f4d684687"
+  },
+  {
+    "Name": "generic-repeat",
+    "Diagnostics": "[]",
+    "TypedExpressions": 1265,
+    "Types": "7687d32b8dbe6b0f193df0581b5a83cf0cec800f54cb7ac1a26a74fde8830b8a",
+    "Occurrences": 1265,
+    "Invocations": 180,
+    "Members": 360,
+    "Editor": "5674e77c4505f8b4217d69960f68aa2b3cd08c3a6ff50afde289fe80d60a0690"
+  },
+  {
+    "Name": "generic-distinct",
+    "Diagnostics": "[]",
+    "TypedExpressions": 1265,
+    "Types": "efcce5aa5fc6077a1a897bdf80bdeea59d55c4e7b9df22f977e213c18a03f6d3",
+    "Occurrences": 1265,
+    "Invocations": 180,
+    "Members": 360,
+    "Editor": "88b291f53c33894dcd30348d55bd1e36f7c846b207b4caebe9e90b58b4a368c4"
+  },
+  {
+    "Name": "project",
+    "Diagnostics": "[]",
+    "TypedExpressions": 2420,
+    "Types": "68dcee5147fe641270903a94c331adf5ba3e625a6e0ddd8c3618e88a202e219b",
+    "Occurrences": 2420,
+    "Invocations": 237,
+    "Members": 5117,
+    "Editor": "218a9898967d2c1eec7b1be085b89af1bd7858d4876f07739bb3b219abd46c6a"
+  },
+  {
+    "Name": "union-small",
+    "Diagnostics": "[]",
+    "TypedExpressions": 2,
+    "Types": "e7ebd71fdfc540cc33f8e01fffac849c8ee4eeabbd57d20fbd27bc4e21c257f8",
+    "Occurrences": 2,
+    "Invocations": 0,
+    "Members": 0,
+    "Editor": "e1d79b89216df6f0ee82eb66b5e49518cda356a8c0ea812ebb6d72cf88cb7f76"
+  },
+  {
+    "Name": "switch-small",
+    "Diagnostics": "[]",
+    "TypedExpressions": 18,
+    "Types": "4e1e6e023194730eb035342136328ffc180e5d66fe64f8c3923d117fc03c2221",
+    "Occurrences": 18,
+    "Invocations": 0,
+    "Members": 10,
+    "Editor": "a1213a33d535ceb5d138590c79e0857c23d229b745f4d86779e7a46572ae1c97"
+  },
+  {
+    "Name": "equality-small",
+    "Diagnostics": "[]",
+    "TypedExpressions": 28,
+    "Types": "804fbf9c1b0fdc72fcd8512e33046d80a805232cf06fc628ac836c0a0c3854b1",
+    "Occurrences": 28,
+    "Invocations": 0,
+    "Members": 16,
+    "Editor": "2e4191956c2ada31643a9e8fb3d8b31da9868cacd26f8a2e66673d141e3dece5"
+  },
+  {
+    "Name": "conditional-small",
+    "Diagnostics": "[]",
+    "TypedExpressions": 4,
+    "Types": "c35459621b9d31503a68b592c5a05afdc23d867ff0e328b0016a1366b9c6c2a3",
+    "Occurrences": 4,
+    "Invocations": 0,
+    "Members": 0,
+    "Editor": "e171d286657110619b7790fffa7a8c2711590b432d1a9e36c9869892f208b073"
+  },
+  {
+    "Name": "generic-repeat-small",
+    "Diagnostics": "[]",
+    "TypedExpressions": 33,
+    "Types": "4ce61e0f322eeff61a2100b174a85fd9ca002f0d1e893d273143c2c312a4a4f8",
+    "Occurrences": 33,
+    "Invocations": 4,
+    "Members": 8,
+    "Editor": "3b83c7c4ad85a9513dc5eedbd3e979581313fc8589fe3a40c71b5a38411e32a6"
+  },
+  {
+    "Name": "generic-distinct-small",
+    "Diagnostics": "[]",
+    "TypedExpressions": 33,
+    "Types": "44351db87903eac39e5665d4669c5735fb1cba6525fa8fb99cea996bfafd3696",
+    "Occurrences": 33,
+    "Invocations": 4,
+    "Members": 8,
+    "Editor": "658477dc331ca30fc1373ff22756775a204b86e0b153c53b6f4e850a5941a6d5"
+  },
+  {
+    "Name": "before-edit",
+    "Diagnostics": "[]",
+    "TypedExpressions": 7,
+    "Types": "bc0f4e1a358e8dd0dc348a1eb9961c12f23ecca8a90d44a61beba5ced0bef301",
+    "Occurrences": 7,
+    "Invocations": 1,
+    "Members": 1,
+    "Editor": "19f5fc517efacfe4137230ad6764ed35690d74c95ed59215746dfc01895b4ddf"
+  },
+  {
+    "Name": "constraint-edit",
+    "Diagnostics": "[{\u0022File\u0022:\u0022main.ts\u0022,\u0022Line\u0022:4,\u0022Column\u0022:1,\u0022Severity\u0022:0,\u0022Code\u0022:1,\u0022TsCode\u0022:\u0022TS2345\u0022,\u0022Message\u0022:\u0022Type Error:  Type \\u0027{ id: number }\\u0027 does not satisfy constraint \\u0027{ id: string }\\u0027 for type parameter \\u0027T\\u0027.\u0022}]",
+    "TypedExpressions": 5,
+    "Types": "6d88045bac80fd1577971a8016235cca8298a9b3e2ccfa94be5a257749288e27",
+    "Occurrences": 7,
+    "Invocations": 1,
+    "Members": 0,
+    "Editor": "96dd50223eebed9bfebba1501ab20b38ac0c9371cf7ca0536ff1f04a90c58d48"
+  },
+  {
+    "Name": "argument-edit",
+    "Diagnostics": "[]",
+    "TypedExpressions": 7,
+    "Types": "5edfb89486ca2b65fe64f3c7b71ee21767fe5b0ceb2026164d885b1cc999b278",
+    "Occurrences": 7,
+    "Invocations": 1,
+    "Members": 1,
+    "Editor": "ba5cad23993454485013f792d8cddff6bf81d42464835864f48b73fc73a652de"
+  },
+  {
+    "Name": "undo-edit",
+    "Diagnostics": "[]",
+    "TypedExpressions": 7,
+    "Types": "bc0f4e1a358e8dd0dc348a1eb9961c12f23ecca8a90d44a61beba5ced0bef301",
+    "Occurrences": 7,
+    "Invocations": 1,
+    "Members": 1,
+    "Editor": "19f5fc517efacfe4137230ad6764ed35690d74c95ed59215746dfc01895b4ddf"
+  },
+  {
+    "Name": "literal-\u0027tag1\u0027",
+    "Diagnostics": "[]",
+    "TypedExpressions": 1,
+    "Types": "1591651aa245e93c2ac95870e408aa065352cb7a28fe02c7e7e54d8ae31b0512",
+    "Occurrences": 1,
+    "Invocations": 0,
+    "Members": 0,
+    "Editor": "e8a7fa72c2edf915edba8e28d9424bfa74ef1673cc80352fb7d591517e2914e7"
+  },
+  {
+    "Name": "literal-\u0027Tag1\u0027",
+    "Diagnostics": "[{\u0022File\u0022:\u0022main.ts\u0022,\u0022Line\u0022:4,\u0022Column\u0022:1,\u0022Severity\u0022:0,\u0022Code\u0022:101,\u0022TsCode\u0022:\u0022TS2322\u0022,\u0022Message\u0022:\u0022Type \\u0027\\u0022tag0\\u0022 | \\u0022tag1\\u0022 | \\u0022tag2\\u0022 | \\u0022tag3\\u0022 | \\u0022tag4\\u0022 | \\u0022tag5\\u0022 | \\u0022tag6\\u0022 | \\u0022tag7\\u0022 | \\u0022tag8\\u0022 | \\u0022tag9\\u0022 | \\u0022tag10\\u0022 | \\u0022tag11\\u0022 | \\u0022tag12\\u0022 | \\u0022tag13\\u0022 | \\u0022tag14\\u0022 | \\u0022tag15\\u0022 | \\u0022Tag1\\u0022\\u0027 is not assignable to type \\u0027\\u0022other\\u0022 | \\u0022tag0\\u0022 | \\u0022tag1\\u0022 | \\u0022tag2\\u0022 | \\u0022tag3\\u0022 | \\u0022tag4\\u0022 | \\u0022tag5\\u0022 | \\u0022tag6\\u0022 | \\u0022tag7\\u0022 | \\u0022tag8\\u0022 | \\u0022tag9\\u0022 | \\u0022tag10\\u0022 | \\u0022tag11\\u0022 | \\u0022tag12\\u0022 | \\u0022tag13\\u0022 | \\u0022tag14\\u0022 | \\u0022tag15\\u0022 | \\u0022last\\u0022\\u0027\u0022}]",
+    "TypedExpressions": 1,
+    "Types": "08b5372c498dcf5897e9adc0d2ad68ec3ae158b97401a2f7e30541a314307171",
+    "Occurrences": 1,
+    "Invocations": 0,
+    "Members": 0,
+    "Editor": "26e17637a0120217e6939b400a6a25e01b2e47b13710f7ad0ea08c527901622c"
+  },
+  {
+    "Name": "literal-number",
+    "Diagnostics": "[{\u0022File\u0022:\u0022main.ts\u0022,\u0022Line\u0022:4,\u0022Column\u0022:1,\u0022Severity\u0022:0,\u0022Code\u0022:101,\u0022TsCode\u0022:\u0022TS2322\u0022,\u0022Message\u0022:\u0022Type \\u0027\\u0022tag0\\u0022 | \\u0022tag1\\u0022 | \\u0022tag2\\u0022 | \\u0022tag3\\u0022 | \\u0022tag4\\u0022 | \\u0022tag5\\u0022 | \\u0022tag6\\u0022 | \\u0022tag7\\u0022 | \\u0022tag8\\u0022 | \\u0022tag9\\u0022 | \\u0022tag10\\u0022 | \\u0022tag11\\u0022 | \\u0022tag12\\u0022 | \\u0022tag13\\u0022 | \\u0022tag14\\u0022 | \\u0022tag15\\u0022 | number\\u0027 is not assignable to type \\u0027\\u0022other\\u0022 | \\u0022tag0\\u0022 | \\u0022tag1\\u0022 | \\u0022tag2\\u0022 | \\u0022tag3\\u0022 | \\u0022tag4\\u0022 | \\u0022tag5\\u0022 | \\u0022tag6\\u0022 | \\u0022tag7\\u0022 | \\u0022tag8\\u0022 | \\u0022tag9\\u0022 | \\u0022tag10\\u0022 | \\u0022tag11\\u0022 | \\u0022tag12\\u0022 | \\u0022tag13\\u0022 | \\u0022tag14\\u0022 | \\u0022tag15\\u0022 | \\u0022last\\u0022\\u0027\u0022}]",
+    "TypedExpressions": 1,
+    "Types": "8d2e2bad8d344d5cc70afca9cb5ce999fc030ba5e2a385c537604c9da6062690",
+    "Occurrences": 1,
+    "Invocations": 0,
+    "Members": 0,
+    "Editor": "b64e2192ab9498305248f8b93c22e0ccf2593d7170dd3d2a99ad0a535d506ab6"
+  },
+  {
+    "Name": "library-es2026",
+    "Diagnostics": "[{\u0022File\u0022:\u0022main.ts\u0022,\u0022Line\u0022:1,\u0022Column\u0022:1,\u0022Severity\u0022:0,\u0022Code\u0022:1,\u0022TsCode\u0022:\u0022TS2339\u0022,\u0022Message\u0022:\u0022 Property \\u0027zip\\u0027 does not exist on interface \\u0027IteratorConstructor\\u0027.\u0022}]",
+    "TypedExpressions": 1,
+    "Types": "1a715b1c0401ed3d2bfa36bb1cdbb27ea0b6e687f81d385b2770f50c1cd193e8",
+    "Occurrences": 5,
+    "Invocations": 2,
+    "Members": 2,
+    "Editor": "bdfda29ec7c1fe36629389f3d7ff22bd783a8a315855b8df28307933c9810eff"
+  },
+  {
+    "Name": "library-esnext",
+    "Diagnostics": "[]",
+    "TypedExpressions": 10,
+    "Types": "e224161a0f9c45264956e0a1fc34356d0cef2a9d55f8d6c60a749eccb1a9f57e",
+    "Occurrences": 10,
+    "Invocations": 2,
+    "Members": 18,
+    "Editor": "7a690762aa1ceee606a48a740abf77964605f6cee0b3b26dc8eb48674de53afa"
+  },
+  {
+    "Name": "library-es2026",
+    "Diagnostics": "[{\u0022File\u0022:\u0022main.ts\u0022,\u0022Line\u0022:1,\u0022Column\u0022:1,\u0022Severity\u0022:0,\u0022Code\u0022:1,\u0022TsCode\u0022:\u0022TS2339\u0022,\u0022Message\u0022:\u0022 Property \\u0027zip\\u0027 does not exist on interface \\u0027IteratorConstructor\\u0027.\u0022}]",
+    "TypedExpressions": 1,
+    "Types": "1a715b1c0401ed3d2bfa36bb1cdbb27ea0b6e687f81d385b2770f50c1cd193e8",
+    "Occurrences": 5,
+    "Invocations": 2,
+    "Members": 2,
+    "Editor": "bdfda29ec7c1fe36629389f3d7ff22bd783a8a315855b8df28307933c9810eff"
+  }
+]

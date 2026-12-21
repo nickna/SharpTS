@@ -1,4 +1,4 @@
-# SharpTS baseline-format=1 suite=TypeScript corpus=050880ce59e30b356b686bd3144efe24f875ebc8 — do not hand-edit; regenerate with SHARPTS_TSCONFORMANCE_UPDATE_BASELINE=1.
+# SharpTS baseline-format=1 suite=TypeScript corpus=715a8bf8d11b6ffac48be74167ea8caefa09e7a7 — do not hand-edit; regenerate with SHARPTS_TSCONFORMANCE_UPDATE_BASELINE=1.
 tests/cases/conformance/Symbols/ES5SymbolProperty1.ts Pass
 tests/cases/conformance/Symbols/ES5SymbolProperty2.ts Pass
 tests/cases/conformance/Symbols/ES5SymbolProperty3.ts Pass
@@ -9,6 +9,7 @@ tests/cases/conformance/Symbols/ES5SymbolProperty7.ts Pass
 tests/cases/conformance/Symbols/ES5SymbolType1.ts Pass
 tests/cases/conformance/classes/classExpression.ts Pass
 tests/cases/conformance/controlFlow/controlFlowIfStatement.ts Pass
+tests/cases/conformance/controlFlow/switchWithConstrainedTypeVariable.ts Pass
 tests/cases/conformance/decorators/class/decoratorOnClass1.ts Pass
 tests/cases/conformance/enums/enumBasics.ts Pass
 tests/cases/conformance/es2016/es2016IntlAPIs.ts Pass
@@ -77,6 +78,13 @@ tests/cases/conformance/es2022/es2022LocalesObjectArgument.ts Pass
 tests/cases/conformance/es2022/es2024SharedMemory.ts Pass
 tests/cases/conformance/es2023/intlNumberFormatES2023.ts Pass
 tests/cases/conformance/es2023/intlNumberFormatES5UseGrouping.ts Pass
+tests/cases/conformance/es2023/intlPluralRulesSelectRangeES2023.ts Pass
+tests/cases/conformance/es2026/arrayFromAsyncES2026.ts Pass
+tests/cases/conformance/es2026/errorIsError.ts Pass
+tests/cases/conformance/es2026/jsonRawJSON1.ts Pass
+tests/cases/conformance/es2026/mapGetOrInsert.ts Pass
+tests/cases/conformance/es2026/mathSumPrecise.ts Pass
+tests/cases/conformance/es2026/uint8ArrayBase64Hex.ts Pass
 tests/cases/conformance/es6/Symbols/symbolDeclarationEmit1.ts Pass
 tests/cases/conformance/es6/Symbols/symbolDeclarationEmit10.ts Pass
 tests/cases/conformance/es6/Symbols/symbolDeclarationEmit11.ts Pass
@@ -176,6 +184,10 @@ tests/cases/conformance/esnext/esnextSharedMemory.ts Pass
 tests/cases/conformance/esnext/logicalAssignment/logicalAssignment11.ts Pass
 tests/cases/conformance/expressions/assignmentOperator/assignmentTypeNarrowing.ts Pass
 tests/cases/conformance/functions/functionImplementations.ts Pass
+tests/cases/conformance/importSource/importSource1.ts Pass
+tests/cases/conformance/importSource/importSource2.ts Pass
+tests/cases/conformance/importSource/importSource3.ts Pass
+tests/cases/conformance/importSource/importSource9.ts Pass
 tests/cases/conformance/interfaces/interfaceDeclarations/interfaceWithCallAndConstructSignature.ts Pass
 tests/cases/conformance/jsx/checkJsxChildrenCanBeTupleType.tsx Pass
 tests/cases/conformance/jsx/checkJsxChildrenProperty1.tsx Pass
@@ -318,7 +330,6 @@ tests/cases/conformance/jsx/tsxNoJsx.tsx Pass
 tests/cases/conformance/jsx/tsxOpeningClosingNames.tsx Pass
 tests/cases/conformance/jsx/tsxParseTests1.tsx Pass
 tests/cases/conformance/jsx/tsxParseTests2.tsx Pass
-tests/cases/conformance/jsx/tsxPreserveEmit1.tsx Pass
 tests/cases/conformance/jsx/tsxPreserveEmit2.tsx Pass
 tests/cases/conformance/jsx/tsxPreserveEmit3.tsx Pass
 tests/cases/conformance/jsx/tsxReactComponentWithDefaultTypeParameter1.tsx Pass
