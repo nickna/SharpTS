@@ -586,6 +586,18 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Br, falseLabel);
         il.MarkLabel(notArrayConsLabel);
 
+        if (_features.UsesIteratorHelpers)
+        {
+            var notIterator = il.DefineLabel();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldtoken, _types.IEnumeratorOfObject);
+            il.Emit(OpCodes.Call, _types.TypeGetTypeFromHandle);
+            il.Emit(OpCodes.Bne_Un, notIterator);
+            NameEq("from"); NameEq("concat");
+            il.Emit(OpCodes.Br, falseLabel);
+            il.MarkLabel(notIterator);
+        }
+
         // Promise and Error statics are runtime-emitted helpers rather than
         // reflection-visible members on Task<object> / $Error.
         var notPromiseConsLabel = il.DefineLabel();

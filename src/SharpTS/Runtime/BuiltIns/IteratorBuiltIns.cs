@@ -1,5 +1,6 @@
 using SharpTS.Compilation;
 using SharpTS.Execution;
+using SharpTS.Runtime.Exceptions;
 using SharpTS.Runtime.Types;
 
 namespace SharpTS.Runtime.BuiltIns;
@@ -37,11 +38,18 @@ public static class IteratorBuiltIns
     private static object? Return(Interpreter _, SharpTSIterator iter, List<object?> args)
         => iter.Return(args.Count > 0 ? args[0] : null);
 
+    private static ISharpTSCallable RequireCallback(Interpreter interp, SharpTSIterator iter, object? argument)
+    {
+        if (argument is ISharpTSCallable callable and not SharpTSProxy { IsCallable: false })
+            return callable;
+        interp.CloseIterator(iter, preserveThrow: true);
+        throw new ThrowException(new SharpTSTypeError("Iterator callback must be callable"));
+    }
+
     private static object? Map(Interpreter interp, SharpTSIterator iter, List<object?> args)
     {
-        var callback = args[0] as ISharpTSCallable
-            ?? throw new Exception("TypeError: Iterator.prototype.map requires a callable argument.");
-        return new SharpTSIterator(MapIterator(interp, iter.Elements, callback));
+        var callback = RequireCallback(interp, iter, args[0]);
+        return new SharpTSIteratorHelper(MapIterator(interp, iter.Elements, callback), interp.GetIteratorHelperPrototype(), iter);
     }
 
     private static IEnumerable<object?> MapIterator(Interpreter interp, IEnumerable<object?> source, ISharpTSCallable callback)
@@ -58,8 +66,7 @@ public static class IteratorBuiltIns
 
     private static object? Filter(Interpreter interp, SharpTSIterator iter, List<object?> args)
     {
-        var predicate = args[0] as ISharpTSCallable
-            ?? throw new Exception("TypeError: Iterator.prototype.filter requires a callable argument.");
+        var predicate = RequireCallback(interp, iter, args[0]);
         return new SharpTSIterator(FilterIterator(interp, iter.Elements, predicate));
     }
 
@@ -76,21 +83,22 @@ public static class IteratorBuiltIns
         }
     }
 
-    private static object? Take(Interpreter _, SharpTSIterator iter, List<object?> args)
+    private static object? Take(Interpreter interp, SharpTSIterator iter, List<object?> args)
     {
         var limit = args[0] is double d ? (int)d : 0;
-        return new SharpTSIterator(TakeIterator(iter.Elements, limit));
+        return new SharpTSIteratorHelper(TakeIterator(iter, limit), interp.GetIteratorHelperPrototype(), iter);
     }
 
-    private static IEnumerable<object?> TakeIterator(IEnumerable<object?> source, int limit)
+    private static IEnumerable<object?> TakeIterator(SharpTSIterator source, int limit)
     {
-        int count = 0;
-        foreach (var item in source)
+        if (limit <= 0)
         {
-            if (count >= limit) yield break;
-            count++;
-            yield return item;
+            source.Return(SharpTSUndefined.Instance);
+            yield break;
         }
+        using var cursor = source.Elements.GetEnumerator();
+        while (limit-- > 0 && cursor.MoveNext())
+            yield return cursor.Current;
     }
 
     private static object? Drop(Interpreter _, SharpTSIterator iter, List<object?> args)
@@ -115,8 +123,7 @@ public static class IteratorBuiltIns
 
     private static object? FlatMap(Interpreter interp, SharpTSIterator iter, List<object?> args)
     {
-        var callback = args[0] as ISharpTSCallable
-            ?? throw new Exception("TypeError: Iterator.prototype.flatMap requires a callable argument.");
+        var callback = RequireCallback(interp, iter, args[0]);
         return new SharpTSIterator(FlatMapIterator(interp, iter.Elements, callback));
     }
 
@@ -136,8 +143,7 @@ public static class IteratorBuiltIns
 
     private static object? Reduce(Interpreter interp, SharpTSIterator iter, List<object?> args)
     {
-        var callback = args[0] as ISharpTSCallable
-            ?? throw new Exception("TypeError: Iterator.prototype.reduce requires a callable argument.");
+        var callback = RequireCallback(interp, iter, args[0]);
 
         var callArgs = new List<object?>(2) { null, null };
         bool hasInitial = args.Count > 1;
@@ -173,8 +179,7 @@ public static class IteratorBuiltIns
 
     private static object? ForEach(Interpreter interp, SharpTSIterator iter, List<object?> args)
     {
-        var callback = args[0] as ISharpTSCallable
-            ?? throw new Exception("TypeError: Iterator.prototype.forEach requires a callable argument.");
+        var callback = RequireCallback(interp, iter, args[0]);
 
         var callArgs = new List<object?>(2) { null, null };
         double index = 0;
@@ -189,8 +194,7 @@ public static class IteratorBuiltIns
 
     private static object? Some(Interpreter interp, SharpTSIterator iter, List<object?> args)
     {
-        var predicate = args[0] as ISharpTSCallable
-            ?? throw new Exception("TypeError: Iterator.prototype.some requires a callable argument.");
+        var predicate = RequireCallback(interp, iter, args[0]);
 
         var callArgs = new List<object?>(2) { null, null };
         double index = 0;
@@ -206,8 +210,7 @@ public static class IteratorBuiltIns
 
     private static object? Every(Interpreter interp, SharpTSIterator iter, List<object?> args)
     {
-        var predicate = args[0] as ISharpTSCallable
-            ?? throw new Exception("TypeError: Iterator.prototype.every requires a callable argument.");
+        var predicate = RequireCallback(interp, iter, args[0]);
 
         var callArgs = new List<object?>(2) { null, null };
         double index = 0;
@@ -223,8 +226,7 @@ public static class IteratorBuiltIns
 
     private static object? Find(Interpreter interp, SharpTSIterator iter, List<object?> args)
     {
-        var predicate = args[0] as ISharpTSCallable
-            ?? throw new Exception("TypeError: Iterator.prototype.find requires a callable argument.");
+        var predicate = RequireCallback(interp, iter, args[0]);
 
         var callArgs = new List<object?>(2) { null, null };
         double index = 0;

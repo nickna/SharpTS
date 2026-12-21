@@ -45,6 +45,7 @@ rules—must be documented and tested rather than described as unconditional equ
 | JSX/TSX | ✅ | Automatic and classic runtimes, pragmas, intrinsic/component prop checking; SharpTS defaults to `react-jsx`. |
 | Projects | ✅ | `tsconfig` discovery/extends, files/include/exclude, references/build mode, incremental/watch, paths/baseUrl, declaration inputs |
 | Declaration output | ✅ | `.d.ts`, declaration-only output, declaration directories, root/out directory mapping |
+| Standard libraries | ✅ | [ES2026 and ESNext library selection](docs/execution-modes.md#standard-libraries) uses embedded TypeScript 7.1.2 declarations. The default remains ES5-rooted. |
 
 SharpTS deliberately keeps its own defaults where .NET output makes TypeScript emit settings
 irrelevant: `strictNullChecks` defaults on, most other strictness flags default off,
@@ -60,6 +61,7 @@ the constraint for each member. An invalid argument produces TS2344.
 | --- | :---: | --- |
 | Control flow and exceptions | ✅ | Loops, labels, switch, `try`/`catch`/`finally`, guest `throw`, optional catch binding |
 | Operators and destructuring | ✅ | Optional chaining, nullish and logical assignment, spread/rest, array/object patterns |
+| Iterator helpers | ✅ | Both engines support `Iterator.from` and lazy `Iterator.concat` with early close. ESNext `zip` and `zipKeyed` have no runtime implementation. |
 | Core objects | ✅ | Object/Array/String/Number/Boolean/BigInt/Symbol/Math/JSON/Reflect APIs used by the maintained suite |
 | Collections | ✅ | Map, Set, WeakMap, WeakSet, iterators, and async iterators |
 | Date, RegExp, and Intl | ✅ | Broad current surface; locale results follow the host .NET globalization data. |

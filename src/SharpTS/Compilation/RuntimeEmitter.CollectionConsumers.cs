@@ -25,6 +25,45 @@ public partial class RuntimeEmitter
             runtime.Map?.IteratorConstructor, runtime.Set?.IteratorConstructor,
             runtime.TypedArrays.Implementation, runtime.Buffer);
 
+    // Open the default Map/Set iterator only when the consumer reaches the
+    // collection. Iterator.concat can defer this until earlier inputs finish.
+    private void EmitOpenNativeCollection(ILGenerator il, CollectionConsumerInputs inputs,
+        LocalBuilder source, LocalBuilder iterator, Label nativeIterator)
+    {
+        if (inputs.MapIteratorConstructor is { } mapIterator)
+        {
+            var notMap = il.DefineLabel();
+            il.Emit(OpCodes.Ldloc, source);
+            il.Emit(OpCodes.Isinst, _types.DictionaryObjectObject);
+            il.Emit(OpCodes.Brfalse, notMap);
+            il.Emit(OpCodes.Ldloc, source);
+            il.Emit(OpCodes.Castclass, _types.DictionaryObjectObject);
+            il.Emit(OpCodes.Dup);
+            il.Emit(OpCodes.Callvirt, _types.GetProperty(_types.DictionaryObjectObject, "Keys")!.GetGetMethod()!);
+            il.Emit(OpCodes.Newobj, _types.GetConstructor(_types.ListOfObject, _types.IEnumerableOfObject)!);
+            il.Emit(OpCodes.Ldc_I4_2); // Map default iteration produces entry arrays.
+            il.Emit(OpCodes.Newobj, mapIterator);
+            il.Emit(OpCodes.Stloc, iterator);
+            il.Emit(OpCodes.Br, nativeIterator);
+            il.MarkLabel(notMap);
+        }
+        if (inputs.SetIteratorConstructor is { } setIterator)
+        {
+            var notSet = il.DefineLabel();
+            il.Emit(OpCodes.Ldloc, source);
+            il.Emit(OpCodes.Isinst, _types.HashSetOfObject);
+            il.Emit(OpCodes.Brfalse, notSet);
+            il.Emit(OpCodes.Ldloc, source);
+            il.Emit(OpCodes.Castclass, _types.HashSetOfObject);
+            il.Emit(OpCodes.Dup);
+            il.Emit(OpCodes.Newobj, _types.GetConstructor(_types.ListOfObject, _types.IEnumerableOfObject)!);
+            il.Emit(OpCodes.Newobj, setIterator);
+            il.Emit(OpCodes.Stloc, iterator);
+            il.Emit(OpCodes.Br, nativeIterator);
+            il.MarkLabel(notSet);
+        }
+    }
+
     /// <summary>
     /// Emits a collection consumer's incremental iterator loop. Acquisition and
     /// stepping remain outside the consumer's catch; only processing an obtained
@@ -123,38 +162,7 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Brtrue, invalidSource);
         }
 
-        if (inputs.MapIteratorConstructor is { } mapIterator)
-        {
-            var notMap = il.DefineLabel();
-            il.Emit(OpCodes.Ldloc, source);
-            il.Emit(OpCodes.Isinst, _types.DictionaryObjectObject);
-            il.Emit(OpCodes.Brfalse, notMap);
-            il.Emit(OpCodes.Ldloc, source);
-            il.Emit(OpCodes.Castclass, _types.DictionaryObjectObject);
-            il.Emit(OpCodes.Dup);
-            il.Emit(OpCodes.Callvirt, _types.GetProperty(_types.DictionaryObjectObject, "Keys")!.GetGetMethod()!);
-            il.Emit(OpCodes.Newobj, _types.GetConstructor(_types.ListOfObject, _types.IEnumerableOfObject)!);
-            il.Emit(OpCodes.Ldc_I4_2); // Map default iteration produces entry arrays.
-            il.Emit(OpCodes.Newobj, mapIterator);
-            il.Emit(OpCodes.Stloc, iterator);
-            il.Emit(OpCodes.Br, nativeIterator);
-            il.MarkLabel(notMap);
-        }
-        if (inputs.SetIteratorConstructor is { } setIterator)
-        {
-            var notSet = il.DefineLabel();
-            il.Emit(OpCodes.Ldloc, source);
-            il.Emit(OpCodes.Isinst, _types.HashSetOfObject);
-            il.Emit(OpCodes.Brfalse, notSet);
-            il.Emit(OpCodes.Ldloc, source);
-            il.Emit(OpCodes.Castclass, _types.HashSetOfObject);
-            il.Emit(OpCodes.Dup);
-            il.Emit(OpCodes.Newobj, _types.GetConstructor(_types.ListOfObject, _types.IEnumerableOfObject)!);
-            il.Emit(OpCodes.Newobj, setIterator);
-            il.Emit(OpCodes.Stloc, iterator);
-            il.Emit(OpCodes.Br, nativeIterator);
-            il.MarkLabel(notSet);
-        }
+        EmitOpenNativeCollection(il, inputs, source, iterator, nativeIterator);
         if (inputs.TypedArrays is { } typedArrays)
             EmitIndexedCarrier(typedArrays.BaseType, typedArrays.LengthGetter);
         if (inputs.Buffer is { } buffer)

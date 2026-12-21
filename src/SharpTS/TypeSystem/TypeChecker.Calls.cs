@@ -62,6 +62,22 @@ public partial class TypeChecker
         if (TryGetOptionalMemberCallType(call.Callee, out var presentMemberType))
             sourceCalleeType = presentMemberType;
         TypeInfo calleeType = IndexedCallableConstraint(sourceCalleeType);
+        // Identify the actual static function, even when passed through an alias.
+        // A user-defined Iterator or an unrelated .concat uses ordinary call checking.
+        if (calleeType is TypeInfo.Function or TypeInfo.GenericFunction)
+        {
+            if (ReferenceEquals(calleeType, _iteratorConcat))
+                return CheckIteratorConcat(call);
+            if (ReferenceEquals(calleeType, _iteratorFrom))
+            {
+                var input = call.Arguments.Count > 0 ? CheckExpr(call.Arguments[0]) : TypeInfo.Any.Shared;
+                for (int i = 1; i < call.Arguments.Count; i++)
+                    CheckExpr(call.Arguments[i]);
+                if (call.Arguments.FirstOrDefault() is Expr.ArrayLiteral)
+                    input = WidenLiteralType(input);
+                return new TypeInfo.Iterator(TryGetIterableElementType(input, out var element) ? element : TypeInfo.Any.Shared);
+            }
+        }
         if (call.Callee is Expr.Get extensionGet &&
             calleeType is not (TypeInfo.Function or TypeInfo.OverloadedFunction or
                 TypeInfo.GenericFunction) &&
@@ -665,7 +681,7 @@ public partial class TypeChecker
     /// callable resolution: bare-identifier globals (console.*, Symbol, BigInt, Date,
     /// Error family, parseInt/parseFloat/isNaN/isFinite/eval, timers, queueMicrotask,
     /// the __objectRest/__arrayDestructure desugaring helpers) and namespace statics
-    /// (Object/Array/Map/JSON/Number/Date/Buffer/AbortSignal/Response/String/Iterator).
+    /// (Object/Array/Map/JSON/Number/Date/Buffer/AbortSignal/Response/String).
     /// Returns <c>true</c> with <paramref name="result"/> set when the call is one of
     /// these; <c>false</c> (leaving the general path to run) otherwise. Extracted from
     /// CheckCall (#1140); no behaviour change.
@@ -911,19 +927,6 @@ public partial class TypeChecker
             {
                 foreach (var arg in call.Arguments) CheckExpr(arg);
                 { result = stringMethodType.ReturnType; return true; }
-            }
-        }
-
-        // Handle Iterator.from()
-        if (call.Callee is Expr.Get iterGet &&
-            iterGet.Object is Expr.Variable iterVar &&
-            iterVar.Name.Lexeme == "Iterator")
-        {
-            var methodType = BuiltInTypes.GetIteratorStaticMethodType(iterGet.Name.Lexeme);
-            if (methodType is TypeInfo.Function iterMethodType)
-            {
-                foreach (var arg in call.Arguments) CheckExpr(arg);
-                { result = iterMethodType.ReturnType; return true; }
             }
         }
 

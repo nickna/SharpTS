@@ -1101,7 +1101,7 @@ public partial class Interpreter
 
         // An iterator can itself be a function object. Use ordinary property
         // lookup to capture next once and look up return only on close.
-        if (iterator is SharpTSArrayIterator or SharpTSGenerator or ISharpTSCallable)
+        if (iterator is SharpTSIteratorObject or SharpTSGenerator or ISharpTSCallable)
         {
             if (GetPropertyValue(iterator, "next") is not ISharpTSCallable next)
                 throw new ThrowException(new SharpTSTypeError("Iterator.next must be a function."));

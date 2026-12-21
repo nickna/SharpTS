@@ -1060,8 +1060,7 @@ public class ModuleResolver
 
             foreach (var libRef in directives.Where(d => d.Type == TripleSlashReferenceType.Lib))
             {
-                var library = LoadTypeScriptLibModule(
-                    TypeScriptLibProvider.GetVirtualPath(libRef.Value), decoratorMode);
+                var library = LoadTypeScriptLibModule(libRef.Value, decoratorMode);
                 if (!module.ReferencedScripts.Contains(library))
                     module.ReferencedScripts.Add(library);
             }
@@ -1636,13 +1635,14 @@ public class ModuleResolver
     public ParsedModule? GetCachedModule(string absolutePath)
     {
         ThrowIfCancellationRequested();
+        if (absolutePath.StartsWith(TypeScriptLibProvider.VirtualPathPrefix, StringComparison.Ordinal))
+            return _moduleCache.GetValueOrDefault(_programOptions.Libraries.GetVirtualPath(absolutePath));
         // Don't normalize virtual paths (builtin: sentinels, stdlib: TS sources, dotnet:
         // interop modules, primitive: C# interop modules — none resolve to a real filesystem path).
         if (!absolutePath.StartsWith(BuiltInModuleRegistry.BuiltInPrefix)
             && !absolutePath.StartsWith(EmbeddedStdlibProvider.VirtualPathPrefix, StringComparison.Ordinal)
             && !absolutePath.StartsWith(AmbientModulePrefix, StringComparison.Ordinal)
             && !DotNetImports.IsDotNetSpecifier(absolutePath)
-            && !absolutePath.StartsWith(TypeScriptLibProvider.VirtualPathPrefix, StringComparison.Ordinal)
             && !DotNetExtensionImports.IsSpecifier(absolutePath)
             && !absolutePath.StartsWith(PrimitiveRegistry.Prefix, StringComparison.Ordinal))
         {
@@ -1669,10 +1669,9 @@ public class ModuleResolver
             {
                 ThrowIfCancellationRequested();
                 ParsedModule library;
-                if (TypeScriptLibProvider.TryGetParsed(name, out _))
+                if (_programOptions.Libraries.Contains(name))
                 {
-                    library = LoadTypeScriptLibModule(
-                        TypeScriptLibProvider.GetVirtualPath(name), decoratorMode);
+                    library = LoadTypeScriptLibModule(name, decoratorMode);
                 }
                 else if (_virtualFiles is null || _virtualFilesFallBackToDisk)
                 {
@@ -1686,8 +1685,7 @@ public class ModuleResolver
                 {
                     // Produce the same actionable embedded-library diagnostic in VFS
                     // and conformance runs, where physical fallback is unavailable.
-                    library = LoadTypeScriptLibModule(
-                        TypeScriptLibProvider.GetVirtualPath(name), decoratorMode);
+                    library = LoadTypeScriptLibModule(name, decoratorMode);
                 }
                 AddTypeDependency(entry, library);
             }
@@ -1902,7 +1900,7 @@ public class ModuleResolver
         return true;
     }
 
-    private static bool MatchesCompilerVersionRange(string range)
+    private bool MatchesCompilerVersionRange(string range)
     {
         foreach (string alternative in range.Split(
                      "||", StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
@@ -1924,7 +1922,7 @@ public class ModuleResolver
                     break;
                 }
 
-                int comparison = TypeScriptLibProvider.CompilerVersion.CompareTo(version);
+                int comparison = _programOptions.TypesVersionsCompilerVersion.CompareTo(version);
                 matches &= op switch
                 {
                     "<=" => comparison <= 0,
@@ -1963,15 +1961,15 @@ public class ModuleResolver
     private ParsedModule LoadTypeScriptLibModule(string virtualPath, DecoratorMode decoratorMode)
     {
         ThrowIfCancellationRequested();
-        virtualPath = TypeScriptLibProvider.GetVirtualPath(virtualPath);
+        var libraries = _programOptions.Libraries;
+        virtualPath = libraries.GetVirtualPath(virtualPath);
         if (_moduleCache.TryGetValue(virtualPath, out var cached))
             return cached;
 
-        if (!TypeScriptLibProvider.TryGetParsed(virtualPath, out var parsedLibrary)
+        if (!libraries.TryGetParsed(virtualPath, out var parsedLibrary)
             || parsedLibrary is null)
         {
-            string available = string.Join(", ", TypeScriptLibProvider.AvailableLibraries
-                .Select(TypeScriptLibProvider.GetDisplayName));
+            string available = string.Join(", ", libraries.AvailableLibraries.Select(libraries.GetDisplayName));
             throw new Exception(
                 $"Type Error: Cannot resolve library '{virtualPath[TypeScriptLibProvider.VirtualPathPrefix.Length..]}'. " +
                 $"Available libraries: {available}");
@@ -1989,8 +1987,7 @@ public class ModuleResolver
         foreach (var directive in parsedLibrary.Directives.Where(
                      d => d.Type == TripleSlashReferenceType.Lib))
         {
-            var dependency = LoadTypeScriptLibModule(
-                TypeScriptLibProvider.GetVirtualPath(directive.Value), decoratorMode);
+            var dependency = LoadTypeScriptLibModule(directive.Value, decoratorMode);
             if (!module.ReferencedScripts.Contains(dependency))
                 module.ReferencedScripts.Add(dependency);
         }

@@ -2602,7 +2602,8 @@ public partial class TypeChecker
         if (name.Lexeme == "Headers") return TypeInfo.Any.Shared; // Headers constructor
         if (name.Lexeme == "Request") return TypeInfo.Any.Shared; // Request constructor
         if (name.Lexeme == "Response") return TypeInfo.Any.Shared; // Response constructor/namespace
-        if (name.Lexeme == "Iterator") return TypeInfo.Any.Shared; // Iterator namespace (ES2025)
+        if (name.Lexeme == "Iterator" && (!_hasDefaultLibraries || !Options.RespectLoadedLibraries))
+            return BuiltInTypes.IteratorConstructor;
         if (name.Lexeme == "Intl") return TypeInfo.Any.Shared; // Intl namespace
         // URL / URLSearchParams — migrated to stdlib/node/url.ts; no longer
         // implicit globals. Resolved through normal import lookup.

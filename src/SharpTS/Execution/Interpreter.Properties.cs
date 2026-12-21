@@ -1538,7 +1538,7 @@ public partial class Interpreter
             return RuntimeValue.FromBoxed(GetPropertyValue(primitiveConstructor, get.Name.Lexeme));
 
         if (obj is ISharpTSGeneratorFunctionValue or SharpTSGenerator or SharpTSAsyncGenerator
-            or SharpTSArrayIterator or SharpTSMap or SharpTSSet or SharpTSSuppressedError or SharpTSArrayBuffer
+            or SharpTSIteratorObject or SharpTSMap or SharpTSSet or SharpTSSuppressedError or SharpTSArrayBuffer
             or SharpTSSharedArrayBuffer or SharpTSDomException or SharpTSDate)
             return RuntimeValue.FromBoxed(GetPropertyValue(obj, get.Name.Lexeme));
 

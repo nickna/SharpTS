@@ -107,6 +107,13 @@ public sealed class EmittedIteratorHelpersRuntime
         internal set => SetHandle(ref _from, value);
     }
 
+    private MethodBuilder? _concat;
+    internal MethodBuilder? Concat
+    {
+        get => _concat;
+        set => SetHandle(ref _concat, value!);
+    }
+
     private ConstructorBuilder? _mapIteratorCtor;
     public ConstructorBuilder MapIteratorCtor
     {

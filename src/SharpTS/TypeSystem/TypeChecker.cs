@@ -277,6 +277,8 @@ public partial class TypeChecker
     // execution-oriented built-in fallbacks used by standalone checking.
     private bool _hasDefaultLibraries;
     private BindingSymbol? _defaultLibraryArrayBinding;
+    private TypeInfo? _iteratorConcat;
+    private TypeInfo? _iteratorFrom;
     private TypeInfo.Interface? _defaultLibraryObjectType;
     private readonly Dictionary<string, BindingSymbol> _defaultLibraryErrorBindings = new(StringComparer.Ordinal);
     private bool _hasEs2023IntlLibrary;
@@ -1442,6 +1444,8 @@ public partial class TypeChecker
         _hasDefaultLibraries = false;
         _hasEs2023IntlLibrary = false;
         _defaultLibraryArrayBinding = null;
+        _iteratorConcat = BuiltInTypes.GetIteratorStaticMethodType("concat");
+        _iteratorFrom = BuiltInTypes.GetIteratorStaticMethodType("from");
         _defaultLibraryObjectType = null;
         _defaultLibraryErrorBindings.Clear();
         ResetDefaultLibraryPromiseHeritage();
@@ -1945,6 +1949,14 @@ public partial class TypeChecker
                             _recoveryMode = previousRecoveryMode;
                         }
                     }
+                    // Iterator is declared inside a global augmentation. Capture
+                    // its methods after merging, before checking user calls.
+                    if (module.IsDefaultLibrary && module.GlobalAugmentations.Count != 0 &&
+                        scriptEnv.Get("Iterator") is TypeInfo.Interface iterator)
+                    {
+                        _iteratorConcat = iterator.Members.GetValueOrDefault("concat");
+                        _iteratorFrom = iterator.Members.GetValueOrDefault("from");
+                    }
                 }
                 finally
                 {
@@ -2298,6 +2310,11 @@ public partial class TypeChecker
             }
 
             BindDeclarations(() => PreRegisterTypeDeclarations(library.Statements));
+            // The ES2025 Iterator constructor and its value live together in a
+            // declare global block. Forward references there need the same
+            // interface pre-registration as top-level library declarations.
+            foreach (var global in library.Statements.OfType<Stmt.DeclareGlobal>())
+                BindDeclarations(() => PreRegisterTypeDeclarations(global.Members));
             BindDeclarations(() => HoistClassDeclarations(library.Statements));
             BindDeclarations(() => HoistFunctionDeclarations(library.Statements));
             BindDeclarations(() => HoistVarDeclarations(library.Statements));

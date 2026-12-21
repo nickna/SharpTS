@@ -599,6 +599,7 @@ public partial class ILEmitter
         var guestConstruction = IL.DefineLabel();
         var otherType = IL.DefineLabel();
         Type?[] guestTypes = [_ctx.Types.Double, _ctx.Types.Boolean, _ctx.Types.IListOfObject,
+            _ctx.RuntimeFeatures?.UsesIteratorHelpers == true ? _ctx.Types.IEnumeratorOfObject : null,
             _ctx.Runtime.ArrayBuffer?.Type, _ctx.Runtime.SharedArrayBuffer?.Type,
             _ctx.Runtime.Promise is null ? null : _ctx.Types.TaskOfObject];
         foreach (var type in guestTypes)

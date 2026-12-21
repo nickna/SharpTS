@@ -1000,7 +1000,7 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Stloc, resultDictLocal);
             il.Emit(OpCodes.Ldloc, resultDictLocal);
             il.Emit(OpCodes.Ldstr, "value");
-            if (n is "isArray" or "from" or "of")
+            if (n is "isArray" or "from" or "of" or "concat")
             {
                 // Resolve through the existing static-member cache, just as
                 // direct, computed and aliased Array.isArray reads do.
@@ -1026,6 +1026,17 @@ public partial class RuntimeEmitter
         EmitArrayMethodNameCheck("isArray");
         EmitArrayMethodNameCheck("of");
         il.MarkLabel(notArrayTypeLabel);
+        if (_features.UsesIteratorHelpers)
+        {
+            var notIterator = il.DefineLabel();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldtoken, _types.IEnumeratorOfObject);
+            il.Emit(OpCodes.Call, _types.TypeGetTypeFromHandle);
+            il.Emit(OpCodes.Bne_Un, notIterator);
+            EmitArrayMethodNameCheck("from");
+            EmitArrayMethodNameCheck("concat");
+            il.MarkLabel(notIterator);
+        }
     }
 
     // Type receiver stage. Empty entry/fallthrough; matched methods/constants branch

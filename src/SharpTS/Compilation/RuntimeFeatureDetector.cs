@@ -678,6 +678,8 @@ public sealed partial class RuntimeFeatureDetector
             // Dictionary<object,object> / HashSet<object> receivers through
             // GetMapProperty/GetSetProperty. The dispatch arms fold up under
             // the same flag (see RuntimeEmitter.Objects.Properties).
+            case "Iterator":
+                _set.UsesIteratorHelpers = true; break;
             case "Map":
                 _set.UsesMap = true; break;
             case "Set":
@@ -688,6 +690,7 @@ public sealed partial class RuntimeFeatureDetector
             // valve; the fine-grained ones still get set by their own triggers.
             case "globalThis":
             case "global":
+                _set.UsesIteratorHelpers = true;
                 _hasPossibleGlobalObjectSource = true;
                 _set.UsesConsoleObject = true;
                 _set.UsesStructuredClone = true;

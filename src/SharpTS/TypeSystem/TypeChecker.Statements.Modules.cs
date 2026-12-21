@@ -420,7 +420,15 @@ public partial class TypeChecker
 
                 foreach (var member in interfaceStmt.Members)
                 {
-                    var memberType = ResolveAnnotation(member.Type, member.TypeAnnotationNode, member)!;
+                    TypeInfo memberType;
+                    try { memberType = ResolveAnnotation(member.Type, member.TypeAnnotationNode, member)!; }
+                    catch (TypeCheckException) when (_currentModule?.IsDefaultLibrary == true)
+                    {
+                        // Recover per member, as for top-level library declarations.
+                        // One unsupported overload must not discard the entire
+                        // augmentation (including earlier and later signatures).
+                        continue;
+                    }
                     if (name == "SymbolConstructor" && member.IsReadonly && memberType is TypeInfo.Symbol)
                     {
                         memberType = new TypeInfo.UniqueSymbol(
@@ -444,8 +452,9 @@ public partial class TypeChecker
                     ReadonlyMembers = mergedReadonly.ToFrozenSet()
                 };
 
-                // Re-define the merged interface (replaces existing definition)
-                _environment.DefineType(name, mergedInterface);
+                // Values typed before the augmentation (for example Iterator
+                // before esnext.iterator) must follow the completed interface.
+                DefineInterfaceBinding(name, mergedInterface);
             }
             else
             {

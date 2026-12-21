@@ -11,10 +11,13 @@ public class TypeScriptProgramTests
         Path.GetFullPath(Path.Combine([Path.GetTempPath(), "virtual-sharpts", .. parts]));
 
     public static IEnumerable<object[]> BundledLibraries =>
-        TypeScriptLibProvider.AvailableLibraries.Select(library => new object[] { library });
+        TypeScriptLibProvider.Current.AvailableLibraries.Select(library => new object[] { library, false })
+            .Concat(TypeScriptLibProvider.Pinned.AvailableLibraries.Select(library => new object[] { library, true }));
 
     public static IEnumerable<object[]> HostLibraryCombinations =>
     [
+        new object[] { new[] { "lib.es2026.d.ts", "lib.dom.d.ts", "lib.dom.iterable.d.ts", "lib.dom.asynciterable.d.ts" } },
+        new object[] { new[] { "lib.es2026.d.ts", "lib.webworker.d.ts", "lib.webworker.iterable.d.ts", "lib.webworker.asynciterable.d.ts" } },
         new object[]
         {
             new[]
@@ -39,7 +42,7 @@ public class TypeScriptProgramTests
     ];
 
     [Fact]
-    public void LoadProgram_LoadsPinnedDefaultLibraryGraph()
+    public void LoadProgram_LoadsEs5RootedDefaultLibraryGraph()
     {
         string entryPath = VirtualPath("main.ts");
         var resolver = new ModuleResolver(
@@ -52,6 +55,7 @@ public class TypeScriptProgramTests
 
         Assert.Contains(modules, module => module.Path == "typescript-lib:lib.es5.d.ts");
         Assert.Contains(modules, module => module.Path == "typescript-lib:lib.dom.d.ts");
+        Assert.DoesNotContain(modules, module => module.Path == "typescript-lib:lib.es2026.d.ts");
         Assert.All(modules.Where(module => module.IsDefaultLibrary),
             module => Assert.True(module.IsDeclarationFile));
         Assert.Same(entry, modules[^1]);
@@ -62,6 +66,7 @@ public class TypeScriptProgramTests
     [InlineData("lib.es2018.full.d.ts")]
     [InlineData("lib.es2020.full.d.ts")]
     [InlineData("lib.es2022.full.d.ts")]
+    [InlineData("lib.es2026.full.d.ts")]
     [InlineData("lib.esnext.full.d.ts")]
     public void LoadProgram_ParsesTargetDefaultLibraryGraphs(string library)
     {
@@ -83,14 +88,75 @@ public class TypeScriptProgramTests
     }
 
     [Theory]
+    [InlineData("es2026", false, false)]
+    [InlineData("es2026.full", true, false)]
+    [InlineData("esnext", false, true)]
+    [InlineData("esnext.full", true, true)]
+    public void LoadProgram_SeparatesEs2026FromHostAndProposedLibraries(string library, bool full, bool next)
+    {
+        string path = VirtualPath(library, "main.ts");
+        var resolver = new ModuleResolver(path, new Dictionary<string, string> { [path] = "" },
+            TypeScriptProgramOptions.Default with { Lib = [library] });
+        var paths = resolver.GetModulesInOrder(resolver.LoadProgram(path)).Select(m => m.Path).ToHashSet();
+
+        Assert.Contains("typescript-lib:lib.es2025.d.ts", paths);
+        Assert.Contains("typescript-lib:lib.es2026.d.ts", paths);
+        foreach (string component in new[] { "array", "collection", "error", "iterator", "json", "math", "typedarrays" })
+            Assert.Contains($"typescript-lib:lib.es2026.{component}.d.ts", paths);
+        Assert.Equal(full, paths.Contains("typescript-lib:lib.dom.d.ts"));
+        Assert.Equal(full, paths.Contains("typescript-lib:lib.webworker.importscripts.d.ts"));
+        Assert.Equal(next, paths.Contains("typescript-lib:lib.esnext.iterator.d.ts"));
+        Assert.Equal(next, paths.Contains("typescript-lib:lib.esnext.promise.d.ts"));
+    }
+
+    [Theory]
+    [InlineData("array")]
+    [InlineData("collection")]
+    [InlineData("error")]
+    [InlineData("typedarrays")]
+    public void LoadProgram_AliasesShareOneModuleAcrossDirectivesAndOptions(string component)
+    {
+        string path = VirtualPath(component, "main.ts");
+        string canonical = $"lib.es2026.{component}.d.ts";
+        string alias = $"lib.esnext.{component}.d.ts";
+        var resolver = new ModuleResolver(path, new Dictionary<string, string>
+        {
+            [path] = $"/// <reference lib=\"esnext.{component}\" />"
+        }, TypeScriptProgramOptions.Default with { Lib = [alias.ToUpperInvariant(), canonical] });
+        var modules = resolver.GetModulesInOrder(resolver.LoadProgram(path));
+
+        var library = Assert.Single(modules, m => m.Path == "typescript-lib:" + canonical);
+        Assert.DoesNotContain(modules, m => m.Path == "typescript-lib:" + alias);
+        Assert.Same(library, resolver.GetCachedModule("typescript-lib:" + alias));
+    }
+
+    [Fact]
+    public void LoadProgram_PinnedConformanceAndCurrentLibrariesUseIndependentGraphs()
+    {
+        foreach (var bundle in new[] { TypeScriptLibProvider.Current, TypeScriptLibProvider.Pinned, TypeScriptLibProvider.Current })
+        {
+            string path = VirtualPath("bundles", "main.ts");
+            var resolver = new ModuleResolver(path, new Dictionary<string, string> { [path] = "" },
+                TypeScriptProgramOptions.Default with { Libraries = bundle, Lib = ["esnext"] });
+            var modules = resolver.GetModulesInOrder(resolver.LoadProgram(path));
+            Assert.Equal(bundle == TypeScriptLibProvider.Pinned, modules.Any(m => m.Path == "typescript-lib:lib.esnext.array.d.ts"));
+            Assert.Equal(bundle == TypeScriptLibProvider.Current, modules.Any(m => m.Path == "typescript-lib:lib.es2026.array.d.ts"));
+        }
+    }
+
+    [Theory]
     [MemberData(nameof(BundledLibraries))]
-    public void LoadProgram_ParsesEveryBundledLibraryGraph(string library)
+    public void LoadProgram_ParsesEveryBundledLibraryGraph(string library, bool pinned)
     {
         string entryPath = VirtualPath("all-libraries", library, "main.ts");
         var resolver = new ModuleResolver(
             entryPath,
             new Dictionary<string, string> { [entryPath] = "const x = 1;" },
-            TypeScriptProgramOptions.Default with { Lib = [library] });
+            TypeScriptProgramOptions.Default with
+            {
+                Lib = [library],
+                Libraries = pinned ? TypeScriptLibProvider.Pinned : TypeScriptLibProvider.Current,
+            });
 
         var entry = resolver.LoadProgram(entryPath);
         var modules = resolver.GetModulesInOrder(entry);
@@ -328,6 +394,44 @@ public class TypeScriptProgramTests
 
         Assert.Contains(modules, module =>
             module.Path.EndsWith("console.d.ts", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void AutomaticTypes_LibrarySelectionIsIndependentOfTypesVersions()
+    {
+        string path = VirtualPath("types-versions", "src", "main.ts");
+        string root = VirtualPath("types-versions", "node_modules", "@types", "example");
+        string old = Path.Combine(root, "ts6", "index.d.ts");
+        string current = Path.Combine(root, "ts7", "index.d.ts");
+        var files = new Dictionary<string, string>
+        {
+            [path] = "export const version = packageVersion;",
+            [Path.Combine(root, "package.json")] = """
+                {
+                    "types": "index.d.ts",
+                    "typesVersions": {
+                        ">=7.1": { "*": ["ts7/*"] },
+                        "<=6.0.3": { "*": ["ts6/*"] }
+                    }
+                }
+                """,
+            [old] = "declare const packageVersion: 6;",
+            [current] = "declare const packageVersion: 7;",
+        };
+        foreach (string library in new[] { "es2026", "esnext" })
+        {
+            var options = TypeScriptProgramOptions.Default with { Lib = [library] };
+            Assert.Equal(new Version(6, 0, 3), options.TypesVersionsCompilerVersion);
+            Assert.Equal(old, ResolveDeclaration(options));
+            Assert.Equal(current, ResolveDeclaration(options with { TypesVersionsCompilerVersion = new Version(7, 1, 2) }));
+        }
+
+        string ResolveDeclaration(TypeScriptProgramOptions options)
+        {
+            var resolver = new ModuleResolver(path, files, options);
+            var modules = resolver.GetModulesInOrder(resolver.LoadProgram(path));
+            return Assert.Single(modules, m => m.Path == old || m.Path == current).Path;
+        }
     }
 
     [Fact]

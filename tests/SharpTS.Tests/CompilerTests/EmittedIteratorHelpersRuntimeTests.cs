@@ -14,6 +14,22 @@ public sealed class EmittedIteratorHelpersRuntimeTests
     public static IEnumerable<object[]> SlotNames => Slots.Select(p => new object[] { p.Name });
 
     [Theory]
+    [InlineData("console.log(0);", false)]
+    [InlineData("Iterator.concat([1], [2]);", true)]
+    [InlineData("const I: any = Iterator; I['con' + 'cat']();", true)]
+    [InlineData("const g: any = globalThis; g['Iter' + 'ator'].concat();", true)]
+    public void ConcatIsEmittedOnlyForReachableIteratorBindings(string source, bool expected)
+    {
+        var builder = NewAssembly();
+        var runtime = new RuntimeEmitter(TypeProvider.Runtime).EmitAll(
+            builder.DefineDynamicModule("main"), Detect(source));
+        var loaded = SaveVerifyLoad(builder);
+        Assert.Equal(expected, runtime.IteratorHelpers.Concat != null);
+        Assert.Equal(expected, loaded.GetType("$ConcatIterator") != null);
+        Assert.Equal(expected, loaded.GetType("$Runtime")!.GetMethod("IteratorConcat") != null);
+    }
+
+    [Theory]
     [MemberData(nameof(SlotNames))]
     public void MissingDeclarationCanBeRepairedAndCompletionFreezesMetadata(string missing)
     {
@@ -94,6 +110,15 @@ public sealed class EmittedIteratorHelpersRuntimeTests
             Assert.Equal(0, reads); Assert.Equal(0, closes);
             Assert.Equal(new object[] { 1d }, Values(taken)); Assert.Equal(1, reads); Assert.Equal(1, closes);
             Assert.Empty(Values(taken)); Assert.Equal(1, closes);
+            foreach (var name in new[] { "IteratorMap", "IteratorFilter", "IteratorFlatMap", "IteratorSome", "IteratorEvery", "IteratorFind", "IteratorForEach", "IteratorReduce" })
+            {
+                int previousCloses = closes;
+                object[] arguments = name == "IteratorReduce" ? [sourceIterator, false, 0d, true] : [sourceIterator, false];
+                var error = Assert.Throws<TargetInvocationException>(() => Call(name, arguments));
+                Assert.Contains("Iterator callback must be callable", error.InnerException!.Message);
+                Assert.Equal(previousCloses + 1, closes);
+                Assert.Equal(1, reads);
+            }
             foreach (var methodName in new[] { "IteratorTake", "IteratorDrop" })
             {
                 foreach (var invalidLimit in new[] { -1d, double.NaN, double.NegativeInfinity })

@@ -677,7 +677,7 @@ public sealed class BuiltInRegistry
     private static void RegisterIteratorNamespace(BuiltInRegistry registry)
     {
         registry.RegisterNamespace(new BuiltInNamespace(
-            Name: "Iterator",
+            Name: BuiltInNames.Iterator,
             IsSingleton: false,
             SingletonFactory: null,
             GetMethod: name => IteratorStaticBuiltIns.GetStaticMethod(name) as BuiltInMethod

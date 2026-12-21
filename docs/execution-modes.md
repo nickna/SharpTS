@@ -141,6 +141,44 @@ Command-line settings win over configuration. `target` and `module` are accepted
 keys but do not select .NET IL output. Set `SHARPTS_TSCONFIG_VERBOSE=1` to report every ignored
 configuration option.
 
+### Standard libraries
+
+SharpTS defaults to the ES5-rooted `lib.d.ts` graph with DOM, worker import scripts and
+Script Host declarations. Select ES2026 explicitly on the command line or in a project.
+
+```bash
+sharpts --lib es2026,dom app.ts
+sharpts --noEmit --lib es2026,webworker worker.ts
+```
+
+```json
+{ "compilerOptions": { "lib": ["es2026", "dom"] } }
+```
+
+`es2026` includes ES2025 and the array, collection, error, iterator, JSON, math and
+typed array additions. Select individual components with names such as `es2026.iterator`.
+`es2026.full` adds the browser declarations, DOM iterables, worker import scripts and
+Script Host. `esnext` includes ES2026 and proposal declarations. The older names
+`esnext.array`, `esnext.collection`, `esnext.error` and `esnext.typedarrays` resolve
+to their ES2026 components. Use `--noLib` to skip automatic library loading.
+
+The interpreter and compiled output both support lazy concatenation. This program prints
+`1,2` with `--lib es2026,dom`.
+
+```ts
+console.log(Iterator.concat([1], [2]).toArray().join(","));
+```
+
+`Iterator.concat` reads each input's iterator method when called and opens each source
+only when needed. Inputs must be iterable objects. A primitive string throws a `TypeError`.
+Returning early closes the active iterator and leaves later inputs unopened.
+
+Library selection controls declarations. It does not implement every declared API or
+change the .NET output selected with `--target`. SharpTS embeds the
+[TypeScript 7.1.2 files](../src/SharpTS/Modules/TypeScriptLibResources71/README.md)
+and can resolve additional custom libraries from a project's `node_modules/typescript/lib`.
+Package `typesVersions` resolution and the conformance suite still use TypeScript 6.0.3.
+
 ## Declaration output
 
 Declaration flags apply to `--compile` and project commands:

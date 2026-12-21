@@ -295,6 +295,7 @@ public partial class RuntimeEmitter
     private readonly record struct GetPropertyInputs(
         EmittedClassDefinitionRuntime ClassDefinitions,
         EmittedClassInitializationRuntime ClassInitialization,
+        EmittedGeneratorPrototypeRuntime GeneratorPrototypes,
         EmittedAbortRuntime? Abort,
         TypeBuilder ArgumentsType,
         EmittedArrayBufferRuntime? ArrayBuffer,
@@ -368,6 +369,7 @@ public partial class RuntimeEmitter
         EmittedArrayOperationsRuntime ArrayOperations,
         Type ArrayIteratorType,
         MethodBuilder? ArrayIteratorNext,
+        MethodBuilder? IteratorHelperLookup,
         MethodBuilder GetOrCreateFunction,
         TypeBuilder BoundTSFunctionType,
         EmittedDateRuntime Dates,
@@ -754,6 +756,24 @@ public partial class RuntimeEmitter
             () => il.Emit(OpCodes.Ldarg_0), inputs.InvokeMethodValue, inputs.UndefinedInstance, inputs.UndefinedType);
 
         il.MarkLabel(afterPDSCheckLabel);
+
+        if (inputs.IteratorHelperLookup is { } lookup)
+        {
+            var ordinary = il.DefineLabel();
+            var missing = il.DefineLabel();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Isinst, _types.IEnumeratorOfObject);
+            il.Emit(OpCodes.Brfalse, ordinary);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Call, lookup);
+            il.Emit(OpCodes.Dup);
+            il.Emit(OpCodes.Brfalse, missing);
+            il.Emit(OpCodes.Ret);
+            il.MarkLabel(missing);
+            il.Emit(OpCodes.Pop);
+            il.MarkLabel(ordinary);
+        }
 
         // Generator methods are inherited guest properties, not reflected CLR methods.
         var readGeneratorProperty = il.DefineLabel();
@@ -2524,6 +2544,18 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Ldsfld, inputs.ArrayOperations.PrototypeField);
             il.Emit(OpCodes.Ret);
             il.MarkLabel(notArrayPrototype);
+            if (_features.UsesIteratorHelpers)
+            {
+                var notIterator = il.DefineLabel();
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Ldtoken, _types.IEnumeratorOfObject);
+                il.Emit(OpCodes.Call, _types.TypeGetTypeFromHandle);
+                il.Emit(OpCodes.Bne_Un, notIterator);
+                il.Emit(OpCodes.Call, inputs.GeneratorPrototypes.Populate);
+                il.Emit(OpCodes.Ldsfld, inputs.GeneratorPrototypes.Sync.IteratorPrototype);
+                il.Emit(OpCodes.Ret);
+                il.MarkLabel(notIterator);
+            }
             // typeof(object) is the value-form representation of the Object
             // constructor.  Its prototype is the real Object.prototype
             // singleton, not a reflected CLR member.
@@ -2950,6 +2982,17 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Ldstr, "name");
             il.Emit(OpCodes.Call, _types.GetMethod(_types.String, "op_Equality", _types.String, _types.String));
             il.Emit(OpCodes.Brfalse, notClassNameLabel);
+            if (_features.UsesIteratorHelpers)
+            {
+                var notIterator = il.DefineLabel();
+                il.Emit(OpCodes.Ldloc, typeLocal);
+                il.Emit(OpCodes.Ldtoken, _types.IEnumeratorOfObject);
+                il.Emit(OpCodes.Call, _types.TypeGetTypeFromHandle);
+                il.Emit(OpCodes.Bne_Un, notIterator);
+                il.Emit(OpCodes.Ldstr, "Iterator");
+                il.Emit(OpCodes.Ret);
+                il.MarkLabel(notIterator);
+            }
             var notNumberNameLabel = il.DefineLabel();
             il.Emit(OpCodes.Ldloc, typeLocal);
             il.Emit(OpCodes.Ldtoken, _types.Double);
