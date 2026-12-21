@@ -383,6 +383,41 @@ public partial class TypeChecker
         );
     }
 
+    // Promise.resolve("...") widens to Promise<string>, but the module graph
+    // still needs the literal when an import awaits that value. Follow only
+    // immutable bindings and the library resolve method, without rechecking
+    // expressions or narrowing their TypeScript types.
+    private string? GetDynamicImportSpecifier(Expr path, TypeInfo pathType)
+    {
+        if (pathType is TypeInfo.StringLiteral literal)
+            return literal.Value;
+        if (pathType is not TypeInfo.String || _promiseResolve is null || _defaultLibraryPromiseBinding is null)
+            return null;
+
+        HashSet<BindingSymbol>? visited = null;
+        while (true)
+        {
+            switch (UnwrapTransparentForWidening(path))
+            {
+                case Expr.Literal { Value: string specifier }:
+                    return specifier;
+                case Expr.Variable variable when Bindings.GetSymbol(variable.Name) is { } binding &&
+                    _typeMap.GetConstInitializer(binding) is { } initializer &&
+                    (visited ??= []).Add(binding):
+                    path = initializer;
+                    break;
+                case Expr.Await { Expression: Expr.Call { Optional: false, Arguments: [var value] } call }
+                    when call.Callee is Expr.Get { Optional: false, Object: Expr.Variable receiver } &&
+                        ReferenceEquals(Bindings.GetSymbol(receiver.Name), _defaultLibraryPromiseBinding) &&
+                        ReferenceEquals(_typeMap.Get(call.Callee), _promiseResolve):
+                    path = value;
+                    break;
+                default:
+                    return null;
+            }
+        }
+    }
+
     private TypeInfo CheckDynamicImport(Expr.DynamicImport di)
     {
         TypeInfo pathType = CheckExpr(di.PathExpression);
@@ -398,19 +433,19 @@ public partial class TypeChecker
         }
 
         // For string literal paths, try to resolve the module and return Promise<Module>
-        if (pathType is TypeInfo.StringLiteral literal)
+        if (GetDynamicImportSpecifier(di.PathExpression, pathType) is { } specifier)
         {
             // Track this path for module discovery (even if resolution fails)
-            _dynamicImportPaths.Add(literal.Value);
+            _dynamicImportPaths.Add(specifier);
             if (_currentModule is not null)
-                _dynamicImportReferences.Add((literal.Value, _currentModule.Path));
+                _dynamicImportReferences.Add((specifier, _currentModule.Path));
 
             // Try to resolve the module and get its exports
             if (_moduleResolver != null && _currentModule != null)
             {
                 try
                 {
-                    string resolvedPath = _moduleResolver.ResolveModulePath(literal.Value, _currentModule.Path);
+                    string resolvedPath = _moduleResolver.ResolveModulePath(specifier, _currentModule.Path);
                     var targetModule = _moduleResolver.GetCachedModule(resolvedPath);
 
                     if (targetModule != null && targetModule.IsTypeChecked)
