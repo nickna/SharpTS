@@ -7,6 +7,33 @@ namespace SharpTS.Compilation;
 
 public partial class RuntimeEmitter
 {
+    private LocalBuilder EmitWritableDataDescriptor(
+        ILGenerator il, EmittedDescriptorStorageRuntime descriptors, LocalBuilder value)
+    {
+        var descriptor = il.DeclareLocal(_types.DictionaryStringObject);
+        il.Emit(OpCodes.Newobj, _types.DictionaryStringObjectCtor);
+        il.Emit(OpCodes.Stloc, descriptor);
+        // CreateDataProperty has no observable descriptor conversion. Keep
+        // omitted fields absent even if user code modified Object.prototype.
+        il.Emit(OpCodes.Ldloc, descriptor);
+        il.Emit(OpCodes.Ldnull);
+        il.Emit(OpCodes.Call, descriptors.SetPrototype);
+        var setItem = _types.GetMethod(_types.DictionaryStringObject, "set_Item", _types.String, _types.Object);
+        il.Emit(OpCodes.Ldloc, descriptor);
+        il.Emit(OpCodes.Ldstr, "value");
+        il.Emit(OpCodes.Ldloc, value);
+        il.Emit(OpCodes.Callvirt, setItem);
+        foreach (var attribute in new[] { "writable", "enumerable", "configurable" })
+        {
+            il.Emit(OpCodes.Ldloc, descriptor);
+            il.Emit(OpCodes.Ldstr, attribute);
+            il.Emit(OpCodes.Ldc_I4_1);
+            il.Emit(OpCodes.Box, _types.Boolean);
+            il.Emit(OpCodes.Callvirt, setItem);
+        }
+        return descriptor;
+    }
+
     // Evaluate internal dependencies at emission time: CommonJS can be enabled
     // after feature detection, and hosted consumers can supply callable values.
     private bool NeedsObjectDefinitionBodies => _emitHosted

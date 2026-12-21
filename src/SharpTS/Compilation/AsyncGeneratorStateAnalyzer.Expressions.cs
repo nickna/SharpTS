@@ -44,6 +44,12 @@ public partial class AsyncGeneratorStateAnalyzer
             // state stays consistent whether or not the sync arm is taken at runtime.
             RecordSyntheticAwaitPoint();
         }
+        else if (expr.Value != null)
+        {
+            // EmitYield evaluates the operand, then performs the implicit
+            // Await before suspending at the already reserved yield state.
+            RecordSyntheticAwaitPoint();
+        }
 
         // Track suspension in try block
         RecordSuspensionInTryBlock();

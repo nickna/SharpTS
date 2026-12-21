@@ -42,6 +42,8 @@ public class SharpTSAsyncFunction : ISharpTSAsyncCallable, ISharpTSFunctionObjec
     private readonly SharpTSAsyncFunction? _selfReference;
     internal bool IsStaticMethod => _declaration.IsStatic;
     internal SharpTSClass? PrivateOwner { get; set; }
+    internal bool IsStrict => PrivateOwner is not null || _declaration.IsPrivate || _declaration.IsStatic
+        || _closure.IsStrictMode || ParameterBinder.HasUseStrict(_declaration.Body);
     private readonly bool _receiverBound;
     // Ordinary functions bind this in their existing activation so lexical distances
     // stay unchanged. Class methods retain their resolver-counted receiver scope.
@@ -326,6 +328,7 @@ public class SharpTSAsyncArrowFunction : ISharpTSAsyncCallable, ISharpTSFunction
     /// versus capturing 'this' from enclosing scope (arrow functions).
     /// </summary>
     public bool HasOwnThis { get; }
+    internal bool IsStrict => _closure.IsStrictMode || ParameterBinder.HasUseStrict(_declaration.BlockBody);
 
     public SharpTSAsyncArrowFunction(Expr.ArrowFunction declaration, RuntimeEnvironment closure, bool hasOwnThis = false)
     {
@@ -336,7 +339,7 @@ public class SharpTSAsyncArrowFunction : ISharpTSAsyncCallable, ISharpTSFunction
         _properties = FunctionObjectProperties.Create(declaration.RuntimeName ?? declaration.Name?.Lexeme ?? "", _arity);
     }
 
-    private SharpTSAsyncArrowFunction(SharpTSAsyncArrowFunction source, object receiver)
+    private SharpTSAsyncArrowFunction(SharpTSAsyncArrowFunction source, object? receiver)
     {
         _selfReference = source._selfReference ?? source;
         _declaration = source._declaration;
@@ -432,7 +435,7 @@ public class SharpTSAsyncArrowFunction : ISharpTSAsyncCallable, ISharpTSFunction
         return SharpTSUndefined.Instance;
     }
 
-    public SharpTSAsyncArrowFunction Bind(object thisObject)
+    public SharpTSAsyncArrowFunction Bind(object? thisObject)
     {
         return new SharpTSAsyncArrowFunction(this, thisObject);
     }

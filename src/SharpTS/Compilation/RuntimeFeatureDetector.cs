@@ -115,6 +115,7 @@ public sealed partial class RuntimeFeatureDetector
             UsesReflect = false,
             UsesIteratorHelpers = false,
             UsesPromise = false,
+            UsesArrayFromAsync = false,
             UsesArguments = false,
             UsesExternalFieldReads = false,
             UsesUserClasses = false,
@@ -282,6 +283,13 @@ public sealed partial class RuntimeFeatureDetector
         // metadata reference to an omitted $Promise helper. A possible prototype
         // mutation alone does not produce a Promise: ordinary Object/Reflect
         // operations must not add unrelated Task producers to a native guest.
+        if (_set.UsesArrayFromAsync)
+        {
+            // A user-provided constructor needs CreateDataProperty and strict Set.
+            _set.UsesObjectDefinitionRuntime = true;
+            _set.UsesPropertyWrites = true;
+            _set.UsesPromise = true;
+        }
         if (_set.UsesDynamicImport ||
             _set.UsesAsyncGenerator || _set.UsesForAwaitOf || _set.UsesFetch ||
             _set.UsesHttp || _set.UsesDns || _set.UsesFs || _set.UsesCrypto ||
@@ -691,6 +699,7 @@ public sealed partial class RuntimeFeatureDetector
             case "globalThis":
             case "global":
                 _set.UsesIteratorHelpers = true;
+                _set.UsesArrayFromAsync = true;
                 _hasPossibleGlobalObjectSource = true;
                 _set.UsesConsoleObject = true;
                 _set.UsesStructuredClone = true;
@@ -1063,6 +1072,10 @@ public sealed partial class RuntimeFeatureDetector
                 _set.UsesArrayReceiverScopes = true;
                 break;
 
+            case Expr.Literal { Value: "fromAsync" }:
+                // Includes indirect reads via Object.getOwnPropertyDescriptor.
+                _set.UsesArrayFromAsync = true;
+                break;
             case Expr.Literal lit when lit.Value is System.Numerics.BigInteger:
                 // `123n` literal — BigInt arithmetic helpers are needed even
                 // without a bare `BigInt` identifier.
@@ -1070,6 +1083,8 @@ public sealed partial class RuntimeFeatureDetector
                 break;
 
             case Expr.Get g:
+                if (g.Name.Lexeme == "fromAsync")
+                    _set.UsesArrayFromAsync = true;
                 _readsBufferBacking |= g.Name.Lexeme == "buffer";
                 MarkProcessStreamRead(g.Object, g.Name.Lexeme);
                 if (_constructorReceiverReads == 0 && IsDateConstructorEscape(g))
@@ -1263,6 +1278,9 @@ public sealed partial class RuntimeFeatureDetector
                 break;
 
             case Expr.GetIndex gi:
+                if (gi.Index is Expr.Literal { Value: "fromAsync" }
+                    || gi.Index is not Expr.Literal && IsArrayConstructor(gi.Object))
+                    _set.UsesArrayFromAsync = true;
                 _readsBufferBacking |= gi.Index is Expr.Literal { Value: "buffer" } or not Expr.Literal;
                 if (_constructorReceiverReads == 0 && IsDateConstructorEscape(gi))
                     _set.UsesDateConstructorMutation = true;

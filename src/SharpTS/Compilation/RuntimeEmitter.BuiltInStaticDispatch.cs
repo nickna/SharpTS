@@ -111,6 +111,8 @@ public partial class RuntimeEmitter
         EmitTypeGuard(_types.IListOfObject, skipArray);
         EmitNamedLookup("isArray", inputs.Arrays.IsArray, 1);
         EmitNamedLookup("from", inputs.Arrays.FromAdapter, 1);
+        if (inputs.Arrays.FromAsync is { } fromAsync)
+            EmitNamedLookup("fromAsync", fromAsync, 1);
         EmitNamedLookup("of", inputs.Arrays.Of, 0);
         il.MarkLabel(skipArray);
 

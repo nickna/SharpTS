@@ -279,6 +279,8 @@ public partial class TypeChecker
     private BindingSymbol? _defaultLibraryArrayBinding;
     private TypeInfo? _iteratorConcat;
     private TypeInfo? _iteratorFrom;
+    private BindingSymbol? _defaultLibraryJsonBinding;
+    private bool _hasJsonSourceLibrary;
     private TypeInfo.Interface? _defaultLibraryObjectType;
     private readonly Dictionary<string, BindingSymbol> _defaultLibraryErrorBindings = new(StringComparer.Ordinal);
     private bool _hasEs2023IntlLibrary;
@@ -1446,6 +1448,8 @@ public partial class TypeChecker
         _defaultLibraryArrayBinding = null;
         _iteratorConcat = BuiltInTypes.GetIteratorStaticMethodType("concat");
         _iteratorFrom = BuiltInTypes.GetIteratorStaticMethodType("from");
+        _defaultLibraryJsonBinding = null;
+        _hasJsonSourceLibrary = false;
         _defaultLibraryObjectType = null;
         _defaultLibraryErrorBindings.Clear();
         ResetDefaultLibraryPromiseHeritage();
@@ -1816,6 +1820,9 @@ public partial class TypeChecker
         _standaloneSourceDocument = null;
         _moduleResolver = resolver;
         _hasDefaultLibraries = modules.Any(module => module.IsDefaultLibrary);
+        _hasJsonSourceLibrary = modules.Any(module => module.IsDefaultLibrary &&
+            (module.Path.EndsWith("lib.esnext.d.ts", StringComparison.OrdinalIgnoreCase) ||
+             module.Path.EndsWith("lib.es2026.json.d.ts", StringComparison.OrdinalIgnoreCase)));
         _hasEs2023IntlLibrary = modules.Any(module =>
             module.IsDefaultLibrary &&
             module.Path.Contains("lib.es2023.intl.d.ts", StringComparison.OrdinalIgnoreCase));
@@ -1893,6 +1900,7 @@ public partial class TypeChecker
             foreach (var module in modules.Where(module => module.IsDefaultLibrary))
                 PrepareModule(module);
             _defaultLibraryArrayBinding = scriptEnv.GetValueBinding("Array");
+            _defaultLibraryJsonBinding = scriptEnv.GetValueBinding("JSON");
             _defaultLibraryObjectType = scriptEnv.GetTypeBinding("Object") as TypeInfo.Interface;
             _defaultLibraryPromiseBinding = scriptEnv.GetValueBinding("Promise");
             CaptureDefaultLibraryErrorBindings(scriptEnv);

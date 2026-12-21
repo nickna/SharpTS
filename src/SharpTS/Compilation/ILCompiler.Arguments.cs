@@ -43,13 +43,14 @@ public partial class ILCompiler
     {
         if (builder.Arrow.HasOwnThis)
             DefineAsyncMappedParameterFields(builder, builder.Arrow.Parameters, builder.Arrow.BlockBody);
+        bool strict = _isStrictMode || _strictArrows.Contains(builder.Arrow)
+            || BodyDeclaresUseStrict(builder.Arrow.BlockBody);
         builder.DefineStubMethod(_programType, _runtime, (il, stateMachine, parameterOffset) =>
         {
             if (!builder.Arrow.HasOwnThis || !builder.LocalFields.TryGetValue("arguments", out var field))
                 return;
             var context = CreateModuleMemberContext(il, builder.StubMethod);
-            context.IsStrictMode |= _strictArrows.Contains(builder.Arrow)
-                || BodyDeclaresUseStrict(builder.Arrow.BlockBody);
+            context.IsStrictMode |= strict;
             var types = builder.StubMethod.GetParameters().Skip(parameterOffset)
                 .Select(parameter => parameter.ParameterType).ToArray();
             // A capture/outer-state target occupies only a CLR parameter slot.
@@ -59,7 +60,7 @@ public partial class ILCompiler
             il.Emit(OpCodes.Ldloca, stateMachine);
             il.Emit(OpCodes.Ldloc, arguments);
             il.Emit(OpCodes.Stfld, field);
-        });
+        }, strict);
         MarkNonConstructible(builder.StubMethod);
     }
 

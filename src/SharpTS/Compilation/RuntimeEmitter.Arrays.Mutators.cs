@@ -149,24 +149,25 @@ public partial class RuntimeEmitter
     /// are observable on generic receivers.
     /// </summary>
     private (LocalBuilder Receiver, LocalBuilder Length) EmitGenericArrayReceiverAndLength(
-        ILGenerator il, EmittedRuntime runtime)
+        ILGenerator il, EmittedRuntime runtime, Action? emitReceiver = null)
     {
+        emitReceiver ??= () => il.Emit(OpCodes.Ldarg_0);
         var receiver = il.DeclareLocal(_types.Object);
         var length = il.DeclareLocal(_types.Double);
 
         var receiverPresent = il.DefineLabel();
-        il.Emit(OpCodes.Ldarg_0);
+        emitReceiver();
         il.Emit(OpCodes.Brtrue, receiverPresent);
         GuestErrorEmitter.ThrowTypeError(il, runtime, "Array method called on null or undefined");
         il.MarkLabel(receiverPresent);
         var receiverDefined = il.DefineLabel();
-        il.Emit(OpCodes.Ldarg_0);
+        emitReceiver();
         il.Emit(OpCodes.Isinst, runtime.Sentinels.UndefinedType);
         il.Emit(OpCodes.Brfalse, receiverDefined);
         GuestErrorEmitter.ThrowTypeError(il, runtime, "Array method called on null or undefined");
         il.MarkLabel(receiverDefined);
 
-        il.Emit(OpCodes.Ldarg_0);
+        emitReceiver();
         il.Emit(OpCodes.Call, runtime.BoxedPrimitives.ToObject);
         il.Emit(OpCodes.Stloc, receiver);
         il.Emit(OpCodes.Ldloc, receiver);
