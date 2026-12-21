@@ -58,6 +58,6 @@ internal sealed partial class NativePropertyLookupCatalog
         _types.Object, _types.String, _types.Double, _types.Boolean, _types.Int32, _types.BigInteger,
         _types.ListOfObject, _types.ObjectArray, _types.DictionaryStringObject,
         _types.DictionaryObjectObject, _types.HashSetOfObject, _types.ConditionalWeakTableObjectObject,
-        _types.WeakReferenceObject, _types.TaskOfObject
+        _types.ConditionalWeakTableObjectString, _types.WeakReferenceObject, _types.TaskOfObject
     ];
 }

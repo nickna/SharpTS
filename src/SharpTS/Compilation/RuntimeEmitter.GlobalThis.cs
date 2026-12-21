@@ -50,6 +50,7 @@ public partial class RuntimeEmitter
             runtime.Reflect.Namespace is not null ? runtime.Reflect.RequireNamespace().SingletonPopulateMethod : null,
             runtime.ArrayBuffer?.Type,
             runtime.SharedArrayBuffer?.Type,
+            runtime.TypedArrays.Implementation?.Uint8ArrayType,
             _features.UsesCrypto ? runtime.WebCrypto.GetObject : null,
             _features.UsesFetch ? runtime.Fetch.RequireImplementation().Invoke : null,
             runtime.Abort?.GetControllerConstructor);
@@ -71,7 +72,7 @@ public partial class RuntimeEmitter
 
     private readonly record struct GlobalPropertyOptionalInputs(
         FieldBuilder? ConsoleSingleton, Type? DateType, Type? RegExpType, FieldBuilder? ReflectSingleton, MethodBuilder? PopulateReflectSingleton,
-        Type? ArrayBufferType, Type? SharedArrayBufferType,
+        Type? ArrayBufferType, Type? SharedArrayBufferType, Type? Uint8ArrayType,
         MethodBuilder? GetCryptoObject, MethodBuilder? FetchInvoke,
         MethodBuilder? GetAbortControllerConstructor);
 
@@ -506,12 +507,14 @@ public partial class RuntimeEmitter
         EmitTypeBranch("Map", _types.DictionaryObjectObject);
         EmitTypeBranch("Set", _types.HashSetOfObject);
         EmitTypeBranch("WeakMap", _types.ConditionalWeakTableObjectObject);
-        EmitTypeBranch("WeakSet", _types.ConditionalWeakTableObjectObject);
+        EmitTypeBranch("WeakSet", _types.ConditionalWeakTableObjectString);
         EmitTypeBranch("Promise", _types.TaskOfObject);
         if (inputs.Optional.ArrayBufferType is not null)
             EmitTypeBranch("ArrayBuffer", inputs.Optional.ArrayBufferType);
         if (inputs.Optional.SharedArrayBufferType is not null)
             EmitTypeBranch("SharedArrayBuffer", inputs.Optional.SharedArrayBufferType);
+        if (inputs.Optional.Uint8ArrayType is not null)
+            EmitTypeBranch("Uint8Array", inputs.Optional.Uint8ArrayType);
         EmitTypeBranch("Function", inputs.FunctionType);
         // `Object` — return System.Object's Type token so `globalThis.Object === Object`
         // holds (bare `Object` lowers to this same helper via ILEmitter.Expressions.cs,

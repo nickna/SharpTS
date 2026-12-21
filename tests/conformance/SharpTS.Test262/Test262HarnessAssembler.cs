@@ -70,6 +70,10 @@ public sealed class Test262HarnessAssembler
         // matters; map it to console.log so it's defined and still produces
         // sensible output if a downstream test ever invokes it.
         sb.Append("var print = function () { console.log.apply(console, arguments); };\n");
+        // detachArrayBuffer.js delegates to the host. Transferring the buffer
+        // uses the same detachment path as a guest structuredClone call.
+        if (metadata.Includes.Contains("detachArrayBuffer.js"))
+            sb.Append("var $262 = { detachArrayBuffer: function (buffer) { structuredClone(buffer, { transfer: [buffer] }); } };\n");
         foreach (var include in metadata.Includes)
         {
             AppendHarnessFile(sb, include);

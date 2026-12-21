@@ -57,7 +57,21 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Brfalse, returnSentinelLabel);
 
+        // CanonicalizeKeyedCollectionKey stores +0 even when given -0.
+        var unchanged = il.DefineLabel();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Isinst, _types.Double);
+        il.Emit(OpCodes.Brfalse, unchanged);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Unbox_Any, _types.Double);
+        il.Emit(OpCodes.Ldc_R8, 0d);
+        il.Emit(OpCodes.Bne_Un, unchanged);
+        il.Emit(OpCodes.Ldc_R8, 0d);
+        il.Emit(OpCodes.Box, _types.Double);
+        il.Emit(OpCodes.Ret);
+
         // return key;
+        il.MarkLabel(unchanged);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ret);
 

@@ -155,11 +155,6 @@ public abstract partial class ExpressionEmitterBase
                 return true;
 
             // --- No-arg constructors ---
-            case "WeakMap":
-                IL.Emit(OpCodes.Call, Ctx.Runtime!.RequireWeakMap().Create);
-                SetStackUnknown();
-                return true;
-
             case "WeakSet":
                 IL.Emit(OpCodes.Call, Ctx.Runtime!.RequireWeakSet().Create);
                 SetStackUnknown();
@@ -392,7 +387,19 @@ public abstract partial class ExpressionEmitterBase
                 SetStackUnknown();
                 return true;
 
-            // --- Map/Set with optional entries ---
+            // --- Map/WeakMap/Set with optional entries ---
+            case "WeakMap":
+                if (arguments.Count == 0)
+                    IL.Emit(OpCodes.Call, Ctx.Runtime!.RequireWeakMap().Create);
+                else
+                {
+                    EmitExpression(arguments[0]);
+                    EnsureBoxed();
+                    IL.Emit(OpCodes.Call, Ctx.Runtime!.RequireWeakMap().CreateFromEntries);
+                }
+                SetStackUnknown();
+                return true;
+
             case "Map":
                 if (arguments.Count == 0)
                     IL.Emit(OpCodes.Call, Ctx.Runtime!.RequireMap().Create);

@@ -1,3 +1,5 @@
+using SharpTS.Execution;
+using SharpTS.Runtime.Exceptions;
 using SharpTS.Runtime.Types;
 
 namespace SharpTS.Runtime.BuiltIns;
@@ -7,6 +9,13 @@ namespace SharpTS.Runtime.BuiltIns;
 /// </summary>
 public static class WeakMapBuiltIns
 {
+    internal static object RequireKey(Interpreter interpreter, object? key)
+    {
+        if (key is SharpTSSymbol symbol ? interpreter.SymbolKeyFor(symbol) is not null : !RuntimeValue.FromBoxed(key).IsObject)
+            throw new ThrowException(new SharpTSTypeError("Invalid value used as weak map key"));
+        return key!;
+    }
+
     public static object? GetMember(SharpTSWeakMap receiver, string name)
     {
         return name switch

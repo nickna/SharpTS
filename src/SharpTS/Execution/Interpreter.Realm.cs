@@ -593,6 +593,11 @@ public partial class Interpreter
             value = GetArrayBufferConstructor();
             return true;
         }
+        if (name == BuiltInNames.Uint8Array)
+        {
+            value = GetUint8ArrayConstructor();
+            return true;
+        }
         if (name == BuiltInNames.SharedArrayBuffer)
         {
             value = GetSharedArrayBufferConstructor();
@@ -620,7 +625,7 @@ public partial class Interpreter
     /// method identity holds (<c>Math.max === Math.max</c>).
     /// </summary>
     internal static bool IsRealmIntrinsicName(string name)
-        => name is BuiltInNames.Console or BuiltInNames.Intl or BuiltInNames.Reflect or "Object" or "Math" or "JSON" or "String" or "Number" or "Boolean" or "Array" or "ArrayBuffer" or "SharedArrayBuffer" or "RegExp" or "Promise"
+        => name is BuiltInNames.Console or BuiltInNames.Intl or BuiltInNames.Reflect or BuiltInNames.Uint8Array or "Object" or "Math" or "JSON" or "String" or "Number" or "Boolean" or "Array" or "ArrayBuffer" or "SharedArrayBuffer" or "RegExp" or "Promise"
             || name == BuiltInNames.Iterator || BuiltInNames.IsErrorTypeName(name);
 
     // Per-realm String/Number/Boolean.prototype. Each is an extensible ECMA-262

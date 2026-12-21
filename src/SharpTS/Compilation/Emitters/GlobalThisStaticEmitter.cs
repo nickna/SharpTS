@@ -213,7 +213,7 @@ public sealed class GlobalThisStaticEmitter : IStaticTypeEmitterStrategy
             "Map" => ctx.Types.DictionaryObjectObject,
             "Set" => ctx.Types.HashSetOfObject,
             "WeakMap" => ctx.Types.ConditionalWeakTableObjectObject,
-            "WeakSet" => ctx.Types.ConditionalWeakTableObjectObject,
+            "WeakSet" => ctx.Types.ConditionalWeakTableObjectString,
             "Promise" => ctx.Types.TaskOfObject,
             "Function" => ctx.Runtime!.FunctionValues.Type,
             "TextEncoder" => ctx.Runtime!.RequireTextEncoding().EncoderType,

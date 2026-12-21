@@ -114,7 +114,8 @@ internal sealed class NativeReceiverBinding
         typeof(Dictionary<string, object>), typeof(Dictionary<object, object>), typeof(HashSet<object>),
         typeof(Func<object[], object>), _types.String, _types.Boolean, _types.Double, typeof(System.Numerics.BigInteger),
         RuntimeType, typeof(Exception), typeof(System.Net.Sockets.SocketException),
-        typeof(System.Runtime.CompilerServices.ConditionalWeakTable<object, object>), typeof(WeakReference<object>)];
+        typeof(System.Runtime.CompilerServices.ConditionalWeakTable<object, object>),
+        typeof(System.Runtime.CompilerServices.ConditionalWeakTable<object, string>), typeof(WeakReference<object>)];
 
     private void EmitLiteralQuery(ILGenerator il, Type type, LocalBuilder field)
     {

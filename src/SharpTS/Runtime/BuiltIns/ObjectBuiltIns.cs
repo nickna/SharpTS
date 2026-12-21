@@ -304,10 +304,20 @@ public static partial class ObjectBuiltIns
             throw new ThrowException(new SharpTSTypeError(
                 "Object.fromEntries requires an iterable argument"));
 
-        var elements = interpreter.GetIterableElements(args[0]);
         var result = new SharpTSObject([]);
+        ForEachEntry(interpreter, args[0]!, "Object.fromEntries()", (key, value) =>
+        {
+            var propertyKey = interpreter.ToPropertyKey(key);
+            if (propertyKey is SharpTSSymbol symbol) result.SetBySymbol(symbol, value);
+            else result.SetProperty((string)propertyKey, value);
+        });
+        return result;
+    }
 
-        var iterator = elements.GetEnumerator();
+    internal static void ForEachEntry(Interpreter interpreter, object entries, string operation,
+        Action<object?, object?> consume)
+    {
+        var iterator = interpreter.GetIterableElements(entries).GetEnumerator();
         bool preserveThrow = false;
         try
         {
@@ -316,7 +326,7 @@ public static partial class ObjectBuiltIns
                 var element = iterator.Current;
                 if (!RuntimeValue.FromBoxed(element).IsObject)
                     throw new ThrowException(new SharpTSTypeError(
-                        "Object.fromEntries() requires entry objects"));
+                        $"{operation} requires entry objects"));
 
                 object? key;
                 object? value;
@@ -332,9 +342,7 @@ public static partial class ObjectBuiltIns
                     key = interpreter.GetPropertyValue(element, "0");
                     value = interpreter.GetPropertyValue(element, "1");
                 }
-                var propertyKey = interpreter.ToPropertyKey(key);
-                if (propertyKey is SharpTSSymbol symbol) result.SetBySymbol(symbol, value);
-                else result.SetProperty((string)propertyKey, value);
+                consume(key, value);
             }
         }
         catch
@@ -350,7 +358,6 @@ public static partial class ObjectBuiltIns
                 // IteratorClose cannot replace the entry-processing throw.
             }
         }
-        return result;
     }
 
     private static RuntimeValue HasOwnV2(
@@ -2817,11 +2824,13 @@ public static partial class ObjectBuiltIns
         SharpTSArrayBuffer { HasExplicitPrototype: true } arrayBuffer => arrayBuffer.ExplicitPrototype,
         SharpTSArrayBuffer => interp?.GetArrayBufferPrototype(),
         SharpTSSharedArrayBuffer => interp?.GetSharedArrayBufferPrototype(),
+        SharpTSMap => interp?.GetMapPrototype(weak: false),
+        SharpTSWeakMap => interp?.GetMapPrototype(weak: true),
         // These native carriers do not yet materialize their individual
         // prototype objects. Their conceptual chains still reach Object.prototype.
         // Keep this fallback limited to native types without an explicit prototype
         // carrier: ordinary null roots and Proxy trap results remain authoritative.
-        SharpTSMap or SharpTSSet or SharpTSWeakMap or SharpTSWeakSet
+        SharpTSSet or SharpTSWeakSet
             or SharpTSWeakRef or SharpTSFinalizationRegistry
             or SharpTSDataView
             or SharpTSBuffer

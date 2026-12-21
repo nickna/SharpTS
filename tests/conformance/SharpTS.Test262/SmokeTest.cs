@@ -16,6 +16,19 @@ public class SmokeTest
 
     public SmokeTest(ITestOutputHelper output) => _output = output;
 
+    [Theory]
+    [InlineData(Test262ExecutionMode.Interpreted)]
+    [InlineData(Test262ExecutionMode.Compiled)]
+    public void Uint8ArrayChecksDetachmentAfterReadingOptions(Test262ExecutionMode mode)
+    {
+        var root = Test262Paths.TryFindRoot();
+        if (root is null) return;
+        var path = Path.Combine(Test262Paths.TestDir(root),
+            "built-ins", "Uint8Array", "prototype", "toBase64", "detached-buffer.js");
+        var result = new Test262Runner(root).RunOne(path, mode);
+        Assert.True(result.Outcome == Test262Outcome.Pass, result.Message ?? result.SkipReason);
+    }
+
     [Fact]
     public void WorkerCrashRetryPolicy_RetriesEachPathOnce()
     {

@@ -6,14 +6,14 @@ public static partial class RuntimeTypes
 {
     #region WeakSet Support
 
-    private static readonly object WeakSetSentinel = new();
+    private const string WeakSetSentinel = "";
 
     /// <summary>
     /// Creates an empty WeakSet using ConditionalWeakTable with a sentinel value.
     /// </summary>
     public static object CreateWeakSet()
     {
-        return new ConditionalWeakTable<object, object>();
+        return new ConditionalWeakTable<object, string>();
     }
 
     /// <summary>
@@ -21,7 +21,7 @@ public static partial class RuntimeTypes
     /// </summary>
     public static object WeakSetAdd(object? weakSet, object? value)
     {
-        if (weakSet is ConditionalWeakTable<object, object> table && value != null)
+        if (weakSet is ConditionalWeakTable<object, string> table && value != null)
         {
             ValidateWeakSetValue(value);
             table.AddOrUpdate(value, WeakSetSentinel);
@@ -34,7 +34,7 @@ public static partial class RuntimeTypes
     /// </summary>
     public static bool WeakSetHas(object? weakSet, object? value)
     {
-        if (weakSet is ConditionalWeakTable<object, object> table && value != null)
+        if (weakSet is ConditionalWeakTable<object, string> table && value != null)
         {
             ValidateWeakSetValue(value);
             return table.TryGetValue(value, out _);
@@ -47,7 +47,7 @@ public static partial class RuntimeTypes
     /// </summary>
     public static bool WeakSetDelete(object? weakSet, object? value)
     {
-        if (weakSet is ConditionalWeakTable<object, object> table && value != null)
+        if (weakSet is ConditionalWeakTable<object, string> table && value != null)
         {
             ValidateWeakSetValue(value);
             return table.Remove(value);

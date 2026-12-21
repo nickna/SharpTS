@@ -10,11 +10,25 @@ public sealed class EmittedWeakMapRuntime
 
     public bool IsComplete { get; private set; }
 
+    private FieldBuilder? _prototype;
+    public FieldBuilder Prototype
+    {
+        get => Require(_prototype);
+        internal set => SetHandle(ref _prototype, value);
+    }
+
     private MethodBuilder? _create;
     public MethodBuilder Create
     {
         get => Require(_create);
         internal set => SetHandle(ref _create, value);
+    }
+
+    private MethodBuilder? _createFromEntries;
+    public MethodBuilder CreateFromEntries
+    {
+        get => Require(_createFromEntries);
+        internal set => SetHandle(ref _createFromEntries, value);
     }
 
     private MethodBuilder? _get;
@@ -71,7 +85,9 @@ public sealed class EmittedWeakMapRuntime
     internal void CompleteEmission()
     {
         EnsureMutable();
+        _ = Prototype;
         _ = Create;
+        _ = CreateFromEntries;
         _ = Get;
         _ = Set;
         _ = Has;

@@ -897,6 +897,8 @@ public partial class RuntimeEmitter
                 runtime.ClassInitialization.SourceOwners,
                 runtime.DynamicConstruction,
                 runtime.ArrayStorage,
+                runtime.TypedArrays.Implementation,
+                runtime.WeakMap,
                 runtime.ArrayBuffer,
                 runtime.SharedArrayBuffer,
                 runtime.DescriptorStorage,
