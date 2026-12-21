@@ -28,7 +28,7 @@ public class TypeEnvironment : ScopeChain<TypeInfo, TypeEnvironment>
     // `interface Error { ... }` + `declare var Error: ErrorConstructor`.
     private readonly Dictionary<string, TypeInfo> _types = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (string Definition, TypeNode? DefinitionNode)> _typeAliases = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, (string Definition, List<string> TypeParams, TypeNode? DefinitionNode)> _genericTypeAliases = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, GenericAlias> _genericTypeAliases = new(StringComparer.Ordinal);
     private readonly Dictionary<string, TypeInfo> _typeParameters = new(StringComparer.Ordinal);
     private readonly Dictionary<string, TypeInfo.Namespace> _namespaces = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (TypeInfo Type, bool IsValue)> _importAliases = new(StringComparer.Ordinal);
@@ -192,13 +192,29 @@ public class TypeEnvironment : ScopeChain<TypeInfo, TypeEnvironment>
     /// </summary>
     public void DefineGenericTypeAlias(string name, string definition, List<string> typeParams, TypeNode? definitionNode = null)
     {
-        _genericTypeAliases[name] = (definition, typeParams, definitionNode);
+        _genericTypeAliases[name] = new(definition, typeParams, definitionNode, this, null);
+    }
+
+    // Constraints are resolved in the declaration's scope. Keeping them on the scoped
+    // alias also prevents unrelated declarations with the same name sharing constraints.
+    internal sealed record GenericAlias(string Definition, List<string> TypeParams,
+        TypeNode? DefinitionNode, TypeEnvironment Scope, List<TypeParam>? Parameters);
+
+    internal void DefineGenericTypeAlias(Stmt.TypeAlias alias)
+    {
+        _genericTypeAliases[alias.Name.Lexeme] = new(alias.TypeDefinition,
+            alias.TypeParameters!.Select(tp => tp.Name.Lexeme).ToList(), alias.TypeDefinitionNode,
+            this, alias.TypeParameters);
     }
 
     /// <summary>
     /// Gets a generic type alias definition by name.
     /// </summary>
     public (string Definition, List<string> TypeParams, TypeNode? DefinitionNode)? GetGenericTypeAlias(string name)
+        => FindGenericTypeAlias(name) is { } alias
+            ? (alias.Definition, alias.TypeParams, alias.DefinitionNode) : null;
+
+    internal GenericAlias? FindGenericTypeAlias(string name)
     {
         // Generic alias expansion can create a deep chain of short-lived type
         // parameter scopes. Walk iteratively so a valid recursive declaration

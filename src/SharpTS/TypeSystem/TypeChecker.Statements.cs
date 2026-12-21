@@ -138,9 +138,8 @@ public partial class TypeChecker
     {
         if (stmt.TypeParameters != null && stmt.TypeParameters.Count > 0)
         {
-            var typeParamNames = stmt.TypeParameters.Select(tp => tp.Name.Lexeme).ToList();
             ValidateTypeAliasSpreadConstraints(stmt);
-            _environment.DefineGenericTypeAlias(stmt.Name.Lexeme, stmt.TypeDefinition, typeParamNames, stmt.TypeDefinitionNode);
+            _environment.DefineGenericTypeAlias(stmt);
         }
         else
         {
@@ -159,7 +158,6 @@ public partial class TypeChecker
             : new HashSet<string>(outerTypeParams, StringComparer.Ordinal);
         CollectDeclaredTypeVariables(stmt.TypeDefinitionNode, declaredTypeVariables);
         ValidateInferDeclarations(stmt.TypeDefinitionNode, outerTypeParams, declaredTypeVariables);
-        RecordAliasParamConstraints(stmt);
         ValidateAliasBody(stmt);
         return VoidResult.Instance;
     }
@@ -285,7 +283,7 @@ public partial class TypeChecker
         }
 
         if (!stmt.HasHoistedTypeAnnotation)
-            ReportUnknownTypeArgument(stmt.TypeAnnotationNode);
+            ValidateAnnotationTypeArguments(stmt.TypeAnnotationNode);
 
         // TS2304: a bare annotation name that resolves to nothing (e.g. `var a: A;` where the
         // only `A` lives in a nested module, invisible here). The preparatory module pass runs in
@@ -766,7 +764,7 @@ public partial class TypeChecker
         else if (stmt.TypeAnnotation != null)
         {
             constDeclaredType = ResolveAnnotation(stmt.TypeAnnotation, stmt.TypeAnnotationNode, stmt)!;
-            ReportUnknownTypeArgument(stmt.TypeAnnotationNode);
+            ValidateAnnotationTypeArguments(stmt.TypeAnnotationNode);
             if (constDeclaredType is TypeInfo.Any)
                 ReportUnknownTypeName(stmt.TypeAnnotation, stmt.TypeAnnotationNode, stmt.Name.Line);
             _environment.Define(stmt.Name.Lexeme, constDeclaredType);

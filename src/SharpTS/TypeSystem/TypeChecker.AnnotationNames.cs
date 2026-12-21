@@ -15,7 +15,7 @@ public partial class TypeChecker
     private readonly HashSet<NamedTypeNode> _resolvedAnnotationTypeNames =
         new(ReferenceEqualityComparer.Instance);
 
-    private void ReportUnknownTypeArgument(TypeNode? annotation)
+    private void ValidateAnnotationTypeArguments(TypeNode? annotation)
     {
         if (annotation is null || _suppressDiagnostics != 0 ||
             _currentFunctionReturnType is not null ||
@@ -27,6 +27,13 @@ public partial class TypeChecker
             // Recovery must finish the unavailable declaration's callable/member surface.
             if (_recoveryMode) RecordTypeError(error);
             else throw error;
+        }
+        // Generic aliases expand lazily and, unlike classes and interfaces, have
+        // no instantiation step that enforces their parameter constraints.
+        else if (annotation is NamedTypeNode { TypeArguments: { Count: > 0 } args } reference &&
+            _environment.FindGenericTypeAlias(reference.Name) is { Parameters: not null })
+        {
+            ValidateGenericReferenceArguments(reference, args);
         }
     }
 

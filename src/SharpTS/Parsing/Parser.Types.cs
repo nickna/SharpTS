@@ -358,6 +358,7 @@ public partial class Parser
 
     private string ParseConditionalTypeCore()
     {
+        bool parenthesized = Check(TokenType.LEFT_PAREN);
         string checkType = ParseUnionType();
         TypeNode? checkNode = TakeTypeNode();
 
@@ -407,6 +408,7 @@ public partial class Parser
         _lastTypeNode = checkNode is not null && extendsNode is not null
                         && trueNode is not null && falseNode is not null
             ? new ConditionalTypeNode(checkNode, extendsNode, trueNode, falseNode, conditionalLine)
+                { ParenthesizedCheck = parenthesized }
             : null;
         return $"{checkType} extends {extendsType} ? {trueType} : {falseType}";
     }
@@ -902,17 +904,18 @@ public partial class Parser
             if (IsTypeStart() || Check(TokenType.PIPE) || Check(TokenType.AMPERSAND))
             {
                 List<TypeNode>? argNodes = [];
-                List<string> typeArgs = [ParseTypeAnnotation()];
-                if (TakeTypeNode() is { } firstArgNode) argNodes.Add(firstArgNode);
-                else argNodes = null;
-                while (Match(TokenType.COMMA))
+                List<string> typeArgs = [];
+                do
                 {
+                    int argumentStart = _current;
                     typeArgs.Add(ParseTypeAnnotation());
                     // Always drain the side channel, even once a previous argument had no node.
                     var argNode = TakeTypeNode();
+                    // Constraint diagnostics point at the individual argument, including literals.
+                    if (_document is not null && !EditorSyntaxEnabled) RecordSpanFrom(argNode, argumentStart);
                     if (argNodes is not null && argNode is not null) argNodes.Add(argNode);
                     else argNodes = null;
-                }
+                } while (Match(TokenType.COMMA));
                 if (MatchGreaterInTypeContext())
                 {
                     typeName = $"{typeName}<{string.Join(", ", typeArgs)}>";
@@ -1040,7 +1043,7 @@ public partial class Parser
                 Token name = Advance(); // consume identifier
                 bool isOptional = Match(TokenType.QUESTION); // consume ? if present (for name?: type)
                 Consume(TokenType.COLON, ""); // consume colon
-                string innerType = ParseUnionType();
+                string innerType = ParseConditionalType();
                 elementType = isOptional ? $"{name.Lexeme}?: {innerType}" : $"{name.Lexeme}: {innerType}";
                 // The resolver rejects type-keyword names ("string:", "object:", …) and reparses
                 // the whole element as a type — don't model those as named elements.
@@ -1051,7 +1054,7 @@ public partial class Parser
             }
             else
             {
-                elementType = ParseUnionType(); // Support union elements like [string | number, boolean]
+                elementType = ParseConditionalType();
                 TypeNode? elementNode = TakeTypeNode();
 
                 // Check for optional marker on unnamed element
