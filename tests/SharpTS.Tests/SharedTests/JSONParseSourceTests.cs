@@ -88,7 +88,7 @@ public sealed class JSONParseSourceTests
             root {} true
             {"n":1,"items":[true,null,{}]}
 
-            """, TestHarness.RunUnchecked(source, mode));
+            """.ReplaceLineEndings("\n"), TestHarness.RunUnchecked(source, mode));
     }
 
     [Theory, ModeData]
@@ -122,7 +122,7 @@ public sealed class JSONParseSourceTests
             copy 6 {}
             0 false {}
 
-            """, TestHarness.RunUnchecked(source, mode));
+            """.ReplaceLineEndings("\n"), TestHarness.RunUnchecked(source, mode));
     }
 
     [Theory, ModeData]
