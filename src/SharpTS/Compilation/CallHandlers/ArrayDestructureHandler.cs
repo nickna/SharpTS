@@ -75,7 +75,12 @@ public class ArrayDestructureHandler : ICallHandler
 
     internal static void EmitBindingOperation(IEmitterContext emitter, Expr.Call call)
     {
-        emitter.EmitArgsArray(call.Arguments);
+        // The source of a "start" operation can await or yield. Spill the arguments
+        // before building the array so the evaluation stack is empty at suspension.
+        if (emitter.ArgsContainSuspension(call.Arguments))
+            emitter.EmitArgsArrayWithSpread(call.Arguments);
+        else
+            emitter.EmitArgsArray(call.Arguments);
         emitter.IL.Emit(OpCodes.Call, emitter.Context.Runtime!.ArrayOperations.RequireBinding());
         emitter.SetStackUnknown();
     }

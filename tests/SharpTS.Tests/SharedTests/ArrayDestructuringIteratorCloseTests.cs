@@ -6,6 +6,42 @@ namespace SharpTS.Tests.SharedTests;
 public sealed class ArrayDestructuringIteratorCloseTests
 {
     [Theory, ModeData]
+    public void AwaitedSourceIsEvaluatedOnceAndClosedAfterTheLastBinding(ExecutionMode mode)
+    {
+        const string source = """
+            function* items() {
+                try { yield 3; yield 4; console.log("extra"); }
+                finally { console.log("close"); }
+            }
+            async function source() {
+                console.log("source");
+                return items();
+            }
+            async function main() {
+                const [left, right] = await source();
+                console.log(left, right);
+            }
+            main();
+            """;
+        Assert.Equal("source\nclose\n3 4\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void YieldedSourceBindsTheResumedValue(ExecutionMode mode)
+    {
+        const string source = """
+            function* read() {
+                const [first] = yield "send";
+                yield first;
+            }
+            const iterator = read();
+            console.log(iterator.next().value);
+            console.log(iterator.next([7, 8]).value);
+            """;
+        Assert.Equal("send\n7\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
     public void FixedBindingsCloseAfterTheLastYieldWhileRestExhaustsTheGenerator(ExecutionMode mode)
     {
         const string source = """
