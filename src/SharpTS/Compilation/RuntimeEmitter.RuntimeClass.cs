@@ -1690,6 +1690,8 @@ public partial class RuntimeEmitter
                 runtime.FunctionValues.Type,
                 DateType: runtime.Dates.Implementation?.Type,
                 Uint8ArrayType: runtime.TypedArrays.Implementation?.Uint8ArrayType,
+                MapType: runtime.Map is null ? null : _types.DictionaryObjectObject,
+                WeakMapType: runtime.WeakMap is null ? null : _types.ConditionalWeakTableObjectObject,
                 NativeProxyRejection: runtime.ReflectedMethods.NativeProxyRejection
             )
         );
