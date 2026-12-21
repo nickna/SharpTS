@@ -184,9 +184,11 @@ public sealed class EmittedDynamicConstructionRuntimeTests
                 ("SharedArrayBuffer", typeof(EmittedSharedArrayBufferRuntime)),
                 ("SourceOwners", typeof(NativeSourceOwnerCatalog)),
                 ("StringCoercion", typeof(EmittedStringCoercionRuntime)),
+                ("TypedArrays", typeof(EmittedTypedArrayImplementation)),
                 ("UndefinedInstance", typeof(FieldInfo)),
                 ("UndefinedType", typeof(Type)),
-                ("UserClassInterface", typeof(Type))
+                ("UserClassInterface", typeof(Type)),
+                ("WeakMap", typeof(EmittedWeakMapRuntime))
             ],
             ["EmitClassConstructorReturns"] =
             [
