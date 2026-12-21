@@ -25,9 +25,8 @@ public class ArrayDestructureHandler : ICallHandler
     {
         if (call.Callee is Expr.Variable { Name: { Lexeme: BuiltInNames.ArrayBinding, IsGeneratedTemporary: true } })
         {
-            emitter.EmitArgsArray(call.Arguments);
-            emitter.IL.Emit(OpCodes.Call, emitter.Context.Runtime!.ArrayOperations.RequireBinding());
-            emitter.SetStackUnknown();
+            if (emitter is not ILEmitter ordinary || !ordinary.TryEmitStableArrayDestructureGet(call))
+                EmitBindingOperation(emitter, call);
             return true;
         }
         if (call.Callee is not Expr.Variable v || v.Name.Lexeme != BuiltInNames.ArrayDestructure)
@@ -72,6 +71,13 @@ public class ArrayDestructureHandler : ICallHandler
         il.Emit(OpCodes.Call, ctx.Types.GetMethod(ctx.Types.Type, "GetTypeFromHandle"));
         il.Emit(OpCodes.Call, ctx.Runtime!.ArrayOperations.DestructureSource);
         return true;
+    }
+
+    internal static void EmitBindingOperation(IEmitterContext emitter, Expr.Call call)
+    {
+        emitter.EmitArgsArray(call.Arguments);
+        emitter.IL.Emit(OpCodes.Call, emitter.Context.Runtime!.ArrayOperations.RequireBinding());
+        emitter.SetStackUnknown();
     }
 
     // Strings are intentionally excluded: they must materialize through ArrayDestructureSource so a

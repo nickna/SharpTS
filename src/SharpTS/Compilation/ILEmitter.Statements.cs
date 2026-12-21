@@ -1,6 +1,7 @@
 using System.Reflection.Emit;
 using MethodInfo = System.Reflection.MethodInfo;
 using SharpTS.Parsing;
+using SharpTS.Runtime.BuiltIns;
 using SharpTS.TypeSystem;
 
 namespace SharpTS.Compilation;
@@ -685,9 +686,14 @@ public partial class ILEmitter
             _ctx.SelfCaptureVarName = v.Name.Lexeme;
             _ctx.SelfCaptureWriteBacks = [];
 
-            // number[] unboxing: a non-promoted (escaping) `number[]` local with an empty-array
-            // initializer is created as a NUMERIC $Array; otherwise emit the initializer normally.
-            if (!TryEmitNumericEmptyArrayInit(v.TypeAnnotation, v.Initializer))
+            // Keep the original array in the synthetic local on the stable path.
+            var arraySource = StableArrayDestructuringSource(v, local);
+            if (arraySource != null)
+            {
+                EmitExpression(arraySource);
+                EmitBoxIfNeeded(arraySource);
+            }
+            else if (!TryEmitNumericEmptyArrayInit(v.TypeAnnotation, v.Initializer))
             {
                 if (_ctx.Types.IsDouble(localType))
                     EmitExpressionAsDouble(v.Initializer);
@@ -709,7 +715,7 @@ public partial class ILEmitter
             IL.Emit(OpCodes.Stloc, local);
             TryInitializePrivateLoopReceiver(v, local, constructed: true);
             RegisterStableCompactRecordLocal(v, local);
-            RegisterStableDestructuringSource(v, local);
+            RegisterStableDestructuringSource(v, local, arraySource != null);
 
             foreach (var (dcInstance, field) in _ctx.SelfCaptureWriteBacks)
             {
@@ -4229,26 +4235,36 @@ public partial class ILEmitter
                                     DestructuringSource: DestructuringSourceKind.Array,
                                     Initializer: Expr.Call
                                     {
-                                        Callee: Expr.Variable { Name.Lexeme: "__arrayDestructure" },
-                                        Arguments: [Expr.Variable pairSource]
+                                        Callee: Expr.Variable { Name.Lexeme: BuiltInNames.ArrayBinding },
+                                        Arguments: [Expr.Literal { Value: "start" }, Expr.Literal { Value: null }, Expr.Variable pairSource]
                                     }
                                 },
                                 Stmt.Var
                                 {
                                     Name: var leftBinding,
-                                    Initializer: Expr.GetIndex
+                                    Initializer: Expr.Call
                                     {
-                                        Object: Expr.Variable leftSource,
-                                        Index: Expr.Literal { Value: 0.0 }
+                                        Callee: Expr.Variable { Name.Lexeme: BuiltInNames.ArrayBinding },
+                                        Arguments: [Expr.Literal { Value: "next" }, Expr.Variable leftSource,
+                                            Expr.Literal { Value: 0.0 }, Expr.Literal { Value: true }]
                                     }
                                 },
                                 Stmt.Var
                                 {
                                     Name: var rightBinding,
-                                    Initializer: Expr.GetIndex
+                                    Initializer: Expr.Call
                                     {
-                                        Object: Expr.Variable rightSource,
-                                        Index: Expr.Literal { Value: 1.0 }
+                                        Callee: Expr.Variable { Name.Lexeme: BuiltInNames.ArrayBinding },
+                                        Arguments: [Expr.Literal { Value: "next" }, Expr.Variable rightSource,
+                                            Expr.Literal { Value: 1.0 }, Expr.Literal { Value: true }]
+                                    }
+                                },
+                                Stmt.Expression
+                                {
+                                    Expr: Expr.Call
+                                    {
+                                        Callee: Expr.Variable { Name.Lexeme: BuiltInNames.ArrayBinding },
+                                        Arguments: [Expr.Literal { Value: "close" }, Expr.Variable closeSource]
                                     }
                                 }
                             ]
@@ -4284,6 +4300,7 @@ public partial class ILEmitter
             pairSource.Name.Lexeme != pairDeclaration.Name.Lexeme ||
             leftSource.Name.Lexeme != sourceTemporary.Lexeme ||
             rightSource.Name.Lexeme != sourceTemporary.Lexeme ||
+            closeSource.Name.Lexeme != sourceTemporary.Lexeme ||
             assignedAccumulator.Lexeme != accumulatorDeclaration.Name.Lexeme ||
             sumAccumulator.Name.Lexeme != accumulatorDeclaration.Name.Lexeme ||
             returnedAccumulator.Name.Lexeme != accumulatorDeclaration.Name.Lexeme ||

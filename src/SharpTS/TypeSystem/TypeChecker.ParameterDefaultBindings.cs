@@ -1,5 +1,6 @@
 using SharpTS.Parsing;
 using SharpTS.Parsing.Visitors;
+using SharpTS.Runtime.BuiltIns;
 using SharpTS.TypeSystem.Exceptions;
 
 namespace SharpTS.TypeSystem;
@@ -162,8 +163,14 @@ public partial class TypeChecker
             Expr.Literal literal => GetLiteralType(literal.Value),
             Expr.Get get => Member(Project(get.Object), get),
             Expr.GetIndex index => Indexed(Project(index.Object), Project(index.Index), index),
-            Expr.Call { Callee: Expr.Variable { Name.Lexeme: "__arrayDestructure" }, Arguments: [var input] }
+            Expr.Call { Callee: Expr.Variable { Name.Lexeme: BuiltInNames.ArrayDestructure }, Arguments: [var input] }
                 => NormalizeArrayDestructureSourceType(Project(input)),
+            Expr.Call { Callee: Expr.Variable { Name: { Lexeme: BuiltInNames.ArrayBinding, IsGeneratedTemporary: true } },
+                Arguments: [Expr.Literal { Value: "start" }, _, var input] }
+                => NormalizeArrayDestructureSourceType(Project(input)),
+            Expr.Call { Callee: Expr.Variable { Name: { Lexeme: BuiltInNames.ArrayBinding, IsGeneratedTemporary: true } },
+                Arguments: [Expr.Literal { Value: "next" }, var source, var index, _] }
+                => Indexed(Project(source), Project(index), new Expr.GetIndex(source, index)),
             Expr.Ternary
             {
                 Condition: Expr.Binary
