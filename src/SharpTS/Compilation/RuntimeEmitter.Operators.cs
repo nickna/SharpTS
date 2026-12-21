@@ -72,6 +72,8 @@ public partial class RuntimeEmitter
         TypeBuilder TSFunctionType,
         Type? DateType,
         Type? Uint8ArrayType,
+        Type? MapType,
+        Type? WeakMapType,
         MethodInfo? NativeProxyRejection
     );
 
@@ -1306,8 +1308,10 @@ public partial class RuntimeEmitter
         // properties. Test their live descriptors without calling a getter.
         if (inputs.Uint8ArrayType is { } uint8Type)
             CheckPrototypeMembers(uint8Type, Uint8ArrayPrototypeMembers);
-        CheckPrototypeMembers(_types.DictionaryObjectObject, ["getOrInsert", "getOrInsertComputed"]);
-        CheckPrototypeMembers(_types.ConditionalWeakTableObjectObject, ["getOrInsert", "getOrInsertComputed"]);
+        if (inputs.MapType is { } mapType)
+            CheckPrototypeMembers(mapType, ["getOrInsert", "getOrInsertComputed"]);
+        if (inputs.WeakMapType is { } weakMapType)
+            CheckPrototypeMembers(weakMapType, ["getOrInsert", "getOrInsertComputed"]);
 
         void CheckPrototypeMembers(Type type, string[] names)
         {
