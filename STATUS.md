@@ -42,6 +42,7 @@ rules—must be documented and tested rather than described as unconditional equ
 | Enums | ✅ | Numeric, string, heterogeneous, and `const enum` forms |
 | Decorators | ✅ | TC39 Stage 3 and legacy experimental decorators; metadata is opt-in. |
 | Modules | ✅ | ESM imports/exports, re-exports, dynamic import, CommonJS `require`, `export =`/`import =`, namespaces, ambient modules, augmentation |
+| [Import attributes](docs/execution-modes.md#ambient-modules-and-import-attributes) | ⚠️ | Ambient patterns select types by attribute. Declaration output preserves `with` clauses. Both engines diagnose unsupported value loads. |
 | JSX/TSX | ✅ | Automatic and classic runtimes, pragmas, intrinsic/component prop checking; SharpTS defaults to `react-jsx`. |
 | Projects | ✅ | `tsconfig` discovery/extends, files/include/exclude, references/build mode, incremental/watch, paths/baseUrl, declaration inputs |
 | Declaration output | ✅ | `.d.ts`, declaration-only output, declaration directories, root/out directory mapping |
@@ -69,7 +70,7 @@ the constraint for each member. An invalid argument produces TS2344.
 | Date, RegExp, and Intl | ✅ | Broad current surface; locale results follow the host .NET globalization data. |
 | Binary data | ✅ | ArrayBuffer, SharedArrayBuffer, DataView, typed arrays, Atomics |
 | Uint8Array text conversions | ⚠️ | `fromHex`, `fromBase64`, `toHex`, `toBase64`, `setFromHex` and `setFromBase64` work in both modes. Subclassing Uint8Array remains unsupported. |
-| Promises and scheduling | ✅ | Promise combinators, timers, microtasks, abort signals/controllers |
+| Promises and scheduling | ✅ | Promise combinators, timers, microtasks, abort signals/controllers. Select [ESNext](docs/execution-modes.md#standard-libraries) for per-key inference on `Promise.allKeyed` and `Promise.allSettledKeyed`. |
 | Web-shaped APIs | ✅ | URL, URLSearchParams, TextEncoder/Decoder, fetch primitives, streams, Blob, FormData |
 | `eval` | ⚠️ | Direct lexical eval in the interpreter; compiled mode uses indirect runtime eval and cannot see compiled locals. |
 | `Function` constructor | ⚠️ | Zero-argument construction and a bounded `return this` global-discovery body work in both modes; all other source construction is rejected. See the [execution contract](docs/execution-modes.md#function-construction). |

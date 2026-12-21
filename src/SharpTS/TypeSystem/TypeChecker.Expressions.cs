@@ -646,7 +646,7 @@ public partial class TypeChecker
         TypeInfo result = expr switch
         {
             Expr.ArrayLiteral arr => InferConstArrayType(arr),
-            Expr.ObjectLiteral obj => InferConstObjectType(obj),
+            Expr.ObjectLiteral obj => InferConstObjectType(obj, sourceType as TypeInfo.Record),
             Expr.Literal lit => InferConstLiteralType(lit.Value),
             _ => sourceType // Variables and other expressions keep their inferred type
         };
@@ -678,7 +678,7 @@ public partial class TypeChecker
     /// readonly literal-typed members; this both rejects member writes with TS2540 and protects the
     /// literal member types from <c>const</c>-initializer widening (#493 — see <see cref="WidenLiteralType"/>).
     /// </summary>
-    private TypeInfo InferConstObjectType(Expr.ObjectLiteral obj)
+    private TypeInfo InferConstObjectType(Expr.ObjectLiteral obj, TypeInfo.Record? source)
     {
         var fields = new Dictionary<string, TypeInfo>();
         var getters = new HashSet<string>();
@@ -723,13 +723,18 @@ public partial class TypeChecker
             {
                 fields[strKey] = InferConstType(prop.Value, CheckExpr(prop.Value));
             }
-            // Computed keys are handled dynamically - use the source type
+            // Keep computed members already resolved while checking this object.
+            else if (prop.Key is Expr.ComputedKey computed &&
+                TryGetComputedClassMemberName(computed.Expression) is { } computedName)
+                fields[computedName] = InferConstType(prop.Value, CheckExpr(prop.Value));
         }
         // Properties with a getter but no setter are getter-only
         var getterOnly = getters.Except(setters).ToFrozenSet();
         return new TypeInfo.Record(fields.ToFrozenDictionary(),
+            source?.StringIndexType, source?.NumberIndexType, source?.SymbolIndexType,
             IsReadonly: true,
-            GetterOnlyFields: getterOnly.Count > 0 ? getterOnly : null);
+            GetterOnlyFields: getterOnly.Count > 0 ? getterOnly : null)
+        { SymbolFields = source?.SymbolFields };
     }
 
     /// <summary>
@@ -928,6 +933,7 @@ public partial class TypeChecker
         TypeInfo? stringIndexType = null;
         TypeInfo? numberIndexType = null;
         TypeInfo? symbolIndexType = null;
+        Dictionary<BindingSymbol, TypeInfo>? symbolFields = null;
 
         // Track accessor properties for two-pass type inference
         List<Expr.Property> accessorProps = [];
@@ -1078,7 +1084,11 @@ public partial class TypeChecker
                         else if (keyType is TypeInfo.Primitive n && n.Type == TokenType.TYPE_NUMBER)
                             numberIndexType = UnifyIndexTypes(numberIndexType, valueType);
                         else if (keyType is TypeInfo.Symbol or TypeInfo.UniqueSymbol)
+                        {
                             symbolIndexType = UnifyIndexTypes(symbolIndexType, valueType);
+                            if (GetSymbolKeyBinding((ck.Expression as Expr.Variable)?.Name, keyType) is { } binding)
+                                (symbolFields ??= [])[binding] = valueType;
+                        }
                         else if (keyType is TypeInfo.StringLiteral sl)
                         {
                             fields[sl.Value] = valueType;  // Known key at compile time
@@ -1177,7 +1187,8 @@ public partial class TypeChecker
         var getterOnly = getterNames.Except(setterNames).ToFrozenSet();
         return new TypeInfo.Record(fields.ToFrozenDictionary(), stringIndexType, numberIndexType, symbolIndexType,
             OptionalFields: optionalFields.Count > 0 ? optionalFields.ToFrozenSet() : null,
-            GetterOnlyFields: getterOnly.Count > 0 ? getterOnly : null);
+            GetterOnlyFields: getterOnly.Count > 0 ? getterOnly : null)
+        { SymbolFields = symbolFields?.ToFrozenDictionary() };
     }
 
     /// <summary>
@@ -1275,7 +1286,7 @@ public partial class TypeChecker
                 rec.StringIndexType != null ? WidenLiteralType(rec.StringIndexType) : null,
                 rec.NumberIndexType != null ? WidenLiteralType(rec.NumberIndexType) : null,
                 rec.SymbolIndexType != null ? WidenLiteralType(rec.SymbolIndexType) : null
-            ),
+            ) { SymbolFields = rec.SymbolFields?.ToFrozenDictionary(p => p.Key, p => WidenLiteralType(p.Value)) },
             _ => type
         };
     }
@@ -1393,6 +1404,7 @@ public partial class TypeChecker
             StringIndexType = rec.StringIndexType != null ? WidenLiteralType(rec.StringIndexType) : null,
             NumberIndexType = rec.NumberIndexType != null ? WidenLiteralType(rec.NumberIndexType) : null,
             SymbolIndexType = rec.SymbolIndexType != null ? WidenLiteralType(rec.SymbolIndexType) : null,
+            SymbolFields = rec.SymbolFields?.ToFrozenDictionary(p => p.Key, p => WidenLiteralType(p.Value)),
         };
     }
 
@@ -2609,7 +2621,7 @@ public partial class TypeChecker
         if (name.Lexeme == "Headers") return TypeInfo.Any.Shared; // Headers constructor
         if (name.Lexeme == "Request") return TypeInfo.Any.Shared; // Request constructor
         if (name.Lexeme == "Response") return TypeInfo.Any.Shared; // Response constructor/namespace
-        if (name.Lexeme == "Iterator" && (!_hasDefaultLibraries || !Options.RespectLoadedLibraries))
+        if (name.Lexeme == "Iterator" && AllowEs2026Fallbacks)
             return BuiltInTypes.IteratorConstructor;
         if (name.Lexeme == "Intl") return TypeInfo.Any.Shared; // Intl namespace
         // URL / URLSearchParams — migrated to stdlib/node/url.ts; no longer

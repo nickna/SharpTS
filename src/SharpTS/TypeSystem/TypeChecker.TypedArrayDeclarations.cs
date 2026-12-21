@@ -121,6 +121,14 @@ public partial class TypeChecker
 
     private TypeInfo? TypedArrayConversionMember(Expr? receiver, TypeInfo type, string name, int? line)
     {
+        // Constructed views keep their intrinsic representation. Resolve copy
+        // and view methods from the selected declaration so slice gets a fresh
+        // ArrayBuffer while subarray retains the constructor's buffer argument.
+        if (name is "slice" or "subarray" &&
+            type is TypeInfo.TypedArray { DeclaredDefinition: TypeInfo.GenericInterface viewDefinition, BufferType: { } buffer } &&
+            FlattenInstantiatedInterface(new(viewDefinition, [buffer])) is { } view)
+            return ResolveNamedInterfaceMember(view, name);
+
         if (name is not ("fromHex" or "fromBase64" or "toHex" or "toBase64" or "setFromHex" or "setFromBase64"))
             return null;
         if (type is TypeInfo.TypedArray array)
@@ -133,7 +141,7 @@ public partial class TypeChecker
                 if (definition is TypeInfo.Interface itf && ResolveNamedInterfaceMember(itf, name) is { } declared)
                     return declared;
             }
-            if (!Options.RespectLoadedLibraries && array.ElementType == "Uint8" &&
+            if (AllowEs2026Fallbacks && array.ElementType == "Uint8" &&
                 Uint8ArrayConversions.Methods.TryGetValue(name, out var method))
                 return method;
             throw new TypeCheckException($"Property '{name}' does not exist on type '{array}'.", line, tsCode: "TS2339");
@@ -143,7 +151,7 @@ public partial class TypeChecker
             return null;
         if (type is TypeInfo.Interface constructor && ResolveNamedInterfaceMember(constructor, name) is { } entry)
             return entry;
-        if (!Options.RespectLoadedLibraries && ctor == "Uint8Array" && name is "fromHex" or "fromBase64")
+        if (AllowEs2026Fallbacks && ctor == "Uint8Array" && name is "fromHex" or "fromBase64")
         {
             var result = TypedArrayConstructorType(ctor, null);
             return name == "fromHex" ? new TypeInfo.Function([TypeInfo.String.Shared], result)
@@ -155,7 +163,7 @@ public partial class TypeChecker
     private void AddRuntimeUint8ArrayMembers(TypeInfo.GenericInterface definition,
         Dictionary<string, TypeInfo> members, HashSet<string> methodMembers)
     {
-        if (Options.RespectLoadedLibraries || definition.Name != "Uint8Array" ||
+        if (!AllowEs2026Fallbacks || definition.Name != "Uint8Array" ||
             !_typedArrayDeclarations.TryGetValue(definition.Name, out var declaration) ||
             !ReferenceEquals(definition, RefreshCompletedInterfaceBinding(declaration.Definition)))
             return;
@@ -251,8 +259,10 @@ public partial class TypeChecker
             buffer = null;
             return false;
         }
+        // A method such as slice can refer to ArrayBuffer before later lib
+        // fragments finish merging its declaration.
         buffer = type is TypeInfo.InstantiatedGeneric { TypeArguments.Count: 1 } explicitType
-            ? explicitType.TypeArguments[0]
+            ? RefreshCompletedInterfaceBinding(explicitType.TypeArguments[0])
             : definition is TypeInfo.GenericInterface { TypeParams.Count: 1 } generic
                 ? generic.TypeParams[0] : null;
         return true;

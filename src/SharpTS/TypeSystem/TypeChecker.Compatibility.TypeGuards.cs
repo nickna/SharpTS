@@ -217,12 +217,6 @@ public partial class TypeChecker
             return AnalyzeArrayIsArrayGuard(v10.Name.Lexeme);
         }
 
-        // Pattern 11: User-defined type predicate function call: isString(x)
-        if (condition is Expr.Call predicateCall)
-        {
-            return AnalyzeTypePredicateCall(predicateCall);
-        }
-
         return (null, null, null);
     }
 
@@ -245,10 +239,10 @@ public partial class TypeChecker
     }
 
     /// <summary>
-    /// Analyzes a call to a user-defined type predicate function like isString(x).
-    /// Returns narrowing info if the callee has a type predicate return type.
+    /// Analyzes a declared type predicate, such as isString(x) or Error.isError(box.value).
+    /// Returns narrowing information for the path passed as the guarded argument.
     /// </summary>
-    private (string? VarName, TypeInfo? NarrowedType, TypeInfo? ExcludedType) AnalyzeTypePredicateCall(Expr.Call call)
+    private (Narrowing.NarrowingPath? Path, TypeInfo? NarrowedType, TypeInfo? ExcludedType) AnalyzeTypePredicateCall(Expr.Call call)
     {
         // Get the callee's type
         TypeInfo? calleeType = _typeMap.Get(call.Callee);
@@ -281,10 +275,10 @@ public partial class TypeChecker
             // Look up the parameter index by name from the function type
             int paramIndex = FindParameterIndex(calleeType, pred.ParameterName);
             if (paramIndex >= 0 && paramIndex < call.Arguments.Count &&
-                call.Arguments[paramIndex] is Expr.Variable argVar)
+                ExtractNarrowingPath(call.Arguments[paramIndex]) is { } path &&
+                Narrowing.NarrowingPathExtractor.IsWithinDepthLimit(path))
             {
-                string varName = argVar.Name.Lexeme;
-                TypeInfo? currentType = _environment.Get(varName);
+                TypeInfo? currentType = CheckedGuardExpressionType(call.Arguments[paramIndex]);
 
                 TypeInfo narrowedType = pred.PredicateType;
 
@@ -312,7 +306,7 @@ public partial class TypeChecker
                     ? ExcludeTypeFromUnion(currentType, narrowedType)
                     : null;
 
-                return (varName, narrowedType, excludedType);
+                return (path, narrowedType, excludedType);
             }
         }
 
@@ -798,6 +792,26 @@ public partial class TypeChecker
                 var (narrowedType, excludedType) = AnalyzeTypeofGuard(operandType, typeName, negated);
                 return (path, narrowedType, excludedType);
             }
+
+            // A nested discriminant such as results.job.status narrows
+            // results.job, while sibling keys keep their independent unions.
+            (Expr.Get? member, string? literal) = (comparison.Left, comparison.Right) switch
+            {
+                (Expr.Get get, Expr.Literal { Value: string text }) => (get, text),
+                (Expr.Literal { Value: string text }, Expr.Get get) => (get, text),
+                _ => (null, null)
+            };
+            if (member is not null && literal is not null &&
+                ExtractNarrowingPath(member.Object) is { } receiver &&
+                receiver is not Narrowing.NarrowingPath.Variable &&
+                Narrowing.NarrowingPathExtractor.IsWithinDepthLimit(receiver) &&
+                CheckedGuardExpressionType(member.Object) is TypeInfo.Union union &&
+                union.FlattenedTypes.All(t => GetDiscriminantPropertyType(t, member.Name.Lexeme) is TypeInfo.StringLiteral))
+            {
+                var (match, rest) = SplitDiscriminatedUnion(union, member.Name.Lexeme, literal);
+                return comparison.Operator.Type is TokenType.BANG_EQUAL or TokenType.BANG_EQUAL_EQUAL
+                    ? (receiver, rest, match) : (receiver, match, rest);
+            }
         }
 
         // Pattern: path !== null or path != null. A LOOSE `!=` against EITHER null or undefined
@@ -914,7 +928,8 @@ public partial class TypeChecker
     /// <c>if (!x)</c>, and groupings/double-negations thereof. The truthy branch keeps the
     /// constituents that can be truthy (always-falsy ones removed); the falsy branch keeps the
     /// constituents that can be falsy (always-truthy ones removed). A leading <c>!</c> swaps the
-    /// two branches. Returns no narrowing when the expression is not a stable path or when
+    /// two branches. Calls with a type predicate narrow the guarded argument instead.
+    /// Returns no narrowing when the target is not a stable path or when
     /// neither branch refines the type.
     /// </summary>
     private (Narrowing.NarrowingPath? Path, TypeInfo? NarrowedType, TypeInfo? ExcludedType) AnalyzePathTruthinessGuard(Expr condition)
@@ -934,6 +949,14 @@ public partial class TypeChecker
                 continue;
             }
             break;
+        }
+
+        // A predicate's argument is the guarded path. Apply the same polarity
+        // as other truthiness guards, including early exits after !isError(x).
+        if (expr is Expr.Call call)
+        {
+            var guard = AnalyzeTypePredicateCall(call);
+            return negated ? (guard.Path, guard.ExcludedType, guard.NarrowedType) : guard;
         }
 
         var path = ExtractNarrowingPath(expr);
@@ -1398,33 +1421,25 @@ public partial class TypeChecker
     private (string? VarName, TypeInfo? NarrowedType, TypeInfo? ExcludedType) AnalyzeDiscriminatedUnionGuard(
         string varName, string discriminantProp, string literalValue)
     {
-        var currentType = _environment.Get(varName);
-        if (currentType == null) return (null, null, null);
+        if (_environment.Get(varName) is not TypeInfo.Union union) return (null, null, null);
+        var (matching, nonMatching) = SplitDiscriminatedUnion(union, discriminantProp, literalValue);
+        return (varName, matching, nonMatching);
+    }
 
-        if (currentType is TypeInfo.Union union)
+    private static (TypeInfo? Matching, TypeInfo? NonMatching) SplitDiscriminatedUnion(
+        TypeInfo.Union union, string discriminantProp, string literalValue)
+    {
+        List<TypeInfo> matching = [], nonMatching = [];
+        foreach (var t in union.FlattenedTypes)
         {
-            var flattenedTypes = union.FlattenedTypes;
-            var matching = new List<TypeInfo>();
-            var nonMatching = new List<TypeInfo>();
-
-            foreach (var t in flattenedTypes)
-            {
-                var propType = GetDiscriminantPropertyType(t, discriminantProp);
-                if (propType != null && DiscriminantMatches(propType, literalValue))
-                    matching.Add(t);
-                else
-                    nonMatching.Add(t);
-            }
-
-            TypeInfo? narrowedType = matching.Count == 0 ? null :
-                matching.Count == 1 ? matching[0] : new TypeInfo.Union(matching);
-            TypeInfo? excludedType = nonMatching.Count == 0 ? null :
-                nonMatching.Count == 1 ? nonMatching[0] : new TypeInfo.Union(nonMatching);
-
-            return (varName, narrowedType, excludedType);
+            var propType = GetDiscriminantPropertyType(t, discriminantProp);
+            if (propType != null && DiscriminantMatches(propType, literalValue))
+                matching.Add(t);
+            else
+                nonMatching.Add(t);
         }
-
-        return (null, null, null);
+        return (matching.Count == 0 ? null : CollapseOrCreateUnion(matching),
+            nonMatching.Count == 0 ? null : CollapseOrCreateUnion(nonMatching));
     }
 
     private (string? VarName, TypeInfo? NarrowedType, TypeInfo? ExcludedType)
