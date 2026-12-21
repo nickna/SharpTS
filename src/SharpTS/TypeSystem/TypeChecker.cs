@@ -276,6 +276,10 @@ public partial class TypeChecker
     // that mode, absence from the selected libraries must not be hidden by the
     // execution-oriented built-in fallbacks used by standalone checking.
     private bool _hasDefaultLibraries;
+    // Standalone programs can use the runtime built-ins. With an explicit
+    // lib selection, only declarations in the selected graph provide new APIs.
+    private bool AllowEs2026Fallbacks => !_hasDefaultLibraries ||
+        (!Options.RespectLoadedLibraries && _moduleResolver?.HasExplicitLibrarySelection != true);
     private BindingSymbol? _defaultLibraryArrayBinding;
     private TypeInfo? _iteratorConcat;
     private TypeInfo? _iteratorFrom;

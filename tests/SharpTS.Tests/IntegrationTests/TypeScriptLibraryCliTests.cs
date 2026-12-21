@@ -62,7 +62,8 @@ public sealed class TypeScriptLibraryCliTests
     }
 
     [Theory]
-    [InlineData("", "Uint8Array.fromHex('ff');", "fromHex")]
+    [InlineData("", "Math.sumPrecise([1]);", "sumPrecise")]
+    [InlineData("--lib es5", "Uint8Array.fromHex('ff');", "fromHex")]
     [InlineData("--lib es2025", "Math.sumPrecise([1]);", "sumPrecise")]
     [InlineData("--lib es2026", "document.title = 'page';", "document")]
     [InlineData("--noLib", "document.title = 'page';", "document")]

@@ -46,6 +46,7 @@ public class ModuleResolver
     private readonly Dictionary<string, string> _ambientModulePaths = new(StringComparer.Ordinal);
     private readonly StdlibProviderChain _stdlibChain;
     private readonly TypeScriptProgramOptions _programOptions;
+    internal bool HasExplicitLibrarySelection => _programOptions.Lib is not null;
     /// <summary>
     /// Optional in-memory virtual file system. When non-null, all file existence checks and
     /// reads consult this map instead of touching the disk. Tests use this to bypass the
