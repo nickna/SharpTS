@@ -1374,6 +1374,14 @@ public partial class RuntimeEmitter
 
         var ordinaryRegistry = il.DefineLabel();
         var ordinaryUserClass = il.DefineLabel();
+        if (_features.UsesIteratorHelpers)
+        {
+            // Iterator helpers inherit %IteratorPrototype%[@@iterator]. A
+            // dynamic for-of must keep their cursor live until break/return.
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Isinst, _types.IEnumeratorOfObject);
+            il.Emit(OpCodes.Brtrue, ordinaryUserClass);
+        }
         // Ordinary objects, constructors and primitive operands use symbol
         // [[Get]] so inherited accessors retain the original iterable receiver.
         il.Emit(OpCodes.Ldarg_0);

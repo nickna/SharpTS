@@ -1,23 +1,40 @@
 using System.Collections.Concurrent;
-using System.Reflection;
+using System.Collections.Frozen;
 using SharpTS.Parsing;
 
 namespace SharpTS.Modules;
 
-/// <summary>Reads the TypeScript 6.0.3 <c>lib.*.d.ts</c> files embedded in SharpTS.</summary>
-internal static class TypeScriptLibProvider
+/// <summary>
+/// Reads the TypeScript 6.0.3 reference libraries and the TypeScript 7.1.2
+/// program libraries. Each bundle owns its cache, including common filenames.
+/// </summary>
+internal sealed class TypeScriptLibProvider
 {
+    // Package typesVersions resolution is independent of the declaration bundle.
     internal static readonly Version CompilerVersion = new(6, 0, 3);
     internal const string VirtualPathPrefix = "typescript-lib:";
-    private const string ResourcePrefix = "SharpTS.TypeScriptLib.";
-    private static readonly ConcurrentDictionary<string, Lazy<ParsedLibrary>> ParsedLibraries =
+    internal static readonly TypeScriptLibProvider Pinned = new("SharpTS.TypeScriptLib.");
+    internal static readonly TypeScriptLibProvider Current = new("SharpTS.TypeScriptLib71.");
+    private readonly string _resourcePrefix;
+    private readonly FrozenSet<string> _files;
+    private readonly ConcurrentDictionary<string, Lazy<ParsedLibrary>> _parsedLibraries =
         new(StringComparer.OrdinalIgnoreCase);
+
+    private TypeScriptLibProvider(string prefix)
+    {
+        _resourcePrefix = prefix;
+        _files = typeof(TypeScriptLibProvider).Assembly.GetManifestResourceNames()
+            .Where(n => n.StartsWith(prefix + "lib.", StringComparison.Ordinal)
+                && n.EndsWith(".d.ts", StringComparison.Ordinal))
+            .Select(n => n[prefix.Length..])
+            .ToFrozenSet(StringComparer.Ordinal);
+    }
 
     internal sealed record ParsedLibrary(
         List<Stmt> Statements,
         IReadOnlyList<TripleSlashDirective> Directives);
 
-    public static string NormalizeFileName(string name)
+    public string NormalizeFileName(string name)
     {
         name = name.Trim();
         if (name.StartsWith(VirtualPathPrefix, StringComparison.Ordinal))
@@ -26,13 +43,34 @@ internal static class TypeScriptLibProvider
             name = "lib." + name;
         if (!name.EndsWith(".d.ts", StringComparison.OrdinalIgnoreCase))
             name += ".d.ts";
-        return name.ToLowerInvariant();
+        string fileName = name.ToLowerInvariant();
+        if (this == Pinned)
+            return fileName;
+
+        // 7.1.2 tsc/internal/tsoptions/declarations_generated.go. Canonicalize
+        // aliases before caching, including triple-slash references.
+        return fileName switch
+        {
+            "lib.esnext.asynciterable.d.ts" => "lib.es2018.asynciterable.d.ts",
+            "lib.esnext.symbol.d.ts" => "lib.es2019.symbol.d.ts",
+            "lib.esnext.bigint.d.ts" => "lib.es2020.bigint.d.ts",
+            "lib.esnext.weakref.d.ts" => "lib.es2021.weakref.d.ts",
+            "lib.esnext.object.d.ts" => "lib.es2024.object.d.ts",
+            "lib.esnext.regexp.d.ts" => "lib.es2024.regexp.d.ts",
+            "lib.esnext.string.d.ts" => "lib.es2024.string.d.ts",
+            "lib.esnext.float16.d.ts" => "lib.es2025.float16.d.ts",
+            "lib.esnext.array.d.ts" => "lib.es2026.array.d.ts",
+            "lib.esnext.collection.d.ts" => "lib.es2026.collection.d.ts",
+            "lib.esnext.error.d.ts" => "lib.es2026.error.d.ts",
+            "lib.esnext.typedarrays.d.ts" => "lib.es2026.typedarrays.d.ts",
+            _ => fileName
+        };
     }
 
-    public static string GetVirtualPath(string name) =>
+    public string GetVirtualPath(string name) =>
         VirtualPathPrefix + NormalizeFileName(name);
 
-    public static string GetDisplayName(string fileName)
+    public string GetDisplayName(string fileName)
     {
         fileName = NormalizeFileName(fileName);
         const string prefix = "lib.";
@@ -42,11 +80,13 @@ internal static class TypeScriptLibProvider
             : "default";
     }
 
-    public static bool TryRead(string name, out string source)
+    public bool Contains(string name) => _files.Contains(NormalizeFileName(name));
+
+    public bool TryRead(string name, out string source)
     {
         string fileName = NormalizeFileName(name);
         using Stream? stream = typeof(TypeScriptLibProvider).Assembly
-            .GetManifestResourceStream(ResourcePrefix + fileName);
+            .GetManifestResourceStream(_resourcePrefix + fileName);
         if (stream is null)
         {
             source = "";
@@ -63,24 +103,24 @@ internal static class TypeScriptLibProvider
     /// conformance resolvers create fresh module graphs, but the embedded ASTs
     /// are read-only checker inputs and can safely be shared.
     /// </summary>
-    public static bool TryGetParsed(string name, out ParsedLibrary? library)
+    public bool TryGetParsed(string name, out ParsedLibrary? library)
     {
         string fileName = NormalizeFileName(name);
-        if (!TryRead(fileName, out _))
+        if (!_files.Contains(fileName))
         {
             library = null;
             return false;
         }
 
-        library = ParsedLibraries.GetOrAdd(
+        library = _parsedLibraries.GetOrAdd(
             fileName,
-            static key => new Lazy<ParsedLibrary>(
-                () => ParseLibrary(key),
-                LazyThreadSafetyMode.ExecutionAndPublication)).Value;
+            static (key, provider) => new Lazy<ParsedLibrary>(
+                () => provider.ParseLibrary(key),
+                LazyThreadSafetyMode.ExecutionAndPublication), this).Value;
         return true;
     }
 
-    private static ParsedLibrary ParseLibrary(string fileName)
+    private ParsedLibrary ParseLibrary(string fileName)
     {
         if (!TryRead(fileName, out string source))
             throw new InvalidOperationException($"Embedded TypeScript library '{fileName}' disappeared.");
@@ -99,11 +139,5 @@ internal static class TypeScriptLibProvider
             lexer.TripleSlashDirectives.ToArray());
     }
 
-    public static IReadOnlyList<string> AvailableLibraries =>
-        typeof(TypeScriptLibProvider).Assembly.GetManifestResourceNames()
-            .Where(n => n.StartsWith(ResourcePrefix + "lib.", StringComparison.Ordinal)
-                && n.EndsWith(".d.ts", StringComparison.Ordinal))
-            .Select(n => n[ResourcePrefix.Length..])
-            .Order(StringComparer.Ordinal)
-            .ToArray();
+    public IReadOnlyList<string> AvailableLibraries => _files.Order(StringComparer.Ordinal).ToArray();
 }

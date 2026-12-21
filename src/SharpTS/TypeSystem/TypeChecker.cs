@@ -276,7 +276,13 @@ public partial class TypeChecker
     // that mode, absence from the selected libraries must not be hidden by the
     // execution-oriented built-in fallbacks used by standalone checking.
     private bool _hasDefaultLibraries;
+    // Standalone programs can use the runtime built-ins. With an explicit
+    // lib selection, only declarations in the selected graph provide new APIs.
+    private bool AllowEs2026Fallbacks => !_hasDefaultLibraries ||
+        (!Options.RespectLoadedLibraries && _moduleResolver?.HasExplicitLibrarySelection != true);
     private BindingSymbol? _defaultLibraryArrayBinding;
+    private TypeInfo? _iteratorConcat;
+    private TypeInfo? _iteratorFrom;
     private BindingSymbol? _defaultLibraryJsonBinding;
     private bool _hasJsonSourceLibrary;
     private TypeInfo.Interface? _defaultLibraryObjectType;
@@ -870,6 +876,8 @@ public partial class TypeChecker
                 GetPropertyTypeForNarrowing(GetTypeForNarrowingPath(pa.Base), pa.Property),
             Narrowing.NarrowingPath.ElementAccess ea =>
                 GetElementTypeForNarrowing(GetTypeForNarrowingPath(ea.Base), ea.Index),
+            Narrowing.NarrowingPath.SymbolAccess sa when GetTypeForNarrowingPath(sa.Base) is TypeInfo.Record record =>
+                record.SymbolFields?.GetValueOrDefault(sa.Key),
             _ => null
         };
     }
@@ -1444,6 +1452,8 @@ public partial class TypeChecker
         _hasDefaultLibraries = false;
         _hasEs2023IntlLibrary = false;
         _defaultLibraryArrayBinding = null;
+        _iteratorConcat = BuiltInTypes.GetIteratorStaticMethodType("concat");
+        _iteratorFrom = BuiltInTypes.GetIteratorStaticMethodType("from");
         _defaultLibraryJsonBinding = null;
         _hasJsonSourceLibrary = false;
         _defaultLibraryObjectType = null;
@@ -1899,6 +1909,7 @@ public partial class TypeChecker
             _defaultLibraryJsonBinding = scriptEnv.GetValueBinding("JSON");
             _defaultLibraryObjectType = scriptEnv.GetTypeBinding("Object") as TypeInfo.Interface;
             _defaultLibraryPromiseBinding = scriptEnv.GetValueBinding("Promise");
+            CaptureKeyedPromiseDeclarations(scriptEnv);
             CaptureDefaultLibraryErrorBindings(scriptEnv);
             CaptureTypedArrayDeclarations(scriptEnv);
             foreach (string name in BuiltInNames.TypedArrayNames)
@@ -1952,6 +1963,14 @@ public partial class TypeChecker
                             _suppressDiagnostics--;
                             _recoveryMode = previousRecoveryMode;
                         }
+                    }
+                    // Iterator is declared inside a global augmentation. Capture
+                    // its methods after merging, before checking user calls.
+                    if (module.IsDefaultLibrary && module.GlobalAugmentations.Count != 0 &&
+                        scriptEnv.Get("Iterator") is TypeInfo.Interface iterator)
+                    {
+                        _iteratorConcat = iterator.Members.GetValueOrDefault("concat");
+                        _iteratorFrom = iterator.Members.GetValueOrDefault("from");
                     }
                 }
                 finally
@@ -2138,7 +2157,7 @@ public partial class TypeChecker
             module.IsTypeChecked = true;
         }
 
-        // Explicit declaration roots participate in TypeScript's noImplicitAny diagnostics even
+        // Explicit declaration roots participate in TypeScript's declaration diagnostics even
         // though declaration dependencies are otherwise trusted compiler inputs. Scan only that
         // narrow surface instead of semantically rechecking entire .d.ts roots, which would expose
         // unsupported dependency constructs and disturb their already-collected namespaces.
@@ -2147,7 +2166,7 @@ public partial class TypeChecker
         {
             _currentModule = module;
             _filePath = module.Path;
-            ReportRootDeclarationImplicitAnyDiagnostics(module.Statements);
+            ReportRootDeclarationDiagnostics(module.Statements);
         }
 
         if (_applySourceDiagnosticPolicy)
@@ -2164,7 +2183,7 @@ public partial class TypeChecker
         }
     }
 
-    private void ReportRootDeclarationImplicitAnyDiagnostics(IEnumerable<Stmt> statements)
+    private void ReportRootDeclarationDiagnostics(IEnumerable<Stmt> statements)
     {
         foreach (Stmt statement in statements)
         {
@@ -2187,14 +2206,17 @@ public partial class TypeChecker
                             tsCode: "TS7008"));
                     }
                     break;
+                case Stmt.DeclareModule ambient:
+                    CheckAmbientModuleName(ambient);
+                    break;
                 case Stmt.Namespace @namespace:
-                    ReportRootDeclarationImplicitAnyDiagnostics(@namespace.Members);
+                    ReportRootDeclarationDiagnostics(@namespace.Members);
                     break;
                 case Stmt.Export { Declaration: { } declaration }:
-                    ReportRootDeclarationImplicitAnyDiagnostics([declaration]);
+                    ReportRootDeclarationDiagnostics([declaration]);
                     break;
                 case Stmt.Sequence sequence:
-                    ReportRootDeclarationImplicitAnyDiagnostics(sequence.Statements);
+                    ReportRootDeclarationDiagnostics(sequence.Statements);
                     break;
             }
         }
@@ -2306,6 +2328,11 @@ public partial class TypeChecker
             }
 
             BindDeclarations(() => PreRegisterTypeDeclarations(library.Statements));
+            // The ES2025 Iterator constructor and its value live together in a
+            // declare global block. Forward references there need the same
+            // interface pre-registration as top-level library declarations.
+            foreach (var global in library.Statements.OfType<Stmt.DeclareGlobal>())
+                BindDeclarations(() => PreRegisterTypeDeclarations(global.Members));
             BindDeclarations(() => HoistClassDeclarations(library.Statements));
             BindDeclarations(() => HoistFunctionDeclarations(library.Statements));
             BindDeclarations(() => HoistVarDeclarations(library.Statements));
@@ -2667,7 +2694,7 @@ public partial class TypeChecker
                     try
                     {
                         sourcePath = _moduleResolver!.ResolveModulePath(
-                            export.FromModulePath, module.Path);
+                            export.FromModulePath, module.Path, importAttributes: export.ImportAttributes);
                     }
                     catch
                     {
@@ -2912,7 +2939,8 @@ public partial class TypeChecker
                         continue;
                     }
 
-                    string importedPath = _moduleResolver!.ResolveModulePath(import.ModulePath, module.Path);
+                    string importedPath = _moduleResolver!.ResolveModulePath(
+                        import.ModulePath, module.Path, importAttributes: import.ImportAttributes);
                     var importedModule = _moduleResolver.GetCachedModule(importedPath);
 
                     if (importedModule == null)
@@ -3144,8 +3172,25 @@ public partial class TypeChecker
                 {
                     if (reportErrors) RecordTypeError(ex);
                 }
-                catch (Exception)
+                catch (Exception ex)
                 {
+                    if (ex is ModuleResolutionException { Reason: ModuleResolutionFailure.NotFound })
+                    {
+                        // Keep the local names in scope after TS2307, as for a
+                        // missing named export. Avoid unrelated errors at each use.
+                        void RecoverAlias(Token? local, bool typeOnly)
+                        {
+                            if (local is null) return;
+                            if (typeOnly) env.MarkTypeOnlyImport(local.Lexeme);
+                            env.DefineImportAlias(local.Lexeme, TypeInfo.Any.Shared, isValue: !typeOnly);
+                            BindImportedDeclaration(env, local, typeOnly ? BindingNamespace.Type : BindingNamespace.Value);
+                        }
+
+                        RecoverAlias(import.DefaultImport, import.IsTypeOnly);
+                        RecoverAlias(import.NamespaceImport, import.IsTypeOnly);
+                        foreach (var spec in import.NamedImports ?? [])
+                            RecoverAlias(spec.LocalName ?? spec.Imported, import.IsTypeOnly || spec.IsTypeOnly);
+                    }
                     if (reportErrors)
                     {
                         RecordTypeError(new TypeCheckException(

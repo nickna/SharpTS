@@ -132,11 +132,11 @@ public partial class TypeChecker
                             if (!spec.IsTypeOnly && (spec.ExportedName ?? spec.LocalName).Lexeme == path[0])
                             {
                                 string[] target = [spec.LocalName.Lexeme, .. path[1..]];
-                                result |= export.FromModulePath is { } from && Dependency(scope, from) is { } dependency
+                                result |= export.FromModulePath is { } from && Dependency(scope, from, export.ImportAttributes) is { } dependency
                                     ? ResolveModule(dependency, target) : ResolveLocal(scope, target);
                             }
                         if (export.FromModulePath is { } modulePath && export.NamedExports is null &&
-                            Dependency(scope, modulePath) is { } starDependency)
+                            Dependency(scope, modulePath, export.ImportAttributes) is { } starDependency)
                         {
                             if (export.NamespaceExportName is { } namespaceName)
                             {
@@ -156,7 +156,7 @@ public partial class TypeChecker
 
         private ExportAssignmentDeclarationKind ResolveImport(Scope scope, Stmt.Import import, string name, string[] remainder)
         {
-            if (Dependency(scope, import.ModulePath) is not { } module) return ExportAssignmentDeclarationKind.Unknown;
+            if (Dependency(scope, import.ModulePath, import.ImportAttributes) is not { } module) return ExportAssignmentDeclarationKind.Unknown;
             if (import.NamespaceImport?.Lexeme == name) return ResolveModule(module, remainder);
             if (import.DefaultImport?.Lexeme == name)
                 return module.Statements.OfType<Stmt.Export>().Any(export => export.ExportAssignment is not null)
@@ -165,9 +165,9 @@ public partial class TypeChecker
             return spec is null ? ExportAssignmentDeclarationKind.Unknown : ResolveModule(module, [spec.Imported.Lexeme, .. remainder]);
         }
 
-        private ParsedModule? Dependency(Scope scope, string specifier)
+        private ParsedModule? Dependency(Scope scope, string specifier, IReadOnlyDictionary<string, string>? attributes = null)
         {
-            try { return resolver.GetCachedModule(resolver.ResolveModulePath(specifier, scope.Module.Path)); }
+            try { return resolver.GetCachedModule(resolver.ResolveModulePath(specifier, scope.Module.Path, importAttributes: attributes)); }
             catch (ModuleResolutionException) { return null; }
         }
 

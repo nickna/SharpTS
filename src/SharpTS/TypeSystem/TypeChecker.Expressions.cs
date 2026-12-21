@@ -383,6 +383,41 @@ public partial class TypeChecker
         );
     }
 
+    // Promise.resolve("...") widens to Promise<string>, but the module graph
+    // still needs the literal when an import awaits that value. Follow only
+    // immutable bindings and the library resolve method, without rechecking
+    // expressions or narrowing their TypeScript types.
+    private string? GetDynamicImportSpecifier(Expr path, TypeInfo pathType)
+    {
+        if (pathType is TypeInfo.StringLiteral literal)
+            return literal.Value;
+        if (pathType is not TypeInfo.String || _promiseResolve is null || _defaultLibraryPromiseBinding is null)
+            return null;
+
+        HashSet<BindingSymbol>? visited = null;
+        while (true)
+        {
+            switch (UnwrapTransparentForWidening(path))
+            {
+                case Expr.Literal { Value: string specifier }:
+                    return specifier;
+                case Expr.Variable variable when Bindings.GetSymbol(variable.Name) is { } binding &&
+                    _typeMap.GetConstInitializer(binding) is { } initializer &&
+                    (visited ??= []).Add(binding):
+                    path = initializer;
+                    break;
+                case Expr.Await { Expression: Expr.Call { Optional: false, Arguments: [var value] } call }
+                    when call.Callee is Expr.Get { Optional: false, Object: Expr.Variable receiver } &&
+                        ReferenceEquals(Bindings.GetSymbol(receiver.Name), _defaultLibraryPromiseBinding) &&
+                        ReferenceEquals(_typeMap.Get(call.Callee), _promiseResolve):
+                    path = value;
+                    break;
+                default:
+                    return null;
+            }
+        }
+    }
+
     private TypeInfo CheckDynamicImport(Expr.DynamicImport di)
     {
         TypeInfo pathType = CheckExpr(di.PathExpression);
@@ -398,19 +433,19 @@ public partial class TypeChecker
         }
 
         // For string literal paths, try to resolve the module and return Promise<Module>
-        if (pathType is TypeInfo.StringLiteral literal)
+        if (GetDynamicImportSpecifier(di.PathExpression, pathType) is { } specifier)
         {
             // Track this path for module discovery (even if resolution fails)
-            _dynamicImportPaths.Add(literal.Value);
+            _dynamicImportPaths.Add(specifier);
             if (_currentModule is not null)
-                _dynamicImportReferences.Add((literal.Value, _currentModule.Path));
+                _dynamicImportReferences.Add((specifier, _currentModule.Path));
 
             // Try to resolve the module and get its exports
             if (_moduleResolver != null && _currentModule != null)
             {
                 try
                 {
-                    string resolvedPath = _moduleResolver.ResolveModulePath(literal.Value, _currentModule.Path);
+                    string resolvedPath = _moduleResolver.ResolveModulePath(specifier, _currentModule.Path);
                     var targetModule = _moduleResolver.GetCachedModule(resolvedPath);
 
                     if (targetModule != null && targetModule.IsTypeChecked)
@@ -646,7 +681,7 @@ public partial class TypeChecker
         TypeInfo result = expr switch
         {
             Expr.ArrayLiteral arr => InferConstArrayType(arr),
-            Expr.ObjectLiteral obj => InferConstObjectType(obj),
+            Expr.ObjectLiteral obj => InferConstObjectType(obj, sourceType as TypeInfo.Record),
             Expr.Literal lit => InferConstLiteralType(lit.Value),
             _ => sourceType // Variables and other expressions keep their inferred type
         };
@@ -678,7 +713,7 @@ public partial class TypeChecker
     /// readonly literal-typed members; this both rejects member writes with TS2540 and protects the
     /// literal member types from <c>const</c>-initializer widening (#493 — see <see cref="WidenLiteralType"/>).
     /// </summary>
-    private TypeInfo InferConstObjectType(Expr.ObjectLiteral obj)
+    private TypeInfo InferConstObjectType(Expr.ObjectLiteral obj, TypeInfo.Record? source)
     {
         var fields = new Dictionary<string, TypeInfo>();
         var getters = new HashSet<string>();
@@ -723,13 +758,18 @@ public partial class TypeChecker
             {
                 fields[strKey] = InferConstType(prop.Value, CheckExpr(prop.Value));
             }
-            // Computed keys are handled dynamically - use the source type
+            // Keep computed members already resolved while checking this object.
+            else if (prop.Key is Expr.ComputedKey computed &&
+                TryGetComputedClassMemberName(computed.Expression) is { } computedName)
+                fields[computedName] = InferConstType(prop.Value, CheckExpr(prop.Value));
         }
         // Properties with a getter but no setter are getter-only
         var getterOnly = getters.Except(setters).ToFrozenSet();
         return new TypeInfo.Record(fields.ToFrozenDictionary(),
+            source?.StringIndexType, source?.NumberIndexType, source?.SymbolIndexType,
             IsReadonly: true,
-            GetterOnlyFields: getterOnly.Count > 0 ? getterOnly : null);
+            GetterOnlyFields: getterOnly.Count > 0 ? getterOnly : null)
+        { SymbolFields = source?.SymbolFields };
     }
 
     /// <summary>
@@ -928,6 +968,7 @@ public partial class TypeChecker
         TypeInfo? stringIndexType = null;
         TypeInfo? numberIndexType = null;
         TypeInfo? symbolIndexType = null;
+        Dictionary<BindingSymbol, TypeInfo>? symbolFields = null;
 
         // Track accessor properties for two-pass type inference
         List<Expr.Property> accessorProps = [];
@@ -1078,7 +1119,11 @@ public partial class TypeChecker
                         else if (keyType is TypeInfo.Primitive n && n.Type == TokenType.TYPE_NUMBER)
                             numberIndexType = UnifyIndexTypes(numberIndexType, valueType);
                         else if (keyType is TypeInfo.Symbol or TypeInfo.UniqueSymbol)
+                        {
                             symbolIndexType = UnifyIndexTypes(symbolIndexType, valueType);
+                            if (GetSymbolKeyBinding((ck.Expression as Expr.Variable)?.Name, keyType) is { } binding)
+                                (symbolFields ??= [])[binding] = valueType;
+                        }
                         else if (keyType is TypeInfo.StringLiteral sl)
                         {
                             fields[sl.Value] = valueType;  // Known key at compile time
@@ -1177,7 +1222,8 @@ public partial class TypeChecker
         var getterOnly = getterNames.Except(setterNames).ToFrozenSet();
         return new TypeInfo.Record(fields.ToFrozenDictionary(), stringIndexType, numberIndexType, symbolIndexType,
             OptionalFields: optionalFields.Count > 0 ? optionalFields.ToFrozenSet() : null,
-            GetterOnlyFields: getterOnly.Count > 0 ? getterOnly : null);
+            GetterOnlyFields: getterOnly.Count > 0 ? getterOnly : null)
+        { SymbolFields = symbolFields?.ToFrozenDictionary() };
     }
 
     /// <summary>
@@ -1275,7 +1321,7 @@ public partial class TypeChecker
                 rec.StringIndexType != null ? WidenLiteralType(rec.StringIndexType) : null,
                 rec.NumberIndexType != null ? WidenLiteralType(rec.NumberIndexType) : null,
                 rec.SymbolIndexType != null ? WidenLiteralType(rec.SymbolIndexType) : null
-            ),
+            ) { SymbolFields = rec.SymbolFields?.ToFrozenDictionary(p => p.Key, p => WidenLiteralType(p.Value)) },
             _ => type
         };
     }
@@ -1393,6 +1439,7 @@ public partial class TypeChecker
             StringIndexType = rec.StringIndexType != null ? WidenLiteralType(rec.StringIndexType) : null,
             NumberIndexType = rec.NumberIndexType != null ? WidenLiteralType(rec.NumberIndexType) : null,
             SymbolIndexType = rec.SymbolIndexType != null ? WidenLiteralType(rec.SymbolIndexType) : null,
+            SymbolFields = rec.SymbolFields?.ToFrozenDictionary(p => p.Key, p => WidenLiteralType(p.Value)),
         };
     }
 
@@ -2609,7 +2656,8 @@ public partial class TypeChecker
         if (name.Lexeme == "Headers") return TypeInfo.Any.Shared; // Headers constructor
         if (name.Lexeme == "Request") return TypeInfo.Any.Shared; // Request constructor
         if (name.Lexeme == "Response") return TypeInfo.Any.Shared; // Response constructor/namespace
-        if (name.Lexeme == "Iterator") return TypeInfo.Any.Shared; // Iterator namespace (ES2025)
+        if (name.Lexeme == "Iterator" && AllowEs2026Fallbacks)
+            return BuiltInTypes.IteratorConstructor;
         if (name.Lexeme == "Intl") return TypeInfo.Any.Shared; // Intl namespace
         // URL / URLSearchParams — migrated to stdlib/node/url.ts; no longer
         // implicit globals. Resolved through normal import lookup.

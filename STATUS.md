@@ -42,9 +42,11 @@ rules—must be documented and tested rather than described as unconditional equ
 | Enums | ✅ | Numeric, string, heterogeneous, and `const enum` forms |
 | Decorators | ✅ | TC39 Stage 3 and legacy experimental decorators; metadata is opt-in. |
 | Modules | ✅ | ESM imports/exports, re-exports, dynamic import, CommonJS `require`, `export =`/`import =`, namespaces, ambient modules, augmentation |
+| [Import attributes](docs/execution-modes.md#ambient-modules-and-import-attributes) | ⚠️ | Ambient patterns select types by attribute. Declaration output preserves `with` clauses. Both engines diagnose unsupported value loads. |
 | JSX/TSX | ✅ | Automatic and classic runtimes, pragmas, intrinsic/component prop checking; SharpTS defaults to `react-jsx`. |
 | Projects | ✅ | `tsconfig` discovery/extends, files/include/exclude, references/build mode, incremental/watch, paths/baseUrl, declaration inputs |
 | Declaration output | ✅ | `.d.ts`, declaration-only output, declaration directories, root/out directory mapping |
+| Standard libraries | ✅ | [ES2026 and ESNext library selection](docs/execution-modes.md#standard-libraries) uses embedded TypeScript 7.1.2 declarations. The default remains ES5-rooted. |
 
 SharpTS deliberately keeps its own defaults where .NET output makes TypeScript emit settings
 irrelevant: `strictNullChecks` defaults on, most other strictness flags default off,
@@ -60,6 +62,7 @@ the constraint for each member. An invalid argument produces TS2344.
 | --- | :---: | --- |
 | Control flow and exceptions | ✅ | Loops, labels, switch, `try`/`catch`/`finally`, guest `throw`, optional catch binding |
 | Operators and destructuring | ✅ | Optional chaining, nullish and logical assignment, spread/rest, array/object patterns |
+| Iterator helpers | ✅ | Both engines support `Iterator.from` and lazy `Iterator.concat` with early close. ESNext `zip` and `zipKeyed` have no runtime implementation. |
 | Core objects | ✅ | Object/Array/String/Number/Boolean/BigInt/Symbol/Math/JSON/Reflect APIs used by the maintained suite |
 | JSON source and raw values | ✅ | Both engines preserve primitive token text for revivers and support exact round trips with `JSON.rawJSON` and `JSON.isRawJSON`. [Library availability](docs/execution-modes.md#json-source-text-and-raw-values) |
 | `Array.fromAsync` | ✅ | Both engines collect async iterables, sync iterables and array-like inputs sequentially. [Ordering and compiled limitations](docs/execution-modes.md#collecting-values-with-arrayfromasync) |
@@ -67,7 +70,7 @@ the constraint for each member. An invalid argument produces TS2344.
 | Date, RegExp, and Intl | ✅ | Broad current surface; locale results follow the host .NET globalization data. |
 | Binary data | ✅ | ArrayBuffer, SharedArrayBuffer, DataView, typed arrays, Atomics |
 | Uint8Array text conversions | ⚠️ | `fromHex`, `fromBase64`, `toHex`, `toBase64`, `setFromHex` and `setFromBase64` work in both modes. Subclassing Uint8Array remains unsupported. |
-| Promises and scheduling | ✅ | Promise combinators, timers, microtasks, abort signals/controllers |
+| Promises and scheduling | ✅ | Promise combinators, timers, microtasks, abort signals/controllers. Select [ESNext](docs/execution-modes.md#standard-libraries) for per-key inference on `Promise.allKeyed` and `Promise.allSettledKeyed`. |
 | Web-shaped APIs | ✅ | URL, URLSearchParams, TextEncoder/Decoder, fetch primitives, streams, Blob, FormData |
 | `eval` | ⚠️ | Direct lexical eval in the interpreter; compiled mode uses indirect runtime eval and cannot see compiled locals. |
 | `Function` constructor | ⚠️ | Zero-argument construction and a bounded `return this` global-discovery body work in both modes; all other source construction is rejected. See the [execution contract](docs/execution-modes.md#function-construction). |

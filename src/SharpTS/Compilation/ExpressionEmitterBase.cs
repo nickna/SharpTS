@@ -2820,6 +2820,7 @@ public abstract partial class ExpressionEmitterBase : IEmitterContext
             "TextEncoder" => Ctx.Runtime!.RequireTextEncoding().EncoderType,
             "TextDecoder" => Ctx.Runtime!.RequireTextEncoding().DecoderType,
             "Array" => Types.IListOfObject, // covers both List<object> and $Array
+            "Iterator" => Types.IEnumeratorOfObject,
             "Map" => Types.DictionaryObjectObject,
             "Set" => Types.HashSetOfObject,
             "WeakMap" => Types.ConditionalWeakTableObjectObject,
@@ -3269,7 +3270,7 @@ public abstract partial class ExpressionEmitterBase : IEmitterContext
         // Built-in constructor types (Array/Date/Map/Set/RegExp/Promise/Buffer/etc.) —
         // without this, `typeof Array` returns `"undefined"` in compiled mode even though
         // these names resolve fine everywhere else via TryEmitBuiltInClassType.
-        if (name is "Array" or "Date" or "RegExp" or "Map" or "Set"
+        if (name is "Array" or "Date" or "RegExp" or "Map" or "Set" or "Iterator"
             or "WeakMap" or "WeakSet" or "WeakRef" or "FinalizationRegistry"
             or "Promise" or "Buffer" or "Function" or "AbortController"
             or "Object" or "String" or "Number" or "Boolean"
@@ -3546,7 +3547,7 @@ public abstract partial class ExpressionEmitterBase : IEmitterContext
         if (name == "Array")
             return Ctx.RuntimeFeatures?.UsesArrayConstructorMutation != true &&
                 !Resolver.HasVariable(name) && !Ctx.HasVisibleValueBinding(name);
-        if (name is "Number" or "Math" or "ArrayBuffer" or "globalThis" or "Reflect")
+        if (name is "Number" or "Math" or "ArrayBuffer" or "globalThis" or "Reflect" or "Iterator")
             return !Resolver.HasVariable(name) && !Ctx.HasVisibleValueBinding(name);
 
         return name != "Promise"

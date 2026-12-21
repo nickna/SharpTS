@@ -9,6 +9,18 @@ namespace SharpTS.TypeSystem;
 /// </summary>
 public partial class TypeChecker
 {
+    private TypeInfo? ResolveMapMember(TypeInfo receiver, string name)
+    {
+        if (name is "getOrInsert" or "getOrInsertComputed" && !AllowEs2026Fallbacks)
+        {
+            string typeName = receiver is TypeInfo.Map ? "Map" : "WeakMap";
+            if (_globalDeclarationEnvironment?.GetTypeBinding(typeName) is not TypeInfo.GenericInterface definition ||
+                !definition.Members.ContainsKey(name))
+                return null;
+        }
+        return BuiltInTypes.GetInstanceMemberType(receiver, name);
+    }
+
     /// <summary>
     /// Resolves member type for built-in types using the TypeCategory dispatch pattern.
     /// Returns null if the category doesn't have built-in member resolution.
@@ -23,12 +35,12 @@ public partial class TypeChecker
                 BuiltInTypes.GetArrayMemberType(memberName, arr.ElementType),
             TypeCategory.Tuple when objType is TypeInfo.Tuple tuple =>
                 ResolveArrayMemberForTuple(tuple, memberName),
-            TypeCategory.Map when objType is TypeInfo.Map map =>
-                BuiltInTypes.GetMapMemberType(memberName, map.KeyType, map.ValueType),
+            TypeCategory.Map when objType is TypeInfo.Map =>
+                ResolveMapMember(objType, memberName),
             TypeCategory.Set when objType is TypeInfo.Set set =>
                 BuiltInTypes.GetSetMemberType(memberName, set.ElementType),
-            TypeCategory.WeakMap when objType is TypeInfo.WeakMap wm =>
-                BuiltInTypes.GetWeakMapMemberType(memberName, wm.KeyType, wm.ValueType),
+            TypeCategory.WeakMap when objType is TypeInfo.WeakMap =>
+                ResolveMapMember(objType, memberName),
             TypeCategory.WeakSet when objType is TypeInfo.WeakSet ws =>
                 BuiltInTypes.GetWeakSetMemberType(memberName, ws.ElementType),
             TypeCategory.WeakRef when objType is TypeInfo.WeakRef wr =>

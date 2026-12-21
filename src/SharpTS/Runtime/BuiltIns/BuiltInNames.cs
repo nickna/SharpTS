@@ -88,6 +88,7 @@ public static class BuiltInNames
     public const string RegExp = "RegExp";
     public const string Map = "Map";
     public const string Set = "Set";
+    public const string Iterator = "Iterator";
     public const string WeakMap = "WeakMap";
     public const string WeakSet = "WeakSet";
     public const string WeakRef = "WeakRef";

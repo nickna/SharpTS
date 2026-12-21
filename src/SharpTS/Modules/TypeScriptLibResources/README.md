@@ -19,4 +19,6 @@ git add external/typescript src/SharpTS/Modules/TypeScriptLibResources src/Sharp
 The check verifies the staged submodule gitlink, its exact version tag,
 `TypeScriptLibProvider.CompilerVersion`, the complete file set, the upstream
 license, and every hash. The script requires the submodule, but normal
-builds and release packages use only these embedded resources.
+builds and release packages use embedded resources. This pin supplies the
+conformance runner. For program declarations and the ES2026 refresh commands,
+see the [TypeScript 7.1.2 bundle](../TypeScriptLibResources71/README.md).

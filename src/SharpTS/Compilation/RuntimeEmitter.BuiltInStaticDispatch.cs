@@ -25,6 +25,7 @@ public partial class RuntimeEmitter
 {
     private readonly record struct BuiltInStaticDispatchInputs(
         MethodInfo GetOrCreate, EmittedArrayOperationsRuntime Arrays, EmittedNumberRuntime Numbers,
+        EmittedIteratorHelpersRuntime IteratorHelpers,
         MethodInfo StringFromCharCode, MethodInfo StringFromCodePoint, MethodInfo StringRaw,
         EmittedObjectKeysRuntime ObjectKeys, EmittedObjectOperationsRuntime ObjectOperations,
         EmittedObjectStateRuntime ObjectState, EmittedObjectPrototypeRuntime ObjectPrototypes,
@@ -114,6 +115,15 @@ public partial class RuntimeEmitter
             EmitNamedLookup("fromAsync", fromAsync, 1);
         EmitNamedLookup("of", inputs.Arrays.Of, 0);
         il.MarkLabel(skipArray);
+
+        if (inputs.IteratorHelpers.Concat is { } concat)
+        {
+            var skipIterator = il.DefineLabel();
+            EmitTypeGuard(_types.IEnumeratorOfObject, skipIterator);
+            EmitNamedLookup("from", inputs.IteratorHelpers.From, 1);
+            EmitNamedLookup("concat", concat, 0);
+            il.MarkLabel(skipIterator);
+        }
 
         if (inputs.ArrayBuffer is { } arrayBuffer)
             EmitLookup(arrayBuffer.Type, "isView", arrayBuffer.IsView, 1);

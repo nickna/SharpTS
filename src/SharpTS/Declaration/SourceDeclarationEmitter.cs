@@ -234,6 +234,14 @@ public static class SourceDeclarationEmitter
 
         private void EmitExport(Stmt.Export export)
         {
+            // Inside an ambient module, the local binding already carries the
+            // declaration's type. A synthetic top-level default would lose it.
+            if (_indent > 0 && (export.DefaultExpr ?? export.ExportAssignment) is Expr.Variable local)
+            {
+                WriteLine($"export {(export.DefaultExpr is null ? "=" : "default")} {local.Name.Lexeme};");
+                return;
+            }
+
             if (export.ExportAssignment is not null)
             {
                 TypeInfo type = module?.ExportAssignmentType ?? typeMap.Get(export.ExportAssignment)
@@ -266,17 +274,18 @@ public static class SourceDeclarationEmitter
 
             if (export.FromModulePath is not null)
             {
+                string reference = RenderModuleReference(export.FromModulePath, export.ImportAttributes);
                 if (export.NamespaceExportName is not null)
                 {
-                    WriteLine($"export {(export.IsTypeOnly ? "type " : "")}* as {RenderModuleExportName(export.NamespaceExportName)} from {Quote(export.FromModulePath)};");
+                    WriteLine($"export {(export.IsTypeOnly ? "type " : "")}* as {RenderModuleExportName(export.NamespaceExportName)} from {reference};");
                 }
                 else if (export.NamedExports is not null)
                 {
-                    WriteLine($"export {(export.IsTypeOnly ? "type " : "")}{{ {RenderExportSpecifiers(export.NamedExports)} }} from {Quote(export.FromModulePath)};");
+                    WriteLine($"export {(export.IsTypeOnly ? "type " : "")}{{ {RenderExportSpecifiers(export.NamedExports)} }} from {reference};");
                 }
                 else
                 {
-                    WriteLine($"export {(export.IsTypeOnly ? "type " : "")}* from {Quote(export.FromModulePath)};");
+                    WriteLine($"export {(export.IsTypeOnly ? "type " : "")}* from {reference};");
                 }
                 return;
             }
@@ -329,18 +338,24 @@ public static class SourceDeclarationEmitter
                 case Stmt.Var variable when !variable.Name.Lexeme.StartsWith("_dest", StringComparison.Ordinal):
                     EmitVariable(variable.Name.Lexeme, variable.TypeAnnotation,
                         variable.Initializer ?? variable.HoistTypeInferenceInitializer,
-                        exportKind, isConst: false, isVar: variable.IsVar, resolvedType);
+                        exportKind, isConst: variable.IsAmbientConst, isVar: variable.IsVar, resolvedType);
                     break;
                 case Stmt.Const constant:
                     EmitVariable(constant.Name.Lexeme, constant.TypeAnnotation, constant.Initializer,
                         exportKind, isConst: true, isVar: false, resolvedType);
                     break;
                 case Stmt.DeclareModule declareModule:
-                    WriteLine($"declare module {Quote(declareModule.ModulePath)} {{");
+                    string reference = RenderModuleReference(declareModule.ModulePath, declareModule.ImportAttributes);
+                    if (declareModule.IsBodyless)
+                    {
+                        WriteLine($"declare module {reference};");
+                        break;
+                    }
+                    WriteLine($"declare module {reference} {{");
                     WithIndent(() =>
                     {
                         foreach (Stmt member in declareModule.Members)
-                            EmitDeclaration(member, ExportKind.None, ResolveLocalType(member));
+                            EmitTopLevel(member);
                     });
                     WriteLine("}");
                     break;
@@ -617,13 +632,14 @@ public static class SourceDeclarationEmitter
 
         private static string RenderImport(Stmt.Import import)
         {
+            string reference = RenderModuleReference(import.ModulePath, import.ImportAttributes);
             string typePrefix = import.IsTypeOnly ? "type " : "";
             var bindings = new List<string>();
             if (import.DefaultImport is not null)
                 bindings.Add(import.DefaultImport.Lexeme);
             if (import.NamespaceImport is not null)
                 bindings.Add($"* as {import.NamespaceImport.Lexeme}");
-            if (import.NamedImports is { Count: > 0 })
+            if (import.NamedImports is not null)
             {
                 string named = string.Join(", ", import.NamedImports.Select(specifier =>
                     $"{(specifier.IsTypeOnly ? "type " : "")}{RenderModuleExportName(specifier.Imported)}" +
@@ -631,8 +647,20 @@ public static class SourceDeclarationEmitter
                 bindings.Add($"{{ {named} }}");
             }
             return bindings.Count == 0
-                ? $"import {Quote(import.ModulePath)};"
-                : $"import {typePrefix}{string.Join(", ", bindings)} from {Quote(import.ModulePath)};";
+                ? $"import {reference};"
+                : $"import {typePrefix}{string.Join(", ", bindings)} from {reference};";
+        }
+
+        private static string RenderModuleReference(string path, IReadOnlyDictionary<string, string>? attributes)
+        {
+            if (attributes is null) return Quote(path);
+            if (attributes.Count == 0) return $"{Quote(path)} with {{}}";
+
+            static string Key(string name) =>
+                name.Length > 0 && !char.IsDigit(name[0]) && name.All(IsIdentifierPart) ? name : Quote(name);
+
+            string entries = string.Join(", ", attributes.Select(pair => $"{Key(pair.Key)}: {Quote(pair.Value)}"));
+            return $"{Quote(path)} with {{ {entries} }}";
         }
 
         private static string RenderExportSpecifiers(IEnumerable<Stmt.ExportSpecifier> specifiers) =>

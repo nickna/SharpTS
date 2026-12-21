@@ -23,6 +23,23 @@ public class CliProjectTests
     }
 
     [Fact]
+    public void IncludedAmbientRootsReportInvalidImportAttributePatterns()
+    {
+        using var dir = CliTestHelper.CreateTempDirectory();
+        dir.CreateFile("src/assets.d.ts", """
+            declare module "plain" with { type: "text" } {}
+            declare module "*.*" with { type: "bytes" } {}
+            """);
+        dir.CreateFile("tsconfig.json", """{ "include": ["src"] }""");
+
+        var result = CliTestHelper.RunCli("-p .", dir.Path);
+
+        Assert.Equal(1, result.ExitCode);
+        Assert.Contains("must use a pattern name with an '*' character", result.StandardOutput);
+        Assert.Contains("can have at most one '*' character", result.StandardOutput);
+    }
+
+    [Fact]
     public void ExcludeDoesNotBlockImportedDependencies()
     {
         using var dir = CliTestHelper.CreateTempDirectory();

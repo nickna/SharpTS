@@ -44,6 +44,7 @@ public partial class RuntimeEmitter
         MethodBuilder FunctionGetMethodInfo,
         MethodBuilder GeneratorKind,
         MethodBuilder GeneratorFunctionPrototype,
+        EmittedGeneratorPrototypeRuntime GeneratorPrototypes,
         MethodBuilder GetProperty,
         Type IHasFieldsInterface,
         MethodBuilder InvokeMethodUnwrapped,
@@ -737,6 +738,19 @@ public partial class RuntimeEmitter
         var tryGetValue = _types.GetMethod(_types.ConditionalWeakTable, "TryGetValue");
         il.Emit(OpCodes.Callvirt, tryGetValue!);
         il.Emit(OpCodes.Brtrue, foundInLocalLabel);
+        if (_features.UsesIteratorHelpers)
+        {
+            // Lazy iterator helpers use this prototype's @@iterator identity
+            // function. A stored guest prototype always takes priority.
+            var notIterator = il.DefineLabel();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Isinst, _types.IEnumeratorOfObject);
+            il.Emit(OpCodes.Brfalse, notIterator);
+            il.Emit(OpCodes.Call, inputs.GeneratorPrototypes.Populate);
+            il.Emit(OpCodes.Ldsfld, inputs.GeneratorPrototypes.Sync.IteratorPrototype);
+            il.Emit(OpCodes.Ret);
+            il.MarkLabel(notIterator);
+        }
         if (inputs.GuestOwnProperties is { } own)
         {
             var legacy = EmitGuestOwnReceiverGuard(il, own, () => il.Emit(OpCodes.Ldarg_0));

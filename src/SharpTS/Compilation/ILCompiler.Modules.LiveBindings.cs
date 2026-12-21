@@ -33,7 +33,7 @@ public partial class ILCompiler
         var ownedExports = new HashSet<(string Module, string Name)>();
         foreach (var module in modules.Where(IsLiveBindingModule))
             foreach (var statement in module.Statements)
-                if (statement is Stmt.Import { IsTypeOnly: false } import &&
+                if (statement is Stmt.Import { HasRuntimeBinding: true } import &&
                     TryLiveSource(import.ModulePath, module.Path, out var importedSource))
                 {
                     if (import.DefaultImport is { } defaultImport)
@@ -46,7 +46,7 @@ public partial class ILCompiler
         {
             foreach (var statement in module.Statements)
             {
-                if (statement is not Stmt.Export { IsTypeOnly: false, ExportAssignment: null } export) continue;
+                if (statement is not Stmt.Export { HasRuntimeBinding: true, ExportAssignment: null } export) continue;
                 if (export.Declaration is { } exportedDeclaration)
                 {
                     foreach (var declaration in ExportDeclarationSequence.Declarations(exportedDeclaration))

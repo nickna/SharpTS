@@ -503,7 +503,21 @@ public partial class TypeChecker
                     ? GetConstructorStringIndexType(objType) : GetClassIndexType(objType, TokenType.TYPE_STRING)) is { } clsStr)
                 return WithUncheckedUndefined(clsStr);
 
-            // Allow bracket access on any object/interface (returns any for unknown keys)
+            // A missing literal member on a selected library interface must
+            // not become an implicit any through bracket access. This also
+            // handles aliases such as const P = Promise; P["allKeyed"](...).
+            if (_noImplicitAny && _hasDefaultLibraries &&
+                indexType is TypeInfo.StringLiteral key && objType is TypeInfo.Interface declared &&
+                ReferenceEquals(_globalDeclarationEnvironment?.GetTypeBinding(declared.Name), declared))
+            {
+                if ((ResolveNamedInterfaceMember(declared, key.Value) ?? ResolveObjectPrototypeMember(key.Value)) is { } member)
+                    return member;
+                throw new TypeCheckException(
+                    $"Property '{key.Value}' does not exist on type '{declared.Name}'.",
+                    TryGetExprLine(getIndex.Index), tsCode: "TS7053");
+            }
+
+            // Keep permissive access for other object shapes and dynamic keys.
             if (objType is TypeInfo.Record or TypeInfo.Interface or TypeInfo.Instance)
                 return TypeInfo.Any.Shared;
 
@@ -583,6 +597,9 @@ public partial class TypeChecker
         // Handle symbol index (Symbol and UniqueSymbol both qualify)
         if (indexType is TypeInfo.Symbol or TypeInfo.UniqueSymbol)
         {
+            if (GetBoundSymbolMember(objType, getIndex.Index, indexType) is { } field)
+                return field;
+
             string? wellKnownName = TryGetWellKnownSymbolMemberName(getIndex.Index);
             if (wellKnownName == "@@hasInstance" &&
                 GetFunctionHasInstanceReadType(objType, getIndex.Index) is { } inheritedFunctionMember)
@@ -628,6 +645,19 @@ public partial class TypeChecker
 
         throw new TypeCheckException($" Index type '{indexType}' is not valid for indexing '{objType}'.", tsCode: "TS7053");
     }
+
+    private BindingSymbol? GetSymbolKeyBinding(Token? name, TypeInfo type) => type switch
+    {
+        TypeInfo.UniqueSymbol unique => unique.DeclarationBinding,
+        TypeInfo.Symbol when name != null &&
+            _environment.GetValueBinding(name.Lexeme) is { } binding && _typeMap.IsConstBinding(binding) => binding,
+        _ => null
+    };
+
+    private TypeInfo? GetBoundSymbolMember(TypeInfo receiver, Expr syntax, TypeInfo index) =>
+        receiver is TypeInfo.Record { SymbolFields: { } symbols } &&
+        GetSymbolKeyBinding((syntax as Expr.Variable)?.Name, index) is { } binding
+            ? symbols.GetValueOrDefault(binding) : null;
 
     private TypeInfo? GetSymbolIndexedMemberType(TypeInfo receiver, string name)
     {
@@ -1151,6 +1181,17 @@ public partial class TypeChecker
                         tsCode: "TS2322");
                 return valueType;
             }
+        }
+
+        if (GetBoundSymbolMember(objType, setIndex.Index, indexType) is { } symbolType)
+        {
+            if (objType is TypeInfo.Record { IsReadonly: true })
+                throw new TypeCheckException("Cannot assign to a read-only property.",
+                    TryGetExprLine(setIndex.Index), tsCode: "TS2540");
+            if (!IsCompatible(symbolType, valueType))
+                throw new TypeCheckException($" Cannot assign '{valueType}' to symbol property of type '{symbolType}'.",
+                    line: TryGetExprLine(setIndex.Value), tsCode: "TS2322");
+            return valueType;
         }
 
         // Index-signature objects also accept composite key domains such as `keyof Dict` and a
@@ -1918,7 +1959,7 @@ public partial class TypeChecker
         string? name = GetLiteralPropertyKey(index);
         if (name is null) return null;
         if (receiver is TypeInfo.Map or TypeInfo.WeakMap)
-            return Runtime.BuiltIns.BuiltInTypes.GetInstanceMemberType(receiver, name);
+            return ResolveMapMember(receiver, name);
         if (receiver is TypeInfo.TypedArray typedArray && index is TypeInfo.StringLiteral)
         {
             TypeInfo? declared = _globalDeclarationEnvironment?.GetTypeBinding($"{typedArray.ElementType}Array");

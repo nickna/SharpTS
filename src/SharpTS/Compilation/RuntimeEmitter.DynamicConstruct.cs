@@ -97,6 +97,15 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Isinst, inputs.UndefinedType);
         il.Emit(OpCodes.Brtrue, throwLabel);
 
+        if (_features.UsesIteratorHelpers)
+        {
+            // %Iterator% is abstract. Do not try to construct the CLR interface.
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldtoken, _types.IEnumeratorOfObject);
+            il.Emit(OpCodes.Call, _types.TypeGetTypeFromHandle);
+            il.Emit(OpCodes.Beq, throwLabel);
+        }
+
         var applyNewTarget = il.DefineLabel();
         if (inputs.WeakMap is { } weakMap)
         {
