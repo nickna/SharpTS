@@ -122,46 +122,21 @@ public partial class RuntimeEmitter
     private readonly record struct GetOwnDescriptorConstructorReceiverInputs(
         EmittedDateRuntime Dates,
         EmittedDescriptorStorageRuntime DescriptorStorage,
-        MethodBuilder GetEntries,
-        MethodBuilder GetKeys,
-        MethodBuilder GetOwnPropertyNames,
         MethodBuilder GetProperty,
         Type IHasFieldsInterface,
         MethodBuilder LookupBuiltInStaticMember,
-        MethodBuilder ObjectAssign,
-        MethodBuilder ObjectFromEntries,
         MethodBuilder ObjectHasOwn,
-        MethodBuilder ObjectIs,
         EmittedObjectStateRuntime ObjectState,
         EmittedRegExpRuntime RegExps,
         MethodBuilder TSFunctionGetOrCreate,
         TypeBuilder TSFunctionType,
-        FieldInfo UndefinedInstance,
         Type UndefinedType,
         NativeSourceOwnerCatalog? SourceOwners = null
     );
 
     private readonly record struct GetOwnDescriptorRegExpConstructorInputs(EmittedRegExpRuntime RegExps, MethodBuilder TSFunctionGetOrCreate);
 
-    private readonly record struct GetOwnDescriptorObjectConstructorInputs(
-        MethodBuilder GetEntries,
-        MethodBuilder GetKeys,
-        MethodBuilder GetOwnPropertyNames,
-        MethodBuilder LookupBuiltInStaticMember,
-        MethodBuilder ObjectAssign,
-        MethodBuilder ObjectFromEntries,
-        MethodBuilder ObjectHasOwn,
-        MethodBuilder ObjectIs,
-        EmittedObjectStateRuntime ObjectState,
-        MethodBuilder TSFunctionGetOrCreate
-    );
-
     private readonly record struct GetOwnDescriptorDateConstructorInputs(EmittedDateRuntime Dates, MethodBuilder TSFunctionGetOrCreate);
-
-    private readonly record struct GetOwnDescriptorNumberConstructorInputs(MethodBuilder GetProperty, MethodBuilder TSFunctionGetOrCreate);
-
-    private readonly record struct GetOwnDescriptorArrayConstructorInputs(
-        FieldInfo UndefinedInstance, MethodBuilder LookupBuiltInStaticMember);
 
     private readonly record struct GetOwnDescriptorUserStaticFieldInputs(
         EmittedDescriptorStorageRuntime DescriptorStorage,
@@ -571,7 +546,6 @@ public partial class RuntimeEmitter
     // Owns the Type receiver guard; constructor-specific stages retain dispatch order.
     private void EmitGetOwnDescriptorConstructorReceiver(
         ILGenerator il,
-        EmittedObjectDescriptorRuntime descriptors,
         GetOwnDescriptorConstructorReceiverInputs inputs,
         LocalBuilder propNameLocal,
         LocalBuilder resultDictLocal,
@@ -607,45 +581,12 @@ public partial class RuntimeEmitter
             endLabel
         );
 
-        EmitGetOwnDescriptorObjectConstructor(
-            il,
-            descriptors,
-            new GetOwnDescriptorObjectConstructorInputs(
-                inputs.GetEntries,
-                inputs.GetKeys,
-                inputs.GetOwnPropertyNames,
-                inputs.LookupBuiltInStaticMember,
-                inputs.ObjectAssign,
-                inputs.ObjectFromEntries,
-                inputs.ObjectHasOwn,
-                inputs.ObjectIs,
-                inputs.ObjectState,
-                inputs.TSFunctionGetOrCreate
-            ),
-            propNameLocal,
-            resultDictLocal,
-            returnNullLabel,
-            endLabel
-        );
+        EmitGetOwnDescriptorBuiltinStaticMember(
+            il, inputs.LookupBuiltInStaticMember, propNameLocal, resultDictLocal, endLabel);
 
         EmitGetOwnDescriptorDateConstructor(
             il,
             new GetOwnDescriptorDateConstructorInputs(inputs.Dates, inputs.TSFunctionGetOrCreate),
-            propNameLocal,
-            resultDictLocal,
-            endLabel
-        );
-
-        EmitGetOwnDescriptorArrayConstructor(
-            il,
-            new GetOwnDescriptorArrayConstructorInputs(inputs.UndefinedInstance, inputs.LookupBuiltInStaticMember),
-            propNameLocal,
-            resultDictLocal,
-            endLabel);
-
-        EmitGetOwnDescriptorNumberConstructor(
-            il,
-            new GetOwnDescriptorNumberConstructorInputs(inputs.GetProperty, inputs.TSFunctionGetOrCreate),
             propNameLocal,
             resultDictLocal,
             endLabel
@@ -804,124 +745,51 @@ public partial class RuntimeEmitter
         }
     }
 
-    // Type receiver stage. Entry/fallthrough are empty; a matched static method
-    // branches to the caller-owned endLabel with one result object, or returnNullLabel
-    // for a deleted intrinsic. Owns dispatch labels.
-    private void EmitGetOwnDescriptorObjectConstructor(
-        ILGenerator il,
-        EmittedObjectDescriptorRuntime descriptors,
-        GetOwnDescriptorObjectConstructorInputs inputs,
-        LocalBuilder propNameLocal,
-        LocalBuilder resultDictLocal,
-        Label returnNullLabel,
-        Label endLabel
-    )
+    // The static lookup already owns these constructors' method inventories,
+    // cached wrappers and Number constants. A miss falls through to ordinary
+    // descriptor handling. Explicit definitions and deletions were checked first.
+    private void EmitGetOwnDescriptorBuiltinStaticMember(
+        ILGenerator il, MethodBuilder lookup, LocalBuilder propNameLocal,
+        LocalBuilder resultDictLocal, Label endLabel)
     {
-        // System.Object: explicit JS-spec static names list since static
-        // dispatch is syntactic (compile-time) and runtime.GetProperty doesn't
-        // resolve them via reflection. Synthesize spec-aligned method descriptors
-        // for the known names. Mirrors HasOwnPropertyHelper's Object Type
-        // names list.
-        var objTypeIsObjectLabel = il.DefineLabel();
-        var objTypeNotObjectLabel = il.DefineLabel();
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldtoken, _types.Object);
-        il.Emit(OpCodes.Call, _types.GetMethod(_types.Type, "GetTypeFromHandle")!);
-        il.Emit(OpCodes.Bne_Un, objTypeNotObjectLabel);
-        // User-defined descriptors were checked before constructor synthesis.
-        // A deleted intrinsic must not acquire a synthetic descriptor again.
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldloc, propNameLocal);
-        il.Emit(OpCodes.Call, inputs.ObjectState.IsBuiltinDeleted);
-        il.Emit(OpCodes.Brtrue, returnNullLabel);
-        void EmitObjectMethodValueDescCheck(string n, MethodBuilder targetMethod, int specLength)
-        {
-            var skipLabel = il.DefineLabel();
-            il.Emit(OpCodes.Ldloc, propNameLocal);
-            il.Emit(OpCodes.Ldstr, n);
-            il.Emit(OpCodes.Call, _types.GetMethod(_types.String, "op_Equality", _types.String, _types.String));
-            il.Emit(OpCodes.Brfalse, skipLabel);
-            // Build descriptor { value: $TSFunction.GetOrCreate(method, name, length), W:true, E:false, C:true }.
-            // Test262 15.2.3.3-4-{23,24,25,etc.} verify `desc.value === Object.X`.
-            // GetOrCreate caches by MethodInfo so this returns the SAME instance
-            // as the static dispatch path that resolves Object.X directly.
-            il.Emit(OpCodes.Newobj, _types.DictionaryStringObjectCtor);
-            il.Emit(OpCodes.Stloc, resultDictLocal);
-            il.Emit(OpCodes.Ldloc, resultDictLocal);
-            il.Emit(OpCodes.Ldstr, "value");
-            var parameterProducer2 = EmitReflectedMethodLiteral(il, targetMethod);
-            il.Emit(OpCodes.Ldstr, n);
-            il.Emit(OpCodes.Ldc_I4, specLength);
-            EmitReflectedFunctionFactory(il, inputs.TSFunctionGetOrCreate, parameterProducer2);
-            il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.DictionaryStringObject, "set_Item"));
-            EmitDescriptorBoolField(il, resultDictLocal, "writable", true);
-            EmitDescriptorBoolField(il, resultDictLocal, "enumerable", false);
-            EmitDescriptorBoolField(il, resultDictLocal, "configurable", true);
-            il.Emit(OpCodes.Ldloc, resultDictLocal);
-            il.Emit(OpCodes.Br, endLabel);
-            il.MarkLabel(skipLabel);
-        }
+        var supported = il.DefineLabel();
+        var unhandled = il.DefineLabel();
+        var method = il.DefineLabel();
+        var value = il.DeclareLocal(_types.Object);
 
-        void EmitObjectMethodNameCheck(string n)
+        void CheckReceiver(Type type)
         {
-            var skipLabel = il.DefineLabel();
-            il.Emit(OpCodes.Ldloc, propNameLocal);
-            il.Emit(OpCodes.Ldstr, n);
-            il.Emit(OpCodes.Call, _types.GetMethod(_types.String, "op_Equality", _types.String, _types.String));
-            il.Emit(OpCodes.Brfalse, skipLabel);
-            // Build descriptor { value: LookupBuiltInStaticMember(receiver, n),
-            // W:true, E:false, C:true }. The lookup helper returns the SAME
-            // $TSFunction wrapper that syntactic `Object.X` resolves to (via
-            // TSFunctionGetOrCreate cache), so `desc.value === Object.X` holds.
-            // Test262 15.2.3.3-4-{14,15,...} rely on this identity.
-            il.Emit(OpCodes.Newobj, _types.DictionaryStringObjectCtor);
-            il.Emit(OpCodes.Stloc, resultDictLocal);
-            il.Emit(OpCodes.Ldloc, resultDictLocal);
-            il.Emit(OpCodes.Ldstr, "value");
-            il.Emit(OpCodes.Ldarg_0);  // receiver (typeof(Object))
-            il.Emit(OpCodes.Castclass, _types.Type);
-            il.Emit(OpCodes.Ldloc, propNameLocal);
-            il.Emit(OpCodes.Call, inputs.LookupBuiltInStaticMember);
-            il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.DictionaryStringObject, "set_Item"));
-            EmitDescriptorBoolField(il, resultDictLocal, "writable", true);
-            EmitDescriptorBoolField(il, resultDictLocal, "enumerable", false);
-            EmitDescriptorBoolField(il, resultDictLocal, "configurable", true);
-            il.Emit(OpCodes.Ldloc, resultDictLocal);
-            il.Emit(OpCodes.Br, endLabel);
-            il.MarkLabel(skipLabel);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldtoken, type);
+            il.Emit(OpCodes.Call, _types.TypeGetTypeFromHandle);
+            il.Emit(OpCodes.Beq, supported);
         }
-        // Use the value-aware variant only for methods whose MethodBuilder
-        // is already defined when this gOPD method emits — others would
-        // capture a null token (EmitObjectGetOwnPropertyDescriptor runs
-        // at line 638 of RuntimeClass.cs setup; methods emitted later in
-        // the dispatch chain — ObjectGetOwnPropertyDescriptors, Object
-        // GetPrototypeOf, ObjectSetPrototypeOf, ObjectCreate, ObjectPrevent
-        // Extensions, ObjectIsExtensible, ObjectGroupBy, GetOwnProperty
-        // Symbols, ObjectDefineProperties — can't use this path here).
-        EmitObjectMethodValueDescCheck("assign", inputs.ObjectAssign, 2);
-        EmitObjectMethodNameCheck("create");
-        EmitObjectMethodNameCheck("defineProperties");
-        EmitObjectMethodValueDescCheck("defineProperty", descriptors.DefineProperty, 3);
-        EmitObjectMethodValueDescCheck("entries", inputs.GetEntries, 1);
-        EmitObjectMethodValueDescCheck("freeze", inputs.ObjectState.Freeze, 1);
-        EmitObjectMethodValueDescCheck("fromEntries", inputs.ObjectFromEntries, 1);
-        EmitObjectMethodNameCheck("getOwnPropertyDescriptor");
-        EmitObjectMethodNameCheck("getOwnPropertyDescriptors");
-        EmitObjectMethodValueDescCheck("getOwnPropertyNames", inputs.GetOwnPropertyNames, 1);
-        EmitObjectMethodNameCheck("getOwnPropertySymbols");
-        EmitObjectMethodNameCheck("getPrototypeOf");
-        EmitObjectMethodNameCheck("groupBy");
-        EmitObjectMethodValueDescCheck("hasOwn", inputs.ObjectHasOwn, 2);
-        EmitObjectMethodValueDescCheck("is", inputs.ObjectIs, 2);
-        EmitObjectMethodNameCheck("isExtensible");
-        EmitObjectMethodValueDescCheck("isFrozen", inputs.ObjectState.IsFrozen, 1);
-        EmitObjectMethodValueDescCheck("isSealed", inputs.ObjectState.IsSealed, 1);
-        EmitObjectMethodValueDescCheck("keys", inputs.GetKeys, 1);
-        EmitObjectMethodNameCheck("preventExtensions");
-        EmitObjectMethodValueDescCheck("seal", inputs.ObjectState.Seal, 1);
-        EmitObjectMethodNameCheck("setPrototypeOf");
-        EmitObjectMethodNameCheck("values");
-        il.MarkLabel(objTypeNotObjectLabel);
+        CheckReceiver(_types.Object);
+        CheckReceiver(_types.IListOfObject);
+        CheckReceiver(_types.Double);
+        if (_features.UsesIteratorHelpers)
+            CheckReceiver(_types.IEnumeratorOfObject);
+        il.Emit(OpCodes.Br, unhandled);
+
+        il.MarkLabel(supported);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Castclass, _types.Type);
+        il.Emit(OpCodes.Ldloc, propNameLocal);
+        il.Emit(OpCodes.Call, lookup);
+        il.Emit(OpCodes.Stloc, value);
+        il.Emit(OpCodes.Ldloc, value);
+        il.Emit(OpCodes.Brfalse, unhandled);
+
+        // Number constants are frozen. Methods are writable and configurable.
+        il.Emit(OpCodes.Ldloc, value);
+        il.Emit(OpCodes.Isinst, _types.Double);
+        il.Emit(OpCodes.Brfalse, method);
+        EmitBuiltinDataDescriptor(il, resultDictLocal, endLabel,
+            () => il.Emit(OpCodes.Ldloc, value), writable: false, configurable: false);
+        il.MarkLabel(method);
+        EmitBuiltinDataDescriptor(il, resultDictLocal, endLabel,
+            () => il.Emit(OpCodes.Ldloc, value), writable: true, configurable: true);
+        il.MarkLabel(unhandled);
     }
 
     // Type receiver stage. Empty entry/fallthrough; matches branch to endLabel
@@ -970,145 +838,6 @@ public partial class RuntimeEmitter
                     "parse", inputs.Dates.RequireImplementation().StaticParse, 1);
             il.MarkLabel(notDateTypeLabel);
         }
-    }
-
-    // Type receiver stage. Empty entry/fallthrough; matched static methods branch
-    // to the caller-owned endLabel with one result object.
-    private void EmitGetOwnDescriptorArrayConstructor(
-        ILGenerator il,
-        GetOwnDescriptorArrayConstructorInputs inputs,
-        LocalBuilder propNameLocal,
-        LocalBuilder resultDictLocal,
-        Label endLabel
-    )
-    {
-        // IList<object> → JS Array constructor. Same method-descriptor shape
-        // as Object.
-        var notArrayTypeLabel = il.DefineLabel();
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldtoken, _types.IListOfObject);
-        il.Emit(OpCodes.Call, _types.GetMethod(_types.Type, "GetTypeFromHandle")!);
-        il.Emit(OpCodes.Bne_Un, notArrayTypeLabel);
-        void EmitArrayMethodNameCheck(string n)
-        {
-            var skipLabel = il.DefineLabel();
-            il.Emit(OpCodes.Ldloc, propNameLocal);
-            il.Emit(OpCodes.Ldstr, n);
-            il.Emit(OpCodes.Call, _types.GetMethod(_types.String, "op_Equality", _types.String, _types.String));
-            il.Emit(OpCodes.Brfalse, skipLabel);
-            il.Emit(OpCodes.Newobj, _types.DictionaryStringObjectCtor);
-            il.Emit(OpCodes.Stloc, resultDictLocal);
-            il.Emit(OpCodes.Ldloc, resultDictLocal);
-            il.Emit(OpCodes.Ldstr, "value");
-            // Resolve through the same cache as direct, computed and aliased reads.
-            il.Emit(OpCodes.Ldarg_0);
-            il.Emit(OpCodes.Castclass, _types.Type);
-            il.Emit(OpCodes.Ldloc, propNameLocal);
-            il.Emit(OpCodes.Call, inputs.LookupBuiltInStaticMember);
-            il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.DictionaryStringObject, "set_Item"));
-            EmitDescriptorBoolField(il, resultDictLocal, "writable", true);
-            EmitDescriptorBoolField(il, resultDictLocal, "enumerable", false);
-            EmitDescriptorBoolField(il, resultDictLocal, "configurable", true);
-            il.Emit(OpCodes.Ldloc, resultDictLocal);
-            il.Emit(OpCodes.Br, endLabel);
-            il.MarkLabel(skipLabel);
-        }
-        EmitArrayMethodNameCheck("from");
-        EmitArrayMethodNameCheck("fromAsync");
-        EmitArrayMethodNameCheck("isArray");
-        EmitArrayMethodNameCheck("of");
-        il.MarkLabel(notArrayTypeLabel);
-        if (_features.UsesIteratorHelpers)
-        {
-            var notIterator = il.DefineLabel();
-            il.Emit(OpCodes.Ldarg_0);
-            il.Emit(OpCodes.Ldtoken, _types.IEnumeratorOfObject);
-            il.Emit(OpCodes.Call, _types.TypeGetTypeFromHandle);
-            il.Emit(OpCodes.Bne_Un, notIterator);
-            EmitArrayMethodNameCheck("from");
-            EmitArrayMethodNameCheck("concat");
-            EmitArrayMethodNameCheck("zip");
-            EmitArrayMethodNameCheck("zipKeyed");
-            il.MarkLabel(notIterator);
-        }
-    }
-
-    // Type receiver stage. Empty entry/fallthrough; matched methods/constants branch
-    // to the caller-owned endLabel with one result object.
-    private void EmitGetOwnDescriptorNumberConstructor(
-        ILGenerator il,
-        GetOwnDescriptorNumberConstructorInputs inputs,
-        LocalBuilder propNameLocal,
-        LocalBuilder resultDictLocal,
-        Label endLabel
-    )
-    {
-        // System.Double → JS Number constructor. Static constants have W:F,E:F,C:F;
-        // static methods have W:T,E:F,C:T. Same dispatch shape as Object Type.
-        var notDoubleTypeLabel = il.DefineLabel();
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldtoken, _types.Double);
-        il.Emit(OpCodes.Call, _types.GetMethod(_types.Type, "GetTypeFromHandle")!);
-        il.Emit(OpCodes.Bne_Un, notDoubleTypeLabel);
-        void EmitNumberStaticCheck(string n, bool isMethod, double? constValue = null, MethodBuilder? methodTarget = null, int methodArity = 1)
-        {
-            var skipLabel = il.DefineLabel();
-            il.Emit(OpCodes.Ldloc, propNameLocal);
-            il.Emit(OpCodes.Ldstr, n);
-            il.Emit(OpCodes.Call, _types.GetMethod(_types.String, "op_Equality", _types.String, _types.String));
-            il.Emit(OpCodes.Brfalse, skipLabel);
-            il.Emit(OpCodes.Newobj, _types.DictionaryStringObjectCtor);
-            il.Emit(OpCodes.Stloc, resultDictLocal);
-            il.Emit(OpCodes.Ldloc, resultDictLocal);
-            il.Emit(OpCodes.Ldstr, "value");
-            if (constValue.HasValue)
-            {
-                il.Emit(OpCodes.Ldc_R8, constValue.Value);
-                il.Emit(OpCodes.Box, _types.Double);
-            }
-            else if (methodTarget != null)
-            {
-                // Emit TSFunction.GetOrCreate(methodInfo, name, length) so the
-                // descriptor's .value === Number.X (same cached wrapper).
-                var parameterProducer4 = EmitReflectedMethodLiteral(il, methodTarget);
-                il.Emit(OpCodes.Ldstr, n);
-                il.Emit(OpCodes.Ldc_I4, methodArity);
-                EmitReflectedFunctionFactory(il, inputs.TSFunctionGetOrCreate, parameterProducer4);
-            }
-            else
-            {
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Ldstr, n);
-                il.Emit(OpCodes.Call, inputs.GetProperty);
-            }
-            il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.DictionaryStringObject, "set_Item"));
-            EmitDescriptorBoolField(il, resultDictLocal, "writable", isMethod);
-            EmitDescriptorBoolField(il, resultDictLocal, "enumerable", false);
-            EmitDescriptorBoolField(il, resultDictLocal, "configurable", isMethod);
-            il.Emit(OpCodes.Ldloc, resultDictLocal);
-            il.Emit(OpCodes.Br, endLabel);
-            il.MarkLabel(skipLabel);
-        }
-        // Constants — embed the literal value so dynamic gOPD round-trips even
-        // when inputs.GetProperty can't resolve the JS-static intercept path.
-        EmitNumberStaticCheck("MAX_VALUE", false, double.MaxValue);
-        EmitNumberStaticCheck("MIN_VALUE", false, double.Epsilon);
-        EmitNumberStaticCheck("NaN", false, double.NaN);
-        EmitNumberStaticCheck("POSITIVE_INFINITY", false, double.PositiveInfinity);
-        EmitNumberStaticCheck("NEGATIVE_INFINITY", false, double.NegativeInfinity);
-        EmitNumberStaticCheck("MAX_SAFE_INTEGER", false, 9007199254740991.0);
-        EmitNumberStaticCheck("MIN_SAFE_INTEGER", false, -9007199254740991.0);
-        EmitNumberStaticCheck("EPSILON", false, 2.220446049250313e-16);
-        // Methods — TODO: emit TSFunction.GetOrCreate inline once EmitNumberMethods
-        // runs BEFORE EmitObjectGetOwnPropertyDescriptor (currently runs after,
-        // so runtime.Numbers.ParseInt etc. are null at this emit site).
-        EmitNumberStaticCheck("parseInt", true);
-        EmitNumberStaticCheck("parseFloat", true);
-        EmitNumberStaticCheck("isNaN", true);
-        EmitNumberStaticCheck("isFinite", true);
-        EmitNumberStaticCheck("isInteger", true);
-        EmitNumberStaticCheck("isSafeInteger", true);
-        il.MarkLabel(notDoubleTypeLabel);
     }
 
     // Type-only field stage. Empty entry/fallthrough; a handled field branches
