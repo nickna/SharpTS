@@ -900,6 +900,9 @@ public abstract record TypeInfo
     /// </summary>
     public record Iterator(TypeInfo ElementType) : TypeInfo
     {
+        // A plain Iterator<T> or IterableIterator<T> describes a protocol,
+        // not necessarily an instance of the built-in IteratorObject.
+        internal bool IsProtocolOnly { get; init; }
         public override string ToString() => $"IterableIterator<{ElementType}>";
     }
 

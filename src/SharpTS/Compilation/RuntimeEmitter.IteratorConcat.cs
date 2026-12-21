@@ -16,7 +16,7 @@ public partial class RuntimeEmitter
     /// time. Construction must not invoke any of the captured methods.
     /// </summary>
     private void EmitIteratorConcat(TypeBuilder owner, ModuleBuilder module, IteratorConcatInputs inputs,
-        MethodBuilder lookup)
+        MethodBuilder lookup, Type zip)
     {
         var type = EmitTypeDefinitions.DefineType(module, "$ConcatIterator",
             TypeAttributes.Public | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit, _types.Object,
@@ -236,7 +236,7 @@ public partial class RuntimeEmitter
         type.CreateType();
 
         EmitIteratorConcatFactory(owner, inputs, ctor);
-        EmitIteratorHelperLookup(owner, inputs, lookup, type);
+        EmitIteratorHelperLookup(owner, inputs, lookup, type, zip);
     }
 
     private void EmitIteratorConcatFactory(TypeBuilder owner, IteratorConcatInputs inputs, ConstructorBuilder ctor)
@@ -329,7 +329,8 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ret);
     }
 
-    private void EmitIteratorHelperLookup(TypeBuilder owner, IteratorConcatInputs inputs, MethodBuilder lookup, Type concat)
+    private void EmitIteratorHelperLookup(TypeBuilder owner, IteratorConcatInputs inputs, MethodBuilder lookup,
+        Type? concat, Type? zip)
     {
         var helpers = inputs.IteratorHelpers;
         var close = owner.DefineMethod("IteratorHelperReturn", MethodAttributes.Public | MethodAttributes.Static,
@@ -380,12 +381,17 @@ public partial class RuntimeEmitter
         Expose("some", helpers.Some, 1);
         Expose("every", helpers.Every, 1);
         Expose("find", helpers.Find, 1);
+        Expose("chunks", helpers.Chunks, 1);
+        Expose("join", helpers.Join, 1);
+        Expose("includes", helpers.Includes, 1);
         var helper = il.DefineLabel();
         var missing = il.DefineLabel();
-        foreach (var carrier in new[] { concat, helpers.MapIteratorCtor.DeclaringType!,
+        foreach (var carrier in new[] { concat, zip, helpers.MapIteratorCtor.DeclaringType!,
+            helpers.ChunksIteratorCtor.DeclaringType!,
             helpers.FilterIteratorCtor.DeclaringType!, helpers.DropIteratorCtor.DeclaringType!,
             helpers.TakeIteratorCtor.DeclaringType!, helpers.FlatMapIteratorCtor.DeclaringType! })
         {
+            if (carrier is null) continue;
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Isinst, carrier);
             il.Emit(OpCodes.Brtrue, helper);

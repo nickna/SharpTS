@@ -117,7 +117,10 @@ public static class TestHarness
             var resolver = new ModuleResolver(path, files, options);
             var entry = resolver.LoadProgram(path);
             var modules = resolver.GetModulesInOrder(entry);
-            return (modules, resolver, CheckModulesOrThrow(new TypeChecker(), modules, resolver));
+            var types = CheckModulesOrThrow(new TypeChecker(), modules, resolver);
+            // Match the CLI. Executing library declarations can shadow real
+            // built-ins, e.g. the abstract class in lib.es2025.iterator.d.ts.
+            return (resolver.GetRuntimeModulesInOrder(entry), resolver, types);
         }
 
         return mode switch

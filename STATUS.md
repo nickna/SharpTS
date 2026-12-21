@@ -64,7 +64,7 @@ the constraint for each member. An invalid argument produces TS2344.
 | --- | :---: | --- |
 | Control flow and exceptions | ✅ | Loops, labels, switch, `try`/`catch`/`finally`, guest `throw`, optional catch binding |
 | Operators and destructuring | ✅ | Optional chaining, nullish and logical assignment, spread/rest, array/object patterns |
-| Iterator helpers | ✅ | Both engines support `Iterator.from` and lazy `Iterator.concat` with early close. ESNext `zip` and `zipKeyed` have no runtime implementation. |
+| [Iterator helpers](docs/execution-modes.md#esnext-iterator-helpers) | ✅ | Both engines support `Iterator.from`, lazy `Iterator.concat` and the ESNext helpers `zip`, `zipKeyed`, `chunks`, `join` and `includes`. |
 | Core objects | ✅ | Object/Array/String/Number/Boolean/BigInt/Symbol/Math/JSON/Reflect APIs used by the maintained suite |
 | JSON source and raw values | ✅ | Both engines preserve primitive token text for revivers and support exact round trips with `JSON.rawJSON` and `JSON.isRawJSON`. [Library availability](docs/execution-modes.md#json-source-text-and-raw-values) |
 | `Array.fromAsync` | ✅ | Both engines collect async iterables, sync iterables and array-like inputs sequentially. [Ordering and compiled limitations](docs/execution-modes.md#collecting-values-with-arrayfromasync) |

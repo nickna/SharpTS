@@ -75,6 +75,8 @@ public partial class TypeChecker
         TypeInfo calleeType = IndexedCallableConstraint(sourceCalleeType);
         // Identify the actual static function, even when passed through an alias.
         // A user-defined Iterator or an unrelated .concat uses ordinary call checking.
+        if (ReferenceEquals(calleeType, _iteratorZip) || ReferenceEquals(calleeType, _iteratorZipKeyed))
+            return CheckIteratorZip(call, keyed: ReferenceEquals(calleeType, _iteratorZipKeyed));
         if (calleeType is TypeInfo.Function or TypeInfo.GenericFunction)
         {
             if (ReferenceEquals(calleeType, _iteratorConcat))
@@ -86,7 +88,8 @@ public partial class TypeChecker
                     CheckExpr(call.Arguments[i]);
                 if (call.Arguments.FirstOrDefault() is Expr.ArrayLiteral)
                     input = WidenLiteralType(input);
-                return new TypeInfo.Iterator(TryGetIterableElementType(input, out var element) ? element : TypeInfo.Any.Shared);
+                return new TypeInfo.Iterator(input is TypeInfo.Tuple tuple ? ComputeTupleElementUnion(tuple) :
+                    TryGetIterableElementType(input, out var element) ? element : TypeInfo.Any.Shared);
             }
         }
         if (call.Callee is Expr.Get extensionGet &&

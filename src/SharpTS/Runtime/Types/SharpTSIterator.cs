@@ -78,7 +78,8 @@ internal sealed class SharpTSArrayIterator(IEnumerable<object?> source, object p
     : SharpTSIteratorObject(source, prototype);
 
 /// <summary>All consumers of a helper share a single, non-reentrant cursor.</summary>
-internal sealed class SharpTSIteratorHelper(IEnumerable<object?> source, object prototype, SharpTSIterator? underlying = null)
+internal sealed class SharpTSIteratorHelper(IEnumerable<object?> source, object prototype,
+    SharpTSIterator? underlying = null, Action? closeBeforeStart = null)
     : SharpTSIteratorObject(source, prototype)
 {
     private bool _running;
@@ -116,13 +117,16 @@ internal sealed class SharpTSIteratorHelper(IEnumerable<object?> source, object 
         _running = true;
         try
         {
-            // Before the first pull, map/take already own the source iterator
-            // but their enumerator has no finally block to close it yet.
+            // Before the first pull, helpers may already own one or more
+            // iterators, but no enumerator finally block is active yet.
             var initialSource = underlying;
             underlying = null;
+            var initialClose = closeBeforeStart;
+            closeBeforeStart = null;
             if (!close) return base.Next();
             var result = base.Return(SharpTSUndefined.Instance);
             initialSource?.Return(SharpTSUndefined.Instance);
+            initialClose?.Invoke();
             return result;
         }
         finally

@@ -227,6 +227,53 @@ change the .NET output selected with `--target`. SharpTS embeds the
 and can resolve additional custom libraries from a project's `node_modules/typescript/lib`.
 Package `typesVersions` resolution and the conformance suite still use TypeScript 6.0.3.
 
+### ESNext iterator helpers
+
+Use `--lib esnext,dom` or add `esnext.iterator` to a library set such as `es2026,dom`.
+TypeScript 7.1.2 keeps all five methods outside the ES2026 declarations. They work on
+synchronous iterators in the interpreter and compiled output.
+
+```ts
+const pairs = Iterator.zip([[1, 2], ["red", "blue"]]);
+console.log(pairs.map(row => row[0] + "=" + row[1]).join(", ")); // 1=red, 2=blue
+
+const rows = Iterator.zipKeyed(
+    { label: ["a", "b"], count: [3] },
+    { mode: "longest", padding: { count: 0 } }
+);
+console.log(rows.map(row => row.count).includes(0, 1)); // true
+console.log(Iterator.concat([1, 2], [3]).chunks(2).join(" / ")); // 1,2 / 3
+```
+
+`zip` produces arrays. `zipKeyed` produces objects with a null prototype, using
+enumerable own keys including symbols and skipping inputs whose value is `undefined`.
+Both acquire inputs when called and pull values from left to right as each row is
+requested. Use iterable objects or iterators as inputs. Primitive strings are rejected.
+Returning early closes open inputs in reverse order.
+
+Pass custom iterators directly to the zip methods. The interpreter's existing
+`Iterator.from` adapter accepts a limited set of built-in objects and generators.
+For precise types when a column is a set, specify its element type, for example
+`new Set<number>([1, 2])`. SharpTS can infer `any` for an unannotated set.
+
+| Mode | Behavior when lengths differ |
+| --- | --- |
+| `shortest` (default) | Stop as soon as one input finishes. |
+| `strict` | Throw a `TypeError` when a mismatch is observed. |
+| `longest` | Fill missing values with `undefined` or the corresponding value from `padding`. Supply an iterable object for `zip` or an object keyed like the inputs for `zipKeyed`. |
+
+`chunks(size)` pulls at most one group per request and keeps the last partial group.
+Sizes must be integers from 1 through 4,294,967,295. `join(separator)` consumes the
+iterator, defaults to a comma and treats nullish values as empty strings.
+`includes(value, skippedElements)` uses SameValueZero, so it can find `NaN`, and closes
+the iterator on a match. The optional skip count accepts nonnegative safe integers
+and positive infinity.
+
+The implementations follow the [May 29, 2026 joint iteration draft](https://tc39.es/proposal-joint-iteration/),
+the [July 6, 2026 chunking draft](https://tc39.es/proposal-iterator-chunking/) for `chunks`,
+the [October 10, 2026 join draft](https://tc39.es/proposal-iterator-join/) and the
+[August 8, 2026 includes draft](https://tc39.es/proposal-iterator-includes/).
+
 ### Ambient modules and import attributes
 
 Include a declaration file such as `assets.d.ts` in the project's `files` or `include`.

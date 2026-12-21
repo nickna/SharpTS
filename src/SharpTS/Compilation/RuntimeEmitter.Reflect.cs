@@ -268,6 +268,25 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Call, inputs.GetProperty);
         il.Emit(OpCodes.Ret);
         il.MarkLabel(ordinaryGetLabel);
+        // Array iterators and lazy helpers supply their own intrinsic next
+        // and return methods before reaching the shared Iterator prototype.
+        // A stored prototype takes precedence over these native adapters.
+        var ordinaryIteratorRead = il.DefineLabel();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Isinst, _types.IEnumeratorOfObject);
+        il.Emit(OpCodes.Brfalse, ordinaryIteratorRead);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Call, inputs.HasPrototypeEntry);
+        il.Emit(OpCodes.Brtrue, ordinaryIteratorRead);
+        foreach (string name in new[] { "next", "return" })
+        {
+            il.Emit(OpCodes.Ldloc, key);
+            il.Emit(OpCodes.Isinst, _types.String);
+            il.Emit(OpCodes.Ldstr, name);
+            il.Emit(OpCodes.Call, _types.StringOpEquality);
+            il.Emit(OpCodes.Brtrue, readTargetLabel);
+        }
+        il.MarkLabel(ordinaryIteratorRead);
         if (inputs.Buffer is { } buffer)
         {
             var ordinary = il.DefineLabel();

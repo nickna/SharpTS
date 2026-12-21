@@ -126,11 +126,12 @@ public partial class TypeChecker
         // (#456). The lib signature is Iterator<T, TReturn = any, TNext = any> — SharpTS models only the
         // element type, so 1–3 arguments are accepted and TReturn/TNext are dropped, matching how the
         // Generator arm above keeps only its yield type.
-        else if (baseName is "Iterator" or "IterableIterator")
+        else if (baseName is "Iterator" or "IterableIterator" ||
+                 baseName == "IteratorObject" && _hasEsNextIteratorLibrary)
         {
             if (typeArgs.Count is < 1 or > 3)
                 throw new TypeCheckException($" {baseName} requires between 1 and 3 type arguments, got {typeArgs.Count}.", tsCode: "TS2707");
-            result = new TypeInfo.Iterator(typeArgs[0]);
+            result = new TypeInfo.Iterator(typeArgs[0]) { IsProtocolOnly = baseName != "IteratorObject" };
         }
         // The async iterator-protocol references mirror their sync counterparts (#483, async parallel of
         // #456): AsyncIterator<T> / AsyncIterableIterator<T> collapse onto the dedicated AsyncIterator

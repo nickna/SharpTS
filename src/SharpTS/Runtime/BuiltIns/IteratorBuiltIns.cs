@@ -30,7 +30,26 @@ public static class IteratorBuiltIns
             .Build();
 
     public static object? GetMember(SharpTSIterator receiver, string name)
-        => _lookup.GetMember(receiver, name);
+        => name is "chunks" or "join" or "includes"
+            ? CreateDirectHelper(name).Bind(receiver)
+            : _lookup.GetMember(receiver, name);
+
+    internal static BuiltInMethod CreateDirectHelper(string name)
+        => BuiltInMethod.CreateV2(name, 0, int.MaxValue, (interp, receiver, args) =>
+        {
+            if (!receiver.IsObject)
+                throw new ThrowException(new SharpTSTypeError("Iterator helper requires an object"));
+            var iterator = receiver.ToObject()!;
+            var first = args.Length > 0 ? args[0] : RuntimeValue.Undefined;
+            return name switch
+            {
+                "chunks" => RuntimeValue.FromObject(interp.IteratorChunks(iterator, first)),
+                "join" => RuntimeValue.FromString(interp.IteratorJoin(iterator, first)),
+                "includes" => RuntimeValue.FromBoolean(interp.IteratorIncludes(iterator, first,
+                    args.Length > 1 ? args[1] : RuntimeValue.Undefined)),
+                _ => throw new ArgumentOutOfRangeException(nameof(name))
+            };
+        }).WithSpecLength(1).AsNonConstructor();
 
     private static object? Next(Interpreter _, SharpTSIterator iter, List<object?> args)
         => iter.Next();

@@ -4,7 +4,7 @@ using SharpTS.Parsing;
 namespace SharpTS.Compilation.Emitters;
 
 /// <summary>
-/// Emitter strategy for Iterator.from and Iterator.concat.
+/// Emitter strategy for methods on the Iterator constructor.
 /// </summary>
 public sealed class IteratorStaticEmitter : IStaticTypeEmitterStrategy
 {
@@ -15,10 +15,19 @@ public sealed class IteratorStaticEmitter : IStaticTypeEmitterStrategy
 
         switch (methodName)
         {
+            case "zip":
+            case "zipKeyed":
             case "concat":
                 emitter.EmitArgsArrayWithSpread(arguments);
-                il.Emit(OpCodes.Call, ctx.Runtime!.IteratorHelpers.Concat
-                    ?? throw new InvalidOperationException("Iterator.concat was not enabled for this compilation."));
+                var helpers = ctx.Runtime!.IteratorHelpers;
+                var method = methodName switch
+                {
+                    "zip" => helpers.Zip,
+                    "zipKeyed" => helpers.ZipKeyed,
+                    _ => helpers.Concat
+                };
+                il.Emit(OpCodes.Call, method
+                    ?? throw new InvalidOperationException($"Iterator.{methodName} was not enabled for this compilation."));
                 return true;
 
             case "from":
@@ -41,7 +50,7 @@ public sealed class IteratorStaticEmitter : IStaticTypeEmitterStrategy
 
     public bool TryEmitStaticPropertyGet(IEmitterContext emitter, string propertyName)
     {
-        if (propertyName is not ("from" or "concat")) return false;
+        if (!HasStaticProperty(propertyName)) return false;
         var ctx = emitter.Context;
         ctx.IL.Emit(OpCodes.Ldtoken, ctx.Types.IEnumeratorOfObject);
         ctx.IL.Emit(OpCodes.Call, ctx.Types.TypeGetTypeFromHandle);
@@ -50,5 +59,5 @@ public sealed class IteratorStaticEmitter : IStaticTypeEmitterStrategy
         return true;
     }
 
-    public bool HasStaticProperty(string memberName) => memberName is "from" or "concat";
+    public bool HasStaticProperty(string memberName) => memberName is "from" or "concat" or "zip" or "zipKeyed";
 }

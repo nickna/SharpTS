@@ -16,9 +16,11 @@ public sealed class EmittedIteratorHelpersRuntimeTests
     [Theory]
     [InlineData("console.log(0);", false)]
     [InlineData("Iterator.concat([1], [2]);", true)]
+    [InlineData("Iterator.zip([[1], [2]]);", true)]
+    [InlineData("Iterator.zipKeyed({ n: [1] });", true)]
     [InlineData("const I: any = Iterator; I['con' + 'cat']();", true)]
     [InlineData("const g: any = globalThis; g['Iter' + 'ator'].concat();", true)]
-    public void ConcatIsEmittedOnlyForReachableIteratorBindings(string source, bool expected)
+    public void StaticHelpersAreEmittedOnlyForReachableIteratorBindings(string source, bool expected)
     {
         var builder = NewAssembly();
         var runtime = new RuntimeEmitter(TypeProvider.Runtime).EmitAll(
@@ -27,6 +29,11 @@ public sealed class EmittedIteratorHelpersRuntimeTests
         Assert.Equal(expected, runtime.IteratorHelpers.Concat != null);
         Assert.Equal(expected, loaded.GetType("$ConcatIterator") != null);
         Assert.Equal(expected, loaded.GetType("$Runtime")!.GetMethod("IteratorConcat") != null);
+        Assert.Equal(expected, runtime.IteratorHelpers.Zip != null);
+        Assert.Equal(expected, runtime.IteratorHelpers.ZipKeyed != null);
+        Assert.Equal(expected, loaded.GetType("$ZipIterator") != null);
+        Assert.Equal(expected, loaded.GetType("$Runtime")!.GetMethod("IteratorZip") != null);
+        Assert.Equal(expected, loaded.GetType("$Runtime")!.GetMethod("IteratorZipKeyed") != null);
     }
 
     [Theory]
@@ -77,7 +84,13 @@ public sealed class EmittedIteratorHelpersRuntimeTests
                 if (handle is ConstructorInfo)
                 {
                     var ctor = Assert.Single(loaded.GetType(handle.DeclaringType!.FullName!)!.GetConstructors());
-                    Assert.Equal(new[] { typeof(IEnumerator<object>), slot.Name is "TakeIteratorCtor" or "DropIteratorCtor" ? typeof(double) : typeof(object) }, ctor.GetParameters().Select(p => p.ParameterType));
+                    Type[] parameters = slot.Name switch
+                    {
+                        "ChunksIteratorCtor" => [typeof(object), typeof(object), typeof(double)],
+                        "TakeIteratorCtor" or "DropIteratorCtor" => [typeof(IEnumerator<object>), typeof(double)],
+                        _ => [typeof(IEnumerator<object>), typeof(object)]
+                    };
+                    Assert.Equal(parameters, ctor.GetParameters().Select(p => p.ParameterType));
                     continue;
                 }
                 var method = type.GetMethod(handle.Name)!; Assert.True(method.IsPublic && method.IsStatic);
@@ -86,6 +99,7 @@ public sealed class EmittedIteratorHelpersRuntimeTests
                 {
                     "NormalizeToEnumerator" or "ToArray" or "From" => [typeof(object)],
                     "Reduce" => [typeof(object), typeof(object), typeof(object), typeof(bool)],
+                    "Includes" => [typeof(object), typeof(object), typeof(object)],
                     _ => [typeof(object), typeof(object)]
                 };
                 Assert.Equal(expected, method.GetParameters().Select(p => p.ParameterType));
@@ -191,10 +205,11 @@ public sealed class EmittedIteratorHelpersRuntimeTests
     [Fact]
     public void ScopedHelpersDoNotRetainTheWholeHolder()
     {
-        Assert.Equal(19, Slots.Length);
+        Assert.Equal(23, Slots.Length);
         string[] methods = ["EmitIteratorHelperMethods", "EmitNormalizeToEnumerator", "EmitMapIteratorType", "EmitFilterIteratorType", "EmitTakeIteratorType", "EmitDropIteratorType", "EmitFlatMapIteratorType", "EmitCallbackMoveNext", "EmitIteratorMap", "EmitIteratorFilter", "EmitIteratorTake", "EmitIteratorDrop", "EmitIteratorLimitFactory", "EmitDisposeIteratorSource", "EmitIteratorFlatMap", "EmitIteratorReduce", "EmitIteratorToArray", "EmitIteratorForEach", "EmitIteratorSome", "EmitIteratorEvery", "EmitIteratorPredicateMethod", "EmitIteratorFind", "EmitIteratorNext", "EmitIteratorFrom"];
         foreach (var slot in Slots) Assert.Null(typeof(EmittedRuntime).GetProperty(slot.Name.EndsWith("Ctor") || slot.Name == "NormalizeToEnumerator" ? slot.Name : "Iterator" + slot.Name));
-        foreach (string name in methods)
+        foreach (string name in methods.Concat(["EmitIteratorInstanceMethods", "EmitChunksIterator", "EmitIteratorIncludes",
+            "EmitIteratorJoin", "EmitValidatedIteratorCount", "EmitDirectIteratorStep"]))
         {
             var method = typeof(RuntimeEmitter).GetMethod(name, Members)!;
             Assert.DoesNotContain(method.GetParameters(), p => p.ParameterType == typeof(EmittedRuntime) || p.ParameterType == typeof(RuntimeFeatureSet));

@@ -283,6 +283,9 @@ public partial class TypeChecker
     private BindingSymbol? _defaultLibraryArrayBinding;
     private TypeInfo? _iteratorConcat;
     private TypeInfo? _iteratorFrom;
+    private TypeInfo? _iteratorZip;
+    private TypeInfo? _iteratorZipKeyed;
+    private bool _hasEsNextIteratorLibrary;
     private BindingSymbol? _defaultLibraryJsonBinding;
     private bool _hasJsonSourceLibrary;
     private TypeInfo.Interface? _defaultLibraryObjectType;
@@ -1455,6 +1458,9 @@ public partial class TypeChecker
         _defaultLibraryArrayBinding = null;
         _iteratorConcat = BuiltInTypes.GetIteratorStaticMethodType("concat");
         _iteratorFrom = BuiltInTypes.GetIteratorStaticMethodType("from");
+        _iteratorZip = BuiltInTypes.GetIteratorStaticMethodType("zip");
+        _iteratorZipKeyed = BuiltInTypes.GetIteratorStaticMethodType("zipKeyed");
+        _hasEsNextIteratorLibrary = false;
         _defaultLibraryJsonBinding = null;
         _hasJsonSourceLibrary = false;
         _defaultLibraryObjectType = null;
@@ -1827,6 +1833,8 @@ public partial class TypeChecker
         _standaloneSourceDocument = null;
         _moduleResolver = resolver;
         _hasDefaultLibraries = modules.Any(module => module.IsDefaultLibrary);
+        _hasEsNextIteratorLibrary = modules.Any(module => module.IsDefaultLibrary &&
+            module.Path.EndsWith("lib.esnext.iterator.d.ts", StringComparison.OrdinalIgnoreCase));
         _hasJsonSourceLibrary = modules.Any(module => module.IsDefaultLibrary &&
             (module.Path.EndsWith("lib.esnext.d.ts", StringComparison.OrdinalIgnoreCase) ||
              module.Path.EndsWith("lib.es2026.json.d.ts", StringComparison.OrdinalIgnoreCase)));
@@ -1972,6 +1980,10 @@ public partial class TypeChecker
                     {
                         _iteratorConcat = iterator.Members.GetValueOrDefault("concat");
                         _iteratorFrom = iterator.Members.GetValueOrDefault("from");
+                        // zip overloads are added after the constructor value was
+                        // bound. Use the completed interface, as a property read does.
+                        _iteratorZip = ResolveNamedInterfaceMember(iterator, "zip");
+                        _iteratorZipKeyed = ResolveNamedInterfaceMember(iterator, "zipKeyed");
                     }
                 }
                 finally

@@ -14,7 +14,8 @@ public partial class RuntimeEmitter
         EmittedFunctionAttributesRuntime Attributes,
         EmittedFunctionPrototypeRuntime FunctionPrototypes,
         EmittedObjectPrototypeRuntime ObjectPrototypes,
-        EmittedSymbolRuntime Symbols);
+        EmittedSymbolRuntime Symbols,
+        EmittedIteratorHelpersRuntime IteratorHelpers);
 
     private readonly record struct GeneratorPrototypeProtocolInputs(
         EmittedGeneratorRuntime Sync,
@@ -151,6 +152,12 @@ public partial class RuntimeEmitter
                 () => il.Emit(OpCodes.Ldstr, isAsync ? "AsyncGenerator" : "Generator"), false);
             foreach (var (name, method) in new[] { ("next", kind.Next), ("return", kind.Return), ("throw", kind.Throw) })
                 Named(kind.GeneratorPrototype, name, () => Callable(method, name, 1), true, true);
+            if (!isAsync)
+            {
+                var methods = inputs.IteratorHelpers;
+                foreach (var (name, method) in new[] { ("chunks", methods.Chunks), ("join", methods.Join), ("includes", methods.Includes) })
+                    Named(kind.IteratorPrototype, name, () => Callable(method, name, 1), true, true);
+            }
             Symbol(kind.IteratorPrototype, isAsync ? inputs.Symbols.AsyncIterator : inputs.Symbols.Iterator,
                 () => Callable(kind.Identity, isAsync ? "[Symbol.asyncIterator]" : "[Symbol.iterator]", 0), true);
         }

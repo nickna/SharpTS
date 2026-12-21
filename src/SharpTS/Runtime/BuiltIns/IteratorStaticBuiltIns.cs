@@ -14,6 +14,10 @@ public static class IteratorStaticBuiltIns
             .MethodV2("from", 1, FromV2)
             .MethodV2("concat", 0, int.MaxValue, static (interp, _, args) =>
                 RuntimeValue.FromObject(interp.ConcatIterators(args)))
+            .MethodV2("zip", 0, int.MaxValue, 1, static (interp, _, args) =>
+                RuntimeValue.FromObject(interp.ZipIterators(args, keyed: false)))
+            .MethodV2("zipKeyed", 0, int.MaxValue, 1, static (interp, _, args) =>
+                RuntimeValue.FromObject(interp.ZipIterators(args, keyed: true)))
             .Build();
 
     public static object? GetStaticMethod(string name)

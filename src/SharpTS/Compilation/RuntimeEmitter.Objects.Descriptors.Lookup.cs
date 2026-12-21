@@ -1027,6 +1027,8 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Bne_Un, notIterator);
             EmitArrayMethodNameCheck("from");
             EmitArrayMethodNameCheck("concat");
+            EmitArrayMethodNameCheck("zip");
+            EmitArrayMethodNameCheck("zipKeyed");
             il.MarkLabel(notIterator);
         }
     }

@@ -1961,8 +1961,18 @@ public partial class TypeChecker
     {
         string? name = GetLiteralPropertyKey(index);
         if (name is null) return null;
+        if (receiver is TypeInfo.Interface itf && IteratorPrototypeMember(itf, name) is { } prototype)
+            return prototype;
         if (receiver is TypeInfo.Map or TypeInfo.WeakMap)
             return ResolveMapMember(receiver, name);
+        if (receiver is TypeInfo.Iterator or TypeInfo.Generator)
+        {
+            if (ResolveBuiltInMemberType(TypeCategoryResolver.Classify(receiver), receiver, name) is { } method)
+                return method;
+            if (_noImplicitAny && name is "chunks" or "join" or "includes")
+                throw new TypeCheckException($"Property '{name}' does not exist on type '{receiver}'.",
+                    TryGetExprLine(syntax.Index), tsCode: "TS7053");
+        }
         if (receiver is TypeInfo.TypedArray typedArray && index is TypeInfo.StringLiteral)
         {
             TypeInfo? declared = _globalDeclarationEnvironment?.GetTypeBinding($"{typedArray.ElementType}Array");

@@ -443,7 +443,7 @@ public static class ArrayBuiltIns
         return false;
     }
 
-    private static bool SameValueZero(RuntimeValue item, RuntimeValue search) =>
+    internal static bool SameValueZero(RuntimeValue item, RuntimeValue search) =>
         item.Kind == ValueKind.Number && search.Kind == ValueKind.Number
             ? item.AsNumberUnsafe().Equals(search.AsNumberUnsafe())
             : item.StrictEquals(search);

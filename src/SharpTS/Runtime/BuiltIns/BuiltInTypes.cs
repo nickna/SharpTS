@@ -1091,9 +1091,12 @@ public static class BuiltInTypes
     internal static readonly TypeInfo.Record IteratorConstructor = new(
         new Dictionary<string, TypeInfo>
         {
+            ["prototype"] = new TypeInfo.Iterator(AnyType),
             ["from"] = new TypeInfo.Function([AnyType], new TypeInfo.Iterator(AnyType)),
             ["concat"] = new TypeInfo.Function([new TypeInfo.Array(AnyType)],
-                new TypeInfo.Iterator(AnyType), RequiredParams: 0, HasRestParam: true)
+                new TypeInfo.Iterator(AnyType), RequiredParams: 0, HasRestParam: true),
+            ["zip"] = new TypeInfo.Function([AnyType, AnyType], new TypeInfo.Iterator(AnyType), RequiredParams: 1),
+            ["zipKeyed"] = new TypeInfo.Function([AnyType, AnyType], new TypeInfo.Iterator(AnyType), RequiredParams: 1)
         }.ToFrozenDictionary());
 
     public static TypeInfo? GetIteratorStaticMethodType(string name) =>

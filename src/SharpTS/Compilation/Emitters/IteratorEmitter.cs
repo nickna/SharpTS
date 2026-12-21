@@ -17,6 +17,31 @@ public sealed class IteratorEmitter : ITypeEmitterStrategy
 
         switch (methodName)
         {
+            case "chunks":
+            case "join":
+            case "includes":
+                emitter.EmitExpression(receiver);
+                emitter.EmitBoxIfNeeded(receiver);
+                int count = methodName == "includes" ? 2 : 1;
+                for (int i = 0; i < Math.Max(count, arguments.Count); i++)
+                {
+                    if (i < arguments.Count)
+                    {
+                        emitter.EmitExpression(arguments[i]);
+                        emitter.EmitBoxIfNeeded(arguments[i]);
+                        if (i >= count) il.Emit(OpCodes.Pop);
+                    }
+                    else il.Emit(OpCodes.Ldsfld, ctx.Runtime!.Sentinels.UndefinedInstance);
+                }
+                var methods = ctx.Runtime!.IteratorHelpers;
+                il.Emit(OpCodes.Call, methodName switch
+                {
+                    "chunks" => methods.Chunks,
+                    "join" => methods.Join,
+                    _ => methods.Includes
+                });
+                return true;
+
             case "map":
                 emitter.EmitExpression(receiver);
                 emitter.EmitBoxIfNeeded(receiver);

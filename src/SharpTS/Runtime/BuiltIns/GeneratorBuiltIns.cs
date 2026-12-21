@@ -54,6 +54,9 @@ public static class GeneratorBuiltIns
                 }
                 throw new ThrowException(new SharpTSTypeError("throw() called on non-generator."));
             }),
+            // These helpers capture next directly from the receiver, including
+            // overrides and borrowed calls on guest iterator objects.
+            "chunks" or "join" or "includes" => IteratorBuiltIns.CreateDirectHelper(name),
             // ES2025 Iterator Helpers - create wrapper methods that convert generator to iterator internally.
             // We can't just delegate to IteratorBuiltIns.GetMember because EvaluateGetOnFallback
             // re-binds the returned method to the original generator (line 393 in Interpreter.Properties.cs),
@@ -93,7 +96,7 @@ public static class GeneratorBuiltIns
             var iter = receiver.ToObject() switch
             {
                 SharpTSIterator iterator => iterator,
-                SharpTSGenerator generator => WrapAsIterator(generator),
+                SharpTSGenerator generator => interp.WrapGeneratorForHelpers(generator),
                 _ => throw new ThrowException(new SharpTSTypeError("Incompatible iterator helper receiver"))
             };
             var method = IteratorBuiltIns.GetMember(iter, name);
@@ -103,21 +106,4 @@ public static class GeneratorBuiltIns
         });
     }
 
-    /// <summary>
-    /// Wraps a generator as a SharpTSIterator for iterator helper method delegation.
-    /// </summary>
-    private static SharpTSIterator WrapAsIterator(SharpTSGenerator gen)
-    {
-        return new SharpTSIterator(GeneratorToEnumerable(gen));
-    }
-
-    private static IEnumerable<object?> GeneratorToEnumerable(SharpTSGenerator gen)
-    {
-        while (true)
-        {
-            var result = gen.Next();
-            if (result.Done) yield break;
-            yield return result.Value;
-        }
-    }
 }
