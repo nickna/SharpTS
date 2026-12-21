@@ -115,7 +115,7 @@ public partial class ILCompiler
             }
             if (stmt is Stmt.Export export)
             {
-                if (export.IsTypeOnly)
+                if (!export.HasRuntimeBinding)
                     continue;
 
                 if (export.IsDefaultExport)
@@ -380,7 +380,7 @@ public partial class ILCompiler
 
         foreach (var stmt in module.Statements)
         {
-            if (stmt is Stmt.Import import && !import.IsTypeOnly)
+            if (stmt is Stmt.Import { HasRuntimeBinding: true } import)
             {
                 // Skip built-in modules - they have their own handling
                 string? builtInModuleName = Runtime.BuiltIns.Modules.BuiltInModuleRegistry.GetModuleName(import.ModulePath);
@@ -1363,7 +1363,7 @@ public partial class ILCompiler
 
     private static bool IsHostedModulePostludeStatement(Stmt statement)
     {
-        if (statement is not Stmt.Export export || export.IsTypeOnly)
+        if (statement is not Stmt.Export { HasRuntimeBinding: true } export)
             return false;
         if (export.Declaration is Stmt.Const or Stmt.Var or Stmt.Sequence)
             return false;
@@ -1675,7 +1675,7 @@ public partial class ILCompiler
         {
             if (stmt is not Stmt.Export export)
                 continue;
-            if (export.IsTypeOnly)
+            if (!export.HasRuntimeBinding)
                 continue;
 
             // Default export of a class declaration

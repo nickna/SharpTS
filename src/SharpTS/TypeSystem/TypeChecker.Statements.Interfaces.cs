@@ -745,7 +745,8 @@ public partial class TypeChecker
         foreach (var member in interfaceStmt.Members)
         {
             if (member.ComputedSymbolReference is { } reference &&
-                _environment.Get(reference.Lexeme) is TypeInfo.UniqueSymbol { DeclarationBinding: { } symbol })
+                _environment.Get(reference.Lexeme) is { } symbolType &&
+                GetSymbolKeyBinding(reference, symbolType) is { } symbol)
                 symbolMemberNames[symbol] = member.Name.Lexeme;
             if (member.TypeAnnotationNode is { } memberNode &&
                 ContainsSelfIndexedAccess(memberNode, interfaceStmt.Name.Lexeme, requireLiteralIndex: true))
@@ -1258,6 +1259,7 @@ public partial class TypeChecker
     private TypeInfo.Interface ClassAsInterfaceBase(TypeInfo.Class cls)
     {
         Dictionary<string, TypeInfo> members = [];
+        HashSet<string> readonlyMembers = [];
         // Non-public members (TypeScript `private`/`protected`) keep their nominal origin so the
         // resulting interface relates them like the class did — a private member is only assignable
         // to/from the identical declaration. The declaring class id matches the source class.
@@ -1267,7 +1269,11 @@ public partial class TypeChecker
         {
             var core = c.Core;
             foreach (var (n, t) in c.FieldTypes)
-                if (members.TryAdd(n, t)) RecordMemberBrand(brands, n, core.FieldAccess, core.DeclarationId);
+            {
+                if (!members.TryAdd(n, t)) continue;
+                RecordMemberBrand(brands, n, core.FieldAccess, core.DeclarationId);
+                if (c.ReadonlyFields.Contains(n)) readonlyMembers.Add(n);
+            }
             foreach (var (n, t) in c.Methods)
                 if (n != "constructor" && members.TryAdd(n, t)) RecordMemberBrand(brands, n, core.MethodAccess, core.DeclarationId);
             foreach (var (n, t) in c.Getters) members.TryAdd(n, t);
@@ -1279,6 +1285,7 @@ public partial class TypeChecker
             FrozenSet<string>.Empty,
             cls.StringIndexType,
             cls.NumberIndexType,
+            ReadonlyMembers: readonlyMembers.Count == 0 ? null : readonlyMembers.ToFrozenSet(StringComparer.Ordinal),
             MemberBrands: brands.Count == 0 ? null : brands.ToFrozenDictionary()) { ClassOrigin = cls };
     }
 

@@ -583,6 +583,11 @@ public partial class Interpreter
             value = GetArrayGlobal();
             return true;
         }
+        if (name == BuiltInNames.Iterator)
+        {
+            value = _iteratorConstructor ??= IteratorStaticBuiltIns.CreateConstructor(GetIteratorPrototype());
+            return true;
+        }
         if (name == BuiltInNames.ArrayBuffer)
         {
             value = GetArrayBufferConstructor();
@@ -621,7 +626,7 @@ public partial class Interpreter
     /// </summary>
     internal static bool IsRealmIntrinsicName(string name)
         => name is BuiltInNames.Console or BuiltInNames.Intl or BuiltInNames.Reflect or BuiltInNames.Uint8Array or "Object" or "Math" or "JSON" or "String" or "Number" or "Boolean" or "Array" or "ArrayBuffer" or "SharedArrayBuffer" or "RegExp" or "Promise"
-            || BuiltInNames.IsErrorTypeName(name);
+            || name == BuiltInNames.Iterator || BuiltInNames.IsErrorTypeName(name);
 
     // Per-realm String/Number/Boolean.prototype. Each is an extensible ECMA-262
     // object carrying a guest-writable _extras bag, so — like Math and

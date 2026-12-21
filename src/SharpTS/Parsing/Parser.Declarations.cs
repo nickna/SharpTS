@@ -976,11 +976,16 @@ public partial class Parser
     {
         // Module path must be a string literal
         string modulePath = (string)Consume(TokenType.STRING, "Expect module path string after 'declare module'.").Literal!;
+        var attributes = ParseImportAttributes(ambient: true);
 
         // TypeScript permits a bodyless ambient declaration as a wildcard declaration for an
         // otherwise-untyped package: `declare module "package";`.
-        if (Match(TokenType.SEMICOLON))
-            return new Stmt.DeclareModule(declareKeyword, modulePath, []);
+        if (!Check(TokenType.LEFT_BRACE))
+        {
+            ConsumeSemicolon("Expect '{' before declare module body.");
+            return new Stmt.DeclareModule(declareKeyword, modulePath, [], ImportAttributes: attributes)
+                { IsBodyless = true };
+        }
 
         Consume(TokenType.LEFT_BRACE, "Expect '{' before declare module body.");
 
@@ -995,7 +1000,7 @@ public partial class Parser
 
         Consume(TokenType.RIGHT_BRACE, "Expect '}' after declare module body.");
 
-        return new Stmt.DeclareModule(declareKeyword, modulePath, members);
+        return new Stmt.DeclareModule(declareKeyword, modulePath, members, ImportAttributes: attributes);
     }
 
     /// <summary>
@@ -1072,33 +1077,10 @@ public partial class Parser
                     $"Parse Error at line {Peek().Line}: Expected import alias after 'export import'.");
             }
 
-            if (Match(TokenType.STAR))
-            {
-                Token? namespaceExportName = null;
-                if (Match(TokenType.AS))
-                    namespaceExportName = ConsumeSpecifierName(
-                        "Expect namespace name after 'as'.");
-                Consume(TokenType.FROM, "Expect 'from' after '*'.");
-                string fromPath = (string)Consume(
-                    TokenType.STRING, "Expect module path.").Literal!;
-                ConsumeSemicolon("Expect ';' after export.");
-                return new Stmt.Export(
-                    exportKeyword, null, null, null, fromPath, false,
-                    NamespaceExportName: namespaceExportName);
-            }
-
-            // export { x, y as z } [from './module'] — e.g. `declare global { export { globalThis as global } }`
-            if (Match(TokenType.LEFT_BRACE))
-            {
-                var namedExports = ParseExportSpecifiers();
-                string? fromPath = null;
-                if (Match(TokenType.FROM))
-                {
-                    fromPath = (string)Consume(TokenType.STRING, "Expect module path.").Literal!;
-                }
-                ConsumeSemicolon("Expect ';' after export.");
-                return new Stmt.Export(exportKeyword, null, namedExports, null, fromPath, IsDefaultExport: false);
-            }
+            // Named exports and re-exports use the same grammar in an ambient body.
+            if (Check(TokenType.STAR) || Check(TokenType.LEFT_BRACE) ||
+                (Check(TokenType.TYPE) && PeekNext().Type is TokenType.LEFT_BRACE or TokenType.STAR))
+                return ExportDeclaration();
 
             // export interface Foo { }
             if (Match(TokenType.INTERFACE))
@@ -1237,13 +1219,8 @@ public partial class Parser
             typeAnnotationNode = TakeTypeNode();
         }
 
-        // Ambient declarations have no initializer
-        if (isConst)
-        {
-            // For ambient const, we use Var with no initializer (special case)
-            return new Stmt.Var(name, typeAnnotation, null, IsVar: isVar, TypeAnnotationNode: typeAnnotationNode, IsDeclare: true) { IsAmbientVar = isVarKeyword };
-        }
-        return new Stmt.Var(name, typeAnnotation, null, IsVar: isVar, TypeAnnotationNode: typeAnnotationNode, IsDeclare: true) { IsAmbientVar = isVarKeyword };
+        return new Stmt.Var(name, typeAnnotation, null, IsVar: isVar, TypeAnnotationNode: typeAnnotationNode, IsDeclare: true)
+            { IsAmbientVar = isVarKeyword, IsAmbientConst = isConst };
     }
 
     /// <summary>

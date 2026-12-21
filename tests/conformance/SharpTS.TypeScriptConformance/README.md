@@ -319,6 +319,11 @@ program resolver as the CLI. Missing-surface diagnostic differences are
 measured as `Fail`; the pinned lib graph makes them actionable checker or
 resolver gaps rather than harness skips.
 
+The runner explicitly selects the 6.0.3 bundle. The CLI's
+[7.1.2 declarations](../../../src/SharpTS/Modules/TypeScriptLibResources71/README.md)
+have a separate manifest and parser cache. Refreshing them leaves the conformance
+submodule, reference libraries and baselines unchanged.
+
 ## Configuration
 
 | File | Purpose |

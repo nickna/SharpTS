@@ -87,7 +87,8 @@ public class TypeMap
         GetValueBinding(name) is { } binding && _assertedAssignmentStorage.Contains(binding);
     internal void MarkConstBinding(BindingSymbol binding, Expr initializer) => _constInitializers[binding] = initializer;
     internal bool IsConstBinding(BindingSymbol binding) => _constInitializers.ContainsKey(binding);
-    internal Expr? GetConstInitializer(Token name) => GetValueBinding(name) is { } binding
+    internal Expr? GetConstInitializer(Token name) => GetConstInitializer(GetValueBinding(name));
+    internal Expr? GetConstInitializer(BindingSymbol? binding) => binding is not null
         && !_assertedAssignmentStorage.Contains(binding) ? _constInitializers.GetValueOrDefault(binding) : null;
     // Capture stability is independent of the existing asserted-assignment admission policy.
     internal void MarkSourceConstCaptureBinding(BindingSymbol binding) => _sourceConstCaptureBindings.Add(binding);

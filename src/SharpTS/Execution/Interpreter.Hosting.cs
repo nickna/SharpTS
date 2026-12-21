@@ -155,6 +155,7 @@ public partial class Interpreter
         var newModules = new List<ParsedModule>();
         foreach (ParsedModule module in modules)
         {
+            module.EnsureRuntimeImportsSupported();
             if (!_hostedPreparedModules.Add(module.Path))
                 continue;
             newModules.Add(module);
@@ -342,7 +343,7 @@ public partial class Interpreter
 
     private async Task<ExecutionResult> ExecuteHostedExportAsync(Stmt.Export export)
     {
-        if (export.IsTypeOnly)
+        if (!export.HasRuntimeBinding)
             return ExecutionResult.Success();
 
         if (export.ExportAssignment != null)

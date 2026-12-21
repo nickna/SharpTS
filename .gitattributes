@@ -1,6 +1,11 @@
 src/SharpTS/Modules/TypeScriptLibResources/lib*.d.ts text eol=lf
-src/SharpTS/Modules/TypeScriptLibResources/LICENSE.txt text eol=lf whitespace=-trailing-space
+# TypeScript 6.0.3 ships its license with CRLF, included in the pinned hash.
+src/SharpTS/Modules/TypeScriptLibResources/LICENSE.txt -text whitespace=-trailing-space
 src/SharpTS/Modules/TypeScriptLibResources/SHA256SUMS text eol=lf
+src/SharpTS/Modules/TypeScriptLibResources71/lib*.d.ts text eol=lf
+src/SharpTS/Modules/TypeScriptLibResources71/LICENSE.txt text eol=lf whitespace=-trailing-space
+src/SharpTS/Modules/TypeScriptLibResources71/NOTICE.txt text eol=lf whitespace=-trailing-space
+src/SharpTS/Modules/TypeScriptLibResources71/SHA256SUMS text eol=lf
 *.sh text eol=lf
 src/SharpTS.Gui/Generated/ControlContract.Generated.cs text eol=lf
 src/SharpTS.Gui.Sdk/GuiPackage/control-surface.generated.ts text eol=lf

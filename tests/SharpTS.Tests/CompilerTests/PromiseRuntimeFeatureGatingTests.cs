@@ -68,18 +68,19 @@ public class PromiseRuntimeFeatureGatingTests(ITestOutputHelper output)
         Assert.True(promiseOnlyMethods.Length == 0,
             $"Promise-only methods remained: {string.Join(", ", promiseOnlyMethods)}");
 
-        // Optional native ancestry checks must follow the same feature gates
-        // as their carriers, including the names stored in the metadata heap.
-        string[] optionalPrototypeCarrierNames =
+        // Optional prototype checks must follow their runtime feature gates,
+        // including the carrier and member names stored in the metadata heap.
+        string[] optionalPrototypeNames =
         [
             "SharpTS.Runtime.Types.SharpTSIntlFormatterBase", "$ReadableStream",
-            "$Request", "$AsyncLocalStorage", "$BlockList", "$CryptoKey", "$Dir"
+            "$Request", "$AsyncLocalStorage", "$BlockList", "$CryptoKey", "$Dir",
+            "getOrInsert", "getOrInsertComputed"
         ];
         using var stream = new MemoryStream(assemblyBytes, writable: false);
         using var pe = new PEReader(stream);
         var metadata = pe.GetMetadataReader();
         for (var handle = MetadataTokens.UserStringHandle(1); !handle.IsNil; handle = metadata.GetNextHandle(handle))
-            Assert.DoesNotContain(metadata.GetUserString(handle), optionalPrototypeCarrierNames);
+            Assert.DoesNotContain(metadata.GetUserString(handle), optionalPrototypeNames);
 
         // Keep the fixed PE size ceiling while gating optional native fallbacks
         // and class-only bodies, including generic static owner normalization.

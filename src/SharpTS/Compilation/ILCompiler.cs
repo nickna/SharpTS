@@ -1272,6 +1272,9 @@ public partial class ILCompiler
     /// <param name="deadCodeInfo">Optional dead code analysis results</param>
     public void CompileModules(List<ParsedModule> modules, ModuleResolver resolver, TypeMap typeMap, DeadCodeInfo? deadCodeInfo = null)
     {
+        foreach (var module in modules)
+            module.EnsureRuntimeImportsSupported();
+
         if (_timingCollector is null)
         {
             var allStatements = PrepareModuleCompilation(modules, resolver, typeMap, deadCodeInfo);

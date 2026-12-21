@@ -20,7 +20,7 @@ public partial class ILEmitter
     private void EmitImport(Stmt.Import import)
     {
         // Skip type-only imports entirely - they have no runtime code
-        if (import.IsTypeOnly)
+        if (!import.HasRuntimeBinding)
             return;
 
         // dotnet: interop imports emit no binding code — use sites compile to direct
@@ -358,7 +358,7 @@ public partial class ILEmitter
     /// </summary>
     private void EmitExport(Stmt.Export export)
     {
-        if (export.IsTypeOnly)
+        if (!export.HasRuntimeBinding)
             return;
 
         if (_ctx.CurrentModulePath == null || _ctx.ModuleExportFields == null)

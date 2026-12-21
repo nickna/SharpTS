@@ -27,8 +27,9 @@ public class StaticTypeHandler : ICallHandler
             emitter.HasVariable("Array") || ctx.HasVisibleValueBinding("Array")))
             return false;
 
-        if (staticVar.Name.Lexeme == "Atomics" &&
-            (emitter.HasVariable("Atomics") || ctx.HasVisibleValueBinding("Atomics") || ctx.HasLoopBodyBindingAccess("Atomics")))
+        if (staticVar.Name.Lexeme is "Atomics" or "Iterator" &&
+            (emitter.HasVariable(staticVar.Name.Lexeme) || ctx.HasVisibleValueBinding(staticVar.Name.Lexeme) ||
+             ctx.HasLoopBodyBindingAccess(staticVar.Name.Lexeme)))
             return false;
 
         if (staticVar.Name.Lexeme == "Number"

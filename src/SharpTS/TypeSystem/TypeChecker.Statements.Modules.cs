@@ -128,7 +128,7 @@ public partial class TypeChecker
                 try
                 {
                     string resolvedPath = _moduleResolver.ResolveModulePath(
-                        exportStmt.FromModulePath, _currentModule.Path);
+                        exportStmt.FromModulePath, _currentModule.Path, importAttributes: exportStmt.ImportAttributes);
                     ParsedModule? sourceModule = _moduleResolver.GetCachedModule(resolvedPath);
                     if (exportStmt.NamespaceExportName is not null &&
                         sourceModule?.HasExportAssignment == true)
@@ -157,12 +157,26 @@ public partial class TypeChecker
         }
     }
 
+    private void CheckAmbientModuleName(Stmt.DeclareModule declaration)
+    {
+        int star = declaration.ModulePath.IndexOf('*');
+        if (star != declaration.ModulePath.LastIndexOf('*'))
+            RecordTypeError(new TypeCheckException(
+                $"Pattern '{declaration.ModulePath}' can have at most one '*' character.",
+                declaration.Keyword.Line, tsCode: "TS5061"));
+        else if (star < 0 && declaration.ImportAttributes is not null)
+            RecordTypeError(new TypeCheckException(
+                "An ambient module declaration with import attributes must use a pattern name with an '*' character.",
+                declaration.Keyword.Line, tsCode: "TS1550"));
+    }
+
     /// <summary>
     /// Type-checks a declare module statement (module augmentation or ambient declaration).
     /// The actual merging logic is applied during CheckModules phase.
     /// </summary>
     private void CheckDeclareModuleStatement(Stmt.DeclareModule declareModule)
     {
+        CheckAmbientModuleName(declareModule);
         // Store in the current module for processing during module type checking
         if (_currentModule != null)
         {
@@ -174,9 +188,10 @@ public partial class TypeChecker
             {
                 try
                 {
-                    string resolvedPath = _moduleResolver.ResolveModulePath(declareModule.ModulePath, _currentModule.Path);
+                    string resolvedPath = _moduleResolver.ResolveModulePath(declareModule.ModulePath,
+                        _currentModule.Path, importAttributes: declareModule.ImportAttributes);
                     var targetModule = _moduleResolver.GetCachedModule(resolvedPath);
-                    isAugmentation = targetModule != null;
+                    isAugmentation = targetModule is { IsAmbientModule: false };
                 }
                 catch
                 {
@@ -185,26 +200,11 @@ public partial class TypeChecker
                 }
             }
 
-            if (isAugmentation)
-            {
-                // Store as module augmentation
-                if (!_currentModule.ModuleAugmentations.TryGetValue(declareModule.ModulePath, out var members))
-                {
-                    members = [];
-                    _currentModule.ModuleAugmentations[declareModule.ModulePath] = members;
-                }
-                members.AddRange(declareModule.Members);
-            }
-            else
-            {
-                // Store as ambient module declaration
-                if (!_currentModule.AmbientModules.TryGetValue(declareModule.ModulePath, out var members))
-                {
-                    members = [];
-                    _currentModule.AmbientModules[declareModule.ModulePath] = members;
-                }
-                members.AddRange(declareModule.Members);
-            }
+            var declarations = isAugmentation ? _currentModule.ModuleAugmentations : _currentModule.AmbientModules;
+            string key = ModuleResolver.AmbientModuleKey(declareModule);
+            if (!declarations.TryGetValue(key, out var members))
+                declarations[key] = members = [];
+            members.AddRange(declareModule.Members);
         }
 
         // Ambient members can refer to each other without replacing bindings in
@@ -420,7 +420,15 @@ public partial class TypeChecker
 
                 foreach (var member in interfaceStmt.Members)
                 {
-                    var memberType = ResolveAnnotation(member.Type, member.TypeAnnotationNode, member)!;
+                    TypeInfo memberType;
+                    try { memberType = ResolveAnnotation(member.Type, member.TypeAnnotationNode, member)!; }
+                    catch (TypeCheckException) when (_currentModule?.IsDefaultLibrary == true)
+                    {
+                        // Recover per member, as for top-level library declarations.
+                        // One unsupported overload must not discard the entire
+                        // augmentation (including earlier and later signatures).
+                        continue;
+                    }
                     if (name == "SymbolConstructor" && member.IsReadonly && memberType is TypeInfo.Symbol)
                     {
                         memberType = new TypeInfo.UniqueSymbol(
@@ -444,8 +452,9 @@ public partial class TypeChecker
                     ReadonlyMembers = mergedReadonly.ToFrozenSet()
                 };
 
-                // Re-define the merged interface (replaces existing definition)
-                _environment.DefineType(name, mergedInterface);
+                // Values typed before the augmentation (for example Iterator
+                // before esnext.iterator) must follow the completed interface.
+                DefineInterfaceBinding(name, mergedInterface);
             }
             else
             {

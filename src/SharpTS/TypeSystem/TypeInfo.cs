@@ -1007,6 +1007,10 @@ public abstract record TypeInfo
         FrozenSet<string>? ReadonlyFields = null
     ) : TypeInfo
     {
+        // A symbol index gives the aggregate value type. A known symbol can
+        // select a more precise value, keyed by declaration even if shadowed.
+        internal FrozenDictionary<BindingSymbol, TypeInfo>? SymbolFields { get; init; }
+
         /// <summary>True when the field was declared with method syntax (`m(x): T`), which keeps
         /// bivariant parameter relating under strictFunctionTypes (tsc's method exemption).</summary>
         public bool IsMethodMember(string name) => MethodMembers?.Contains(name) ?? false;

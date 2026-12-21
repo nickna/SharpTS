@@ -498,6 +498,8 @@ public partial class RuntimeEmitter
         }
 
         EmitTypeBranch("Array", _types.IListOfObject);
+        if (_features.UsesIteratorHelpers)
+            EmitTypeBranch("Iterator", _types.IEnumeratorOfObject);
         if (inputs.Optional.DateType is not null)
             EmitTypeBranch("Date", inputs.Optional.DateType);
         if (inputs.Optional.RegExpType is not null)

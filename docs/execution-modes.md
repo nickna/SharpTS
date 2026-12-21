@@ -141,6 +141,106 @@ Command-line settings win over configuration. `target` and `module` are accepted
 keys but do not select .NET IL output. Set `SHARPTS_TSCONFIG_VERBOSE=1` to report every ignored
 configuration option.
 
+### Standard libraries
+
+SharpTS defaults to the ES5-rooted `lib.d.ts` graph with DOM, worker import scripts and
+Script Host declarations. Select ES2026 explicitly on the command line or in a project.
+
+```bash
+sharpts --lib es2026,dom app.ts
+sharpts --noEmit --lib es2026,webworker worker.ts
+```
+
+```json
+{ "compilerOptions": { "lib": ["es2026", "dom"] } }
+```
+
+`es2026` includes ES2025 and the array, collection, error, iterator, JSON, math and
+typed array additions. Select individual components with names such as `es2026.iterator`.
+`es2026.full` adds the browser declarations, DOM iterables, worker import scripts and
+Script Host. `esnext` includes ES2026 and proposal declarations. The older names
+`esnext.array`, `esnext.collection`, `esnext.error` and `esnext.typedarrays` resolve
+to their ES2026 components. Use `--noLib` to skip automatic library loading.
+
+With `--lib es2026,dom`, `Math.sumPrecise` accepts an iterable of numbers and returns
+a number. `Error.isError` and `JSON.isRawJSON` narrow unknown values to `Error` and
+`RawJSON`. The same selection includes the new `Map` and `WeakMap` insertion methods,
+`Uint8Array` hex and Base64 conversions, `Array.fromAsync` and `Iterator.concat`.
+An explicit `--lib es2025,dom` omits these additions.
+
+The interpreter and compiled output both support lazy concatenation. This program prints
+`1,2` with `--lib es2026,dom`.
+
+```ts
+console.log(Iterator.concat([1], [2]).toArray().join(","));
+```
+
+`Iterator.concat` reads each input's iterator method when called and opens each source
+only when needed. Inputs must be iterable objects. A primitive string throws a `TypeError`.
+Returning early closes the active iterator and leaves later inputs unopened.
+
+Select `--lib esnext,dom` for the proposed `Promise.allKeyed` and
+`Promise.allSettledKeyed` declarations. Both infer each key independently, including
+symbol keys, and preserve optional properties. The result properties are writable
+even for readonly inputs. Check the status of each settled result before reading
+its value or rejection reason.
+
+```ts
+async function report() {
+    const jobs = { label: Promise.resolve("items"), count: 3 } as const;
+    const values = await Promise.allKeyed(jobs);
+    const label: string = values.label;
+    const settled = await Promise.allSettledKeyed(jobs);
+    if (settled.count.status === "fulfilled") {
+        console.log(label, settled.count.value);
+    }
+}
+report();
+```
+
+Library selection controls declarations. It does not implement every declared API or
+change the .NET output selected with `--target`. SharpTS embeds the
+[TypeScript 7.1.2 files](../src/SharpTS/Modules/TypeScriptLibResources71/README.md)
+and can resolve additional custom libraries from a project's `node_modules/typescript/lib`.
+Package `typesVersions` resolution and the conformance suite still use TypeScript 6.0.3.
+
+### Ambient modules and import attributes
+
+Include a declaration file such as `assets.d.ts` in the project's `files` or `include`.
+Different attribute requirements can describe different types for the same path.
+
+```ts
+// assets.d.ts
+declare module "*" with { type: "text" } {
+    const text: string;
+    export default text;
+}
+declare module "*" with { type: "bytes" } {
+    const bytes: Uint8Array;
+    export default bytes;
+}
+```
+
+```ts
+// main.ts
+import text from "./asset" with { type: "text", lang: "en" };
+import bytes from "./asset" with { type: "bytes" };
+export { default as content } from "./asset" with { type: "text" };
+const title: string = text;
+const size: number = bytes.length;
+```
+
+Run `sharpts --noEmit main.ts` to check this example without an asset on disk.
+An attributed declaration needs one `*` in its name. Each required attribute must
+match exactly. Imports can supply extra attributes. SharpTS prefers a strict superset
+of matching requirements, then the longest prefix before `*`, then the first
+declaration. An ordinary import first tries an exact module or a physical file.
+
+`--emitDeclarationOnly` preserves the attributes on imports, re-exports and ambient
+declarations. Type-only bindings disappear at runtime. Both engines report an error
+before executing a value import or re-export with nonempty attributes. Ambient
+declarations provide types only. SharpTS includes no text, CSS or binary asset loader.
+
 ## Declaration output
 
 Declaration flags apply to `--compile` and project commands:
@@ -195,7 +295,7 @@ exponents. Containers, added properties and changed values have no own `source` 
 The parser tracks source only when the reviver is callable.
 
 Use the token to recover an integer that would otherwise round when converted to a JavaScript
-number. This example works with `--lib esnext,dom` in both modes.
+number. This example works with `--lib es2026,dom` in both modes.
 
 ```ts
 const id = JSON.parse("9007199254740993", (key, value, context) =>
@@ -204,14 +304,13 @@ console.log(id.toString()); // 9007199254740993
 ```
 
 `JSON.rawJSON(id.toString())` creates a frozen value that `JSON.stringify` writes without
-rounding or quoting the number. `JSON.isRawJSON` recognizes these values. The input must
-be a single JSON primitive without surrounding whitespace. The bundled TypeScript 6.0.3
-libraries still lack the raw JSON declarations. Both methods are available at runtime
-with `--noLib`.
+rounding or quoting the number. The input must be a single JSON primitive without
+surrounding whitespace. The ES2026 declarations give `RawJSON` a readonly `rawJSON`
+property of type `string`. Use `JSON.isRawJSON` to narrow a value before reading it.
 
 ### Collecting values with Array.fromAsync
 
-With `--lib esnext,dom`, `Array.fromAsync` returns a promise for the collected array.
+With `--lib es2026,dom`, `Array.fromAsync` returns a promise for the collected array.
 It prefers the async iterator, then the sync iterator, then indexed properties up to the
 initial array-like length. Sync and array-like values are awaited. An async iterator can
 return a promise as its `value` and the collector preserves it. Each mapper result is

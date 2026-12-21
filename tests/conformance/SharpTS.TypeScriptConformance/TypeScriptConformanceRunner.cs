@@ -145,6 +145,7 @@ public sealed class TypeScriptConformanceRunner
 
         TypeScriptProgramOptions programOptions = new()
         {
+            Libraries = TypeScriptLibProvider.Pinned,
             LoadDefaultLib = true,
             NoLib = DirectiveBool(metadata, "nolib") ?? false,
             Lib = metadata.Lib.Count > 0

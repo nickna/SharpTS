@@ -384,6 +384,18 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ret);
         il.MarkLabel(notArrayTypeLabel);
 
+        if (_features.UsesIteratorHelpers)
+        {
+            var notIterator = il.DefineLabel();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldtoken, _types.IEnumeratorOfObject);
+            il.Emit(OpCodes.Call, _types.TypeGetTypeFromHandle);
+            il.Emit(OpCodes.Bne_Un, notIterator);
+            GuestErrorEmitter.ThrowError(il, inputs.Errors.CreateException, inputs.Errors.TypeErrorConstructor,
+                "Iterator cannot be called directly");
+            il.MarkLabel(notIterator);
+        }
+
         // $TSSymbol (#234): bare `Symbol` resolves to the $TSSymbol Type token,
         // so the aliased call form (`const f = Symbol; f("desc")`) lands here.
         // Mirrors BuiltInConstructorHandler.EmitSymbol: description is

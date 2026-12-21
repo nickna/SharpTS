@@ -15,6 +15,44 @@ namespace SharpTS.TypeSystem;
 /// </summary>
 public partial class TypeChecker
 {
+    // The library signature maps a tuple T to Iterable<T[K]> & object at each
+    // position, then yields T[number]. Preserve those elements across helpers.
+    private TypeInfo CheckIteratorConcat(Expr.Call call)
+    {
+        TypeInfo result = TypeInfo.Never.Shared;
+        foreach (var argument in call.Arguments)
+        {
+            var input = CheckExpr(argument);
+            if (UnwrapTransparentForWidening(argument) is Expr.ArrayLiteral literal)
+            {
+                if (literal.Elements.Count == 0)
+                    continue;
+                input = WidenLiteralType(input);
+            }
+            if (argument is Expr.Spread)
+                input = ElementOf(input);
+            result = CreateUnion(result, ElementOf(input));
+        }
+        return new TypeInfo.Iterator(result);
+
+        TypeInfo ElementOf(TypeInfo input)
+        {
+            if (input is TypeInfo.Union union)
+                return union.FlattenedTypes.Select(ElementOf).Aggregate((TypeInfo)TypeInfo.Never.Shared, CreateUnion);
+            if (input is TypeInfo.Tuple tuple)
+                return tuple.ElementTypes.Aggregate((TypeInfo)TypeInfo.Never.Shared, CreateUnion);
+            if (input is TypeInfo.Never)
+                return input;
+            if (input is not (TypeInfo.String or TypeInfo.StringLiteral) &&
+                TryGetIterableElementType(input, out var element))
+                return element;
+
+            throw new TypeCheckException(
+                $"Argument of type '{TypeInfoToString(input)}' is not assignable to an iterable object.",
+                call.Paren.Line, tsCode: "TS2345");
+        }
+    }
+
     // The overloads combine three different input protocols in a generic
     // union. Infer the element before contextualizing the mapper so the
     // PromiseLike arm doesn't erase the index or the mapper return type.
