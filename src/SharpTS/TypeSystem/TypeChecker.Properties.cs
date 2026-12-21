@@ -270,6 +270,9 @@ public partial class TypeChecker
         objType = DeclaredTypedArrayReceiver(WidenFreshArrayReceiver(get.Object, objType));
         ExpectSourceMemberReceiver(objType);
 
+        if (TypedArrayConversionMember(get.Object, objType, get.Name.Lexeme, get.Name.Line) is { } conversion)
+            return conversion;
+
         if (objType is TypeInfo.Any && get.Name.Lexeme == "prototype"
             && get.Object is Expr.Variable { Name.Lexeme: "Date" }
             && _environment.Get("Date") is null)
@@ -1342,6 +1345,10 @@ public partial class TypeChecker
             objType = ExpandRecursiveTypeAlias(rta);
         }
         objType = ResolveMappedTypeForAccess(objType);
+
+        if (objType is TypeInfo.TypedArray &&
+            TypedArrayConversionMember(null, objType, memberName.Lexeme, memberName.Line) is { } conversion)
+            return conversion;
 
         if (objType is TypeInfo.InstantiatedGeneric instantiated &&
             FlattenInstantiatedInterface(instantiated) is { } flattenedInterface)

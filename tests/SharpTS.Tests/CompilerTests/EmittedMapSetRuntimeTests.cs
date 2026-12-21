@@ -51,7 +51,7 @@ public sealed class EmittedMapSetRuntimeTests
     public void RequiredKeysAndIndependentOptionalOwnersHaveExplicitAvailability()
     {
         var runtime = new EmittedRuntime();
-        Assert.Equal(49, Declarations.Count());
+        Assert.Equal(50, Declarations.Count());
         Assert.NotSame(runtime.CollectionKeys, new EmittedRuntime().CollectionKeys);
         Assert.Null(typeof(EmittedRuntime).GetProperty(nameof(EmittedRuntime.CollectionKeys))!.SetMethod);
         Assert.Null(runtime.Map);
@@ -85,11 +85,19 @@ public sealed class EmittedMapSetRuntimeTests
             Assert.NotNull(owner.GetType().GetProperty(name)!.GetValue(owner));
         var operation = owner.GetType().GetProperty("Size")!;
         Expect<InvalidOperationException>(() => operation.GetValue(owner));
-        // Property dispatch only needs the forward-declared bound constructor, BCL Count,
-        // and this output's undefined sentinel for missing properties.
+        // Map's live prototype lookup needs only the forward declarations,
+        // never the bodies of the collection operations.
         // This is a construction-stage test; saved runtime execution is verified separately.
+        var dispatch = module.DefineType("Dispatch");
+        MemberInfo fallback = sentinels.UndefinedInstance;
+        if (owner is EmittedMapRuntime map)
+        {
+            map.Prototype = dispatch.DefineField("Prototype", typeof(Dictionary<string, object>), FieldAttributes.Static);
+            fallback = dispatch.DefineMethod("ReflectGet", MethodAttributes.Static,
+                typeof(object), [typeof(object), typeof(object), typeof(object)]);
+        }
         typeof(RuntimeEmitter).GetMethod("EmitGet" + family + "Property", InstanceMembers)!
-            .Invoke(emitter, [module.DefineType("Dispatch"), owner, sentinels.UndefinedInstance]);
+            .Invoke(emitter, [dispatch, owner, fallback]);
         Assert.NotNull(owner.GetType().GetProperty("GetProperty")!.GetValue(owner));
         Expect<InvalidOperationException>(() => operation.GetValue(owner));
         Expect<InvalidOperationException>(() => owner.GetType().GetMethod("CompleteEmission", InstanceMembers)!.Invoke(owner, null));

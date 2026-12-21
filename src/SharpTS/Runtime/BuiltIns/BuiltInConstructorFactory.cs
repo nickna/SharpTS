@@ -108,6 +108,14 @@ public static class BuiltInConstructorFactory
             return RegExpBuiltIns.ConstructRegExp(interpreter, args, isCallForm: false);
         }
 
+        if (name == BuiltInNames.WeakMap && interpreter != null && args.Count > 0 && args[0] is not (null or SharpTSUndefined))
+        {
+            var map = new SharpTSWeakMap();
+            ObjectBuiltIns.ForEachEntry(interpreter, args[0]!, name,
+                (key, value) => map.Set(WeakMapBuiltIns.RequireKey(interpreter, key), value));
+            return map;
+        }
+
         // Primitive wrapper constructors: `new Number(x)`, `new String(x)`, `new Boolean(x)`
         // return boxed SharpTSObjects with __primitiveType / __primitiveValue markers,
         // matching compiled-mode behaviour so typeof is "object" and instanceof works.

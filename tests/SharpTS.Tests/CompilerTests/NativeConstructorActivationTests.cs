@@ -82,7 +82,9 @@ public sealed class NativeConstructorActivationTests
     {
         var saved = Compile("const root:any=globalThis; console.log(typeof root.Map,typeof root.Set);", true, out var compiler);
         var snapshot = compiler.NativeConstructorActivation!.CompletedSnapshot;
-        foreach (var type in new[] { typeof(Dictionary<object, object>), typeof(HashSet<object>), typeof(System.Runtime.CompilerServices.ConditionalWeakTable<object, object>) })
+        var weakMap = Assert.Single(snapshot.Owners, o => o.ExactTokenOwner == typeof(System.Runtime.CompilerServices.ConditionalWeakTable<object, object>));
+        Assert.True(weakMap.IntrinsicHandled);
+        foreach (var type in new[] { typeof(Dictionary<object, object>), typeof(HashSet<object>), typeof(System.Runtime.CompilerServices.ConditionalWeakTable<object, string>) })
         {
             var owner = Assert.Single(snapshot.Owners, o => o.ExactTokenOwner == type);
             Assert.Equal(NativeConstructorValueClosureKind.ExactClosedBclToken, owner.ClosureKind);

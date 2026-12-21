@@ -533,6 +533,7 @@ public partial class Interpreter
                 var intrinsicMember = current switch
                 {
                     SharpTSMap map => MapBuiltIns.GetMember(map, name),
+                    SharpTSWeakMap weakMap => WeakMapBuiltIns.GetMember(weakMap, name),
                     SharpTSSet set => SetBuiltIns.GetMember(set, name),
                     _ => null
                 };
@@ -554,6 +555,11 @@ public partial class Interpreter
                 if (typedArray.HasExplicitPrototype)
                 {
                     current = typedArray.ExplicitPrototype;
+                    continue;
+                }
+                if (typedArray.UsesUint8ArrayPrototype(name))
+                {
+                    current = GetTypedArrayPrototype(BuiltInNames.Uint8Array);
                     continue;
                 }
                 if (name == "length")
@@ -824,6 +830,8 @@ public partial class Interpreter
 
             if (current is SharpTSBuiltInConstructor nativeConstructor)
             {
+                if (name == "prototype" && nativeConstructor.Name is BuiltInNames.Map or BuiltInNames.WeakMap)
+                    return GetMapPrototype(nativeConstructor.Name == BuiltInNames.WeakMap);
                 if (TryReadDescriptor(GetBuiltInConstructorOverlayDescriptor(nativeConstructor, name),
                         receiver, out var constructorValue))
                     return constructorValue;
@@ -1131,7 +1139,7 @@ public partial class Interpreter
             {
                 if (typedArray.GetOwnPropertyDescriptor(name) is not null) return true;
                 if (!SharpTSTypedArray.IsOrdinaryNamedPropertyKey(name)) return false;
-                if (typedArray.HasExplicitPrototype)
+                if (typedArray.HasExplicitPrototype || typedArray.UsesUint8ArrayPrototype(name))
                 {
                     obj = ObjectBuiltIns.PrototypeOf(this, typedArray);
                     continue;
@@ -1538,7 +1546,7 @@ public partial class Interpreter
             return RuntimeValue.FromBoxed(GetPropertyValue(primitiveConstructor, get.Name.Lexeme));
 
         if (obj is ISharpTSGeneratorFunctionValue or SharpTSGenerator or SharpTSAsyncGenerator
-            or SharpTSIteratorObject or SharpTSMap or SharpTSSet or SharpTSSuppressedError or SharpTSArrayBuffer
+            or SharpTSIteratorObject or SharpTSMap or SharpTSWeakMap or SharpTSSet or SharpTSSuppressedError or SharpTSArrayBuffer
             or SharpTSSharedArrayBuffer or SharpTSDomException or SharpTSDate)
             return RuntimeValue.FromBoxed(GetPropertyValue(obj, get.Name.Lexeme));
 
@@ -2817,6 +2825,8 @@ public partial class Interpreter
                 return GetSymbolPrototype();
             if (memberName == "prototype" && ctor.Name == BuiltInNames.Date)
                 return GetDatePrototype();
+            if (memberName == "prototype" && ctor.Name is BuiltInNames.Map or BuiltInNames.WeakMap)
+                return GetMapPrototype(ctor.Name == BuiltInNames.WeakMap);
             var ctorMember = ctor.GetMember(memberName);
             if (ctorMember is BuiltInMethod intrinsicMethod && GetPromiseConstructorState(ctor) is { } promiseRealm)
                 ctorMember = promiseRealm.LocalizeMethod(intrinsicMethod);

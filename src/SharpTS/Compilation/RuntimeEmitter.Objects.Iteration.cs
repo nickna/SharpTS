@@ -62,13 +62,10 @@ public partial class RuntimeEmitter
     );
 
     private readonly record struct ObjectFromEntriesInputs(
-        EmittedErrorRuntime Errors,
         EmittedDescriptorStorageRuntime DescriptorStorage,
         MethodBuilder GetWithReceiver,
         MethodBuilder ToPropertyKey,
-        CollectionConsumerInputs Iteration,
-        EmittedSymbolRuntime Symbols,
-        Type UndefinedType
+        CollectionConsumerInputs Iteration
     );
 
     private readonly record struct ArrayDestructureInputs(Type SymbolType,
@@ -1784,7 +1781,7 @@ public partial class RuntimeEmitter
             "ObjectFromEntries",
             MethodAttributes.Public | MethodAttributes.Static,
             _types.DictionaryStringObject,
-            [_types.Object, inputs.Symbols.Type, _types.Type]
+            [_types.Object, inputs.Iteration.Symbols.Type, _types.Type]
         );
         objectOperations.FromEntries = method;
 
@@ -1801,31 +1798,8 @@ public partial class RuntimeEmitter
         EmitCollectionConsumerLoop(il, inputs.Iteration,
             () => il.Emit(OpCodes.Ldarg_0), (entryLocal, _) =>
             {
-                var throwLabel = il.DefineLabel();
-                var validEntry = il.DefineLabel();
-                // Entries must be objects, but need not be arrays or have a length.
-                il.Emit(OpCodes.Ldloc, entryLocal);
-                il.Emit(OpCodes.Brfalse, throwLabel);
-                foreach (var primitive in new[] { _types.Boolean, _types.Double, _types.String,
-                             _types.BigInteger, inputs.Symbols.Type, inputs.UndefinedType })
-                {
-                    il.Emit(OpCodes.Ldloc, entryLocal);
-                    il.Emit(OpCodes.Isinst, primitive);
-                    il.Emit(OpCodes.Brtrue, throwLabel);
-                }
-
-                // Ordinary Get invokes indexed/inherited accessors with the entry receiver.
-                // Read both slots before coercing the key.
-                il.Emit(OpCodes.Ldloc, entryLocal);
-                il.Emit(OpCodes.Ldstr, "0");
-                il.Emit(OpCodes.Ldloc, entryLocal);
-                il.Emit(OpCodes.Call, inputs.GetWithReceiver);
-                il.Emit(OpCodes.Stloc, keyValueLocal);
-                il.Emit(OpCodes.Ldloc, entryLocal);
-                il.Emit(OpCodes.Ldstr, "1");
-                il.Emit(OpCodes.Ldloc, entryLocal);
-                il.Emit(OpCodes.Call, inputs.GetWithReceiver);
-                il.Emit(OpCodes.Stloc, valueLocal);
+                EmitReadCollectionEntry(il, inputs.Iteration, inputs.GetWithReceiver,
+                    "Object.fromEntries()", entryLocal, keyValueLocal, valueLocal);
 
                 il.Emit(OpCodes.Ldloc, keyValueLocal);
                 il.Emit(OpCodes.Call, inputs.ToPropertyKey);
@@ -1834,7 +1808,7 @@ public partial class RuntimeEmitter
                 var stringKeyLabel = il.DefineLabel();
                 var storedLabel = il.DefineLabel();
                 il.Emit(OpCodes.Ldloc, keyLocal);
-                il.Emit(OpCodes.Isinst, inputs.Symbols.Type);
+                il.Emit(OpCodes.Isinst, inputs.Iteration.Symbols.Type);
                 il.Emit(OpCodes.Brfalse, stringKeyLabel);
                 il.Emit(OpCodes.Newobj, inputs.DescriptorStorage.DescriptorConstructor);
                 il.Emit(OpCodes.Stloc, symbolDescriptorLocal);
@@ -1842,7 +1816,7 @@ public partial class RuntimeEmitter
                 il.Emit(OpCodes.Ldloc, valueLocal);
                 il.Emit(OpCodes.Callvirt, inputs.DescriptorStorage.DescriptorValue.GetSetMethod()!);
                 il.Emit(OpCodes.Ldloc, resultLocal);
-                il.Emit(OpCodes.Call, inputs.Symbols.GetStorage);
+                il.Emit(OpCodes.Call, inputs.Iteration.Symbols.GetStorage);
                 il.Emit(OpCodes.Ldloc, keyLocal);
                 il.Emit(OpCodes.Ldloc, symbolDescriptorLocal);
                 il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.DictionaryObjectObject, "set_Item", _types.Object, _types.Object));
@@ -1855,12 +1829,6 @@ public partial class RuntimeEmitter
                 il.Emit(OpCodes.Ldloc, valueLocal);
                 il.Emit(OpCodes.Callvirt, _types.GetMethod(dictType, "set_Item", _types.String, _types.Object));
                 il.MarkLabel(storedLabel);
-
-                il.Emit(OpCodes.Br, validEntry);
-                il.MarkLabel(throwLabel);
-                GuestErrorEmitter.ThrowError(il, inputs.Errors.CreateException, inputs.Errors.TypeErrorConstructor,
-                    "Object.fromEntries() requires entry objects");
-                il.MarkLabel(validEntry);
             });
 
         il.Emit(OpCodes.Ldloc, resultLocal);

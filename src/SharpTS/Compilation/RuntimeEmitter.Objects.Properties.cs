@@ -13,7 +13,7 @@ public partial class RuntimeEmitter
         // Other CLR types and emitted native types keep their reflected members.
         Type[] constructors = [_types.Double, _types.String, _types.Boolean, _types.Object,
             _types.IListOfObject, _types.DictionaryObjectObject, _types.HashSetOfObject,
-            _types.ConditionalWeakTableObjectObject, _types.WeakReferenceObject,
+            _types.ConditionalWeakTableObjectObject, _types.ConditionalWeakTableObjectString, _types.WeakReferenceObject,
             _types.ObjectArray, _types.TaskOfObject, _types.BigInteger];
         foreach (var constructor in constructors)
         {
@@ -1597,7 +1597,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ret);
     }
 
-    private void EmitGetMapProperty(TypeBuilder typeBuilder, EmittedMapRuntime map, FieldInfo undefinedInstance)
+    private void EmitGetMapProperty(TypeBuilder typeBuilder, EmittedMapRuntime map, MethodInfo reflectGet)
     {
         // GetMapProperty(map: Dictionary<object,object>, name: string) -> object?
         // Returns size as double, or a $BoundMapMethod wrapper for known Map methods.
@@ -1642,8 +1642,11 @@ public partial class RuntimeEmitter
             il.MarkLabel(skipLabel);
         }
 
-        // Missing JavaScript properties use the guest undefined sentinel.
-        il.Emit(OpCodes.Ldsfld, undefinedInstance);
+        // Live prototype methods must remain unbound on ordinary reads.
+        il.Emit(OpCodes.Ldsfld, map.Prototype);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Call, reflectGet);
         il.Emit(OpCodes.Ret);
 
         // size case: return (double)map.Count
@@ -1861,6 +1864,12 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Isinst, _types.DictionaryObjectObject);
         il.Emit(OpCodes.Brtrue, collectionDescriptorRead);
+        if (inputs.WeakMap is not null)
+        {
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Isinst, _types.ConditionalWeakTableObjectObject);
+            il.Emit(OpCodes.Brtrue, collectionDescriptorRead);
+        }
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Isinst, _types.HashSetOfObject);
         il.Emit(OpCodes.Brfalse, noCollectionDescriptor);
@@ -2020,16 +2029,9 @@ public partial class RuntimeEmitter
         );
         il.MarkLabel(notListLabel);
 
-        // WeakMap and WeakSet share ConditionalWeakTable<object,object> as
-        // their emitted representation. Their distinct method names resolve
-        // the ambiguous receiver brand; has/delete have identical semantics.
+        // Distinct table types keep the prototype and method surfaces separate.
         if (inputs.WeakMap is not null || inputs.WeakSet is not null)
         {
-            var notWeakCollectionLabel = il.DefineLabel();
-            il.Emit(OpCodes.Ldarg_0);
-            il.Emit(OpCodes.Isinst, _types.ConditionalWeakTableObjectObject);
-            il.Emit(OpCodes.Brfalse, notWeakCollectionLabel);
-
             void EmitWeakMethod(string name, MethodBuilder helper, int length)
             {
                 var next = il.DefineLabel();
@@ -2041,21 +2043,36 @@ public partial class RuntimeEmitter
                 il.MarkLabel(next);
             }
 
-            if (inputs.WeakMap is not null)
+            if (inputs.WeakMap is { } weakMap)
             {
-                EmitWeakMethod("get", inputs.WeakMap!.Get, 1);
-                EmitWeakMethod("set", inputs.WeakMap!.Set, 2);
+                var notWeakMap = il.DefineLabel();
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Isinst, _types.ConditionalWeakTableObjectObject);
+                il.Emit(OpCodes.Brfalse, notWeakMap);
+                EmitWeakMethod("get", weakMap.Get, 1);
+                EmitWeakMethod("set", weakMap.Set, 2);
+                EmitWeakMethod("has", weakMap.Has, 1);
+                EmitWeakMethod("delete", weakMap.Delete, 1);
+                il.Emit(OpCodes.Ldsfld, weakMap.Prototype);
+                il.Emit(OpCodes.Ldarg_1);
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Call, inputs.Reflect.Get);
+                il.Emit(OpCodes.Ret);
+                il.MarkLabel(notWeakMap);
             }
-            if (inputs.WeakSet is not null)
-                EmitWeakMethod("add", inputs.WeakSet!.Add, 1);
-
-            var sharedHas = inputs.WeakMap is not null ? inputs.WeakMap!.Has : inputs.WeakSet!.Has;
-            var sharedDelete = inputs.WeakMap is not null ? inputs.WeakMap!.Delete : inputs.WeakSet!.Delete;
-            EmitWeakMethod("has", sharedHas, 1);
-            EmitWeakMethod("delete", sharedDelete, 1);
-            il.Emit(OpCodes.Ldsfld, inputs.UndefinedInstance);
-            il.Emit(OpCodes.Ret);
-            il.MarkLabel(notWeakCollectionLabel);
+            if (inputs.WeakSet is { } weakSet)
+            {
+                var notWeakSet = il.DefineLabel();
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Isinst, _types.ConditionalWeakTableObjectString);
+                il.Emit(OpCodes.Brfalse, notWeakSet);
+                EmitWeakMethod("add", weakSet.Add, 1);
+                EmitWeakMethod("has", weakSet.Has, 1);
+                EmitWeakMethod("delete", weakSet.Delete, 1);
+                il.Emit(OpCodes.Ldsfld, inputs.UndefinedInstance);
+                il.Emit(OpCodes.Ret);
+                il.MarkLabel(notWeakSet);
+            }
         }
 
         if (inputs.WeakRef is not null)
@@ -2693,21 +2710,25 @@ public partial class RuntimeEmitter
                 il.MarkLabel(notRegExpLabel);
             }
 
+            if (inputs.Map is { } mapPrototype)
+                EmitNativeConstructorPrototype(_types.DictionaryObjectObject, mapPrototype.Prototype);
+            if (inputs.WeakMap is { } weakMapPrototype)
+                EmitNativeConstructorPrototype(_types.ConditionalWeakTableObjectObject, weakMapPrototype.Prototype);
             if (inputs.ArrayBuffer is { } arrayBufferPrototype)
-                EmitArrayBufferPrototype(arrayBufferPrototype.Type, arrayBufferPrototype.PrototypeField);
+                EmitNativeConstructorPrototype(arrayBufferPrototype.Type, arrayBufferPrototype.PrototypeField);
             if (inputs.SharedArrayBuffer is { } sharedArrayBufferPrototype)
-                EmitArrayBufferPrototype(sharedArrayBufferPrototype.Type, sharedArrayBufferPrototype.PrototypeField);
+                EmitNativeConstructorPrototype(sharedArrayBufferPrototype.Type, sharedArrayBufferPrototype.PrototypeField);
 
-            void EmitArrayBufferPrototype(Type receiverType, FieldBuilder prototype)
+            void EmitNativeConstructorPrototype(Type receiverType, FieldBuilder prototype)
             {
-                var notArrayBufferPrototype = il.DefineLabel();
+                var nextConstructor = il.DefineLabel();
                 il.Emit(OpCodes.Ldarg_0);
                 il.Emit(OpCodes.Ldtoken, receiverType);
                 il.Emit(OpCodes.Call, _types.TypeGetTypeFromHandle);
-                il.Emit(OpCodes.Bne_Un, notArrayBufferPrototype);
+                il.Emit(OpCodes.Bne_Un, nextConstructor);
                 il.Emit(OpCodes.Ldsfld, prototype);
                 il.Emit(OpCodes.Ret);
-                il.MarkLabel(notArrayBufferPrototype);
+                il.MarkLabel(nextConstructor);
             }
 
             if (inputs.TypedArrays.Implementation is { } arrayPrototypes)
@@ -3361,6 +3382,29 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Call, inputs.Reflect.Get);
             il.Emit(OpCodes.Ret);
             il.MarkLabel(intrinsicTypedArrayMember);
+            // The Uint8Array conversions live on its prototype. Keep the original
+            // receiver when a user replaces a method with an accessor.
+            var otherTypedArrayMember = il.DefineLabel();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Isinst, inputs.TypedArrays.RequireImplementation().Uint8ArrayType);
+            il.Emit(OpCodes.Brfalse, otherTypedArrayMember);
+            var uint8Method = il.DefineLabel();
+            foreach (string name in Uint8ArrayPrototypeMembers)
+            {
+                il.Emit(OpCodes.Ldarg_1);
+                il.Emit(OpCodes.Ldstr, name);
+                il.Emit(OpCodes.Call, _types.GetMethod(_types.String, "op_Equality", _types.String, _types.String));
+                il.Emit(OpCodes.Brtrue, uint8Method);
+            }
+            il.Emit(OpCodes.Br, otherTypedArrayMember);
+            il.MarkLabel(uint8Method);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Call, inputs.TypedArrays.RequireImplementation().IntrinsicPrototype);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Call, inputs.Reflect.Get);
+            il.Emit(OpCodes.Ret);
+            il.MarkLabel(otherTypedArrayMember);
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Ldarg_1);
             il.Emit(OpCodes.Call, inputs.TypedArrays.RequireImplementation().GetMember);

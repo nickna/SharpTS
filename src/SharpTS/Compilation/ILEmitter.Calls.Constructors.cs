@@ -601,7 +601,14 @@ public partial class ILEmitter
         Type?[] guestTypes = [_ctx.Types.Double, _ctx.Types.Boolean, _ctx.Types.IListOfObject,
             _ctx.RuntimeFeatures?.UsesIteratorHelpers == true ? _ctx.Types.IEnumeratorOfObject : null,
             _ctx.Runtime.ArrayBuffer?.Type, _ctx.Runtime.SharedArrayBuffer?.Type,
+            _ctx.Runtime.WeakMap is null ? null : _ctx.Types.ConditionalWeakTableObjectObject,
             _ctx.Runtime.Promise is null ? null : _ctx.Types.TaskOfObject];
+        if (_ctx.Runtime.TypedArrays.Implementation is { } arrays)
+        {
+            IL.Emit(OpCodes.Ldloc, typeLocal);
+            IL.Emit(OpCodes.Call, arrays.IntrinsicPrototype);
+            IL.Emit(OpCodes.Brtrue, guestConstruction);
+        }
         foreach (var type in guestTypes)
         {
             if (type is null) continue;

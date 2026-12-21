@@ -65,13 +65,24 @@ the constraint for each member. An invalid argument produces TS2344.
 | Core objects | ✅ | Object/Array/String/Number/Boolean/BigInt/Symbol/Math/JSON/Reflect APIs used by the maintained suite |
 | JSON source and raw values | ✅ | Both engines preserve primitive token text for revivers and support exact round trips with `JSON.rawJSON` and `JSON.isRawJSON`. [Library availability](docs/execution-modes.md#json-source-text-and-raw-values) |
 | `Array.fromAsync` | ✅ | Both engines collect async iterables, sync iterables and array-like inputs sequentially. [Ordering and compiled limitations](docs/execution-modes.md#collecting-values-with-arrayfromasync) |
-| Collections | ✅ | Map, Set, WeakMap, WeakSet, iterators, and async iterators |
+| Collections | ✅ | Map, Set, WeakMap, WeakSet, iterators, and async iterators. Map and WeakMap support `getOrInsert` and `getOrInsertComputed`. |
 | Date, RegExp, and Intl | ✅ | Broad current surface; locale results follow the host .NET globalization data. |
 | Binary data | ✅ | ArrayBuffer, SharedArrayBuffer, DataView, typed arrays, Atomics |
+| Uint8Array text conversions | ⚠️ | `fromHex`, `fromBase64`, `toHex`, `toBase64`, `setFromHex` and `setFromBase64` work in both modes. Subclassing Uint8Array remains unsupported. |
 | Promises and scheduling | ✅ | Promise combinators, timers, microtasks, abort signals/controllers |
 | Web-shaped APIs | ✅ | URL, URLSearchParams, TextEncoder/Decoder, fetch primitives, streams, Blob, FormData |
 | `eval` | ⚠️ | Direct lexical eval in the interpreter; compiled mode uses indirect runtime eval and cannot see compiled locals. |
 | `Function` constructor | ⚠️ | Zero-argument construction and a bounded `return this` global-discovery body work in both modes; all other source construction is rejected. See the [execution contract](docs/execution-modes.md#function-construction). |
+
+Map and WeakMap insertion methods keep an existing entry even if its value is `undefined`.
+`getOrInsertComputed` validates its callback on every call and invokes it only for a missing
+key. A successful callback supplies the final value, including when it inserted the same key
+itself. If it throws, its own changes remain visible.
+
+Uint8Array conversions support the standard and URL-safe Base64 alphabets, optional output
+padding and the `loose`, `strict` and `stop-before-partial` decoding modes. The two
+`setFrom` methods return `{ read, written }` and write only inside the target view.
+Complete chunks written before a syntax error stay in the view.
 
 ## 4. Node.js built-in modules
 
