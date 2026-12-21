@@ -1780,6 +1780,9 @@ public partial class Interpreter : IDisposable
     /// <param name="typeMap">Optional type map from static analysis</param>
     public void InterpretModules(List<ParsedModule> modules, ModuleResolver resolver, TypeMap? typeMap = null)
     {
+        foreach (var module in modules)
+            module.EnsureRuntimeImportsSupported();
+
         _typeMap = typeMap;
         _moduleResolver = resolver;
 
@@ -2141,7 +2144,7 @@ public partial class Interpreter : IDisposable
             if (stmt is Stmt.Import import)
             {
                 // Skip type-only imports entirely - they have no runtime binding
-                if (import.IsTypeOnly)
+                if (!import.HasRuntimeBinding)
                     continue;
 
                 string importedPath = _moduleResolver!.ResolveRuntimeModulePath(
@@ -2241,7 +2244,7 @@ public partial class Interpreter : IDisposable
     /// </summary>
     private ExecutionResult ExecuteExport(Stmt.Export export)
     {
-        if (export.IsTypeOnly)
+        if (!export.HasRuntimeBinding)
             return ExecutionResult.Success();
 
         // Handle export = assignment (CommonJS-style)

@@ -29,6 +29,30 @@ public class ParsedModule
     /// </summary>
     public List<Stmt> Statements { get; }
 
+    // Ambient declarations provide types, but no loader. Check the entire
+    // executable graph before evaluating dependencies or emitting any IL.
+    internal void EnsureRuntimeImportsSupported()
+    {
+        if (IsDeclarationFile) return;
+        foreach (var statement in Statements)
+        {
+            switch (statement)
+            {
+                case Stmt.Import { ImportAttributes.Count: > 0, HasRuntimeBinding: true } import:
+                    Reject(import.ModulePath, import.Keyword.Line);
+                    break;
+                case Stmt.Export { ImportAttributes.Count: > 0, HasRuntimeBinding: true, FromModulePath: { } path } export:
+                    Reject(path, export.Keyword.Line);
+                    break;
+            }
+        }
+
+        void Reject(string specifier, int line) =>
+            throw new NotSupportedException(
+                $"Module Error at {Path}:{line}: Loading '{specifier}' with import attributes is not supported at runtime. " +
+                "Use --noEmit for type checking or --emitDeclarationOnly for declarations.");
+    }
+
     /// <summary>Source tokens retained with this parse, empty for synthetic modules.</summary>
     public IReadOnlyList<Token> Tokens { get; set; } = [];
 
@@ -225,7 +249,7 @@ public class ParsedModule
 
     /// <summary>
     /// Module augmentations declared in this file (declare module 'path' { ... }).
-    /// Key: the module path string (as specified in the declare module statement).
+    /// Key: the module path, or a canonical key for patterns and attributed declarations.
     /// Value: list of member statements from the augmentation block.
     /// </summary>
     public Dictionary<string, List<Stmt>> ModuleAugmentations { get; } = [];
@@ -238,7 +262,8 @@ public class ParsedModule
 
     /// <summary>
     /// Ambient module declarations (for packages without source).
-    /// Key: module specifier (e.g., 'lodash'), Value: member statements.
+    /// Ordinary module specifiers (e.g., 'lodash') are keyed by name. Patterns and
+    /// attributed declarations use <see cref="ModuleResolver.AmbientModuleKey"/>.
     /// These provide type information for external packages.
     /// </summary>
     public Dictionary<string, List<Stmt>> AmbientModules { get; } = [];

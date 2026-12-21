@@ -397,6 +397,9 @@ public abstract record Stmt
         /// <summary>Actual ambient var keyword, retained separately from legacy ambient merge behavior.</summary>
         public bool IsAmbientVar { get; init; }
 
+        /// <summary>Ambient const declarations use Var because they have no initializer.</summary>
+        public bool IsAmbientConst { get; init; }
+
         /// <summary>
         /// A synthetic matched-value spill awaiting an undefined-only destructuring default. Keep its
         /// guest value in object storage even when the initializer is statically numeric (#2752).
@@ -669,13 +672,15 @@ public abstract record Stmt
     /// <param name="NamespaceImport">Namespace import: * as Module</param>
     /// <param name="ModulePath">Module path: './file' or 'lodash'</param>
     /// <param name="IsTypeOnly">True for 'import type ...' - type-only imports are erased at runtime</param>
+    /// <param name="ImportAttributes">Decoded attributes, or null when there is no with clause.</param>
     public record Import(
         Token Keyword,
         List<ImportSpecifier>? NamedImports,
         Token? DefaultImport,
         Token? NamespaceImport,
         string ModulePath,
-        bool IsTypeOnly = false
+        bool IsTypeOnly = false,
+        IReadOnlyDictionary<string, string>? ImportAttributes = null
     ) : Stmt
     {
         /// <summary>
@@ -685,6 +690,12 @@ public abstract record Stmt
         /// buffers (tests, LSP hover) still check .tsx content.
         /// </summary>
         public bool IsSynthesizedJsxRuntime { get; init; } = false;
+
+        // Both "import type { T }" and "import { type T }" erase the
+        // dependency. Keep the original syntax for declaration emission.
+        internal bool HasRuntimeBinding => !IsTypeOnly &&
+            (DefaultImport is not null || NamespaceImport is not null ||
+             NamedImports is not { Count: > 0 } || NamedImports.Any(specifier => !specifier.IsTypeOnly));
     }
 
     /// <summary>
@@ -708,6 +719,7 @@ public abstract record Stmt
     /// <param name="NamespaceExportName">Namespace re-export alias: export * as ns from './file'</param>
     /// <param name="IsTypeOnly">True for a statement-level <c>export type</c>.</param>
     /// <param name="GlobalNamespaceName">UMD global alias: export as namespace Name</param>
+    /// <param name="ImportAttributes">Decoded attributes on a re-export, or null when omitted.</param>
     public record Export(
         Token Keyword,
         Stmt? Declaration,
@@ -718,8 +730,13 @@ public abstract record Stmt
         Expr? ExportAssignment = null,
         Token? NamespaceExportName = null,
         bool IsTypeOnly = false,
-        Token? GlobalNamespaceName = null
-    ) : Stmt;
+        Token? GlobalNamespaceName = null,
+        IReadOnlyDictionary<string, string>? ImportAttributes = null
+    ) : Stmt
+    {
+        internal bool HasRuntimeBinding => !IsTypeOnly &&
+            (NamedExports is not { Count: > 0 } || NamedExports.Any(specifier => !specifier.IsTypeOnly));
+    }
 
     /// <summary>
     /// Individual export specifier: { x } or { x as y }
@@ -750,12 +767,18 @@ public abstract record Stmt
     /// <param name="ModulePath">Target module path string</param>
     /// <param name="Members">Declarations inside the block (interfaces, functions, vars, etc.)</param>
     /// <param name="IsAugmentation">True if augmenting existing module, false if ambient declaration</param>
+    /// <param name="ImportAttributes">Required import attributes, or null when omitted.</param>
     public record DeclareModule(
         Token Keyword,
         string ModulePath,
         List<Stmt> Members,
-        bool IsAugmentation = false
-    ) : Stmt;
+        bool IsAugmentation = false,
+        IReadOnlyDictionary<string, string>? ImportAttributes = null
+    ) : Stmt
+    {
+        /// <summary>A shorthand declaration has no body, unlike an explicitly empty module.</summary>
+        public bool IsBodyless { get; init; }
+    }
 
     /// <summary>
     /// Global augmentation: declare global { ... }

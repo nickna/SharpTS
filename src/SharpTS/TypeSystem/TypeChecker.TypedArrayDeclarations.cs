@@ -121,6 +121,14 @@ public partial class TypeChecker
 
     private TypeInfo? TypedArrayConversionMember(Expr? receiver, TypeInfo type, string name, int? line)
     {
+        // Constructed views keep their intrinsic representation. Resolve copy
+        // and view methods from the selected declaration so slice gets a fresh
+        // ArrayBuffer while subarray retains the constructor's buffer argument.
+        if (name is "slice" or "subarray" &&
+            type is TypeInfo.TypedArray { DeclaredDefinition: TypeInfo.GenericInterface viewDefinition, BufferType: { } buffer } &&
+            FlattenInstantiatedInterface(new(viewDefinition, [buffer])) is { } view)
+            return ResolveNamedInterfaceMember(view, name);
+
         if (name is not ("fromHex" or "fromBase64" or "toHex" or "toBase64" or "setFromHex" or "setFromBase64"))
             return null;
         if (type is TypeInfo.TypedArray array)
@@ -251,8 +259,10 @@ public partial class TypeChecker
             buffer = null;
             return false;
         }
+        // A method such as slice can refer to ArrayBuffer before later lib
+        // fragments finish merging its declaration.
         buffer = type is TypeInfo.InstantiatedGeneric { TypeArguments.Count: 1 } explicitType
-            ? explicitType.TypeArguments[0]
+            ? RefreshCompletedInterfaceBinding(explicitType.TypeArguments[0])
             : definition is TypeInfo.GenericInterface { TypeParams.Count: 1 } generic
                 ? generic.TypeParams[0] : null;
         return true;

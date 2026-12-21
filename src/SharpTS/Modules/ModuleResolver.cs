@@ -44,6 +44,7 @@ public class ModuleResolver
     private readonly HashSet<string> _loadingScriptRefs = [];  // For circular script reference detection
     private readonly Dictionary<string, ModulePackageJson?> _packageJsonCache = [];
     private readonly Dictionary<string, string> _ambientModulePaths = new(StringComparer.Ordinal);
+    private readonly List<AmbientPattern> _ambientPatterns = [];
     private readonly StdlibProviderChain _stdlibChain;
     private readonly TypeScriptProgramOptions _programOptions;
     internal bool HasExplicitLibrarySelection => _programOptions.Lib is not null;
@@ -242,11 +243,34 @@ public class ModuleResolver
     /// conditions). Defaults to <see cref="ResolutionKind.Esm"/> — call sites that represent a
     /// <c>require()</c> or literal CJS specifier should pass <see cref="ResolutionKind.Cjs"/>
     /// so dual-export packages route to the correct entry.</param>
+    /// <param name="importAttributes">The import or re-export's literal attribute values.</param>
     /// <returns>Absolute path to the resolved module</returns>
     /// <exception cref="Exception">If the module cannot be found</exception>
-    public string ResolveModulePath(string specifier, string currentModulePath, ResolutionKind kind = ResolutionKind.Esm)
-        => ResolveModulePathCore(
-            specifier, currentModulePath, kind, _programOptions.PreferDeclarationFiles);
+    public string ResolveModulePath(
+        string specifier, string currentModulePath, ResolutionKind kind = ResolutionKind.Esm,
+        IReadOnlyDictionary<string, string>? importAttributes = null)
+    {
+        ThrowIfCancellationRequested();
+        bool preferDeclarations = _programOptions.PreferDeclarationFiles;
+        bool usePatterns = preferDeclarations && _ambientPatterns.Count != 0
+            && !currentModulePath.StartsWith(EmbeddedStdlibProvider.VirtualPathPrefix, StringComparison.Ordinal)
+            && !DotNetImports.IsDotNetSpecifier(specifier) && !DotNetExtensionImports.IsSpecifier(specifier);
+        // With attributes a matching pattern can override even an exact
+        // module. Ordinary references prefer the exact or physical module.
+        if (usePatterns && importAttributes is { Count: > 0 } &&
+            MatchAmbientPattern(specifier, importAttributes) is { } attributed)
+            return attributed;
+        try
+        {
+            return ResolveModulePathCore(specifier, currentModulePath, kind, preferDeclarations);
+        }
+        catch (ModuleResolutionException ex) when (usePatterns && ex.Reason == ModuleResolutionFailure.NotFound
+            && importAttributes is not { Count: > 0 })
+        {
+            if (MatchAmbientPattern(specifier, null) is { } fallback) return fallback;
+            throw;
+        }
+    }
 
     /// <summary>
     /// Resolves the executable target for an import. Unlike <see cref="ResolveModulePath"/>,
@@ -1104,7 +1128,8 @@ public class ModuleResolver
                     ParsedModule importedModule;
                     try
                     {
-                        string importedPath = ResolveModulePath(import.ModulePath, absolutePath);
+                        string importedPath = ResolveModulePath(import.ModulePath, absolutePath,
+                            importAttributes: import.ImportAttributes);
                         importedModule = LoadModule(importedPath, decoratorMode);
                     }
                     catch (ModuleResolutionException ex) when (CanRecoverResolutionFailure(ex))
@@ -1133,7 +1158,8 @@ public class ModuleResolver
                         module.Dependencies.Add(importedModule);
                     }
                     if (!module.IsDeclarationFile &&
-                        ImportHasRuntimeBinding(import) &&
+                        import.HasRuntimeBinding &&
+                        import.ImportAttributes is not { Count: > 0 } &&
                         importedModule.IsDeclarationFile)
                     {
                         TryAddRuntimeDependency(
@@ -1153,7 +1179,8 @@ public class ModuleResolver
                     string reexportPath;
                     try
                     {
-                        reexportPath = ResolveModulePath(export.FromModulePath, absolutePath);
+                        reexportPath = ResolveModulePath(export.FromModulePath, absolutePath,
+                            importAttributes: export.ImportAttributes);
                     }
                     catch (ModuleResolutionException ex) when (CanRecoverResolutionFailure(ex))
                     {
@@ -1173,7 +1200,8 @@ public class ModuleResolver
                         module.Dependencies.Add(reexportedModule);
                     }
                     if (!module.IsDeclarationFile &&
-                        ExportHasRuntimeBinding(export) &&
+                        export.HasRuntimeBinding &&
+                        export.ImportAttributes is not { Count: > 0 } &&
                         reexportedModule.IsDeclarationFile)
                     {
                         TryAddRuntimeDependency(
@@ -1247,25 +1275,6 @@ public class ModuleResolver
             return true;
         return _stdlibChain.TryResolve(specifier, out var resolved)
             && resolved is not null;
-    }
-
-    private static bool ImportHasRuntimeBinding(Stmt.Import import)
-    {
-        if (import.IsTypeOnly)
-            return false;
-        if (import.DefaultImport is not null || import.NamespaceImport is not null)
-            return true;
-        if (import.NamedImports is null)
-            return true; // Side-effect import.
-        return import.NamedImports.Any(specifier => !specifier.IsTypeOnly);
-    }
-
-    private static bool ExportHasRuntimeBinding(Stmt.Export export)
-    {
-        if (export.IsTypeOnly)
-            return false;
-        return export.NamedExports is null ||
-               export.NamedExports.Any(specifier => !specifier.IsTypeOnly);
     }
 
     internal bool CanRecoverResolutionFailure(ModuleResolutionException exception) =>
@@ -1360,7 +1369,7 @@ public class ModuleResolver
                 ThrowIfCancellationRequested();
                 if (stmt is Stmt.Import import)
                 {
-                    var importedPath = ResolveModulePath(import.ModulePath, virtualPath);
+                    var importedPath = ResolveModulePath(import.ModulePath, virtualPath, importAttributes: import.ImportAttributes);
                     var importedModule = LoadModule(importedPath, decoratorMode);
                     importedModule.IsScript = false;
                     if (!module.Dependencies.Contains(importedModule))
@@ -1368,7 +1377,7 @@ public class ModuleResolver
                 }
                 else if (stmt is Stmt.Export export && export.FromModulePath != null)
                 {
-                    var reexportPath = ResolveModulePath(export.FromModulePath, virtualPath);
+                    var reexportPath = ResolveModulePath(export.FromModulePath, virtualPath, importAttributes: export.ImportAttributes);
                     var reexportedModule = LoadModule(reexportPath, decoratorMode);
                     reexportedModule.IsScript = false;
                     if (!module.Dependencies.Contains(reexportedModule))
@@ -1536,6 +1545,60 @@ public class ModuleResolver
         return result;
     }
 
+    private sealed record AmbientPattern(
+        string Name, int Star, IReadOnlyDictionary<string, string> Requirements, string Path)
+    {
+        public int PrefixLength => Star < 0 ? Name.Length : Star;
+
+        public bool Matches(string specifier) => Star < 0 ? specifier == Name
+            : specifier.Length >= Name.Length - 1
+                && specifier.AsSpan().StartsWith(Name.AsSpan(0, Star), StringComparison.Ordinal)
+                && specifier.AsSpan().EndsWith(Name.AsSpan(Star + 1), StringComparison.Ordinal);
+
+        public bool Accepts(IReadOnlyDictionary<string, string>? attributes)
+            => Requirements.Count == 0 || attributes is not null && Requirements.All(
+                pair => attributes.TryGetValue(pair.Key, out var value) && value == pair.Value);
+    }
+
+    private string? MatchAmbientPattern(string specifier, IReadOnlyDictionary<string, string>? attributes)
+    {
+        var candidates = _ambientPatterns.Where(pattern => pattern.Matches(specifier) &&
+            pattern.Accepts(attributes)).ToArray();
+
+        // TypeScript 7.1 eliminates strict supertypes first. A larger set of
+        // unrelated keys does not outrank a smaller, incomparable requirement.
+        // Remaining ties use longest prefix, then original declaration order.
+        AmbientPattern? best = null;
+        foreach (var candidate in candidates)
+        {
+            ThrowIfCancellationRequested();
+            if (candidates.Any(other => other.Requirements.Count > candidate.Requirements.Count
+                && candidate.Accepts(other.Requirements)))
+                continue;
+            if (best is null || candidate.PrefixLength > best.PrefixLength)
+                best = candidate;
+        }
+        return best?.Path;
+    }
+
+    // Length prefixes keep literal separators in attribute names/values
+    // unambiguous. Preserve ordinary exact module names in public lookups.
+    internal static string AmbientModuleKey(Stmt.DeclareModule declaration)
+    {
+        string name = declaration.ModulePath;
+        var attributes = declaration.ImportAttributes;
+        if (!name.Contains('*') && attributes is not { Count: > 0 }) return name;
+
+        var key = new System.Text.StringBuilder("*");
+        key.Append(name.Length).Append(':').Append(name);
+        if (attributes is not null)
+        {
+            foreach (var (keyName, value) in attributes.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+                key.Append(keyName.Length).Append(':').Append(keyName).Append(value.Length).Append(':').Append(value);
+        }
+        return key.ToString();
+    }
+
     /// <summary>
     /// Registers <c>declare module "name"</c> blocks from declaration roots as synthetic
     /// type-only modules, allowing imports to resolve without a runtime package.
@@ -1556,7 +1619,9 @@ public class ModuleResolver
                     continue;
                 }
 
-                string virtualPath = AmbientModulePrefix + declaration.ModulePath;
+                int star = declaration.ModulePath.IndexOf('*');
+                if (star != declaration.ModulePath.LastIndexOf('*')) continue;
+                string virtualPath = AmbientModulePrefix + AmbientModuleKey(declaration);
                 if (!_moduleCache.TryGetValue(virtualPath, out var module))
                 {
                     module = new ParsedModule(virtualPath, [])
@@ -1568,10 +1633,14 @@ public class ModuleResolver
                         IsDeclarationFile = true,
                         // A bodyless ambient module is TypeScript's wildcard declaration for an
                         // untyped package. CJS-style `any` imports model that contract exactly.
-                        IsCommonJs = declaration.Members.Count == 0,
+                        IsCommonJs = declaration.IsBodyless,
                     };
                     _moduleCache[virtualPath] = module;
-                    _ambientModulePaths[declaration.ModulePath] = virtualPath;
+                    if (star < 0 && declaration.ImportAttributes is not { Count: > 0 })
+                        _ambientModulePaths[declaration.ModulePath] = virtualPath;
+                    else
+                        _ambientPatterns.Add(new(declaration.ModulePath, star,
+                            declaration.ImportAttributes ?? FrozenDictionary<string, string>.Empty, virtualPath));
                 }
                 foreach (Stmt member in declaration.Members)
                 {
@@ -1996,7 +2065,7 @@ public class ModuleResolver
         return module;
     }
 
-    private static bool IsDeclarationFilePath(string path) =>
+    internal static bool IsDeclarationFilePath(string path) =>
         path.EndsWith(".d.ts", StringComparison.OrdinalIgnoreCase)
         || path.EndsWith(".d.mts", StringComparison.OrdinalIgnoreCase)
         || path.EndsWith(".d.cts", StringComparison.OrdinalIgnoreCase);
@@ -2011,6 +2080,7 @@ public class ModuleResolver
     {
         _moduleCache.Clear();
         _ambientModulePaths.Clear();
+        _ambientPatterns.Clear();
     }
 
     /// <summary>

@@ -6,6 +6,33 @@ namespace SharpTS.Tests.TypeCheckerTests;
 
 public sealed class Uint8ArrayConversionTypeTests
 {
+    [Fact]
+    public void ConstructedViewsKeepConversionsFromTheSelectedLibrary()
+    {
+        const string source = """
+            const bytes = new Uint8Array([1, 2]);
+            const text: string = bytes.slice().toHex();
+            const base64: string = bytes.subarray(1).toBase64();
+            const badHex: number = bytes.slice().toHex();
+            const badBase64: number = bytes.subarray(1).toBase64();
+            """;
+        Assert.Equal([4, 5], Check(source, "es2026"));
+        Assert.Equal([2, 3, 4, 5], Check(source, "es2025"));
+    }
+
+    [Fact]
+    public void SliceCopiesToAnArrayBufferWhileSubarraySharesTheOriginalBuffer()
+    {
+        const string source = """
+            const bytes = new Uint8Array(new SharedArrayBuffer(8));
+            const copy: Uint8Array<ArrayBuffer> = bytes.slice();
+            const view: Uint8Array<SharedArrayBuffer> = bytes.subarray(1);
+            const badCopy: Uint8Array<SharedArrayBuffer> = bytes.slice();
+            const badView: Uint8Array<ArrayBuffer> = bytes.subarray(1);
+            """;
+        Assert.Equal([4, 5], Check(source, "es2026"));
+    }
+
     [Theory]
     [InlineData("none")]
     [InlineData("default")]
@@ -60,13 +87,13 @@ public sealed class Uint8ArrayConversionTypeTests
         var options = profile switch
         {
             "none" => TypeScriptProgramOptions.Default with { NoLib = true },
-            "esnext" => TypeScriptProgramOptions.Default with { Lib = ["lib.esnext.d.ts", "lib.dom.d.ts"] },
+            "esnext" or "es2026" or "es2025" => TypeScriptProgramOptions.Default with { Lib = [$"lib.{profile}.d.ts", "lib.dom.d.ts"] },
             _ => TypeScriptProgramOptions.Default,
         };
         var resolver = new ModuleResolver(path, new Dictionary<string, string> { [path] = source }, options);
         var checker = new TypeChecker(TypeCheckerOptions.Strict with
         {
-            RespectLoadedLibraries = profile == "esnext", MaxErrors = 30
+            RespectLoadedLibraries = profile is "esnext" or "es2026" or "es2025", MaxErrors = 30
         });
         checker.CheckModules(resolver.GetModulesInOrder(resolver.LoadProgram(path)), resolver);
         return checker.GetDiagnostics().Select(d => d.Line).Distinct().ToArray();

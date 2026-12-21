@@ -3,6 +3,7 @@ using SharpTS.Configuration;
 using SharpTS.Declaration;
 using SharpTS.Diagnostics;
 using SharpTS.Modules;
+using SharpTS.Parsing;
 using SharpTS.References;
 using SharpTS.TypeSystem;
 
@@ -166,7 +167,16 @@ public static class ProjectCommandRunner
             .Where(path => !project.DeclarationFiles.Contains(path, PathComparer))
             .Select(path => resolver.LoadProgram(path, options.DecoratorMode))
             .ToArray();
-        var modules = resolver.GetModulesInOrder(declarationRoots.Concat(sourceRoots));
+        foreach (var root in sourceRoots.Where(root => root.IsDeclarationFile))
+            root.ReportDeclarationDiagnostics = true;
+
+        // The project's files/include list can contain ambient script roots
+        // (.d.ts or .ts) in addition to the packages selected by types/typeRoots.
+        // Visit their synthetic modules before consumers, regardless of file order.
+        var ambientRoots = sourceRoots.Where(root =>
+            root.IsScript && root.Statements.Any(statement => statement is Stmt.DeclareModule)).ToArray();
+        resolver.RegisterAmbientModuleDeclarations(ambientRoots);
+        var modules = resolver.GetModulesInOrder(declarationRoots.Concat(ambientRoots).Concat(sourceRoots));
 
         var checker = new TypeChecker(options.Checker)
             .WithSourceDiagnosticPolicy(options.CheckJs);

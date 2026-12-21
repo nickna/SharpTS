@@ -38,6 +38,7 @@ public abstract record NarrowingPath
         {
             PropertyAccess pa => IsPrefixOf(pa.Base),
             ElementAccess ea => IsPrefixOf(ea.Base),
+            SymbolAccess sa => IsPrefixOf(sa.Base),
             PrivateAccess pa => IsPrefixOf(pa.Base),
             _ => false
         };
@@ -104,6 +105,14 @@ public abstract record NarrowingPath
         public override string RootVariable => Base.RootVariable;
         public override int Depth => Base.Depth + 1;
         public override string ToString() => $"{Base}[{Index}]";
+    }
+
+    /// <summary>A stable symbol key is identified by its lexical declaration.</summary>
+    internal sealed record SymbolAccess(NarrowingPath Base, BindingSymbol Key) : NarrowingPath
+    {
+        public override string RootVariable => Base.RootVariable;
+        public override int Depth => Base.Depth + 1;
+        public override string ToString() => $"{Base}[{Key.Name}]";
     }
 }
 
