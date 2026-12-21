@@ -189,6 +189,7 @@ public sealed class EmittedBuiltInStaticDispatchRuntimeTests
         }
         var numbers = Owner(typeof(EmittedNumberRuntime), "IsNaN", "IsFinite", "IsInteger", "IsSafeInteger", "ParseInt", "ParseFloat");
         var arrays = Owner(typeof(EmittedArrayOperationsRuntime), "IsArray", "FromAdapter", "Of");
+        var iteratorHelpers = new EmittedIteratorHelpersRuntime { From = Stub("IteratorFrom") };
         var keys = Owner(typeof(EmittedObjectKeysRuntime), "Keys", "Names", "Symbols");
         var operations = Owner(typeof(EmittedObjectOperationsRuntime), "Values", "Entries", "FromEntries", "Assign", "Is", "GroupBy");
         var state = Owner(typeof(EmittedObjectStateRuntime), "Freeze", "Seal", "PreventExtensions", "IsExtensible", "IsFrozen", "IsSealed");
@@ -198,6 +199,7 @@ public sealed class EmittedBuiltInStaticDispatchRuntimeTests
         EmittedBufferRuntime? buffer = null;
         if (optional)
         {
+            iteratorHelpers.Concat = Stub("IteratorConcat");
             bigInt = Owner(typeof(EmittedBigIntImplementation), "AsIntN", "AsUintN");
             promise = Owner(typeof(EmittedPromiseRuntime), "ResolveStatic", "RejectStatic", "AllStatic", "AllKeyedStatic", "RaceStatic", "AllSettledStatic", "AllSettledKeyedStatic", "AnyStatic", "WithResolversStatic");
             typeof(EmittedPromiseRuntime).GetProperty("Type")!.SetValue(promise, typeof(decimal));
@@ -222,12 +224,12 @@ public sealed class EmittedBuiltInStaticDispatchRuntimeTests
         }
         var inputsType = typeof(RuntimeEmitter).GetNestedType("BuiltInStaticDispatchInputs", BindingFlags.NonPublic)!;
         var input = Assert.Single(inputsType.GetConstructors()).Invoke([
-            typeof(EmittedBuiltInStaticDispatchRuntimeTests).GetMethod(nameof(DescribeSuppliedMethod))!, arrays, numbers,
+            typeof(EmittedBuiltInStaticDispatchRuntimeTests).GetMethod(nameof(DescribeSuppliedMethod))!, arrays, numbers, iteratorHelpers,
             Stub("CharCode"), Stub("CodePoint"), Stub("Raw"), keys, operations, state, prototypes, descriptors, Stub("Own"),
             typeof(Uri), Stub("SymbolFor"), Stub("SymbolKeyFor"), bigInt, promise, typeof(Version), Stub("ErrorCheck"), date, map, null, buffer]);
         var emitter = new RuntimeEmitter(TypeProvider.Runtime);
         typeof(RuntimeEmitter).GetField("_features", Members)!.SetValue(emitter,
-            new RuntimeFeatureSet { UsesPromise = !optional, UsesMap = !optional });
+            new RuntimeFeatureSet { UsesPromise = !optional, UsesMap = !optional, UsesIteratorHelpers = !optional });
         var owner = new EmittedRuntime().BuiltInStatics;
         typeof(RuntimeEmitter).GetMethod("DefineLookupBuiltInStaticMember", Members)!.Invoke(emitter, [type, owner]);
         typeof(RuntimeEmitter).GetMethod("EmitLookupBuiltInStaticMemberBody", Members)!.Invoke(emitter, [owner, input]);
@@ -246,6 +248,8 @@ public sealed class EmittedBuiltInStaticDispatchRuntimeTests
         Assert.Null(Lookup(typeof(object), "missing"));
         if (optional)
         {
+            Assert.Equal("IteratorFrom:from:1", Lookup(typeof(IEnumerator<object>), "from"));
+            Assert.Equal("IteratorConcat:concat:0", Lookup(typeof(IEnumerator<object>), "concat"));
             Assert.Equal("EmittedBigIntImplementation_AsIntN:asIntN:2", Lookup(typeof(System.Numerics.BigInteger), "asIntN"));
             Assert.Equal("EmittedPromiseRuntime_ResolveStatic:resolve:1", Lookup(typeof(Task<object>), "resolve"));
             Assert.Equal("EmittedPromiseRuntime_ResolveStatic:resolve:1", Lookup(typeof(decimal), "resolve"));
@@ -265,6 +269,8 @@ public sealed class EmittedBuiltInStaticDispatchRuntimeTests
         }
         else
         {
+            Assert.Null(Lookup(typeof(IEnumerator<object>), "from"));
+            Assert.Null(Lookup(typeof(IEnumerator<object>), "concat"));
             Assert.Null(Lookup(typeof(System.Numerics.BigInteger), "asIntN"));
             Assert.Null(Lookup(typeof(Task<object>), "resolve"));
             Assert.Null(Lookup(loaded.GetType("Scoped")!, "UTC"));

@@ -54,7 +54,7 @@ internal static class ObjectReadTestSupport
             {
                 "ArrayIteratorType" => runtime.ArrayOperations.IteratorCtor.DeclaringType,
                 // These field-reader probes do not select iterator method values.
-                "ArrayIteratorNext" => null,
+                "ArrayIteratorNext" or "IteratorHelperLookup" => null,
                 "GetOrCreateFunction" => runtime.FunctionConstruction.GetOrCreate,
                 "TSFunctionCtor" => runtime.FunctionConstruction.Constructor,
                 "TSFunctionCtorWithCache" => runtime.FunctionConstruction.CachedConstructor,
