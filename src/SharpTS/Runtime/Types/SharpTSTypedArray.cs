@@ -80,7 +80,11 @@ public abstract class SharpTSTypedArray : ITypeCategorized
 
     internal bool UsesOrdinaryNamedPropertyLookup(string name)
         => name == "length" || GetNamedOwnPropertyDescriptor(name) is not null
+            || UsesUint8ArrayPrototype(name)
             || HasExplicitPrototype && IsOrdinaryNamedPropertyKey(name);
+
+    internal bool UsesUint8ArrayPrototype(string name)
+        => this is SharpTSUint8Array && name is "toHex" or "toBase64" or "setFromHex" or "setFromBase64" or "constructor";
 
     internal IEnumerable<string> OwnStringKeys()
     {
@@ -315,7 +319,7 @@ public abstract class SharpTSTypedArray : ITypeCategorized
 
     private bool IsArrayBufferDetached => _arrayBuffer?.IsDetached == true;
 
-    private void ValidateAttachedBuffer()
+    internal void ValidateAttachedBuffer()
     {
         if (IsArrayBufferDetached)
             throw new ThrowException(new SharpTSTypeError("Cannot operate on a detached ArrayBuffer"));

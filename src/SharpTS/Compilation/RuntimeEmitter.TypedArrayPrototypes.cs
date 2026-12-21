@@ -5,13 +5,81 @@ namespace SharpTS.Compilation;
 
 public partial class RuntimeEmitter
 {
+    // A constructor passed as a value still needs the JS overloads. CLR
+    // reflection cannot pass a boxed JS number to the emitted int constructor.
+    private void EmitDynamicTypedArrayConstructors(ILGenerator il, EmittedTypedArrayImplementation arrays,
+        EmittedNumericCoercionRuntime numbers, Label applyNewTarget)
+    {
+        var nextFamily = il.DefineLabel();
+        var constructed = il.DefineLabel();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Isinst, _types.Type);
+        il.Emit(OpCodes.Brfalse, nextFamily);
+        foreach (var (name, fromObject) in arrays.FromObjectHelpers)
+        {
+            var type = GetEmittedTypedArrayCtors(arrays, name).lengthCtor.DeclaringType!;
+            var next = il.DefineLabel();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldtoken, type);
+            il.Emit(OpCodes.Call, _types.TypeGetTypeFromHandle);
+            il.Emit(OpCodes.Bne_Un, next);
+            var singleArgument = il.DefineLabel();
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Ldlen);
+            il.Emit(OpCodes.Ldc_I4_1);
+            il.Emit(OpCodes.Ble, singleArgument);
+            LoadArgument(0);
+            LoadArgument(1);
+            il.Emit(OpCodes.Call, numbers.ToNumber);
+            LoadOptionalArgument(2);
+            il.Emit(OpCodes.Call, arrays.FromBufferHelpers[name]);
+            il.Emit(OpCodes.Br, constructed);
+            il.MarkLabel(singleArgument);
+            LoadOptionalArgument(0);
+            il.Emit(OpCodes.Call, fromObject);
+            il.Emit(OpCodes.Br, constructed);
+            il.MarkLabel(next);
+            _nativeConstructorActivation?.RecordIntrinsicReturn(type, il);
+        }
+        il.Emit(OpCodes.Br, nextFamily);
+        il.MarkLabel(constructed);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldarg_2);
+        il.Emit(OpCodes.Bne_Un, applyNewTarget);
+        il.Emit(OpCodes.Ret);
+        il.MarkLabel(nextFamily);
+
+        void LoadArgument(int index)
+        {
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Ldc_I4, index);
+            il.Emit(OpCodes.Ldelem_Ref);
+        }
+
+        void LoadOptionalArgument(int index)
+        {
+            var absent = il.DefineLabel();
+            var loaded = il.DefineLabel();
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Ldlen);
+            il.Emit(OpCodes.Ldc_I4, index);
+            il.Emit(OpCodes.Ble, absent);
+            LoadArgument(index);
+            il.Emit(OpCodes.Br, loaded);
+            il.MarkLabel(absent);
+            il.Emit(OpCodes.Ldnull);
+            il.MarkLabel(loaded);
+        }
+    }
+
     private readonly record struct TypedArrayPrototypesInputs(
         EmittedTypedArrayRuntime TypedArrays, EmittedObjectPrototypeRuntime ObjectPrototypes,
         EmittedDescriptorStorageRuntime DescriptorStorage);
 
-    private void EmitTypedArrayPrototypes(TypeBuilder owner, TypedArrayPrototypesInputs inputs, ILGenerator initializer)
+    private FieldBuilder? EmitTypedArrayPrototypes(TypeBuilder owner, TypedArrayPrototypesInputs inputs, ILGenerator initializer)
     {
-        if (inputs.TypedArrays.Implementation is not { } arrays) return;
+        if (inputs.TypedArrays.Implementation is not { } arrays) return null;
+        FieldBuilder? uint8Prototype = null;
         var shared = owner.DefineField("_typedArrayPrototype", _types.DictionaryStringObject,
             FieldAttributes.Private | FieldAttributes.Static);
         initializer.Emit(OpCodes.Newobj, _types.GetDefaultConstructor(_types.DictionaryStringObject));
@@ -34,6 +102,7 @@ public partial class RuntimeEmitter
         {
             var prototype = owner.DefineField("_prototype" + kind.Name, _types.DictionaryStringObject,
                 FieldAttributes.Private | FieldAttributes.Static);
+            if (kind == arrays.Uint8ArrayType) uint8Prototype = prototype;
             initializer.Emit(OpCodes.Newobj, _types.GetDefaultConstructor(_types.DictionaryStringObject));
             initializer.Emit(OpCodes.Stsfld, prototype);
             initializer.Emit(OpCodes.Ldsfld, prototype);
@@ -83,5 +152,6 @@ public partial class RuntimeEmitter
         }
         il.Emit(OpCodes.Ldnull);
         il.Emit(OpCodes.Ret);
+        return uint8Prototype;
     }
 }

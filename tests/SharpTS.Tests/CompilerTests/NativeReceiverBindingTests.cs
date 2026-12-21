@@ -45,7 +45,8 @@ public sealed class NativeReceiverBindingTests
         object[] known = [new object(), Array.Empty<object>(), new List<object>(), new Dictionary<string, object>(),
             new Dictionary<object, object>(), new HashSet<object>(), (Func<object[], object>)(_ => new object()), "x", true,
             1d, new System.Numerics.BigInteger(1), typeof(string), new Exception("x"), new System.Net.Sockets.SocketException(10048),
-            new ConditionalWeakTable<object, object>(), new WeakReference<object>(new object())];
+            new ConditionalWeakTable<object, object>(), new ConditionalWeakTable<object, string>(),
+            new WeakReference<object>(new object())];
         foreach (var target in known) Bind(assembly, target, new object());
         foreach (var target in new object[] { new ForeignException(), new ForeignList(), new ForeignDictionary() })
             Assert.Throws<TargetInvocationException>(() => Bind(assembly, target, new object()));
@@ -53,7 +54,10 @@ public sealed class NativeReceiverBindingTests
         Assert.DoesNotContain(body, instruction => instruction.Member?.Name == "GetField");
         Assert.Contains(body, instruction => instruction.Member?.DeclaringType?.Name == "$NativeReceiverBinding");
         var helper = assembly.GetType("$NativeReceiverBinding")!.GetMethod("Bind", BindingFlags.Static | BindingFlags.NonPublic)!;
-        Assert.Equal(28, Instructions(helper).Count(instruction => instruction.Member?.Name == "GetField"));
+        var lookup = Instructions(helper).ToArray();
+        Assert.Equal(29, lookup.Count(instruction => instruction.Member?.Name == "GetField"));
+        Assert.Contains(lookup, i => i.Code == OpCodes.Ldtoken && i.Member == typeof(ConditionalWeakTable<object, object>));
+        Assert.Contains(lookup, i => i.Code == OpCodes.Ldtoken && i.Member == typeof(ConditionalWeakTable<object, string>));
     }
 
     [Theory]

@@ -10,6 +10,13 @@ public sealed class EmittedMapRuntime
 
     public bool IsComplete { get; private set; }
 
+    private FieldBuilder? _prototype;
+    public FieldBuilder Prototype
+    {
+        get => Require(_prototype);
+        internal set => SetHandle(ref _prototype, value);
+    }
+
     private TypeBuilder? _boundMethodType;
     public TypeBuilder BoundMethodType
     {
@@ -183,6 +190,7 @@ public sealed class EmittedMapRuntime
     internal void CompleteEmission()
     {
         EnsureMutable();
+        _ = Prototype;
         _ = BoundMethodType;
         _ = BoundMethodConstructor;
         _ = BoundMethodInvoke;

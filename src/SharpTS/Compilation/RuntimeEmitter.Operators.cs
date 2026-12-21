@@ -71,6 +71,7 @@ public partial class RuntimeEmitter
         Type UndefinedType,
         TypeBuilder TSFunctionType,
         Type? DateType,
+        Type? Uint8ArrayType,
         MethodInfo? NativeProxyRejection
     );
 
@@ -1301,6 +1302,29 @@ public partial class RuntimeEmitter
         // and actual prototype links, including null termination and Proxy [[Has]].
         var defaultFunctionHas = il.DefineLabel();
         var ordinaryPrototypeHas = il.DefineLabel();
+        // The codec and insertion functions are mutable prototype data
+        // properties. Test their live descriptors without calling a getter.
+        if (inputs.Uint8ArrayType is { } uint8Type)
+            CheckPrototypeMembers(uint8Type, Uint8ArrayPrototypeMembers);
+        CheckPrototypeMembers(_types.DictionaryObjectObject, ["getOrInsert", "getOrInsertComputed"]);
+        CheckPrototypeMembers(_types.ConditionalWeakTableObjectObject, ["getOrInsert", "getOrInsertComputed"]);
+
+        void CheckPrototypeMembers(Type type, string[] names)
+        {
+            var next = il.DefineLabel();
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Isinst, type);
+            il.Emit(OpCodes.Brfalse, next);
+            foreach (string name in names)
+            {
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Isinst, _types.String);
+                il.Emit(OpCodes.Ldstr, name);
+                il.Emit(OpCodes.Call, _types.StringOpEquality);
+                il.Emit(OpCodes.Brtrue, ordinaryPrototypeHas);
+            }
+            il.MarkLabel(next);
+        }
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Isinst, inputs.TSFunctionType);
         il.Emit(OpCodes.Brtrue, ordinaryPrototypeHas);

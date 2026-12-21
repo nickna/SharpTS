@@ -310,10 +310,9 @@ public partial class TypeChecker
         // Handle new WeakMap() and new WeakMap<K, V>() constructor
         if (isSimpleName && simpleClassName == "WeakMap")
         {
-            // WeakMap() accepts 0 arguments only (no iterable initialization)
-            if (newExpr.Arguments.Count > 0)
+            if (newExpr.Arguments.Count > 1)
             {
-                throw new TypeCheckException("WeakMap constructor does not accept arguments.", tsCode: "TS2554");
+                throw new TypeCheckException("WeakMap constructor accepts at most 1 argument.", tsCode: "TS2554");
             }
 
             // Determine key and value types from type arguments or default to any
@@ -325,8 +324,13 @@ public partial class TypeChecker
                 keyType = ResolveTypeArg(newExpr.TypeArgs, newExpr.TypeArgNodes, 0);
                 valueType = ResolveTypeArg(newExpr.TypeArgs, newExpr.TypeArgNodes, 1);
 
-                // Validate that key type is not a primitive
-                if (IsPrimitiveType(keyType))
+                // ES2023 adds symbols to WeakKeyTypes. Registration is a runtime
+                // property of the symbol, so only the type is checked here.
+                bool symbolKey = keyType is TypeInfo.Symbol or TypeInfo.UniqueSymbol &&
+                    (!Options.RespectLoadedLibraries ||
+                        _globalDeclarationEnvironment?.GetTypeBinding("WeakKeyTypes") is TypeInfo.Interface weakKeys &&
+                        weakKeys.Members.ContainsKey("symbol"));
+                if (IsPrimitiveType(keyType) && !symbolKey)
                 {
                     throw new TypeCheckException($" WeakMap keys must be objects, not '{keyType}'.", tsCode: "TS2345");
                 }
@@ -336,6 +340,18 @@ public partial class TypeChecker
                 throw new TypeCheckException("WeakMap requires exactly 2 type arguments: WeakMap<K, V>", tsCode: "TS2314");
             }
 
+            if (newExpr.Arguments is [var entries])
+            {
+                // Contextualize fresh entry literals as pairs, so K and V are
+                // checked independently even when their types differ.
+                var pair = TypeInfo.Tuple.FromTypes([keyType, valueType], 2, isReadonly: true);
+                var input = CheckExprWithContext(entries, new TypeInfo.Array(pair));
+                if (!IsTypeOfKind(input, t => t is TypeInfo.Null or TypeInfo.Undefined or TypeInfo.Never ||
+                    t is TypeInfo.Tuple tuple && tuple.ElementTypes.All(item => IsCompatible(pair, item)) ||
+                    TryGetIterableElementType(t, out var element) && IsCompatible(pair, element)))
+                    throw new TypeCheckException($"WeakMap expects an iterable of '{pair}' entries, got '{input}'.",
+                        TryGetExprLine(entries), tsCode: "TS2345");
+            }
             return new TypeInfo.WeakMap(keyType, valueType);
         }
 

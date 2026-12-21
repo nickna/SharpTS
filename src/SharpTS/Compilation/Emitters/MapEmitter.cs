@@ -14,6 +14,11 @@ public sealed class MapEmitter : ITypeEmitterStrategy
     /// </summary>
     public bool TryEmitMethodCall(IEmitterContext emitter, Expr receiver, string methodName, List<Expr> arguments)
     {
+        // Other members (including getOrInsert and getOrInsertComputed) use
+        // ordinary prototype lookup. Leave the receiver for that call path.
+        if (methodName is not ("get" or "set" or "has" or "delete" or "clear" or "keys" or "values" or "entries" or "forEach"))
+            return false;
+
         var ctx = emitter.Context;
         var il = ctx.IL;
 

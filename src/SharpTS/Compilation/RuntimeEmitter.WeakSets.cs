@@ -30,8 +30,9 @@ public partial class RuntimeEmitter
 
         var il = method.GetILGenerator();
 
-        // new ConditionalWeakTable<object, object>()
-        var cwtType = _types.ConditionalWeakTableObjectObject;
+        // A distinct closed table type keeps WeakSet and WeakMap receivers
+        // and constructor values distinguishable, including through aliases.
+        var cwtType = _types.ConditionalWeakTableObjectString;
         il.Emit(OpCodes.Newobj, _types.GetConstructor(cwtType, Type.EmptyTypes)!);
         il.Emit(OpCodes.Ret);
     }
@@ -47,15 +48,11 @@ public partial class RuntimeEmitter
         weakSet.Add = method;
 
         var il = method.GetILGenerator();
-        var cwtType = _types.ConditionalWeakTableObjectObject;
-
-        // We need a sentinel value to represent "in the set"
-        // We'll use a static field for this
-        var sentinelLocal = il.DeclareLocal(_types.Object);
+        var cwtType = _types.ConditionalWeakTableObjectString;
 
         var returnSetLabel = il.DefineLabel();
 
-        // if (weakSet is not ConditionalWeakTable<object, object> table) return weakSet;
+        // if (weakSet is not ConditionalWeakTable<object, string> table) return weakSet;
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Isinst, cwtType);
         il.Emit(OpCodes.Brfalse, returnSetLabel);
@@ -68,11 +65,11 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Call, weakSet.ValidateValue);
 
-        // table.AddOrUpdate(value, value); - Use value itself as sentinel (non-null)
+        // Only membership matters. The shared sentinel never refers to a guest key.
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Castclass, cwtType);
         il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Ldarg_1); // Use value as sentinel (any non-null object works)
+        il.Emit(OpCodes.Ldstr, "");
         il.Emit(OpCodes.Callvirt, _types.GetMethod(cwtType, "AddOrUpdate")!);
 
         // return weakSet;
@@ -92,12 +89,12 @@ public partial class RuntimeEmitter
         weakSet.Has = method;
 
         var il = method.GetILGenerator();
-        var cwtType = _types.ConditionalWeakTableObjectObject;
-        var dummyLocal = il.DeclareLocal(_types.Object);
+        var cwtType = _types.ConditionalWeakTableObjectString;
+        var dummyLocal = il.DeclareLocal(_types.String);
 
         var returnFalseLabel = il.DefineLabel();
 
-        // if (weakSet is not ConditionalWeakTable<object, object> table) return false;
+        // if (weakSet is not ConditionalWeakTable<object, string> table) return false;
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Isinst, cwtType);
         il.Emit(OpCodes.Brfalse, returnFalseLabel);
@@ -134,11 +131,11 @@ public partial class RuntimeEmitter
         weakSet.Delete = method;
 
         var il = method.GetILGenerator();
-        var cwtType = _types.ConditionalWeakTableObjectObject;
+        var cwtType = _types.ConditionalWeakTableObjectString;
 
         var returnFalseLabel = il.DefineLabel();
 
-        // if (weakSet is not ConditionalWeakTable<object, object> table) return false;
+        // if (weakSet is not ConditionalWeakTable<object, string> table) return false;
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Isinst, cwtType);
         il.Emit(OpCodes.Brfalse, returnFalseLabel);

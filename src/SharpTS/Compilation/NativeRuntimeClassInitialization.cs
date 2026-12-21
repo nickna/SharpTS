@@ -103,7 +103,8 @@ internal sealed class NativeRuntimeClassInitialization
         Type?[] owners = [
             _types.Object, _types.String, _types.Double, _types.Boolean, _types.BigInteger,
             _types.IListOfObject, _types.DictionaryObjectObject, _types.HashSetOfObject,
-            _types.ConditionalWeakTableObjectObject, _types.WeakReferenceObject, _types.ObjectArray, _types.TaskOfObject,
+            _types.ConditionalWeakTableObjectObject, _types.ConditionalWeakTableObjectString,
+            _types.WeakReferenceObject, _types.ObjectArray, _types.TaskOfObject,
             runtime.FunctionValues.Type, runtime.Symbols.Type, runtime.Errors.Type,
             runtime.Errors.TypeErrorType, runtime.Errors.RangeErrorType, runtime.Errors.ReferenceErrorType,
             runtime.Errors.SyntaxErrorType, runtime.Errors.URIErrorType, runtime.Errors.EvalErrorType, runtime.Errors.AggregateErrorType,

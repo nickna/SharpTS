@@ -704,6 +704,9 @@ public sealed partial class RuntimeFeatureDetector
                 _set.UsesWebStreams = true;
                 _set.UsesBroadcastChannel = true;
                 _set.UsesFinalizationRegistry = true;
+                _set.UsesMap = true;
+                _set.UsesWeakMap = true;
+                _set.UsesWeakSet = true;
                 _set.UsesJSON = true;
                 _set.UsesReflect = true;
                 _set.TypedArrays = RuntimeFeatureSet.TypedArrayKinds.All;

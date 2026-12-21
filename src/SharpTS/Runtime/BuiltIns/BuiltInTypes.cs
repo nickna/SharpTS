@@ -493,6 +493,20 @@ public static class BuiltInTypes
         };
     }
 
+    // Both Map and WeakMap use the receiver's K and V. Unlike get(), an
+    // insertion always returns V, including when V itself admits undefined.
+    private static TypeInfo? GetCommonMapMemberType(string name, TypeInfo keyType, TypeInfo valueType) =>
+        name switch
+        {
+            "get" => new TypeInfo.Function([keyType],
+                new TypeInfo.Union([valueType, TypeInfo.Null.Shared])),
+            "getOrInsert" => new TypeInfo.Function([keyType, valueType], valueType) { HasExplicitArity = true },
+            "getOrInsertComputed" => new TypeInfo.Function(
+                [keyType, new TypeInfo.Function([keyType], valueType)], valueType),
+            "has" or "delete" => new TypeInfo.Function([keyType], BooleanType),
+            _ => null
+        };
+
     /// <summary>
     /// Type signatures for instance methods on Map objects
     /// </summary>
@@ -501,12 +515,8 @@ public static class BuiltInTypes
         return name switch
         {
             "size" => NumberType,
-            "get" => new TypeInfo.Function([keyType],
-                new TypeInfo.Union([valueType, TypeInfo.Null.Shared])),
             "set" => new TypeInfo.Function([keyType, valueType],
                 new TypeInfo.Map(keyType, valueType)),  // Returns this for chaining
-            "has" => new TypeInfo.Function([keyType], BooleanType),
-            "delete" => new TypeInfo.Function([keyType], BooleanType),
             "clear" => new TypeInfo.Function([], VoidType),
             "keys" => new TypeInfo.Function([],
                 new TypeInfo.Iterator(keyType)),
@@ -517,7 +527,7 @@ public static class BuiltInTypes
             "forEach" => new TypeInfo.Function(
                 [new TypeInfo.Function([valueType, keyType], VoidType)],
                 VoidType),
-            _ => null
+            _ => GetCommonMapMemberType(name, keyType, valueType)
         };
     }
 
@@ -566,13 +576,9 @@ public static class BuiltInTypes
     {
         return name switch
         {
-            "get" => new TypeInfo.Function([keyType],
-                new TypeInfo.Union([valueType, TypeInfo.Null.Shared])),
             "set" => new TypeInfo.Function([keyType, valueType],
                 new TypeInfo.WeakMap(keyType, valueType)),  // Returns this for chaining
-            "has" => new TypeInfo.Function([keyType], BooleanType),
-            "delete" => new TypeInfo.Function([keyType], BooleanType),
-            _ => null
+            _ => GetCommonMapMemberType(name, keyType, valueType)
         };
     }
 
@@ -1115,8 +1121,11 @@ public static class BuiltInTypes
         "unicodeSets", "hasIndices", "lastIndex", "test", "exec", "toString",
     ];
 
+    private static readonly string[] WeakMapMemberNames =
+        ["get", "set", "has", "delete", "getOrInsert", "getOrInsertComputed"];
+
     private static readonly string[] MapMemberNames =
-        ["size", "get", "set", "has", "delete", "clear", "keys", "values", "entries", "forEach"];
+        ["size", .. WeakMapMemberNames, "clear", "keys", "values", "entries", "forEach"];
 
     private static readonly string[] SetMemberNames =
     [
@@ -1124,8 +1133,6 @@ public static class BuiltInTypes
         "union", "intersection", "difference", "symmetricDifference",
         "isSubsetOf", "isSupersetOf", "isDisjointFrom",
     ];
-
-    private static readonly string[] WeakMapMemberNames = ["get", "set", "has", "delete"];
 
     private static readonly string[] WeakSetMemberNames = ["add", "has", "delete"];
 

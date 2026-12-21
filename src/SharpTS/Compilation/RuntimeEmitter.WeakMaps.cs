@@ -31,9 +31,41 @@ public partial class RuntimeEmitter
 
         var il = method.GetILGenerator();
 
-        // new ConditionalWeakTable<object, object>()
         var cwtType = _types.ConditionalWeakTableObjectObject;
         il.Emit(OpCodes.Newobj, _types.GetConstructor(cwtType, Type.EmptyTypes)!);
+        il.Emit(OpCodes.Ret);
+    }
+
+    private void EmitCreateWeakMapFromEntries(TypeBuilder owner, EmittedWeakMapRuntime weakMap,
+        CollectionConsumerInputs inputs, MethodBuilder getWithReceiver)
+    {
+        weakMap.CreateFromEntries = owner.DefineMethod("CreateWeakMapFromEntries",
+            MethodAttributes.Public | MethodAttributes.Static, _types.Object, [_types.Object]);
+        var il = weakMap.CreateFromEntries.GetILGenerator();
+        var table = il.DeclareLocal(_types.ConditionalWeakTableObjectObject);
+        var key = il.DeclareLocal(_types.Object);
+        var value = il.DeclareLocal(_types.Object);
+        var done = il.DefineLabel();
+        il.Emit(OpCodes.Call, weakMap.Create);
+        il.Emit(OpCodes.Castclass, table.LocalType);
+        il.Emit(OpCodes.Stloc, table);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Brfalse, done);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Isinst, inputs.UndefinedType);
+        il.Emit(OpCodes.Brtrue, done);
+        EmitCollectionConsumerLoop(il, inputs, () => il.Emit(OpCodes.Ldarg_0), (entry, _) =>
+        {
+            EmitReadCollectionEntry(il, inputs, getWithReceiver, "WeakMap", entry, key, value);
+            EmitCheckWeakInsertionKey(il, inputs.Errors, inputs.Symbols, inputs.UndefinedType,
+                () => il.Emit(OpCodes.Ldloc, key));
+            il.Emit(OpCodes.Ldloc, table);
+            il.Emit(OpCodes.Ldloc, key);
+            il.Emit(OpCodes.Ldloc, value);
+            il.Emit(OpCodes.Callvirt, _types.GetMethod(table.LocalType, "AddOrUpdate"));
+        });
+        il.MarkLabel(done);
+        il.Emit(OpCodes.Ldloc, table);
         il.Emit(OpCodes.Ret);
     }
 

@@ -1333,6 +1333,7 @@ public partial class TypeChecker
                 optionalMembers.Add(name);
         }
         AddRuntimeDataViewMembers(gi, members, methodMembers);
+        AddRuntimeUint8ArrayMembers(gi, members, methodMembers);
         List<TypeInfo.CallSignature>? callSignatures = gi.CallSignatures?.Select(signature =>
         {
             Dictionary<string, TypeInfo> signatureSubs = signature.TypeParams is null
