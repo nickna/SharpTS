@@ -797,8 +797,28 @@ public partial class RuntimeEmitter
                 MethodAttributes.Private | MethodAttributes.Static, _types.Void, Type.EmptyTypes);
             CallInitializer(globalTimerInitializer);
         }
-        EmitTypedArrayPrototypes(typeBuilder, new TypedArrayPrototypesInputs(runtime.TypedArrays,
+        MethodBuilder? mapInitializer = null;
+        if (runtime.Map is not null || runtime.WeakMap is not null)
+        {
+            if (runtime.Map is { } map)
+                map.Prototype = typeBuilder.DefineField("_mapPrototype", _types.DictionaryStringObject,
+                    FieldAttributes.Assembly | FieldAttributes.Static);
+            if (runtime.WeakMap is { } weak)
+                weak.Prototype = typeBuilder.DefineField("_weakMapPrototype", _types.DictionaryStringObject,
+                    FieldAttributes.Assembly | FieldAttributes.Static);
+            mapInitializer = typeBuilder.DefineMethod("_InitializeMapPrototypes",
+                MethodAttributes.Private | MethodAttributes.Static, _types.Void, Type.EmptyTypes);
+            CallInitializer(mapInitializer);
+        }
+        var uint8Prototype = EmitTypedArrayPrototypes(typeBuilder, new TypedArrayPrototypesInputs(runtime.TypedArrays,
             runtime.ObjectPrototypes, runtime.DescriptorStorage), cctorIL);
+        MethodBuilder? uint8Initializer = null;
+        if (uint8Prototype is not null)
+        {
+            uint8Initializer = typeBuilder.DefineMethod("_InitializeUint8ArrayCodecs",
+                MethodAttributes.Private | MethodAttributes.Static, _types.Void, Type.EmptyTypes);
+            CallInitializer(uint8Initializer);
+        }
         cctorIL.Emit(OpCodes.Ret);
 
         // Emit all methods - these are now in partial class files
@@ -1257,7 +1277,7 @@ public partial class RuntimeEmitter
         // its respective Map/Set method MethodBuilders (and BoundMapMethodCtor
         // / BoundSetMethodCtor wrappers), so they fold up under UsesMap / UsesSet.
         if (runtime.Map is not null)
-            EmitGetMapProperty(typeBuilder, runtime.RequireMap(), runtime.Sentinels.UndefinedInstance);
+            EmitGetMapProperty(typeBuilder, runtime.RequireMap(), runtime.Reflect.Get);
         if (runtime.Set is not null)
             EmitGetSetProperty(typeBuilder, runtime.RequireSet(), runtime.Sentinels.UndefinedInstance);
         // Exception helpers were moved earlier (above EmitToNumber) since
@@ -1663,6 +1683,7 @@ public partial class RuntimeEmitter
                 runtime.Sentinels.UndefinedType,
                 runtime.FunctionValues.Type,
                 DateType: runtime.Dates.Implementation?.Type,
+                Uint8ArrayType: runtime.TypedArrays.Implementation?.Uint8ArrayType,
                 NativeProxyRejection: runtime.ReflectedMethods.NativeProxyRejection
             )
         );
@@ -2151,8 +2172,8 @@ public partial class RuntimeEmitter
         EmitObjectFromEntries(
             typeBuilder,
             runtime.ObjectOperations,
-            new ObjectFromEntriesInputs(runtime.Errors, runtime.DescriptorStorage, runtime.Reflect.Get, runtime.Reflect.ToPropertyKey,
-                GetCollectionConsumerInputs(runtime), runtime.Symbols, runtime.Sentinels.UndefinedType)
+            new ObjectFromEntriesInputs(runtime.DescriptorStorage, runtime.Reflect.Get, runtime.Reflect.ToPropertyKey,
+                GetCollectionConsumerInputs(runtime))
         );
         EmitObjectHasOwn(
             typeBuilder,
@@ -2436,7 +2457,7 @@ public partial class RuntimeEmitter
                 new Type?[]
                 {
                     _types.DictionaryObjectObject, _types.HashSetOfObject,
-                    _types.ConditionalWeakTableObjectObject, _types.WeakReferenceObject,
+                    _types.ConditionalWeakTableObjectObject, _types.ConditionalWeakTableObjectString, _types.WeakReferenceObject,
                     _types.ObjectArray,
                     runtime.SharedArrayBuffer?.Type, runtime.DataView?.Type,
                     runtime.TypedArrays.Implementation?.BaseType, runtime.Buffer?.Type,
@@ -2468,7 +2489,9 @@ public partial class RuntimeEmitter
                 Vm: runtime.Vm,
                 TypedArrays: runtime.TypedArrays,
                 ArrayBuffer: runtime.ArrayBuffer,
-                SharedArrayBuffer: runtime.SharedArrayBuffer
+                SharedArrayBuffer: runtime.SharedArrayBuffer,
+                Map: runtime.Map,
+                WeakMap: runtime.WeakMap
             ),
             prototypeStoreField
         );
@@ -3459,6 +3482,10 @@ public partial class RuntimeEmitter
                 )
             );
         }
+        if (mapInitializer is not null)
+            EmitMapPrototypePopulate(typeBuilder, mapInitializer, runtime);
+        if (runtime.WeakMap is { } weakMapWithEntries)
+            EmitCreateWeakMapFromEntries(typeBuilder, weakMapWithEntries, GetCollectionConsumerInputs(runtime), runtime.Reflect.Get);
         if (runtime.Buffer is { } buffer)
         {
             if (buffer.HasTypedArrayCopy)
@@ -3661,6 +3688,8 @@ public partial class RuntimeEmitter
         EmitNamespaceSingletons(typeBuilder, runtime.Abort, runtime.Intl, runtime.FunctionConstruction.GetOrCreate,
             runtime.DescriptorStorage);
         EmitGlobalIntrinsicInitializer(typeBuilder, globalIntrinsicInitializer, runtime);
+        if (uint8Prototype is not null)
+            EmitUint8ArrayCodecs(typeBuilder, runtime, uint8Prototype, uint8Initializer!.GetILGenerator());
 
         // (TLS handshake is now emitted as pure-BCL IL inside $TlsSocket/$TlsServer —
         //  no late-bind helpers, so a --compile'd tls program is genuinely standalone.)

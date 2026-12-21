@@ -9,7 +9,7 @@ namespace SharpTS.Runtime.BuiltIns;
 /// Built-in methods for the Map type.
 /// </summary>
 /// <remarks>
-/// Implements the JavaScript Map API: get, set, has, delete, clear, keys, values, entries, forEach, size.
+/// Implements the JavaScript Map API, including the insertion methods shared with WeakMap.
 /// forEach callback receives (value, key, map) to match JavaScript semantics.
 /// </remarks>
 public static class MapBuiltIns
@@ -38,6 +38,42 @@ public static class MapBuiltIns
 
     public static object? GetMember(SharpTSMap receiver, string name)
         => _lookup.GetMember(receiver, name);
+
+    internal static BuiltInMethod CreateInsertionMethod(bool weak, bool computed)
+    {
+        string name = computed ? "getOrInsertComputed" : "getOrInsert";
+        string owner = weak ? "WeakMap" : "Map";
+        return BuiltInMethod.CreateV2(name, 0, int.MaxValue, (interp, receiver, args) =>
+        {
+            object? target = receiver.ToObject();
+            if (weak ? target is not SharpTSWeakMap : target is not SharpTSMap)
+                throw new ThrowException(new SharpTSTypeError($"{owner}.prototype.{name} called on incompatible receiver"));
+
+            object? key = args.Length > 0 ? args[0].ToObject() : SharpTSUndefined.Instance;
+            if (weak)
+                key = WeakMapBuiltIns.RequireKey(interp, key);
+            object? value = args.Length > 1 ? args[1].ToObject() : SharpTSUndefined.Instance;
+            if (computed && (value is not ISharpTSCallable || value is SharpTSProxy { IsCallable: false }))
+                throw new ThrowException(new SharpTSTypeError($"{owner}.prototype.{name} callback is not callable"));
+            if (!weak)
+                key = SharpTSMap.CanonicalizeKey(key);
+
+            object? existing;
+            if (weak ? ((SharpTSWeakMap)target).TryGetValue(key!, out existing)
+                     : ((SharpTSMap)target).TryGetValue(key, out existing))
+                return RuntimeValue.FromBoxed(existing);
+
+            // A callback can insert or remove the same key. Commit only after a
+            // normal return and overwrite any intervening insertion in place.
+            if (computed)
+                value = FunctionBuiltIns.CallWithThis(interp, (ISharpTSCallable)value!, SharpTSUndefined.Instance, [key]);
+            if (weak)
+                ((SharpTSWeakMap)target).Set(key!, value);
+            else
+                ((SharpTSMap)target).Set(key, value);
+            return RuntimeValue.FromBoxed(value);
+        }).WithSpecLength(2).AsNonConstructor().MarkRealmOwned();
+    }
 
     private static RuntimeValue GetV2(Interpreter _, SharpTSMap map, ReadOnlySpan<RuntimeValue> args)
     {

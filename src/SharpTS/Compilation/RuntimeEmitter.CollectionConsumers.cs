@@ -25,6 +25,40 @@ public partial class RuntimeEmitter
             runtime.Map?.IteratorConstructor, runtime.Set?.IteratorConstructor,
             runtime.TypedArrays.Implementation, runtime.Buffer);
 
+    private void EmitReadCollectionEntry(ILGenerator il, CollectionConsumerInputs inputs, MethodBuilder getWithReceiver,
+        string operation, LocalBuilder entry, LocalBuilder key, LocalBuilder value)
+    {
+        // The entry must be an object, but need not be an array or have a length.
+        var invalid = il.DefineLabel();
+        var valid = il.DefineLabel();
+        il.Emit(OpCodes.Ldloc, entry);
+        il.Emit(OpCodes.Brfalse, invalid);
+        foreach (var primitive in new[] { _types.Boolean, _types.Double, _types.String,
+                     _types.BigInteger, inputs.Symbols.Type, inputs.UndefinedType })
+        {
+            il.Emit(OpCodes.Ldloc, entry);
+            il.Emit(OpCodes.Isinst, primitive);
+            il.Emit(OpCodes.Brtrue, invalid);
+        }
+        il.Emit(OpCodes.Br, valid);
+        il.MarkLabel(invalid);
+        GuestErrorEmitter.ThrowError(il, inputs.Errors.CreateException, inputs.Errors.TypeErrorConstructor,
+            $"{operation} requires entry objects");
+        il.MarkLabel(valid);
+
+        // Both ordinary Gets precede key coercion or validation.
+        ReadSlot("0", key);
+        ReadSlot("1", value);
+        void ReadSlot(string name, LocalBuilder destination)
+        {
+            il.Emit(OpCodes.Ldloc, entry);
+            il.Emit(OpCodes.Ldstr, name);
+            il.Emit(OpCodes.Ldloc, entry);
+            il.Emit(OpCodes.Call, getWithReceiver);
+            il.Emit(OpCodes.Stloc, destination);
+        }
+    }
+
     // Keep acquisition independent of the loop so a suspending consumer can
     // save the selected iterator record without repeating observable getters.
     private (LocalBuilder Source, LocalBuilder Iterator, LocalBuilder Next, LocalBuilder Enumerator,

@@ -3,7 +3,10 @@ using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
 using SharpTS.Compilation;
+using SharpTS.Execution;
 using SharpTS.Parsing;
+using SharpTS.Runtime.BuiltIns;
+using SharpTS.Runtime.Types;
 using Xunit;
 
 namespace SharpTS.Tests.CompilerTests;
@@ -49,7 +52,7 @@ public sealed class EmittedWeakRuntimeTests
     public void IndependentOptionalOwnersAndRequiredTableHaveExplicitAvailability()
     {
         var runtime = new EmittedRuntime();
-        Assert.Equal(21, Declarations.Count());
+        Assert.Equal(23, Declarations.Count());
         Assert.NotSame(runtime.FinalizationRegistry, new EmittedRuntime().FinalizationRegistry);
         Assert.Null(typeof(EmittedRuntime).GetProperty(nameof(EmittedRuntime.FinalizationRegistry))!.SetMethod);
         Assert.Null(runtime.WeakMap);
@@ -280,12 +283,46 @@ public sealed class EmittedWeakRuntimeTests
     }
 
     [Fact]
+    public void WeakMapInsertionDoesNotRetainAKeyEvenWhenItIsItsOwnValue()
+    {
+        using var interpreter = new Interpreter();
+        var interpreted = new SharpTSWeakMap();
+        var method = MapBuiltIns.CreateInsertionMethod(weak: true, computed: false).Bind(interpreted);
+        var interpretedKey = InsertSelfReference(key => method.Call(interpreter, [key, key]), interpreted.Has);
+
+        var builder = NewAssembly();
+        new RuntimeEmitter(TypeProvider.Runtime).EmitAll(builder.DefineDynamicModule("main"), Features(1));
+        var runtime = SaveVerifyLoad(builder).GetType("$Runtime")!;
+        var compiled = runtime.GetMethod("CreateWeakMap")!.Invoke(null, null)!;
+        var insert = runtime.GetMethod("WeakMapGetOrInsert")!.CreateDelegate<Func<object, object, object, object>>();
+        var has = runtime.GetMethod("WeakMapHas")!.CreateDelegate<Func<object, object, bool>>();
+        var compiledKey = InsertSelfReference(key => insert(compiled, key, key), key => has(compiled, key));
+
+        for (int attempt = 0; attempt < 3 && (compiledKey.IsAlive || interpretedKey.IsAlive); attempt++)
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true);
+        Assert.False(interpretedKey.IsAlive);
+        Assert.False(compiledKey.IsAlive);
+        GC.KeepAlive(interpreted);
+        GC.KeepAlive(compiled);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference InsertSelfReference(Func<object, object?> insert, Func<object, bool> has)
+    {
+        var key = new object();
+        Assert.Same(key, insert(key));
+        Assert.True(has(key));
+        return new WeakReference(key);
+    }
+
+    [Fact]
     public void FamilyHelpersExposeOnlyScopedDependenciesAndRemoveDuplicateStorage()
     {
         string[] helpers =
         [
             "EmitWeakMapMethods",
             "EmitCreateWeakMap",
+            "EmitCreateWeakMapFromEntries",
             "EmitWeakMapGet",
             "EmitWeakMapSet",
             "EmitWeakMapHas",

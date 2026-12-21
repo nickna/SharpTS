@@ -1,5 +1,7 @@
+using System.Collections.Frozen;
 using SharpTS.Parsing;
 using SharpTS.Runtime.BuiltIns;
+using SharpTS.TypeSystem.Exceptions;
 
 namespace SharpTS.TypeSystem;
 
@@ -86,6 +88,80 @@ public partial class TypeChecker
         _typedArrayDeclarations.TryGetValue(name, out var declaration)
         && declaration.Constructor is not null
         && !ReferenceEquals(_environment.GetValueBinding(name), declaration.Constructor);
+
+    // The runtime profile also works with the ES5-rooted default library or no
+    // declarations. Keep the fallback signatures aligned with lib.esnext.typedarrays.
+    private static class Uint8ArrayConversions
+    {
+        private static readonly TypeInfo Alphabet = new TypeInfo.Union([
+            new TypeInfo.StringLiteral("base64"), new TypeInfo.StringLiteral("base64url"), TypeInfo.Undefined.Shared]);
+
+        private static TypeInfo.Record Options(string name, TypeInfo type) =>
+            new(new Dictionary<string, TypeInfo> { ["alphabet"] = Alphabet, [name] = type }.ToFrozenDictionary(),
+                OptionalFields: new[] { "alphabet", name }.ToFrozenSet());
+
+        internal static readonly TypeInfo DecodeOptions = Options("lastChunkHandling", new TypeInfo.Union([
+            new TypeInfo.StringLiteral("loose"), new TypeInfo.StringLiteral("strict"),
+            new TypeInfo.StringLiteral("stop-before-partial"), TypeInfo.Undefined.Shared]));
+        private static readonly TypeInfo EncodeOptions = Options("omitPadding",
+            new TypeInfo.Union([TypeInfo.Primitive.Boolean, TypeInfo.Undefined.Shared]));
+        private static readonly TypeInfo Counts = new TypeInfo.Record(new Dictionary<string, TypeInfo>
+        {
+            ["read"] = TypeInfo.Primitive.Number, ["written"] = TypeInfo.Primitive.Number
+        }.ToFrozenDictionary());
+
+        internal static readonly FrozenDictionary<string, TypeInfo> Methods = new Dictionary<string, TypeInfo>
+        {
+            ["toHex"] = new TypeInfo.Function([], TypeInfo.String.Shared) { HasExplicitArity = true },
+            ["toBase64"] = new TypeInfo.Function([EncodeOptions], TypeInfo.String.Shared, RequiredParams: 0),
+            ["setFromHex"] = new TypeInfo.Function([TypeInfo.String.Shared], Counts),
+            ["setFromBase64"] = new TypeInfo.Function([TypeInfo.String.Shared, DecodeOptions], Counts, RequiredParams: 1),
+        }.ToFrozenDictionary();
+    }
+
+    private TypeInfo? TypedArrayConversionMember(Expr? receiver, TypeInfo type, string name, int? line)
+    {
+        if (name is not ("fromHex" or "fromBase64" or "toHex" or "toBase64" or "setFromHex" or "setFromBase64"))
+            return null;
+        if (type is TypeInfo.TypedArray array)
+        {
+            if (_typedArrayDeclarations.TryGetValue(array.ElementType + "Array", out var declaration))
+            {
+                var definition = RefreshCompletedInterfaceBinding(declaration.Definition);
+                if (definition is TypeInfo.GenericInterface generic && generic.Members.TryGetValue(name, out var member))
+                    return member;
+                if (definition is TypeInfo.Interface itf && ResolveNamedInterfaceMember(itf, name) is { } declared)
+                    return declared;
+            }
+            if (!Options.RespectLoadedLibraries && array.ElementType == "Uint8" &&
+                Uint8ArrayConversions.Methods.TryGetValue(name, out var method))
+                return method;
+            throw new TypeCheckException($"Property '{name}' does not exist on type '{array}'.", line, tsCode: "TS2339");
+        }
+        if (receiver is not Expr.Variable { Name.Lexeme: var ctor } || !BuiltInNames.IsTypedArrayName(ctor)
+            || !IsIntrinsicTypedArrayConstructorBinding(ctor) || IsShadowedDeclaredTypedArrayConstructor(ctor))
+            return null;
+        if (type is TypeInfo.Interface constructor && ResolveNamedInterfaceMember(constructor, name) is { } entry)
+            return entry;
+        if (!Options.RespectLoadedLibraries && ctor == "Uint8Array" && name is "fromHex" or "fromBase64")
+        {
+            var result = TypedArrayConstructorType(ctor, null);
+            return name == "fromHex" ? new TypeInfo.Function([TypeInfo.String.Shared], result)
+                : new TypeInfo.Function([TypeInfo.String.Shared, Uint8ArrayConversions.DecodeOptions], result, RequiredParams: 1);
+        }
+        throw new TypeCheckException($"Property '{name}' does not exist on type '{ctor}Constructor'.", line, tsCode: "TS2339");
+    }
+
+    private void AddRuntimeUint8ArrayMembers(TypeInfo.GenericInterface definition,
+        Dictionary<string, TypeInfo> members, HashSet<string> methodMembers)
+    {
+        if (Options.RespectLoadedLibraries || definition.Name != "Uint8Array" ||
+            !_typedArrayDeclarations.TryGetValue(definition.Name, out var declaration) ||
+            !ReferenceEquals(definition, RefreshCompletedInterfaceBinding(declaration.Definition)))
+            return;
+        foreach (var (name, method) in Uint8ArrayConversions.Methods)
+            if (members.TryAdd(name, method)) methodMembers.Add(name);
+    }
 
     private TypeInfo.TypedArray TypedArrayConstructorType(string name, TypeInfo? input)
     {

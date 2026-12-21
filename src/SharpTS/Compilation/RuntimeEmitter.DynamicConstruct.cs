@@ -11,6 +11,8 @@ public partial class RuntimeEmitter
         NativeSourceOwnerCatalog? SourceOwners,
         EmittedDynamicConstructionRuntime DynamicConstruction,
         EmittedArrayStorageRuntime ArrayStorage,
+        EmittedTypedArrayImplementation? TypedArrays,
+        EmittedWeakMapRuntime? WeakMap,
         EmittedArrayBufferRuntime? ArrayBuffer,
         EmittedSharedArrayBufferRuntime? SharedArrayBuffer,
         EmittedDescriptorStorageRuntime DescriptorStorage,
@@ -96,6 +98,29 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Brtrue, throwLabel);
 
         var applyNewTarget = il.DefineLabel();
+        if (inputs.WeakMap is { } weakMap)
+        {
+            var next = il.DefineLabel();
+            var empty = il.DefineLabel();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldtoken, _types.ConditionalWeakTableObjectObject);
+            il.Emit(OpCodes.Call, _types.TypeGetTypeFromHandle);
+            il.Emit(OpCodes.Bne_Un, next);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Ldlen);
+            il.Emit(OpCodes.Brfalse, empty);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Ldc_I4_0);
+            il.Emit(OpCodes.Ldelem_Ref);
+            il.Emit(OpCodes.Call, weakMap.CreateFromEntries);
+            il.Emit(OpCodes.Br, applyNewTarget);
+            il.MarkLabel(empty);
+            il.Emit(OpCodes.Call, weakMap.Create);
+            il.Emit(OpCodes.Br, applyNewTarget);
+            il.MarkLabel(next);
+        }
+        if (inputs.TypedArrays is { } arrays)
+            EmitDynamicTypedArrayConstructors(il, arrays, inputs.NumericCoercion, applyNewTarget);
         if (inputs.ArrayBuffer is { } buffer)
             EmitBufferConstructorCase(buffer.Type, buffer.Create);
         if (inputs.SharedArrayBuffer is { } shared)
@@ -150,6 +175,7 @@ public partial class RuntimeEmitter
         il.MarkLabel(notArrayTypeLabel);
         _nativeConstructorActivation?.RecordIntrinsicReturn(_types.IListOfObject, il);
         _nativeConstructorActivation?.RecordIntrinsicReturn(inputs.ArrayStorage.Type, il);
+        if (inputs.WeakMap is not null) _nativeConstructorActivation?.RecordIntrinsicReturn(_types.ConditionalWeakTableObjectObject, il);
 
         if (inputs.ArrayBuffer is not null) _nativeConstructorActivation?.RecordIntrinsicReturn(inputs.ArrayBuffer.Type, il);
         if (inputs.SharedArrayBuffer is not null) _nativeConstructorActivation?.RecordIntrinsicReturn(inputs.SharedArrayBuffer.Type, il);

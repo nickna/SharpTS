@@ -26,7 +26,9 @@ public class SharpTSMap : ITypeCategorized, IEnumerable<object?>, ISharpTSOwnPro
     /// </summary>
     private static readonly object NullSentinel = new();
 
-    private static object NormalizeKey(object? key) => key ?? NullSentinel;
+    internal static object? CanonicalizeKey(object? key) => key is 0d ? 0d : key;
+
+    private static object NormalizeKey(object? key) => CanonicalizeKey(key) ?? NullSentinel;
 
     /// <summary>
     /// Reverses <see cref="NormalizeKey"/>: turns the internal null-sentinel back into a real
@@ -46,7 +48,7 @@ public class SharpTSMap : ITypeCategorized, IEnumerable<object?>, ISharpTSOwnPro
     {
         foreach (var (key, value) in entries)
         {
-            _map[key] = value;
+            _map[NormalizeKey(key)] = value;
         }
     }
 
@@ -77,8 +79,11 @@ public class SharpTSMap : ITypeCategorized, IEnumerable<object?>, ISharpTSOwnPro
     /// </summary>
     public object? Get(object? key)
     {
-        return _map.TryGetValue(NormalizeKey(key), out var value) ? value : null;
+        return TryGetValue(key, out var value) ? value : null;
     }
+
+    internal bool TryGetValue(object? key, out object? value) =>
+        _map.TryGetValue(NormalizeKey(key), out value);
 
     /// <summary>
     /// Sets the value for the specified key. Returns this Map for method chaining.

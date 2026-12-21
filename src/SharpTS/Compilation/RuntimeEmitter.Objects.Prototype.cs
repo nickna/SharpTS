@@ -63,7 +63,9 @@ public partial class RuntimeEmitter
         EmittedVmRuntime? Vm = null,
         EmittedTypedArrayRuntime? TypedArrays = null,
         EmittedArrayBufferRuntime? ArrayBuffer = null,
-        EmittedSharedArrayBufferRuntime? SharedArrayBuffer = null
+        EmittedSharedArrayBufferRuntime? SharedArrayBuffer = null,
+        EmittedMapRuntime? Map = null,
+        EmittedWeakMapRuntime? WeakMap = null
     );
 
     private readonly record struct ObjectSetPrototypeOfInputs(
@@ -1126,6 +1128,10 @@ public partial class RuntimeEmitter
         }
         EmitNativePrototypeFallback(inputs.NativeFunctionTypes,
             inputs.FunctionPrototypePopulateMethod, inputs.FunctionPrototypeField);
+        if (inputs.Map is { } map)
+            EmitNativePrototypeFallback([_types.DictionaryObjectObject], null, map.Prototype);
+        if (inputs.WeakMap is { } weakMap)
+            EmitNativePrototypeFallback([_types.ConditionalWeakTableObjectObject], null, weakMap.Prototype);
         if (inputs.ArrayBuffer is { } arrayBuffer)
             EmitNativePrototypeFallback([arrayBuffer.Type], null, arrayBuffer.PrototypeField);
         if (inputs.SharedArrayBuffer is { } sharedArrayBuffer)

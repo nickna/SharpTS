@@ -8,13 +8,16 @@ namespace SharpTS.Runtime.Types;
 /// </summary>
 /// <remarks>
 /// Uses ConditionalWeakTable to provide weak reference semantics matching JavaScript WeakMap:
-/// - Keys must be objects (not primitives)
+/// - Objects and unregistered symbols can be held weakly
 /// - Keys are held weakly - when no other references exist, entries can be garbage collected
 /// - No size property (not enumerable per spec)
 /// - No iteration methods (keys(), values(), entries(), forEach())
 /// </remarks>
-public class SharpTSWeakMap : ITypeCategorized
+public class SharpTSWeakMap : ITypeCategorized, ISharpTSOwnPropertyObject
 {
+    private SharpTSObject? _ownProperties;
+    SharpTSObject ISharpTSOwnPropertyObject.OwnProperties => _ownProperties ??= new([]);
+
     /// <inheritdoc />
     public TypeCategory RuntimeCategory => TypeCategory.WeakMap;
 
@@ -26,8 +29,13 @@ public class SharpTSWeakMap : ITypeCategorized
     /// </summary>
     public object? Get(object key)
     {
+        return TryGetValue(key, out var value) ? value : null;
+    }
+
+    internal bool TryGetValue(object key, out object? value)
+    {
         ValidateKey(key);
-        return _map.TryGetValue(key, out var value) ? value : null;
+        return _map.TryGetValue(key, out value);
     }
 
     /// <summary>

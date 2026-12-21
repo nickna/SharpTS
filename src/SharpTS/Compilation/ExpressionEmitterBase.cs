@@ -2823,7 +2823,7 @@ public abstract partial class ExpressionEmitterBase : IEmitterContext
             "Map" => Types.DictionaryObjectObject,
             "Set" => Types.HashSetOfObject,
             "WeakMap" => Types.ConditionalWeakTableObjectObject,
-            "WeakSet" => Types.ConditionalWeakTableObjectObject,
+            "WeakSet" => Types.ConditionalWeakTableObjectString,
             // WeakRef and FinalizationRegistry are backed by BCL containers in
             // standalone output.  Their Type tokens provide the constructor
             // object in value position (typeof/isConstructor/prototype), while

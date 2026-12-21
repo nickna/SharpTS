@@ -77,6 +77,9 @@ public partial class TypeChecker
 
         TypeInfo objType = DeclaredTypedArrayReceiver(WidenFreshArrayReceiver(getIndex.Object, CheckExpr(getIndex.Object)));
         TypeInfo indexType = CheckExpr(getIndex.Index);
+        if (indexType is TypeInfo.StringLiteral literalName &&
+            TypedArrayConversionMember(getIndex.Object, objType, literalName.Value, TryGetExprLine(getIndex.Index)) is { } conversion)
+            return conversion;
         if (_fieldGetterScope is not null)
         {
             if (getIndex.Index is Expr.Literal { Value: string dependencyName })
@@ -1914,6 +1917,8 @@ public partial class TypeChecker
     {
         string? name = GetLiteralPropertyKey(index);
         if (name is null) return null;
+        if (receiver is TypeInfo.Map or TypeInfo.WeakMap)
+            return Runtime.BuiltIns.BuiltInTypes.GetInstanceMemberType(receiver, name);
         if (receiver is TypeInfo.TypedArray typedArray && index is TypeInfo.StringLiteral)
         {
             TypeInfo? declared = _globalDeclarationEnvironment?.GetTypeBinding($"{typedArray.ElementType}Array");
