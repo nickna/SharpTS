@@ -22,42 +22,11 @@ public partial class Interpreter
             case "start":
             {
                 var scope = (List<ArrayBindingCursor>)args[1]!;
-                var source = args[2];
-                // A getter may remove its own descriptor. Retain the guest claim
-                // before lookup so that mutation cannot restore a native bridge.
-                bool hasIteratorClaim = source is SharpTSTypedArray or SharpTSBuffer or SharpTSIterator
-                    && ArrayBindingHasIteratorClaim(source);
-                object? factory = source switch
-                {
-                    bool => GetSymbolPropertyValue(GetBooleanPrototype(), SharpTSSymbol.Iterator, source),
-                    double => GetSymbolPropertyValue(GetNumberPrototype(), SharpTSSymbol.Iterator, source),
-                    string => GetSymbolPropertyValue(GetStringPrototype(), SharpTSSymbol.Iterator, source),
-                    null or SharpTSUndefined => SharpTSUndefined.Instance,
-                    _ => GetSymbolPropertyValue(source, SharpTSSymbol.Iterator)
-                };
-                object? iterator;
-                if (factory is SharpTSUndefined && source is SharpTSTypedArray or SharpTSBuffer or SharpTSIterator
-                    && !hasIteratorClaim)
-                {
-                    iterator = source switch
-                    {
-                        SharpTSTypedArray typed => new SharpTSIterator(
-                            Enumerable.Range(0, typed.Length).Select(index => typed[index])),
-                        SharpTSBuffer buffer => new SharpTSIterator(buffer.Data.Select(b => (object?)(double)b)),
-                        _ => source
-                    };
-                }
-                else
-                {
-                    if (factory is not ISharpTSCallable callable)
-                        throw new ThrowException(new SharpTSTypeError("source is not iterable"));
-                    iterator = FunctionBuiltIns.CallWithThis(this, callable, source, []);
-                }
-                if (!RuntimeValue.FromBoxed(iterator).IsObject)
-                    throw new ThrowException(new SharpTSTypeError("Iterator must be an object"));
+                object iterator = TryAcquireSyncIterator(args[2])
+                    ?? throw new ThrowException(new SharpTSTypeError("source is not iterable"));
                 // A noncallable next fails on stepping, not on acquisition (even []
                 // acquires next before closing, but it does not invoke that value).
-                var cursor = new ArrayBindingCursor(iterator!, GetPropertyValue(iterator, "next"));
+                var cursor = new ArrayBindingCursor(iterator, GetPropertyValue(iterator, "next"));
                 scope.Add(cursor);
                 return cursor;
             }
@@ -81,7 +50,43 @@ public partial class Interpreter
         return SharpTSUndefined.Instance;
     }
 
-    private bool ArrayBindingHasIteratorClaim(object source)
+    // Array binding and Array.fromAsync both need the actual iterator object, including
+    // its return method and final result. Only an absent factory allows array-like fallback.
+    private object? TryAcquireSyncIterator(object? source)
+    {
+        // A getter may remove its own descriptor. Retain the guest claim
+        // before lookup so that mutation cannot restore a native bridge.
+        bool hasIteratorClaim = source is SharpTSTypedArray or SharpTSBuffer or SharpTSIterator
+            && HasIteratorClaim(source);
+        object? factory = source switch
+        {
+            bool => GetSymbolPropertyValue(GetBooleanPrototype(), SharpTSSymbol.Iterator, source),
+            double => GetSymbolPropertyValue(GetNumberPrototype(), SharpTSSymbol.Iterator, source),
+            string => GetSymbolPropertyValue(GetStringPrototype(), SharpTSSymbol.Iterator, source),
+            null or SharpTSUndefined => SharpTSUndefined.Instance,
+            _ => GetSymbolPropertyValue(source, SharpTSSymbol.Iterator)
+        };
+        if (factory is SharpTSUndefined && !hasIteratorClaim)
+        {
+            return source switch
+            {
+                SharpTSTypedArray typed => new SharpTSIterator(
+                    Enumerable.Range(0, typed.Length).Select(index => typed[index])),
+                SharpTSBuffer buffer => new SharpTSIterator(buffer.Data.Select(b => (object?)(double)b)),
+                SharpTSIterator iterator => iterator,
+                _ => null
+            };
+        }
+        if (factory is null or SharpTSUndefined) return null;
+        if (factory is not ISharpTSCallable callable)
+            throw new ThrowException(new SharpTSTypeError("source is not iterable"));
+        object? result = FunctionBuiltIns.CallWithThis(this, callable, source, []);
+        if (!RuntimeValue.FromBoxed(result).IsObject)
+            throw new ThrowException(new SharpTSTypeError("Iterator must be an object"));
+        return result;
+    }
+
+    private bool HasIteratorClaim(object source)
     {
         object? owner = source;
         for (int depth = 0; depth < 64 && owner is not null and not SharpTSUndefined; depth++)

@@ -187,6 +187,50 @@ For supported language and library features, interpreted and compiled programs s
 same observable result. Every normal feature test should run in both modes. A backend-specific test
 or behavior needs an explicit reason and documentation.
 
+### JSON source text and raw values
+
+Both engines give each `JSON.parse` reviver call a fresh third argument. For an unchanged
+primitive, `context.source` contains the exact JSON token, including quotes, escapes and
+exponents. Containers, added properties and changed values have no own `source` property.
+The parser tracks source only when the reviver is callable.
+
+Use the token to recover an integer that would otherwise round when converted to a JavaScript
+number. This example works with `--lib esnext,dom` in both modes.
+
+```ts
+const id = JSON.parse("9007199254740993", (key, value, context) =>
+    context.source === undefined ? value : BigInt(context.source));
+console.log(id.toString()); // 9007199254740993
+```
+
+`JSON.rawJSON(id.toString())` creates a frozen value that `JSON.stringify` writes without
+rounding or quoting the number. `JSON.isRawJSON` recognizes these values. The input must
+be a single JSON primitive without surrounding whitespace. The bundled TypeScript 6.0.3
+libraries still lack the raw JSON declarations. Both methods are available at runtime
+with `--noLib`.
+
+### Collecting values with Array.fromAsync
+
+With `--lib esnext,dom`, `Array.fromAsync` returns a promise for the collected array.
+It prefers the async iterator, then the sync iterator, then indexed properties up to the
+initial array-like length. Sync and array-like values are awaited. An async iterator can
+return a promise as its `value` and the collector preserves it. Each mapper result is
+awaited before the next item is requested. A failed mapper closes the iterator and rejects
+the returned promise with the original error.
+
+```ts
+async function collect() {
+    const input = [Promise.resolve(10), Promise.resolve(20)];
+    const values = await Array.fromAsync(input, (value, index) => value + index);
+    console.log(values.join(",")); // 10,21
+}
+collect();
+```
+
+Compiled programs have known limitations when a nested generator or async callback
+captures locals from an async function expression. Compiled array iterators also lack
+the prototype used by code that replaces the intrinsic `next` method.
+
 ### Function construction
 
 Both modes support `Function()` and `new Function()` as fresh, empty anonymous functions

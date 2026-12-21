@@ -1000,19 +1000,11 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Stloc, resultDictLocal);
             il.Emit(OpCodes.Ldloc, resultDictLocal);
             il.Emit(OpCodes.Ldstr, "value");
-            if (n is "isArray" or "from" or "of")
-            {
-                // Resolve through the existing static-member cache, just as
-                // direct, computed and aliased Array.isArray reads do.
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Castclass, _types.Type);
-                il.Emit(OpCodes.Ldloc, propNameLocal);
-                il.Emit(OpCodes.Call, inputs.LookupBuiltInStaticMember);
-            }
-            else
-            {
-                il.Emit(OpCodes.Ldsfld, inputs.UndefinedInstance);
-            }
+            // Resolve through the same cache as direct, computed and aliased reads.
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Castclass, _types.Type);
+            il.Emit(OpCodes.Ldloc, propNameLocal);
+            il.Emit(OpCodes.Call, inputs.LookupBuiltInStaticMember);
             il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.DictionaryStringObject, "set_Item"));
             EmitDescriptorBoolField(il, resultDictLocal, "writable", true);
             EmitDescriptorBoolField(il, resultDictLocal, "enumerable", false);

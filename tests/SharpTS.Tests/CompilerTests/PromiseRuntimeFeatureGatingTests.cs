@@ -100,6 +100,20 @@ public class PromiseRuntimeFeatureGatingTests(ITestOutputHelper output)
         Assert.Contains(assembly.GetTypes(), type => type.Name == "$PromiseCapability");
     }
 
+    [Theory]
+    [InlineData("console.log(Array.isArray([]));", false)]
+    [InlineData("Promise.resolve(1);", false)]
+    [InlineData("Array.fromAsync([1]);", true)]
+    [InlineData("const A: any = Array; const key = 'from' + 'Async'; console.log(typeof A[key]);", true)]
+    [InlineData("Object.getOwnPropertyDescriptor(Array, 'fromAsync');", true)]
+    public void ArrayFromAsyncEmitsItsStateMachineOnlyWhenNeeded(string source, bool expected)
+    {
+        var assembly = Assembly.Load(Compile(source));
+        Assert.Equal(expected, assembly.GetType("$ArrayFromAsync") != null);
+        if (expected)
+            Assert.NotNull(assembly.GetType("$Promise"));
+    }
+
     private static byte[] Compile(string source)
     {
         var statements = new Parser(new Lexer(source).ScanTokens()).ParseOrThrow();
