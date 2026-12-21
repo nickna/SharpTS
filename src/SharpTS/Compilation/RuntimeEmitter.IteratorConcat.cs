@@ -251,7 +251,9 @@ public partial class RuntimeEmitter
         var position = il.DeclareLocal(_types.Int32);
         var item = il.DeclareLocal(_types.Object);
         var method = il.DeclareLocal(_types.Object);
+        var requireMethod = il.DeclareLocal(_types.Boolean);
         var capture = il.DefineLabel();
+        var readMethod = il.DefineLabel();
         var absent = il.DefineLabel();
         var native = il.DefineLabel();
         var invalid = il.DefineLabel();
@@ -273,6 +275,30 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldelem_Ref);
         il.Emit(OpCodes.Call, inputs.Iteration.Records.RequireObject);
         il.Emit(OpCodes.Stloc, item);
+
+        // Only native carriers can fall back to iteration without a symbol
+        // slot. Check before Get, since the getter may delete its own slot.
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Stloc, requireMethod);
+        foreach (var carrier in new Type?[] {
+            _types.IEnumeratorOfObject,
+            inputs.Iteration.MapIteratorConstructor is null ? null : _types.DictionaryObjectObject,
+            inputs.Iteration.SetIteratorConstructor is null ? null : _types.HashSetOfObject,
+            inputs.Iteration.TypedArrays?.BaseType, inputs.Iteration.Buffer?.Type })
+        {
+            if (carrier is null) continue;
+            il.Emit(OpCodes.Ldloc, item);
+            il.Emit(OpCodes.Isinst, carrier);
+            il.Emit(OpCodes.Brtrue, native);
+        }
+        il.Emit(OpCodes.Br, readMethod);
+        il.MarkLabel(native);
+        il.Emit(OpCodes.Ldsfld, inputs.Iteration.Symbols.Iterator);
+        il.Emit(OpCodes.Ldloc, item);
+        il.Emit(OpCodes.Call, inputs.Operators.HasIn);
+        il.Emit(OpCodes.Stloc, requireMethod);
+
+        il.MarkLabel(readMethod);
         il.Emit(OpCodes.Ldloc, item);
         il.Emit(OpCodes.Ldsfld, inputs.Iteration.Symbols.Iterator);
         il.Emit(OpCodes.Call, inputs.Iteration.ObjectRead.Index);
@@ -285,29 +311,11 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldstr, "function");
         il.Emit(OpCodes.Call, _types.StringOpEquality);
         il.Emit(OpCodes.Brtrue, store);
-        il.Emit(OpCodes.Br, invalid);
-
-        il.MarkLabel(absent);
-        // Intrinsic carriers without a symbol property still support iteration.
-        // An explicitly shadowed iterator (including undefined) must win.
-        foreach (var carrier in new Type?[] {
-            _types.IEnumeratorOfObject,
-            inputs.Iteration.MapIteratorConstructor is null ? null : _types.DictionaryObjectObject,
-            inputs.Iteration.SetIteratorConstructor is null ? null : _types.HashSetOfObject,
-            inputs.Iteration.TypedArrays?.BaseType, inputs.Iteration.Buffer?.Type })
-        {
-            if (carrier is null) continue;
-            il.Emit(OpCodes.Ldloc, item);
-            il.Emit(OpCodes.Isinst, carrier);
-            il.Emit(OpCodes.Brtrue, native);
-        }
         il.MarkLabel(invalid);
         GuestErrorEmitter.ThrowError(il, inputs.Iteration.Errors.CreateException,
                 inputs.Iteration.Errors.TypeErrorConstructor, "Iterator.concat requires iterable objects");
-        il.MarkLabel(native);
-        il.Emit(OpCodes.Ldsfld, inputs.Iteration.Symbols.Iterator);
-        il.Emit(OpCodes.Ldloc, item);
-        il.Emit(OpCodes.Call, inputs.Operators.HasIn);
+        il.MarkLabel(absent);
+        il.Emit(OpCodes.Ldloc, requireMethod);
         il.Emit(OpCodes.Brtrue, invalid);
         il.Emit(OpCodes.Ldnull);
         il.Emit(OpCodes.Stloc, method);
