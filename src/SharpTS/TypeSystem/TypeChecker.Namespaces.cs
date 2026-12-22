@@ -173,6 +173,8 @@ public partial class TypeChecker
 
             // Second pass: fully type-check all members. In recovery mode, check each member
             // independently so one type error doesn't abort the rest of the namespace.
+            var exportLists = ns.Members.OfType<Stmt.Export>()
+                .Where(e => e is { NamedExports: not null, FromModulePath: null }).ToArray();
             foreach (var member in ns.Members)
             {
                 if (_recoveryMode)
@@ -180,14 +182,14 @@ public partial class TypeChecker
                     if (_diagnostics.HitErrorLimit) break;
                     int? saved = _currentStatementLine;
                     _currentStatementLine = TryGetStmtLine(member) ?? saved;
-                    try { CheckNamespaceMember(member, values); }
+                    try { CheckNamespaceMember(member, values, exportLists.Length > 0); }
                     catch (TypeMismatchException ex) { RecordTypeError(ex); }
                     catch (TypeCheckException ex) { RecordTypeError(ex); }
                     finally { _currentStatementLine = saved; }
                 }
                 else
                 {
-                    CheckNamespaceMember(member, values);
+                    CheckNamespaceMember(member, values, exportLists.Length > 0);
                 }
                 CaptureNamespaceBindings(
                     namespaceEnv,
@@ -195,6 +197,19 @@ public partial class TypeChecker
                     values,
                     typeBindings,
                     valueBindings);
+            }
+
+            // A namespace export list can rename a local and precede its declaration.
+            foreach (var export in exportLists)
+            foreach (var specifier in export.NamedExports!)
+            {
+                string local = specifier.LocalName.Lexeme;
+                if (export.IsTypeOnly || specifier.IsTypeOnly || namespaceEnv.Get(local) is not { } value)
+                    continue;
+                string exported = specifier.ExportedName?.Lexeme ?? local;
+                values[exported] = value;
+                if (namespaceEnv.GetLocalValueBinding(local) is { } binding)
+                    valueBindings[exported] = binding;
             }
         }
         finally
@@ -341,7 +356,7 @@ public partial class TypeChecker
     /// Type-checks a namespace member (second pass).
     /// Handles functions and variables that may reference types from first pass.
     /// </summary>
-    private void CheckNamespaceMember(Stmt member, Dictionary<string, TypeInfo> values)
+    private void CheckNamespaceMember(Stmt member, Dictionary<string, TypeInfo> values, bool hasExportList)
     {
         // Unwrap export statements
         bool isExported = false;
@@ -374,11 +389,9 @@ public partial class TypeChecker
             case Stmt.Var varStmt:
                 CheckStmt(varStmt);
                 var varType = _environment.Get(varStmt.Name.Lexeme);
-                if (varType != null && isExported)
-                {
-                    values[varStmt.Name.Lexeme] = varType;
-                }
-                else if (varType != null)
+                // In an ambient namespace an export list, even `export {}`,
+                // disables implicit exports. Keep private locals in scope.
+                if (varType != null && (isExported || !hasExportList))
                 {
                     values[varStmt.Name.Lexeme] = varType;
                 }
@@ -392,7 +405,7 @@ public partial class TypeChecker
             case Stmt.Const constStmt:
                 CheckStmt(constStmt);
                 var constType = _environment.Get(constStmt.Name.Lexeme);
-                if (constType != null)
+                if (constType != null && (isExported || !hasExportList))
                 {
                     values[constStmt.Name.Lexeme] = constType;
                 }

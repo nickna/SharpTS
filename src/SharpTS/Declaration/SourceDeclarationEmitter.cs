@@ -297,7 +297,7 @@ public static class SourceDeclarationEmitter
         private TypeInfo? GetExportedType(Stmt declaration)
         {
             string? name = DeclarationName(declaration);
-            return name is not null && module?.ExportedTypes.TryGetValue(name, out TypeInfo? type) == true
+            return _indent == 0 && name is not null && module?.ExportedTypes.TryGetValue(name, out TypeInfo? type) == true
                 ? type
                 : ResolveLocalType(declaration);
         }
@@ -306,10 +306,10 @@ public static class SourceDeclarationEmitter
         {
             Stmt.Function function => typeMap.GetFunctionType(function.Name.Lexeme),
             Stmt.Class @class => typeMap.GetClassType(@class.Name.Lexeme),
-            Stmt.Var variable when variable.Initializer is not null => typeMap.Get(variable.Initializer),
-            Stmt.Var variable when variable.HoistTypeInferenceInitializer is not null =>
-                typeMap.Get(variable.HoistTypeInferenceInitializer),
-            Stmt.Const constant => typeMap.Get(constant.Initializer),
+            // A mutable binding can have a wider type than its initializer. Resolve
+            // the declaration itself, including when an export list renames it.
+            Stmt.Var variable => typeMap.GetDeclaredValueType(variable.Name),
+            Stmt.Const constant => typeMap.GetDeclaredValueType(constant.Name),
             _ => null,
         };
 
@@ -336,10 +336,9 @@ public static class SourceDeclarationEmitter
                     EmitNamespace(@namespace, exportKind);
                     break;
                 case Stmt.Sequence sequence:
-                    // Only top-level exports have entries in the module's export table.
                     foreach (Stmt child in ExportDeclarationSequence.Declarations(sequence))
                     {
-                        TypeInfo? type = exportKind == ExportKind.Named && _indent == 0
+                        TypeInfo? type = exportKind == ExportKind.Named
                             ? GetExportedType(child)
                             : ResolveLocalType(child);
                         EmitDeclaration(child, exportKind, type);
@@ -635,8 +634,16 @@ public static class SourceDeclarationEmitter
             WriteLine($"{ExportPrefix(exportKind, ambient: true)}namespace {@namespace.Name.Lexeme} {{");
             WithIndent(() =>
             {
-                foreach (Stmt member in @namespace.Members)
+                bool hasPrivateVariables = false;
+                foreach (Stmt member in @namespace.Members.SelectMany(ExportDeclarationSequence.Declarations))
+                {
+                    hasPrivateVariables |= member is Stmt.Var { IsDeclare: false } or Stmt.Const;
                     EmitDeclaration(member, ExportKind.None, ResolveLocalType(member));
+                }
+                // Keep private variables available to public signatures such as
+                // `typeof local` without implicitly exporting them in the .d.ts.
+                if (hasPrivateVariables && !@namespace.Members.Any(m => m is Stmt.Export { NamedExports: not null }))
+                    WriteLine("export {};");
             });
             WriteLine("}");
         }

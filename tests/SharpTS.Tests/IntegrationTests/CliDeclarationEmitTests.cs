@@ -59,6 +59,83 @@ public class CliDeclarationEmitTests
     }
 
     [Fact]
+    public void DeclarationEmitUsesCheckedTypesForLocalAndRenamedExports()
+    {
+        using var dir = CliTestHelper.CreateTempDirectory();
+        dir.CreateFile("library.ts", """
+            let a = 1, b = 2, exact: 42 = 42;
+            let single = 4;
+            const k = 3, tag = "ok";
+            export { a, b as renamed, exact, single, k, tag };
+            """);
+
+        var result = CliTestHelper.RunCli(
+            "--no-tsconfig --compile library.ts --emitDeclarationOnly --declarationDir types", dir.Path);
+
+        Assert.Equal(0, result.ExitCode);
+        var declaration = File.ReadAllText(dir.GetPath("types/library.d.ts"));
+        Assert.Contains("declare let a: number;", declaration);
+        Assert.Contains("declare let b: number;", declaration);
+        Assert.Contains("declare let single: number;", declaration);
+        Assert.Contains("declare let exact: 42;", declaration);
+        Assert.Contains("declare const k: 3;", declaration);
+        Assert.Contains("declare const tag: \"ok\";", declaration);
+        Assert.Contains("export { a, b as renamed, exact, single, k, tag };", declaration);
+    }
+
+    [Fact]
+    public void DeclarationEmitKeepsNamespaceVariablesPrivateAndPreservesAmbientAndExportedBindings()
+    {
+        using var dir = CliTestHelper.CreateTempDirectory();
+        dir.CreateFile("library.ts", """
+            export namespace Values {
+                const [hidden, needed] = [3, 4];
+                let secret = 4, otherSecret = 5;
+                export const [shown] = [6];
+                export let a = 1, b = 2;
+                export function read(): typeof needed { return needed; }
+            }
+            export declare namespace Ambient {
+                const first: number, second: string;
+            }
+            export namespace Aliases {
+                let local = 7, hiddenAlias = 8;
+                export { local as visible };
+            }
+            """);
+
+        var result = CliTestHelper.RunCli(
+            "--no-tsconfig --compile library.ts --emitDeclarationOnly --declarationDir types", dir.Path);
+
+        Assert.Equal(0, result.ExitCode);
+        var declaration = File.ReadAllText(dir.GetPath("types/library.d.ts"));
+        Assert.Contains("export const shown: number;", declaration);
+        Assert.Contains("export let a: number;", declaration);
+        Assert.Contains("export let b: number;", declaration);
+        Assert.Contains("export function read(): typeof needed;", declaration);
+        Assert.Contains("const needed: number;", declaration);
+        Assert.Contains("export {};", declaration);
+        Assert.Contains("const first: number;", declaration);
+        Assert.Contains("const second: string;", declaration);
+        Assert.Contains("let local: number;", declaration);
+        Assert.Contains("export { local as visible };", declaration);
+
+        dir.CreateFile("consumer.ts", """
+            import { Values, Ambient, Aliases } from "./types/library";
+            const sum: number = Values.shown + Ambient.first + Values.read() + Aliases.visible;
+            Values.a = 4;
+            """);
+        Assert.Equal(0, CliTestHelper.RunCli("--no-tsconfig --noLib --strict --noEmit consumer.ts", dir.Path).ExitCode);
+        dir.CreateFile("invalid.ts", """
+            import { Values } from "./types/library";
+            const value = Values.hidden;
+            """);
+        var invalid = CliTestHelper.RunCli("--no-tsconfig --noLib --strict --noEmit invalid.ts", dir.Path);
+        Assert.NotEqual(0, invalid.ExitCode);
+        Assert.Contains("Property 'hidden' does not exist", invalid.StandardError + invalid.StandardOutput);
+    }
+
+    [Fact]
     public void CompileEmitDeclarationOnlyWritesDtsWithoutAssembly()
     {
         using var dir = CliTestHelper.CreateTempDirectory();
