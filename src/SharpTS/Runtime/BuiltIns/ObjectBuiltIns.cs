@@ -2625,6 +2625,9 @@ public static partial class ObjectBuiltIns
             case SharpTSArray array:
                 array.PreventExtensions();
                 return true;
+            case SharpTSRegExp regex:
+                regex.PreventExtensions();
+                return true;
             case SharpTSFunction function:
                 function.PreventExtensions();
                 return true;
@@ -3169,7 +3172,7 @@ public static partial class ObjectBuiltIns
         if (args[0].Kind == ValueKind.Object
             && arg is not null
             && arg is not SharpTSProxy
-            && arg is not (ISharpTSOwnPropertyObject or SharpTSObject or SharpTSInstance or SharpTSArray
+            && arg is not (ISharpTSOwnPropertyObject or SharpTSObject or SharpTSInstance or SharpTSArray or SharpTSRegExp
                 or Dictionary<string, object?> or System.Collections.IDictionary))
         {
             PropertyDescriptorStore.PreventExtensions(arg);
@@ -3190,7 +3193,7 @@ public static partial class ObjectBuiltIns
             return RuntimeValue.FromBoolean(proxy.TrapIsExtensible(interp));
         if (args[0].Kind == ValueKind.Object
             && arg is not null
-            && arg is not (SharpTSObject or SharpTSInstance or SharpTSArray
+            && arg is not (SharpTSObject or SharpTSInstance or SharpTSArray or SharpTSRegExp
                 or Dictionary<string, object?> or System.Collections.IDictionary))
         {
             return RuntimeValue.FromBoolean(PropertyDescriptorStore.IsExtensible(arg));

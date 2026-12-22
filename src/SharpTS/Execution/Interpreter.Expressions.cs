@@ -1490,7 +1490,7 @@ public partial class Interpreter
             IndexTarget.ObjectString t => EvaluateGetOnRecordRV(t.Target, t.Key).ToObject(),
             IndexTarget.ObjectSymbol t => t.Target.GetBySymbol(t.Key) ?? SharpTSUndefined.Instance,
             IndexTarget.InstanceString t => t.Target.Get(new Token(TokenType.IDENTIFIER, t.Key, null, 0)),
-            IndexTarget.InstanceSymbol t => GetInstanceSymbolValue(t.Target, t.Key),
+            IndexTarget.InstanceSymbol t => GetInstanceSymbolValue(t.Target, t.Key, t.Target),
             // String keys on classes are normally intercepted by the synthetic-Get
             // path above; this arm catches non-string keys (numbers, booleans)
             // after ToPropertyKey normalization.
@@ -1560,16 +1560,16 @@ public partial class Interpreter
     /// first, then a declared symbol-keyed getter (`get [Symbol.x]()`) from the
     /// class chain.
     /// </summary>
-    private object? GetInstanceSymbolValue(SharpTSInstance instance, SharpTSSymbol symbol)
+    private object? GetInstanceSymbolValue(SharpTSInstance instance, SharpTSSymbol symbol, object receiver)
     {
-        if (TryReadDescriptor(instance.GetOwnPropertyDescriptor(symbol), instance, out var ownValue))
+        if (TryReadDescriptor(instance.GetOwnPropertyDescriptor(symbol), receiver, out var ownValue))
             return ownValue;
         if (instance.UsesDynamicPrototypeChain)
             return instance.Prototype is { } prototype
-                ? GetSymbolPropertyValue(prototype, symbol, instance)
+                ? GetSymbolPropertyValue(prototype, symbol, receiver)
                 : SharpTSUndefined.Instance;
         var descriptor = instance.GetClass().FindInstanceSymbolPropertyDescriptor(symbol);
-        if (!TryReadDescriptor(descriptor, instance, out var value)) return SharpTSUndefined.Instance;
+        if (!TryReadDescriptor(descriptor, receiver, out var value)) return SharpTSUndefined.Instance;
         // A method is an ordinary data-property value. Member calls provide
         // the dynamic receiver separately, preserving identity on every read.
         return value;

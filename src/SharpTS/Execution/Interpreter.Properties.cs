@@ -699,7 +699,7 @@ public partial class Interpreter
                 continue;
             }
 
-            if (current is SharpTSInstance { UsesDynamicPrototypeChain: true } instance)
+            if (current is SharpTSInstance instance)
             {
                 if (instance.TryReadOwnProperty(this, name, receiver, out var instanceValue))
                     return instanceValue;
@@ -1086,7 +1086,7 @@ public partial class Interpreter
                 continue;
             }
             if (current is SharpTSInstance instance)
-                return GetInstanceSymbolValue(instance, symbol);
+                return GetInstanceSymbolValue(instance, symbol, receiver);
             if (current is SharpTSRegExp regex)
             {
                 if (regex.TryGetSymbolAccessor(symbol, out var getter, out _))
@@ -1340,9 +1340,9 @@ public partial class Interpreter
             if (current is SharpTSBuiltInConstructor { Name: BuiltInNames.Promise }
                 && symbol == SharpTSSymbol.Species)
                 return true;
-            if (current is SharpTSInstance { UsesDynamicPrototypeChain: true } instance)
+            if (current is SharpTSInstance instance)
             {
-                if (instance.HasSymbolProperty(symbol)) return true;
+                if (instance.GetOwnPropertyDescriptor(symbol) is not null) return true;
                 current = instance.Prototype;
                 continue;
             }

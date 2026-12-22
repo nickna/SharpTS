@@ -146,7 +146,7 @@ public class EmittedStringCoercionRuntimeTests
             runtime.Sentinels.UndefinedType, runtime.Symbols.Type, runtime.GlobalObject.SingletonField, runtime.GlobalObject.GetProperty,
             runtime.Operators.TypeOf, runtime.Invocation.Method, runtime.Arguments.Type, runtime.ObjectRead.Property, runtime.ObjectStorage.Type,
             runtime.FunctionValues.Type, runtime.FunctionBindings.AnyType, runtime.ObjectOwnProperties.HasOwnProperty, runtime.ObjectFields.Interface,
-            getSymbols, runtime.Symbols.ToPrimitive, runtime.DescriptorStorage.DescriptorType,
+            getSymbols, runtime.Symbols.ToPrimitive, runtime.Reflect.Get, runtime.DescriptorStorage.DescriptorType,
             runtime.DescriptorStorage.DescriptorGetter.GetGetMethod()!, runtime.DescriptorStorage.DescriptorSetter.GetGetMethod()!,
             runtime.DescriptorStorage.DescriptorValue.GetGetMethod()!, runtime.DescriptorStorage.HasPrototypeEntry, runtime.DescriptorStorage.GetPrototype,
             runtime.Errors.CreateException, runtime.Errors.TypeErrorConstructor, null

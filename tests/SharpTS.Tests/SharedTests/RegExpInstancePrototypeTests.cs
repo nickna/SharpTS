@@ -146,4 +146,126 @@ public sealed class RegExpInstancePrototypeTests
             """;
         Assert.Equal("true false\ntrue\ntrue true\n", TestHarness.Run(source, mode));
     }
+
+    [Theory, ModeData]
+    public void BorrowedTestUsesCallableWrappersAndFallsBackForNonCallableExec(ExecutionMode mode)
+    {
+        const string source = """
+            const rx: any = /a/;
+            let calls = 0;
+            rx.exec = (function (s: string) {
+                console.log(this === rx, s);
+                calls++;
+                return null;
+            }).bind(rx);
+            console.log(RegExp.prototype.test.call(rx, "a"), calls);
+            rx.exec = 42;
+            console.log(RegExp.prototype.test.call(rx, "a"), calls);
+            """;
+        Assert.Equal("true a\nfalse 1\ntrue 1\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void GenericToStringCoercesBothValuesWithTheStringHint(ExecutionMode mode)
+    {
+        const string source = """
+            const inner: any = /a/;
+            Object.setPrototypeOf(inner, { toString() { return "custom"; } });
+            const flag: any = /b/;
+            flag[Symbol.toPrimitive] = function (hint: string) { return hint; };
+            console.log(RegExp.prototype.toString.call({ source: inner, flags: flag }));
+            console.log(RegExp.prototype.toString.call({ source: flag, flags: inner }));
+            const proto: any = Object.getPrototypeOf(inner);
+            proto[Symbol.toPrimitive] = function () { return this === inner ? "inherited" : "wrong"; };
+            console.log(RegExp.prototype.toString.call({ source: inner, flags: "" }));
+            flag[Symbol.toPrimitive] = function () { return Symbol(); };
+            try { RegExp.prototype.toString.call({ source: "x", flags: flag }); }
+            catch (e) { console.log(e instanceof TypeError); }
+            """;
+        Assert.Equal("/custom/string\n/string/custom\n/inherited/\ntrue\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void MembershipTraversesLongChainsAndStopsAtRepeatedProxyLinks(ExecutionMode mode)
+    {
+        const string source = """
+            const rx: any = /a/;
+            let base: any = RegExp.prototype;
+            for (let i = 0; i < 80; i++) base = Object.create(base);
+            Object.setPrototypeOf(rx, base);
+            console.log(rx instanceof RegExp);
+            let calls = 0;
+            const proxy: any = new Proxy({}, {
+                getPrototypeOf() {
+                    if (++calls > 4) throw new Error("cycled");
+                    return proxy;
+                }
+            });
+            Object.setPrototypeOf(rx, proxy);
+            console.log(rx instanceof RegExp);
+            """;
+        Assert.Equal("true\nfalse\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void ClassInstancePrototypeGettersKeepTheirReceiverAndAreNotReadByHas(ExecutionMode mode)
+    {
+        const string source = """
+            class Base {}
+            const base: any = new Base();
+            const rx: any = /a/;
+            const key = Symbol("key");
+            let reads = 0;
+            Object.defineProperty(base, "custom", { get() { reads++; return this === rx; } });
+            Object.defineProperty(base, key, { get() { reads++; return this === rx; } });
+            Object.setPrototypeOf(rx, base);
+            console.log(Reflect.has(rx, "custom"), Reflect.has(rx, key), reads);
+            console.log(rx.custom, rx[key], reads);
+            """;
+        Assert.Equal("true true 0\ntrue true 2\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void ProxyAndReflectPreventionLockTheSameRegExpAndEnforceTrapInvariants(ExecutionMode mode)
+    {
+        const string source = """
+            const first: any = /a/;
+            const second: any = /b/;
+            Object.preventExtensions(new Proxy(first, {}));
+            Reflect.preventExtensions(second);
+            for (const rx of [first, second]) {
+                console.log(Object.isExtensible(rx), Reflect.isExtensible(rx));
+                console.log(Reflect.setPrototypeOf(rx, RegExp.prototype), Reflect.setPrototypeOf(rx, null));
+                const proxy = new Proxy(rx, {
+                    getPrototypeOf() { return null; },
+                    setPrototypeOf() { return true; }
+                });
+                try { Object.getPrototypeOf(proxy); } catch (e) { console.log(e instanceof TypeError); }
+                try { Reflect.setPrototypeOf(proxy, null); } catch (e) { console.log(e instanceof TypeError); }
+            }
+            """;
+        const string expected = "false false\ntrue false\ntrue\ntrue\n";
+        Assert.Equal(expected + expected, TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void BorrowedSplitReadsCustomSplitterBeforeCoercionOnlyOnce(ExecutionMode mode)
+    {
+        const string source = """
+            const rx: any = /a/;
+            let reads = 0;
+            const base: any = { toString() { return ","; } };
+            const receiver: any = { toString() { return "one,two"; } };
+            Object.defineProperty(base, Symbol.split, {
+                get() {
+                    if (++reads === 1) return undefined;
+                    return function (arg: any) { return [this === rx, arg === receiver]; };
+                }
+            });
+            Object.setPrototypeOf(rx, base);
+            console.log(String.prototype.split.call(receiver, rx).join("|"), reads);
+            console.log(String.prototype.split.call(receiver, rx).join("|"), reads);
+            """;
+        Assert.Equal("one|two 1\ntrue|true 2\n", TestHarness.Run(source, mode));
+    }
 }

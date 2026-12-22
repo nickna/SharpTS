@@ -232,18 +232,20 @@ public partial class RuntimeEmitter
         DeclareArrayLikeMaterialize(typeBuilder, runtime.ArrayOperations);
         DeclareRequireObjectCoercibleThis(typeBuilder, runtime.ReceiverGuard);
 
-        // Reserve the full RegExp.prototype[@@split] protocol. $RegExp is
-        // emitted before the runtime helpers it needs (dynamic construction,
-        // generic Get/Set, and RegExpExec), so its public symbol wrapper calls
-        // this forward declaration; the body is filled after those helpers.
-        if (runtime.RegExps.Implementation is not null)
+        // $RegExp is emitted before TypeOf and InvokeMethodValue. Reserve
+        // the shared RegExpExec operation and symbol protocols here so every
+        // caller can use the same receiver-aware dispatch once populated.
+        if (runtime.RegExps.Implementation is { } regExp)
         {
-            runtime.RegExps.RequireImplementation().SymbolSplitProtocol = typeBuilder.DefineMethod(
+            regExp.Exec = typeBuilder.DefineMethod(
+                "RegExpExec", MethodAttributes.Public | MethodAttributes.Static,
+                _types.Object, [_types.Object, _types.String]);
+            regExp.SymbolSplitProtocol = typeBuilder.DefineMethod(
                 "RegExpSymbolSplitProtocol",
                 MethodAttributes.Public | MethodAttributes.Static,
                 _types.Object,
                 [_types.Object, _types.Object, _types.Object]);
-            runtime.RegExps.RequireImplementation().SymbolMatchAllProtocol = typeBuilder.DefineMethod(
+            regExp.SymbolMatchAllProtocol = typeBuilder.DefineMethod(
                 "RegExpSymbolMatchAllProtocol",
                 MethodAttributes.Public | MethodAttributes.Static,
                 _types.Object,

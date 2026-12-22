@@ -379,11 +379,11 @@ internal sealed class StringPrototypeMethodWrapper : ISharpTSCallable, IBuiltInF
             return searchResult;
         }
 
-        if (_name == "split"
-            && StringBuiltIns.TryInvokeCustomSplit(
-                interpreter, _receiver, arguments, out object? splitResult))
+        if (_name == "split")
         {
-            return splitResult;
+            return StringBuiltIns.Split(interpreter, _receiver,
+                arguments.Count > 0 ? arguments[0] : SharpTSUndefined.Instance,
+                arguments.Count > 1 ? arguments[1] : SharpTSUndefined.Instance).ToObject();
         }
 
         if (_name == "matchAll"

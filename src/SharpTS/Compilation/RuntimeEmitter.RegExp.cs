@@ -26,7 +26,6 @@ public partial class RuntimeEmitter
         MethodBuilder StringTryInvokeSymbolMethod,
         EmittedSymbolRuntime Symbols,
         MethodBuilder TSFunctionGetMethodInfo,
-        MethodBuilder TSFunctionInvokeWithThis,
         TypeBuilder TSFunctionType,
         ConstructorBuilder TSTypeErrorCtor,
         MethodBuilder TypeOf,
@@ -63,9 +62,10 @@ public partial class RuntimeEmitter
         MethodBuilder GetProperty,
         EmittedSymbolRuntime Symbols,
         MethodBuilder TSFunctionGetMethodInfo,
-        MethodBuilder TSFunctionInvokeWithThis,
         TypeBuilder TSFunctionType,
         ConstructorBuilder TSTypeErrorCtor,
+        MethodBuilder TypeOf,
+        MethodBuilder InvokeMethodValue,
         Type UndefinedType
     );
 
@@ -207,7 +207,6 @@ public partial class RuntimeEmitter
         );
         EmitRegExpTest(typeBuilder, regExp);
         EmitRegExpExec(
-            typeBuilder,
             regExps,
             new RegExpExecInputs(
                 inputs.CreateException,
@@ -215,9 +214,10 @@ public partial class RuntimeEmitter
                 inputs.GetProperty,
                 inputs.Symbols,
                 inputs.TSFunctionGetMethodInfo,
-                inputs.TSFunctionInvokeWithThis,
                 inputs.TSFunctionType,
                 inputs.TSTypeErrorCtor,
+                inputs.TypeOf,
+                inputs.InvokeMethodValue,
                 inputs.UndefinedType
             )
         );
@@ -856,18 +856,10 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ret);
     }
 
-    private void EmitRegExpExec(TypeBuilder typeBuilder, EmittedRegExpRuntime regExps, RegExpExecInputs inputs)
+    private void EmitRegExpExec(EmittedRegExpRuntime regExps, RegExpExecInputs inputs)
     {
         var regExp = regExps.RequireImplementation();
-        var method = typeBuilder.DefineMethod(
-            "RegExpExec",
-            MethodAttributes.Public | MethodAttributes.Static,
-            _types.Object,
-            [_types.Object, _types.String]
-        );
-        regExp.Exec = method;
-
-        var il = method.GetILGenerator();
+        var il = regExp.Exec.GetILGenerator();
         var useIntrinsic = il.DefineLabel();
         var ordinaryExec = il.DefineLabel();
         var regexpLocal = il.DeclareLocal(regExp.Type);
@@ -898,22 +890,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ret);
 
         il.MarkLabel(ordinaryExec);
-        EmitRegExpExecSlow(
-            il,
-            regExp,
-            new RegExpExecSlowInputs(
-                inputs.CreateException,
-                inputs.GetProperty,
-                inputs.Symbols,
-                inputs.TSFunctionInvokeWithThis,
-                inputs.TSFunctionType,
-                inputs.TSTypeErrorCtor,
-                inputs.UndefinedType
-            ),
-            receiverLocal,
-            inputLocal,
-            resultLocal
-        );
+        EmitRegExpExecSlow(il, regExp, inputs, receiverLocal, inputLocal, resultLocal);
         il.Emit(OpCodes.Ldloc, resultLocal);
         il.Emit(OpCodes.Ret);
     }
@@ -2527,20 +2504,8 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Call, inputs.StringCoercion.ToJsString);
         il.Emit(OpCodes.Stloc, stringLocal);
 
-        // The inherited native RegExp @@split is intentionally skipped by the
-        // generic dispatch preamble; route it into the full protocol helper
-        // now, preserving the original limit value and its observable order.
-        var nonRegExpSeparatorLabel = il.DefineLabel();
-        il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Isinst, regExp.Type);
-        il.Emit(OpCodes.Brfalse, nonRegExpSeparatorLabel);
-        il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Ldloc, stringLocal);
-        il.Emit(OpCodes.Ldarg_2);
-        il.Emit(OpCodes.Call, regExp.SymbolSplit);
-        il.Emit(OpCodes.Ret);
-        il.MarkLabel(nonRegExpSeparatorLabel);
-
+        // GetMethod already selected any inherited native @@split. A miss
+        // uses ordinary string splitting, even for a genuine RegExp.
         // lim = limit === undefined ? 2^32-1 : ToUint32(limit).
         il.Emit(OpCodes.Ldarg_2);
         il.Emit(OpCodes.Isinst, inputs.UndefinedType);

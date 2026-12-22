@@ -953,10 +953,9 @@ public partial class RuntimeEmitter
 
         // Walk through [[GetPrototypeOf]] so Proxy traps participate and their
         // non-extensible-target invariant is enforced.
-        // current = ObjectGetPrototypeOf(instance); while (current != null) {
-        //   if (current === F.prototype) return true;
-        //   current = PDSGetPrototype(current); }
-        // return false
+        // A proxy can report a cycle. Track identity after the first miss,
+        // keeping the common direct-prototype match allocation-free.
+        var visited = il.DeclareLocal(_types.HashSetOfObject);
         var currentLocal = il.DeclareLocal(_types.Object);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Call, inputs.ObjectPrototypes.GetPrototypeOf);
@@ -971,6 +970,18 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldloc, currentLocal);
         il.Emit(OpCodes.Ldloc, targetProtoLocal);
         il.Emit(OpCodes.Beq, trueLabel);
+
+        var haveVisited = il.DefineLabel();
+        il.Emit(OpCodes.Ldloc, visited);
+        il.Emit(OpCodes.Brtrue, haveVisited);
+        il.Emit(OpCodes.Call, _types.GetPropertyGetter(typeof(ReferenceEqualityComparer), "Instance"));
+        il.Emit(OpCodes.Newobj, _types.GetConstructor(_types.HashSetOfObject, [_types.IEqualityComparerOfObject])!);
+        il.Emit(OpCodes.Stloc, visited);
+        il.MarkLabel(haveVisited);
+        il.Emit(OpCodes.Ldloc, visited);
+        il.Emit(OpCodes.Ldloc, currentLocal);
+        il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.HashSetOfObject, "Add", _types.Object));
+        il.Emit(OpCodes.Brfalse, falseLabel);
 
         // current = current.[[GetPrototypeOf]]
         il.Emit(OpCodes.Ldloc, currentLocal);
