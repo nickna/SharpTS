@@ -160,10 +160,16 @@ public partial class RuntimeEmitter
         StoreSlot(il, cursor, 0, () => { il.Emit(OpCodes.Ldloc, iterator); il.Emit(OpCodes.Call, iteration.Records.RequireObject); });
         StoreSlot(il, cursor, 1, () => { il.Emit(OpCodes.Ldloc, iterator); il.Emit(OpCodes.Call, iteration.Records.NextMethod); });
         il.MarkLabel(register);
+        // Ordinary bindings close inline. Only suspended loop heads register
+        // their cursors with a surrounding completion scope.
+        var unscoped = il.DefineLabel();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Brfalse, unscoped);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Castclass, _types.ListOfObject);
         il.Emit(OpCodes.Ldloc, cursor);
         il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.ListOfObject, "Add", _types.Object));
+        il.MarkLabel(unscoped);
         il.Emit(OpCodes.Ldloc, cursor);
         il.Emit(OpCodes.Ret);
 
