@@ -35,21 +35,41 @@ public partial class TypeChecker
         }
         return new TypeInfo.Iterator(result);
 
-        TypeInfo ElementOf(TypeInfo input)
+        TypeInfo ElementOf(TypeInfo input) =>
+            TryElementOf(input) ?? throw new TypeCheckException(
+                $"Argument of type '{TypeInfoToString(input)}' is not assignable to an iterable object.",
+                call.Paren.Line, tsCode: "TS2345");
+
+        TypeInfo? TryElementOf(TypeInfo input)
         {
+            if (input is TypeInfo.TypeParameter { Constraint: { } constraint })
+                return TryElementOf(constraint);
             if (input is TypeInfo.Union union)
-                return union.FlattenedTypes.Select(ElementOf).Aggregate((TypeInfo)TypeInfo.Never.Shared, CreateUnion);
+            {
+                // Every possible input must be an iterable object.
+                TypeInfo combined = TypeInfo.Never.Shared;
+                foreach (var part in union.FlattenedTypes)
+                {
+                    if (TryElementOf(part) is not { } member) return null;
+                    combined = CreateUnion(combined, member);
+                }
+                return combined;
+            }
+            if (input is TypeInfo.Intersection intersection)
+            {
+                // In Iterable<T> & object only the iterable supplies a method.
+                // Infer from the last signature when several parts supply one.
+                var parts = intersection.FlattenedTypes;
+                for (int i = parts.Count - 1; i >= 0; i--)
+                    if (TryElementOf(parts[i]) is { } member) return member;
+                return null;
+            }
             if (input is TypeInfo.Tuple tuple)
                 return tuple.ElementTypes.Aggregate((TypeInfo)TypeInfo.Never.Shared, CreateUnion);
             if (input is TypeInfo.Never)
                 return input;
-            if (input is not (TypeInfo.String or TypeInfo.StringLiteral) &&
-                TryGetIterableElementType(input, out var element))
-                return element;
-
-            throw new TypeCheckException(
-                $"Argument of type '{TypeInfoToString(input)}' is not assignable to an iterable object.",
-                call.Paren.Line, tsCode: "TS2345");
+            return input is not (TypeInfo.String or TypeInfo.StringLiteral) &&
+                TryGetIterableElementType(input, out var element) ? element : null;
         }
     }
 

@@ -263,7 +263,9 @@ public partial class CompilationContext
         // _modules.CurrentPath which is not always in sync with ctx.CurrentModulePath.
 
         string baseName;
-        if (CurrentModulePath == null)
+        // Script initializers retain a path for diagnostics, but declarations
+        // use the same unqualified names as the shared script scope.
+        if (CurrentModulePath == null || IsScriptTopLevel)
         {
             baseName = simpleClassName;
         }

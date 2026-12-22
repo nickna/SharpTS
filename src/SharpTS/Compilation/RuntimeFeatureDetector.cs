@@ -114,6 +114,7 @@ public sealed partial class RuntimeFeatureDetector
             UsesConsoleObject = false,
             UsesReflect = false,
             UsesIteratorHelpers = false,
+            UsesIteratorConstructorMutation = false,
             UsesPromise = false,
             UsesArrayFromAsync = false,
             UsesArguments = false,
@@ -681,13 +682,17 @@ public sealed partial class RuntimeFeatureDetector
             case "WeakSet":
                 _set.UsesWeakSet = true; break;
 
+            case "Iterator":
+                _set.UsesIteratorHelpers = true;
+                if (_constructorReceiverReads == 0)
+                    _set.UsesIteratorConstructorMutation = true;
+                break;
+
             // Map / Set collections — bare or `new`. Their dispatch is
             // cross-cutting: GetFieldsProperty and InvokeMethodValue route
             // Dictionary<object,object> / HashSet<object> receivers through
             // GetMapProperty/GetSetProperty. The dispatch arms fold up under
             // the same flag (see RuntimeEmitter.Objects.Properties).
-            case "Iterator":
-                _set.UsesIteratorHelpers = true; break;
             case "Map":
                 _set.UsesMap = true; break;
             case "Set":
@@ -699,6 +704,7 @@ public sealed partial class RuntimeFeatureDetector
             case "globalThis":
             case "global":
                 _set.UsesIteratorHelpers = true;
+                _set.UsesIteratorConstructorMutation = true;
                 _set.UsesArrayFromAsync = true;
                 _hasPossibleGlobalObjectSource = true;
                 _set.UsesConsoleObject = true;
@@ -2116,7 +2122,8 @@ public sealed partial class RuntimeFeatureDetector
     // do not themselves expose the constructor.
     private void VisitConstructorReceiver(Expr receiver)
     {
-        if (!IsDateConstructor(receiver) && !IsPromiseConstructor(receiver))
+        if (receiver is not Expr.Variable { Name.Lexeme: "Iterator" } &&
+            !IsDateConstructor(receiver) && !IsPromiseConstructor(receiver))
         {
             VisitExpr(receiver);
             return;
@@ -2246,6 +2253,7 @@ public sealed partial class RuntimeFeatureDetector
 
     private void MarkOpaqueEvaluatorMutation()
     {
+        _set.UsesIteratorConstructorMutation = true;
         _set.UsesArrayBinding = true;
         _set.UsesWithEnvironment = true;
         _set.UsesArguments = true;
@@ -2892,6 +2900,8 @@ public sealed partial class RuntimeFeatureDetector
 
     private void MarkMutationTarget(Expr target)
     {
+        if (target is Expr.Variable { Name.Lexeme: "Iterator" })
+            _set.UsesIteratorConstructorMutation = true;
         if (IsDateConstructor(target))
             _set.UsesDateConstructorMutation = true;
         if (IsStringMutationTarget(target))

@@ -13,7 +13,10 @@ internal static class ExportDeclarationSequence
             yield break;
         }
 
-        if (declaration is Stmt.Var { Name.IsGeneratedTemporary: true }
+        // Lowered elisions and iterator closes run with the declaration but
+        // contribute no public binding.
+        if (declaration is Stmt.Expression
+            or Stmt.Var { Name.IsGeneratedTemporary: true }
             or Stmt.Const { Name.IsGeneratedTemporary: true })
             yield break;
         yield return declaration;

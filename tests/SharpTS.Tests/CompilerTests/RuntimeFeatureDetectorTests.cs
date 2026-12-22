@@ -8,6 +8,20 @@ namespace SharpTS.Tests.CompilerTests;
 public class RuntimeFeatureDetectorTests
 {
     [Theory]
+    [InlineData("Iterator.concat([1]); const f = Iterator.from;", false)]
+    [InlineData("const I = Iterator; I.concat = f;", true)]
+    [InlineData("Iterator.from = f;", true)]
+    [InlineData("delete Iterator.concat;", true)]
+    [InlineData("Object.defineProperty(Iterator, 'concat', {});", true)]
+    public void IteratorStaticCallsRequireLiveLookupAfterMutationOrEscape(string source, bool expected)
+    {
+        var statements = new Parser(new Lexer(source).ScanTokens()).ParseOrThrow();
+        var features = new RuntimeFeatureDetector().Detect(statements);
+        Assert.True(features.UsesIteratorHelpers);
+        Assert.Equal(expected, features.UsesIteratorConstructorMutation);
+    }
+
+    [Theory]
     [InlineData("const a:any=[];const f=a.push;", true)]
     [InlineData("const a:any=[];const f=a['pop'];", true)]
     [InlineData("const a:any=[];let k:any='push';const f=a[k];", true)]
