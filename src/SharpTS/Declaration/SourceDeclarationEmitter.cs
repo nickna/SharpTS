@@ -335,10 +335,21 @@ public static class SourceDeclarationEmitter
                 case Stmt.Namespace @namespace:
                     EmitNamespace(@namespace, exportKind);
                     break;
+                case Stmt.Sequence sequence:
+                    // Only top-level exports have entries in the module's export table.
+                    foreach (Stmt child in ExportDeclarationSequence.Declarations(sequence))
+                    {
+                        TypeInfo? type = exportKind == ExportKind.Named && _indent == 0
+                            ? GetExportedType(child)
+                            : ResolveLocalType(child);
+                        EmitDeclaration(child, exportKind, type);
+                    }
+                    break;
                 case Stmt.Var variable when !variable.Name.IsGeneratedTemporary:
                     EmitVariable(variable.Name.Lexeme, variable.TypeAnnotation,
                         variable.Initializer ?? variable.HoistTypeInferenceInitializer,
-                        exportKind, isConst: variable.IsAmbientConst, isVar: variable.IsVar, resolvedType);
+                        exportKind, isConst: variable.IsAmbientConst || variable.IsSourceConst,
+                        isVar: variable.IsVar || variable.IsAmbientVar, resolvedType);
                     break;
                 case Stmt.Const constant when !constant.Name.IsGeneratedTemporary:
                     EmitVariable(constant.Name.Lexeme, constant.TypeAnnotation, constant.Initializer,

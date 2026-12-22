@@ -25,6 +25,40 @@ public class CliDeclarationEmitTests
     }
 
     [Fact]
+    public void DeclarationEmitPreservesExportedDeclaratorsAndNestedDestructuringBindings()
+    {
+        using var dir = CliTestHelper.CreateTempDirectory();
+        dir.CreateFile("library.ts", """
+            export let _dest0 = 1, other = 2;
+            export const [first, , second] = [3, 4, 5];
+            export const { nested: { ["value"]: _dest1 } } = { nested: { value: "ok" } };
+            export declare var extA: string, extB: number;
+            """);
+
+        var result = CliTestHelper.RunCli(
+            "--no-tsconfig --compile library.ts --emitDeclarationOnly --declarationDir types", dir.Path);
+
+        Assert.Equal(0, result.ExitCode);
+        var declaration = File.ReadAllText(dir.GetPath("types/library.d.ts"));
+        Assert.Contains("export declare let _dest0: number;", declaration);
+        Assert.Contains("export declare let other: number;", declaration);
+        Assert.Contains("export declare const first: number;", declaration);
+        Assert.Contains("export declare const second: number;", declaration);
+        Assert.Contains("export declare const _dest1:", declaration);
+        Assert.Contains("export declare var extA: string;", declaration);
+        Assert.Contains("export declare var extB: number;", declaration);
+        Assert.DoesNotContain("<dest:", declaration);
+
+        dir.CreateFile("consumer.ts", """
+            import { _dest0, other, first, second, _dest1 } from "./types/library";
+            const sum: number = _dest0 + other + first + second;
+            const text: string = _dest1;
+            """);
+        var roundTrip = CliTestHelper.RunCli("--no-tsconfig --noLib --strict --noEmit consumer.ts", dir.Path);
+        Assert.Equal(0, roundTrip.ExitCode);
+    }
+
+    [Fact]
     public void CompileEmitDeclarationOnlyWritesDtsWithoutAssembly()
     {
         using var dir = CliTestHelper.CreateTempDirectory();
