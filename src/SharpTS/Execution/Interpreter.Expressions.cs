@@ -189,8 +189,28 @@ public partial class Interpreter
     internal ValueTask<RuntimeValue> VisitSatisfiesAsync(Expr.Satisfies sat) => EvaluateAsync(sat.Expression);
     internal ValueTask<RuntimeValue> VisitNonNullAssertionAsync(Expr.NonNullAssertion nna) => EvaluateAsync(nna.Expression);
     internal ValueTask<RuntimeValue> VisitAwaitAsync(Expr.Await awaitExpr) => new(EvaluateAwaitAsync(awaitExpr));
-    internal ValueTask<RuntimeValue> VisitDynamicImportAsync(Expr.DynamicImport di) =>
-        new(EvaluateDynamicImport(di, asyncPath: true));
+    internal ValueTask<RuntimeValue> VisitDynamicImportAsync(Expr.DynamicImport di)
+    {
+        EnsureOrdinaryImport(di);
+        return EvaluateImportOperandAsync(di.PathExpression);
+    }
+
+    private async ValueTask<RuntimeValue> EvaluateImportOperandAsync(Expr operand)
+    {
+        // An await in the specifier suspends the enclosing function. Only
+        // loading the module runs independently of the following statement.
+        object? path;
+        try
+        {
+            path = (await EvaluateAsync(operand)).ToObject();
+        }
+        catch (Exception error) when (
+            error is not (OperationCanceledException or WorkerTerminatedException or ThreadInterruptedException))
+        {
+            return RuntimeValue.FromObject(new SharpTSPromise(Task.FromException<object?>(error)));
+        }
+        return RuntimeValue.FromObject(new SharpTSPromise(LoadDynamicModuleAsync(path)));
+    }
     internal ValueTask<RuntimeValue> VisitImportMetaAsync(Expr.ImportMeta im) => new(EvaluateImportMeta(im));
     internal ValueTask<RuntimeValue> VisitYieldAsync(Expr.Yield yieldExpr) => new(EvaluateYieldAsync(yieldExpr));
     internal ValueTask<RuntimeValue> VisitRegexLiteralAsync(Expr.RegexLiteral regex) => new(RuntimeValue.FromObject(new SharpTSRegExp(regex.Pattern, regex.Flags)));
@@ -2215,13 +2235,18 @@ public partial class Interpreter
     /// The returned Promise resolves to an object containing all module exports.
     /// </remarks>
     /// <seealso href="https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Operators/import">MDN Dynamic Import</seealso>
-    private RuntimeValue EvaluateDynamicImport(Expr.DynamicImport di, bool asyncPath = false)
+    private RuntimeValue EvaluateDynamicImport(Expr.DynamicImport di)
+    {
+        EnsureOrdinaryImport(di);
+        return RuntimeValue.FromObject(new SharpTSPromise(DynamicImportAsync(di)));
+    }
+
+    private void EnsureOrdinaryImport(Expr.DynamicImport di)
     {
         // Direct evaluation can bypass module preflight. Do not evaluate even
         // the specifier or invoke a host's ordinary dynamic import hook.
         if (di.IsSourcePhase)
             throw ParsedModule.UnsupportedSourceImport(_environment.ModulePath, di.Keyword);
-        return RuntimeValue.FromObject(new SharpTSPromise(DynamicImportAsync(di, asyncPath)));
     }
 
     /// <summary>
@@ -2255,12 +2280,17 @@ public partial class Interpreter
     /// <summary>
     /// Asynchronously loads a module dynamically.
     /// </summary>
-    private async Task<object?> DynamicImportAsync(Expr.DynamicImport di, bool asyncPath)
+    private async Task<object?> DynamicImportAsync(Expr.DynamicImport di)
     {
         // Evaluate the path expression
-        object? pathValue = asyncPath || IsHostedExecution
+        object? pathValue = IsHostedExecution
             ? (await EvaluateAsync(di.PathExpression)).ToObject()
             : Evaluate(di.PathExpression);
+        return await LoadDynamicModuleAsync(pathValue);
+    }
+
+    private async Task<object?> LoadDynamicModuleAsync(object? pathValue)
+    {
         string specifier = pathValue?.ToString()
             ?? throw new InterpreterException("Dynamic import path cannot be null.");
 

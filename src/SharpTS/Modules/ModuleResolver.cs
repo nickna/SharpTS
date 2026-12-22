@@ -1010,9 +1010,8 @@ public class ModuleResolver
             }
 
             var statements = parseResult.Statements;
-            var module = new ParsedModule(absolutePath, statements)
+            var module = new ParsedModule(absolutePath, statements, parseResult.FirstDynamicSourceImport)
             {
-                FirstDynamicSourceImport = parseResult.FirstDynamicSourceImport,
                 Tokens = retainedTokens,
                 Pragmas = lexer.Pragmas,
                 HitParseErrorLimit = parseResult.HitErrorLimit,
@@ -1354,9 +1353,8 @@ public class ModuleResolver
             if (!parseResult.IsSuccess)
                 throw new Exception(parseResult.Diagnostics.First().ToString());
 
-            var module = new ParsedModule(virtualPath, parseResult.Statements)
+            var module = new ParsedModule(virtualPath, parseResult.Statements, parseResult.FirstDynamicSourceImport)
             {
-                FirstDynamicSourceImport = parseResult.FirstDynamicSourceImport,
                 Tokens = tokens.ToArray(),
                 IsScript = false,
                 IsCommonJs = false,
@@ -2049,7 +2047,7 @@ public class ModuleResolver
                 $"Available libraries: {available}");
         }
 
-        var module = new ParsedModule(virtualPath, parsedLibrary.Statements)
+        var module = new ParsedModule(virtualPath, parsedLibrary.Statements, firstDynamicSourceImport: null)
         {
             IsScript = true,
             IsDeclarationFile = true,
