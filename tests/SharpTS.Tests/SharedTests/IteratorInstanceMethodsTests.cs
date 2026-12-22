@@ -6,6 +6,54 @@ namespace SharpTS.Tests.SharedTests;
 public sealed class IteratorInstanceMethodsTests
 {
     [Theory, ModeData]
+    public void TypedAndDynamicIteratorsObservePrototypeReplacements(ExecutionMode mode)
+    {
+        const string source = """
+            const existing = Iterator.concat([1]);
+            const other: any = Iterator.from([2]);
+            const proto: any = Iterator.prototype;
+            const join = proto.join;
+            proto.join = function() { return this === existing ? "same" : "custom"; };
+            proto.includes = () => true;
+            proto.chunks = () => Iterator.concat([["new"]]);
+            console.log(existing.join(), other.join(), [1].values().join());
+            console.log(existing.includes(9), other.includes(9), [1].values().includes(9));
+            console.log(Iterator.concat([1]).chunks(1).next().value[0]);
+            console.log(existing["join"] === proto.join, other["join"] === proto.join);
+            proto.join = join;
+            console.log(Iterator.concat([1, 2]).join());
+            """;
+        Assert.Equal("same custom custom\ntrue true true\nnew\ntrue true\n1,2\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void InheritedGetterSelectsTheMethodBeforeArgumentsRun(ExecutionMode mode)
+    {
+        const string source = """
+            const receiver = Iterator.concat([1]);
+            const proto: any = Iterator.prototype;
+            const original = proto.join;
+            function argument() {
+                console.log("arg");
+                delete proto.join;
+                return "ok";
+            }
+            Object.defineProperty(proto, "join", {
+                configurable: true,
+                get() {
+                    console.log("get", this === receiver);
+                    return function(x: string) { return this === receiver ? x : "wrong"; };
+                }
+            });
+            console.log(receiver.join(argument()));
+            console.log(typeof receiver.join);
+            proto.join = original;
+            console.log(receiver.join());
+            """;
+        Assert.Equal("get true\narg\nok\nundefined\n1\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
     public void TypedHelperChainsWorkWithoutTheIteratorConstructor(ExecutionMode mode)
     {
         const string source = """

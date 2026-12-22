@@ -28,7 +28,11 @@ public partial class RuntimeEmitter
         // Reflected aliases must preserve the distinction between omitted
         // arguments and explicit null, including a missing search element.
         foreach (var method in new[] { helpers.Chunks, helpers.Join, helpers.Includes })
+        {
+            method.SetCustomAttribute(inputs.FunctionAttributes.ExpectsThisCtor, CustomAttributeEncoder.EmptyBlob);
+            method.SetCustomAttribute(inputs.FunctionAttributes.NonConstructibleCtor, CustomAttributeEncoder.EmptyBlob);
             method.SetCustomAttribute(inputs.FunctionAttributes.PadUndefinedCtor, CustomAttributeEncoder.EmptyBlob);
+        }
     }
 
     // No ToNumber conversion. chunks accepts 1..2^32-1, includes accepts

@@ -389,9 +389,8 @@ public partial class RuntimeEmitter
         Expose("some", helpers.Some, 1);
         Expose("every", helpers.Every, 1);
         Expose("find", helpers.Find, 1);
-        Expose("chunks", helpers.Chunks, 1);
-        Expose("join", helpers.Join, 1);
-        Expose("includes", helpers.Includes, 1);
+        // chunks, join and includes are ordinary writable properties on
+        // Iterator.prototype. Let the receiver's prototype chain resolve them.
         var helper = il.DefineLabel();
         var missing = il.DefineLabel();
         foreach (var carrier in new[] { concat, zip, helpers.MapIteratorCtor.DeclaringType!,
