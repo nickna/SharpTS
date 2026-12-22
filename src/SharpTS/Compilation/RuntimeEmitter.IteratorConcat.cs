@@ -377,20 +377,8 @@ public partial class RuntimeEmitter
             il.MarkLabel(skip);
         }
 
-        // Untyped, computed and aliased chains cannot use IteratorEmitter's
-        // compile-time dispatch. Reuse the exact same operations dynamically.
-        Expose("toArray", helpers.ToArray, 0);
-        Expose("map", helpers.Map, 1);
-        Expose("take", helpers.Take, 1);
-        Expose("filter", helpers.Filter, 1);
-        Expose("drop", helpers.Drop, 1);
-        Expose("flatMap", helpers.FlatMap, 1);
-        Expose("forEach", helpers.ForEach, 1);
-        Expose("some", helpers.Some, 1);
-        Expose("every", helpers.Every, 1);
-        Expose("find", helpers.Find, 1);
-        // chunks, join and includes are ordinary writable properties on
-        // Iterator.prototype. Let the receiver's prototype chain resolve them.
+        // Only protocol methods are native to the helper carriers. Named
+        // helper methods are inherited from the live Iterator.prototype.
         var helper = il.DefineLabel();
         var missing = il.DefineLabel();
         foreach (var carrier in new[] { concat, zip, helpers.MapIteratorCtor.DeclaringType!,

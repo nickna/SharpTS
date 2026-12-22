@@ -2308,9 +2308,7 @@ public partial class TypeChecker
     {
         ValidateImportValueUse(assign.Name);
         BindValueUse(assign.Name);
-        if (IsSourceImportBinding(assign.Name.Lexeme))
-            throw new TypeCheckException($"Cannot assign to '{assign.Name.Lexeme}' because it is an import.",
-                assign.Name.Line, tsCode: "TS2632");
+        CheckSourceImportWrite(assign.Name);
 
         // For assignment, check against the DECLARED type, not the narrowed type
         // This allows reassigning within narrowed scopes (e.g., x = "found" when x was narrowed to null)

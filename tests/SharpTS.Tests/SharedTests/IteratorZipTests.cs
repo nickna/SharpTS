@@ -7,6 +7,28 @@ namespace SharpTS.Tests.SharedTests;
 public sealed class IteratorZipTests
 {
     [Theory, ModeData]
+    public void ZipKeyedSnapshotsStringPrototypeKeysAndChecksEnumerabilityLazily(ExecutionMode mode)
+    {
+        const string source = """
+            const proto: any = String.prototype;
+            const key = Symbol("column");
+            Object.defineProperty(proto, "first", {
+                enumerable: true,
+                get() {
+                    delete proto.removed;
+                    proto.later = [4];
+                    return [1];
+                }
+            });
+            proto.removed = [2];
+            proto[key] = [3];
+            const row = Iterator.zipKeyed(proto).next().value;
+            console.log(row.first, row[key], "removed" in row, "later" in row);
+            """;
+        Assert.Equal("1 3 false false\n", TestHarness.RunUnchecked(source, mode));
+    }
+
+    [Theory, ModeData]
     public void EsNextDeclarationsComposeWithBothKindsOfRows(ExecutionMode mode)
     {
         const string source = """

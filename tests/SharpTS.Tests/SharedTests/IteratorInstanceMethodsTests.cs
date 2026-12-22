@@ -6,6 +6,92 @@ namespace SharpTS.Tests.SharedTests;
 public sealed class IteratorInstanceMethodsTests
 {
     [Theory, ModeData]
+    public void TypedGeneratorCallsReadTheirOwnPrototypeBeforeArguments(ExecutionMode mode)
+    {
+        const string source = """
+            function* values() { yield 1; }
+            const proto: any = (values as any).prototype;
+            Object.defineProperty(proto, "map", {
+                get() { console.log("get"); return () => "custom"; }
+            });
+            function argument() { console.log("argument"); return (n: number) => n; }
+            console.log(values().map(argument()));
+            """;
+        Assert.Equal("get\nargument\ncustom\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void GeneratorPrototypeShadowsHelpersWithoutTheGlobalConstructor(ExecutionMode mode)
+    {
+        const string source = """
+            function* values() { yield 1; }
+            const proto: any = values.prototype;
+            const it: any = values();
+            proto.map = function () { return this === it ? "custom" : "wrong"; };
+            Object.defineProperty(proto, "take", { get() { return this; } });
+            proto.filter = undefined;
+            console.log(it.map(), it.map === proto.map, it.take === it, typeof it.filter);
+            console.log(values().map((n: number) => n));
+            delete proto.map;
+            console.log(it.map((n: number) => n + 1).next().value);
+            """;
+        Assert.Equal("custom true true undefined\nwrong\n2\n", TestHarness.RunUnchecked(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void PrototypeGettersRetainReflectReceiverOnAdaptersAndArrayIterators(ExecutionMode mode)
+    {
+        const string source = """
+            const adapter = Iterator.from([1]);
+            const array = [1].values();
+            const marker = {};
+            for (const name of ["chunks", "join", "includes", "return"]) {
+                Object.defineProperty(Iterator.prototype, name, {
+                    configurable: true, get() { return this; }
+                });
+                const obj: any = name === "return" ? array : adapter;
+                console.log(Reflect.get(obj, name, marker) === marker, obj[name] === obj);
+            }
+            console.log(typeof Reflect.get(Iterator.concat([1]), "return", marker));
+            """;
+        Assert.Equal("true true\ntrue true\ntrue true\ntrue true\nfunction\n", TestHarness.RunUnchecked(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void CallbackFailureCompletesTheHelperBeforeClosingItsSource(ExecutionMode mode)
+    {
+        const string source = """
+            function* values() { yield 1; yield 2; }
+            const iter: any = values();
+            iter.return = function () { console.log("return"); throw "cleanup"; };
+            const helper: any = iter.map(() => { throw "callback"; });
+            try { helper.next(); } catch (e) { console.log(e); }
+            console.log(helper.next().done, helper.return().done);
+            """;
+        Assert.Equal("return\ncallback\ntrue true\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void GeneratorCleanupPreservesCallbackErrorsAndPropagatesNormalCloseErrors(ExecutionMode mode)
+    {
+        const string source = """
+            function* values() {
+                try { yield 1; yield 2; }
+                finally { console.log("closed"); throw "cleanup"; }
+            }
+            const fail = () => { throw "callback"; };
+            try { values().map(fail).next(); } catch (e) { console.log(e); }
+            try { values().filter(fail).next(); } catch (e) { console.log(e); }
+            try { values().forEach(fail); } catch (e) { console.log(e); }
+            const mapped = values().map((n: number) => n);
+            console.log(mapped.next().value);
+            try { mapped.return(); } catch (e) { console.log(e); }
+            """;
+        Assert.Equal("closed\ncallback\nclosed\ncallback\nclosed\ncallback\n1\nclosed\ncleanup\n",
+            TestHarness.RunUnchecked(source, mode));
+    }
+
+    [Theory, ModeData]
     public void TypedAndDynamicIteratorsObservePrototypeReplacements(ExecutionMode mode)
     {
         const string source = """

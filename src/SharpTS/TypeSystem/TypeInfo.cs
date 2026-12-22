@@ -906,6 +906,7 @@ public abstract record TypeInfo
         // not necessarily an instance of the built-in IteratorObject.
         internal bool IsProtocolOnly { get; init; }
         public override string ToString() => $"IterableIterator<{ElementType}>";
+        internal override string CacheKey() => $"{(IsProtocolOnly ? "Iterator" : "IteratorObject")}<{ElementType.CacheKey()}>";
     }
 
     /// <summary>

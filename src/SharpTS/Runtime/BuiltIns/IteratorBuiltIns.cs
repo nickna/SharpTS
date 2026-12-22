@@ -65,6 +65,34 @@ public static class IteratorBuiltIns
         throw new ThrowException(new SharpTSTypeError("Iterator callback must be callable"));
     }
 
+    // Dispose the active enumeration inside the catch. Relying on foreach's
+    // finally would let a throwing generator return() replace the callback
+    // error. Normal early returns still propagate disposal errors.
+    private sealed class CallbackCursor(IEnumerable<object?> source) : IDisposable
+    {
+        private IEnumerator<object?>? _cursor = source.GetEnumerator();
+        public bool MoveNext() => _cursor!.MoveNext();
+        public object? Current => _cursor!.Current;
+
+        public object? Invoke(Interpreter interp, ISharpTSCallable callback, List<object?> args)
+        {
+            try { return callback.Call(interp, args); }
+            catch
+            {
+                try { Dispose(); }
+                catch { /* IteratorClose preserves an incoming throw. */ }
+                throw;
+            }
+        }
+
+        public void Dispose()
+        {
+            var cursor = _cursor;
+            _cursor = null;
+            cursor?.Dispose();
+        }
+    }
+
     private static object? Map(Interpreter interp, SharpTSIterator iter, List<object?> args)
     {
         var callback = RequireCallback(interp, iter, args[0]);
@@ -75,11 +103,13 @@ public static class IteratorBuiltIns
     {
         var callArgs = new List<object?>(2) { null, null };
         double index = 0;
-        foreach (var item in source)
+        using var cursor = new CallbackCursor(source);
+        while (cursor.MoveNext())
         {
+            var item = cursor.Current;
             callArgs[0] = item;
             callArgs[1] = index++;
-            yield return callback.Call(interp, callArgs);
+            yield return cursor.Invoke(interp, callback, callArgs);
         }
     }
 
@@ -93,11 +123,13 @@ public static class IteratorBuiltIns
     {
         var callArgs = new List<object?>(2) { null, null };
         double index = 0;
-        foreach (var item in source)
+        using var cursor = new CallbackCursor(source);
+        while (cursor.MoveNext())
         {
+            var item = cursor.Current;
             callArgs[0] = item;
             callArgs[1] = index++;
-            if (IsTruthy(predicate.Call(interp, callArgs)))
+            if (IsTruthy(cursor.Invoke(interp, predicate, callArgs)))
                 yield return item;
         }
     }
@@ -150,11 +182,13 @@ public static class IteratorBuiltIns
     {
         var callArgs = new List<object?>(2) { null, null };
         double index = 0;
-        foreach (var item in source)
+        using var cursor = new CallbackCursor(source);
+        while (cursor.MoveNext())
         {
+            var item = cursor.Current;
             callArgs[0] = item;
             callArgs[1] = index++;
-            var result = callback.Call(interp, callArgs);
+            var result = cursor.Invoke(interp, callback, callArgs);
             foreach (var inner in ToIterable(result))
                 yield return inner;
         }
@@ -169,8 +203,10 @@ public static class IteratorBuiltIns
         object? accumulator = hasInitial ? args[1] : null;
         bool first = !hasInitial;
 
-        foreach (var item in iter.Elements)
+        using var cursor = new CallbackCursor(iter.Elements);
+        while (cursor.MoveNext())
         {
+            var item = cursor.Current;
             if (first)
             {
                 accumulator = item;
@@ -179,7 +215,7 @@ public static class IteratorBuiltIns
             }
             callArgs[0] = accumulator;
             callArgs[1] = item;
-            accumulator = callback.Call(interp, callArgs);
+            accumulator = cursor.Invoke(interp, callback, callArgs);
         }
 
         if (first)
@@ -202,11 +238,13 @@ public static class IteratorBuiltIns
 
         var callArgs = new List<object?>(2) { null, null };
         double index = 0;
-        foreach (var item in iter.Elements)
+        using var cursor = new CallbackCursor(iter.Elements);
+        while (cursor.MoveNext())
         {
+            var item = cursor.Current;
             callArgs[0] = item;
             callArgs[1] = index++;
-            callback.Call(interp, callArgs);
+            cursor.Invoke(interp, callback, callArgs);
         }
         return null;
     }
@@ -217,11 +255,13 @@ public static class IteratorBuiltIns
 
         var callArgs = new List<object?>(2) { null, null };
         double index = 0;
-        foreach (var item in iter.Elements)
+        using var cursor = new CallbackCursor(iter.Elements);
+        while (cursor.MoveNext())
         {
+            var item = cursor.Current;
             callArgs[0] = item;
             callArgs[1] = index++;
-            if (IsTruthy(predicate.Call(interp, callArgs)))
+            if (IsTruthy(cursor.Invoke(interp, predicate, callArgs)))
                 return true;
         }
         return false;
@@ -233,11 +273,13 @@ public static class IteratorBuiltIns
 
         var callArgs = new List<object?>(2) { null, null };
         double index = 0;
-        foreach (var item in iter.Elements)
+        using var cursor = new CallbackCursor(iter.Elements);
+        while (cursor.MoveNext())
         {
+            var item = cursor.Current;
             callArgs[0] = item;
             callArgs[1] = index++;
-            if (!IsTruthy(predicate.Call(interp, callArgs)))
+            if (!IsTruthy(cursor.Invoke(interp, predicate, callArgs)))
                 return false;
         }
         return true;
@@ -249,11 +291,13 @@ public static class IteratorBuiltIns
 
         var callArgs = new List<object?>(2) { null, null };
         double index = 0;
-        foreach (var item in iter.Elements)
+        using var cursor = new CallbackCursor(iter.Elements);
+        while (cursor.MoveNext())
         {
+            var item = cursor.Current;
             callArgs[0] = item;
             callArgs[1] = index++;
-            if (IsTruthy(predicate.Call(interp, callArgs)))
+            if (IsTruthy(cursor.Invoke(interp, predicate, callArgs)))
                 return item;
         }
         return null;

@@ -192,7 +192,10 @@ public partial class TypeChecker
         // Compatibility constructor fast paths may not call CheckExpr on a
         // bare callee. Still retain its existing lexical identity so imported
         // native constructors remain distinct from same-named local values.
-        if (newExpr.Callee is Expr.Variable variable)
+        Expr callee = UnwrapTransparentForWidening(newExpr.Callee);
+        while (callee is Expr.NonNullAssertion assertion)
+            callee = UnwrapTransparentForWidening(assertion.Expression);
+        if (callee is Expr.Variable variable)
         {
             BindValueUse(variable.Name);
             if (IsSourceImportBinding(variable.Name.Lexeme) &&

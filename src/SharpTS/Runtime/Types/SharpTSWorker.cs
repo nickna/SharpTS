@@ -743,6 +743,12 @@ public class SharpTSWorker : SharpTSEventEmitter, IDisposable
             throw new Exception($"Worker script parse error: {parseResult.Diagnostics.FirstOrDefault()?.Message ?? "Unknown error"}");
         }
 
+        var module = new ParsedModule(absolutePath, parseResult.Statements, parseResult.FirstDynamicSourceImport)
+        {
+            Document = document
+        };
+        module.EnsureRuntimeImportsSupported();
+
         // Type check. AsWorkerContext lets the worker-scoped globals (parentPort,
         // postMessage, workerData, threadId, isMainThread) resolve instead of
         // failing as undefined — they're bound by SetupWorkerGlobals.
@@ -751,8 +757,7 @@ public class SharpTSWorker : SharpTSEventEmitter, IDisposable
 
         if (document is not null)
         {
-            interpreter.DebugController!.RegisterModule(new ParsedModule(
-                absolutePath, parseResult.Statements) { Document = document });
+            interpreter.DebugController!.RegisterModule(module);
         }
 
         interpreter.Interpret(parseResult.Statements, typeMap);

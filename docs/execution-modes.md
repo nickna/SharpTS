@@ -338,9 +338,12 @@ on disk. In a project, include `library.ts` in the root files. The emitted decla
 TypeScript 7.1 allows source-phase imports with `module` set to `esnext`, `nodenext`
 or `preserve`. Static source imports also require an ES module when using `nodenext`.
 SharpTS ignores JavaScript module emit settings when checking .NET projects, so it
-does not enforce those output restrictions. The interpreter and IL compiler reject
-source-phase imports before evaluating the program. SharpTS never loads or
-instantiates the source-phase target and provides no WebAssembly engine.
+does not enforce those output restrictions. The interpreter checks each module graph
+before executing it. Code in the entry graph can run before a later `import()` or
+`require()` loads a graph containing a source-phase import. The interpreter rejects
+that graph before executing any of its modules. IL compilation also rejects
+source-phase imports. SharpTS never loads or instantiates the source-phase target
+and provides no WebAssembly engine.
 
 ## Declaration output
 
