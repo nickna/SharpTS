@@ -178,6 +178,27 @@ public partial class TypeChecker
         return true;
     }
 
+    // A structural IteratorObject also needs iteration and the helper methods
+    // exposed by the selected library. next was checked by the protocol probe.
+    private bool SatisfiesIteratorObject(TypeInfo.Iterator target, TypeInfo source)
+    {
+        if (!TryGetStructuralIterableElement(source, out var element) ||
+            !IsCompatible(target.ElementType, element))
+            return false;
+        var optional = ExtractOptionalProperties(source);
+        foreach (var key in ExtractKeys(target).OfType<TypeInfo.StringLiteral>())
+        {
+            if (key.Value is "return" or "throw") continue;
+            if (optional.Contains(key.Value)) return false;
+            if (key.Value == "next") continue;
+            if (GetMemberType(source, key.Value) is not { } member ||
+                ResolveSyncIteratorMember(key.Value, target.ElementType) is not { } required ||
+                !IsCompatible(required, member))
+                return false;
+        }
+        return true;
+    }
+
     /// <summary>
     /// Reads the element type out of a <c>next()</c> return type — the <c>value</c> of its IteratorResult.
     /// Only a single concrete object shape is read precisely; <c>any</c>, a shape without a derivable

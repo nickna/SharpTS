@@ -17,6 +17,8 @@ public partial class TypeChecker
         !receiver.Members.ContainsKey(name)
             ? new TypeInfo.Iterator(TypeInfo.Any.Shared) : null;
 
+    private bool HasEsNextIteratorHelpers => AllowEs2026Fallbacks || _hasEsNextIteratorLibrary;
+
     private TypeInfo? ResolveSyncIteratorMember(string name, TypeInfo element, bool protocolOnly = false)
     {
         // A mapped zip row can be consumed by includes or chunks. Preserve
@@ -30,7 +32,7 @@ public partial class TypeChecker
         }
         if (name is not ("chunks" or "join" or "includes"))
             return BuiltInTypes.GetIteratorMemberType(name, element);
-        if (!AllowEs2026Fallbacks && (!_hasEsNextIteratorLibrary || protocolOnly)) return null;
+        if (!HasEsNextIteratorHelpers || protocolOnly) return null;
 
         return name switch
         {
