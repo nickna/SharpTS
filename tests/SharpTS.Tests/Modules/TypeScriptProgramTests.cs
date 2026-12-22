@@ -130,8 +130,8 @@ public class TypeScriptProgramTests
     public void ShortEditionNamesLeaveExplicitEs6FileAndConformanceBundleIntact()
     {
         Assert.Equal("lib.es6.d.ts", TypeScriptLibProvider.Current.NormalizeFileName("lib.es6.d.ts"));
-        Assert.Equal("lib.es6.d.ts", TypeScriptLibProvider.Pinned.NormalizeFileName("es6"));
-        Assert.Equal("lib.es7.d.ts", TypeScriptLibProvider.Pinned.NormalizeFileName("es7"));
+        Assert.Equal("lib.es6.d.ts", TypeScriptLibProvider.Legacy603.NormalizeFileName("es6"));
+        Assert.Equal("lib.es7.d.ts", TypeScriptLibProvider.Legacy603.NormalizeFileName("es7"));
     }
 
     [Theory]
