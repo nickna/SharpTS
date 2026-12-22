@@ -24,6 +24,21 @@ public sealed class IteratorConcatTests
     }
 
     [Theory, ModeData]
+    public void ConstructorAliasReplacementsAreVisibleToDirectCallsAndMethodReads(ExecutionMode mode)
+    {
+        const string source = """
+            const alias: any = Iterator;
+            const original = Iterator.concat;
+            alias.concat = function (items) { return this === alias ? items[0] : "wrong receiver"; };
+            alias.from = function () { return "from"; };
+            console.log(Iterator.concat([1]), alias.concat([2]), Iterator.from([3]));
+            console.log(Iterator.concat === alias.concat, Iterator["from"] === alias.from);
+            console.log(original([4]).next().value);
+            """;
+        Assert.Equal("1 2 from\ntrue true\n4\n", TestHarness.RunUnchecked(source, mode));
+    }
+
+    [Theory, ModeData]
     public void LocalIteratorBindingWins(ExecutionMode mode)
     {
         const string source = """
@@ -34,6 +49,36 @@ public sealed class IteratorConcatTests
             console.log(Iterator.concat([4]).next().value);
             """;
         Assert.Equal("local from\n4\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void ScriptClassShadowsIteratorForCallsAndMethodAliases(ExecutionMode mode)
+    {
+        const string source = """
+            class Iterator {
+                static concat(input: number[]) { return "concat" + input[0]; }
+                static from(input: number[]) { return "from" + input[0]; }
+            }
+            const concat = Iterator.concat;
+            const from = Iterator["from"];
+            console.log(Iterator.concat([1]), Iterator.from([2]), concat([3]), from([4]));
+            """;
+        Assert.Equal("concat1 from2 concat3 from4\n",
+            TestHarness.RunModules(new Dictionary<string, string> { ["main.ts"] = source }, "main.ts", mode));
+    }
+
+    [Theory, ModeData]
+    public void BlockClassOnlyShadowsIteratorInsideTheBlock(ExecutionMode mode)
+    {
+        const string source = """
+            {
+                class Iterator { static concat(input: number[]) { return "local" + input[0]; } }
+                console.log(Iterator.concat([1]));
+            }
+            console.log(Iterator.concat([2]).next().value);
+            """;
+        Assert.Equal("local1\n2\n",
+            TestHarness.RunModules(new Dictionary<string, string> { ["main.ts"] = source }, "main.ts", mode));
     }
 
     [Theory, ModeData]
@@ -83,6 +128,27 @@ public sealed class IteratorConcatTests
             """;
         Assert.Equal("first\ntrue\n" + string.Concat(Enumerable.Repeat("true\n", 9)),
             TestHarness.RunUnchecked(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void SelfDeletingIteratorGetterCannotRestoreNativeIteration(ExecutionMode mode)
+    {
+        const string source = """
+            for (const source of [new Uint8Array([1]), new Set([1])]) {
+                Object.defineProperty(source, Symbol.iterator, {
+                    configurable: true,
+                    get() {
+                        console.log("get");
+                        delete source[Symbol.iterator];
+                        return undefined;
+                    }
+                });
+                try { Iterator.concat(source); }
+                catch (e) { console.log(e instanceof TypeError); }
+                console.log(Iterator.concat(source).next().value);
+            }
+            """;
+        Assert.Equal("get\ntrue\n1\nget\ntrue\n1\n", TestHarness.RunUnchecked(source, mode));
     }
 
     [Theory, ModeData]

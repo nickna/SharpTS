@@ -183,7 +183,9 @@ typed array additions. Select individual components with names such as `es2026.i
 `es2026.full` adds the browser declarations, DOM iterables, worker import scripts and
 Script Host. `esnext` includes ES2026 and proposal declarations. The older names
 `esnext.array`, `esnext.collection`, `esnext.error` and `esnext.typedarrays` resolve
-to their ES2026 components. Use `--noLib` to skip automatic library loading.
+to their ES2026 components. The short names `es6` and `es7` select the `es2015` and
+`es2016` core libraries, respectively. Add `dom` explicitly for browser APIs.
+Use `--noLib` to skip automatic library loading.
 
 With `--lib es2026,dom`, `Math.sumPrecise` accepts an iterable of numbers and returns
 a number. `Error.isError` and `JSON.isRawJSON` narrow unknown values to `Error` and

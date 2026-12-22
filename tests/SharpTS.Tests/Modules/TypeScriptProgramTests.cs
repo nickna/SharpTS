@@ -110,6 +110,31 @@ public class TypeScriptProgramTests
     }
 
     [Theory]
+    [InlineData("ES6", "es2015")]
+    [InlineData("es7", "es2016")]
+    public void LoadProgram_ShortEditionNamesResolveToCoreLibraries(string alias, string edition)
+    {
+        string path = VirtualPath(edition, "main.ts");
+        var resolver = new ModuleResolver(path, new Dictionary<string, string>
+        {
+            [path] = $"/// <reference lib=\"{alias}\" />"
+        }, TypeScriptProgramOptions.Default with { Lib = [edition, alias] });
+        var modules = resolver.GetModulesInOrder(resolver.LoadProgram(path));
+
+        var core = Assert.Single(modules, m => m.Path == $"typescript-lib:lib.{edition}.d.ts");
+        Assert.Same(core, resolver.GetCachedModule("typescript-lib:" + alias));
+        Assert.DoesNotContain(modules, m => m.Path == "typescript-lib:lib.dom.d.ts");
+    }
+
+    [Fact]
+    public void ShortEditionNamesLeaveExplicitEs6FileAndConformanceBundleIntact()
+    {
+        Assert.Equal("lib.es6.d.ts", TypeScriptLibProvider.Current.NormalizeFileName("lib.es6.d.ts"));
+        Assert.Equal("lib.es6.d.ts", TypeScriptLibProvider.Pinned.NormalizeFileName("es6"));
+        Assert.Equal("lib.es7.d.ts", TypeScriptLibProvider.Pinned.NormalizeFileName("es7"));
+    }
+
+    [Theory]
     [InlineData("array")]
     [InlineData("collection")]
     [InlineData("error")]

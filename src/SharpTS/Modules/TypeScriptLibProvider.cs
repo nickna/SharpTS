@@ -39,17 +39,21 @@ internal sealed class TypeScriptLibProvider
         name = name.Trim();
         if (name.StartsWith(VirtualPathPrefix, StringComparison.Ordinal))
             name = name[VirtualPathPrefix.Length..];
-        if (!name.StartsWith("lib.", StringComparison.OrdinalIgnoreCase))
+        name = name.ToLowerInvariant();
+        // The short edition names select core libraries. An explicit
+        // lib.es6.d.ts still names the bundled file with host declarations.
+        if (this == Current && name is "es6" or "es7")
+            return name == "es6" ? "lib.es2015.d.ts" : "lib.es2016.d.ts";
+        if (!name.StartsWith("lib.", StringComparison.Ordinal))
             name = "lib." + name;
-        if (!name.EndsWith(".d.ts", StringComparison.OrdinalIgnoreCase))
+        if (!name.EndsWith(".d.ts", StringComparison.Ordinal))
             name += ".d.ts";
-        string fileName = name.ToLowerInvariant();
         if (this == Legacy603)
-            return fileName;
+            return name;
 
         // 7.1.2 tsc/internal/tsoptions/declarations_generated.go. Canonicalize
         // aliases before caching, including triple-slash references.
-        return fileName switch
+        return name switch
         {
             "lib.esnext.asynciterable.d.ts" => "lib.es2018.asynciterable.d.ts",
             "lib.esnext.symbol.d.ts" => "lib.es2019.symbol.d.ts",
@@ -63,7 +67,7 @@ internal sealed class TypeScriptLibProvider
             "lib.esnext.collection.d.ts" => "lib.es2026.collection.d.ts",
             "lib.esnext.error.d.ts" => "lib.es2026.error.d.ts",
             "lib.esnext.typedarrays.d.ts" => "lib.es2026.typedarrays.d.ts",
-            _ => fileName
+            _ => name
         };
     }
 

@@ -1,6 +1,8 @@
 using System.Reflection.Emit;
+using SharpTS.Compilation.CallHandlers;
 using SharpTS.Compilation.Emitters;
 using SharpTS.Parsing;
+using SharpTS.Runtime.BuiltIns;
 using SharpTS.TypeSystem;
 
 namespace SharpTS.Compilation;
@@ -24,7 +26,7 @@ public partial class ILEmitter
         bool IsExact,
         bool IsProvenStable);
 
-    private readonly Dictionary<string, StableArrayDestructureBinding>
+    private readonly Dictionary<LocalBuilder, StableArrayDestructureBinding>
         _stableArrayDestructureBindings = [];
     private readonly Dictionary<string, StableRecordDestructureBinding>
         _stableRecordDestructureBindings = [];
@@ -40,14 +42,35 @@ public partial class ILEmitter
         }
     }
 
-    private void RegisterStableDestructuringSource(Stmt.Var declaration, LocalBuilder objectLocal)
+    private Expr? StableArrayDestructuringSource(Stmt.Var declaration, LocalBuilder local)
+    {
+        if (local.LocalType != _ctx.Types.Object ||
+            declaration.DestructuringSource != DestructuringSourceKind.Array ||
+            _ctx.RuntimeFeatures is not { UsesDynamicPropertyDescriptors: false, UsesArrayPrototypeMutation: false })
+            return null;
+
+        // A scoped (for-await) cursor belongs to its surrounding completion
+        // handler. Only ordinary patterns can consume an array directly.
+        Expr? source = declaration.Initializer switch
+        {
+            Expr.Call { Callee: Expr.Variable { Name.Lexeme: BuiltInNames.ArrayDestructure },
+                Arguments: [var value] } => value,
+            Expr.Call { Callee: Expr.Variable { Name: { Lexeme: BuiltInNames.ArrayBinding, IsGeneratedTemporary: true } },
+                Arguments: [Expr.Literal { Value: "start" }, Expr.Literal { Value: null }, var value] } => value,
+            _ => null
+        };
+        return source is not null && _ctx.TypeMap?.Get(source) is TypeInfo.Array or TypeInfo.Tuple
+            ? source : null;
+    }
+
+    private void RegisterStableDestructuringSource(Stmt.Var declaration, LocalBuilder objectLocal, bool stableArray)
     {
         if (objectLocal.LocalType != _ctx.Types.Object || declaration.Initializer is null)
             return;
 
         switch (declaration.DestructuringSource)
         {
-            case DestructuringSourceKind.Array:
+            case DestructuringSourceKind.Array when stableArray:
                 RegisterStableArrayDestructuringSource(declaration, objectLocal);
                 break;
             case DestructuringSourceKind.Object:
@@ -59,22 +82,36 @@ public partial class ILEmitter
     private void RegisterStableArrayDestructuringSource(
         Stmt.Var declaration, LocalBuilder objectLocal)
     {
-        if (_ctx.RuntimeFeatures?.UsesDynamicPropertyDescriptors == true ||
-            _ctx.RuntimeFeatures?.UsesArrayPrototypeMutation == true ||
-            declaration.Initializer is not Expr.Call
-            {
-                Callee: Expr.Variable { Name.Lexeme: "__arrayDestructure" },
-                Arguments.Count: 1
-            } call ||
-            _ctx.TypeMap?.Get(call.Arguments[0]) is not (TypeInfo.Array or TypeInfo.Tuple))
-            return;
-
         var arrayLocal = IL.DeclareLocal(_ctx.Runtime!.ArrayStorage.Type);
         IL.Emit(OpCodes.Ldloc, objectLocal);
         IL.Emit(OpCodes.Isinst, _ctx.Runtime.ArrayStorage.Type);
         IL.Emit(OpCodes.Stloc, arrayLocal);
-        _stableArrayDestructureBindings[declaration.Name.Lexeme] =
+        _stableArrayDestructureBindings[objectLocal] =
             new StableArrayDestructureBinding(objectLocal, arrayLocal);
+
+        if (declaration.Initializer is Expr.Call { Arguments: [Expr.Literal { Value: "start" }, _, _] })
+        {
+            // A cast or an unchecked caller can supply a different iterable.
+            // Start a real cursor from the saved value without evaluating it twice.
+            var ready = IL.DefineLabel();
+            IL.Emit(OpCodes.Ldloc, arrayLocal);
+            IL.Emit(OpCodes.Brtrue, ready);
+            // ArrayBinding(["start", null, source]). Use the local directly:
+            // a synthesized variable reference has no resolver binding.
+            IL.Emit(OpCodes.Ldc_I4_3);
+            IL.Emit(OpCodes.Newarr, _ctx.Types.Object);
+            IL.Emit(OpCodes.Dup);
+            IL.Emit(OpCodes.Ldc_I4_0);
+            IL.Emit(OpCodes.Ldstr, "start");
+            IL.Emit(OpCodes.Stelem_Ref);
+            IL.Emit(OpCodes.Dup);
+            IL.Emit(OpCodes.Ldc_I4_2);
+            IL.Emit(OpCodes.Ldloc, objectLocal);
+            IL.Emit(OpCodes.Stelem_Ref);
+            IL.Emit(OpCodes.Call, _ctx.Runtime.ArrayOperations.RequireBinding());
+            IL.Emit(OpCodes.Stloc, objectLocal);
+            IL.MarkLabel(ready);
+        }
     }
 
     private void RegisterStableRecordDestructuringSource(
@@ -122,83 +159,84 @@ public partial class ILEmitter
                 _stableCompactRecordLocals.Contains(sourceLocal));
     }
 
-    private bool TryEmitStableArrayDestructureGet(Expr.GetIndex expression)
+    internal bool TryEmitStableArrayDestructureGet(Expr expression, bool numeric = false)
     {
-        if (expression.Optional ||
-            expression.Object is not Expr.Variable source ||
-            expression.Index is not Expr.Literal { Value: double index } ||
-            index < 0 || index != Math.Truncate(index) ||
-            !_stableArrayDestructureBindings.TryGetValue(
-                source.Name.Lexeme, out var binding))
+        Expr.Variable source;
+        double index;
+        bool read = true;
+        switch (expression)
+        {
+            case Expr.GetIndex { Optional: false, Object: Expr.Variable array, Index: Expr.Literal { Value: double key } }:
+                (source, index) = (array, key);
+                break;
+            case Expr.Call { Callee: Expr.Variable { Name: { Lexeme: BuiltInNames.ArrayBinding, IsGeneratedTemporary: true } },
+                Arguments: [Expr.Literal { Value: "next" }, Expr.Variable cursor,
+                    Expr.Literal { Value: double position }, Expr.Literal { Value: bool readValue }] }:
+                (source, index, read) = (cursor, position, readValue);
+                break;
+            case Expr.Call { Callee: Expr.Variable { Name: { Lexeme: BuiltInNames.ArrayBinding, IsGeneratedTemporary: true } },
+                Arguments: [Expr.Literal { Value: "close" }, Expr.Variable closing] }:
+                (source, index, read) = (closing, 0, false);
+                break;
+            default:
+                return false;
+        }
+
+        if (index < 0 || index != Math.Truncate(index) || index > int.MaxValue ||
+            _ctx.Locals.GetLocal(source.Name.Lexeme) is not { } local ||
+            !_stableArrayDestructureBindings.TryGetValue(local, out var binding))
             return false;
 
         var fallback = IL.DefineLabel();
         var end = IL.DefineLabel();
+        var storage = _ctx.Runtime!.ArrayStorage;
         IL.Emit(OpCodes.Ldloc, binding.ArrayLocal);
         IL.Emit(OpCodes.Brfalse, fallback);
-        IL.Emit(OpCodes.Ldloc, binding.ArrayLocal);
-        IL.Emit(OpCodes.Ldc_I8, checked((long)index));
-        IL.Emit(OpCodes.Callvirt, _ctx.Runtime!.ArrayStorage.GetLong);
+        if (!read)
+        {
+            // Elisions and close have no observable effect on a stable array.
+            EmitUndefinedConstant();
+        }
+        else
+        {
+            if (numeric)
+            {
+                var boxed = IL.DefineLabel();
+                IL.Emit(OpCodes.Ldloc, binding.ArrayLocal);
+                IL.Emit(OpCodes.Ldc_I4, (int)index);
+                IL.Emit(OpCodes.Callvirt, storage.CanGetDouble);
+                IL.Emit(OpCodes.Brfalse, boxed);
+                IL.Emit(OpCodes.Ldloc, binding.ArrayLocal);
+                IL.Emit(OpCodes.Ldc_I4, (int)index);
+                IL.Emit(OpCodes.Callvirt, storage.GetDouble);
+                IL.Emit(OpCodes.Br, end);
+                IL.MarkLabel(boxed);
+            }
+            IL.Emit(OpCodes.Ldloc, binding.ArrayLocal);
+            IL.Emit(OpCodes.Ldc_I8, (long)index);
+            IL.Emit(OpCodes.Callvirt, storage.GetLong);
+        }
+        if (numeric)
+            IL.Emit(OpCodes.Call, _ctx.Runtime.NumericCoercion.ConvertToNumber);
         IL.Emit(OpCodes.Br, end);
 
         IL.MarkLabel(fallback);
-        IL.Emit(OpCodes.Ldloc, binding.ObjectLocal);
-        EmitDoubleConstant(index);
-        IL.Emit(OpCodes.Box, _ctx.Types.Double);
-        IL.Emit(OpCodes.Call, _ctx.Runtime.ObjectRead.Index);
+        if (expression is Expr.Call operation)
+        {
+            ArrayDestructureHandler.EmitBindingOperation(this, operation);
+        }
+        else
+        {
+            IL.Emit(OpCodes.Ldloc, binding.ObjectLocal);
+            EmitDoubleConstant(index);
+            IL.Emit(OpCodes.Box, _ctx.Types.Double);
+            IL.Emit(OpCodes.Call, _ctx.Runtime.ObjectRead.Index);
+        }
+        if (numeric)
+            IL.Emit(OpCodes.Call, _ctx.Runtime.NumericCoercion.ConvertToNumber);
         IL.MarkLabel(end);
-        SetStackUnknown();
-        return true;
-    }
-
-    private bool TryEmitStableArrayDestructureGetAsDouble(Expr.GetIndex expression)
-    {
-        if (expression.Optional ||
-            expression.Object is not Expr.Variable source ||
-            expression.Index is not Expr.Literal { Value: double index } ||
-            index < 0 || index != Math.Truncate(index) || index > int.MaxValue ||
-            !_stableArrayDestructureBindings.TryGetValue(
-                source.Name.Lexeme, out var binding))
-            return false;
-
-        int intIndex = (int)index;
-        var genericReceiver = IL.DefineLabel();
-        var boxedArrayValue = IL.DefineLabel();
-        var end = IL.DefineLabel();
-        var result = IL.DeclareLocal(_ctx.Types.Double);
-
-        IL.Emit(OpCodes.Ldloc, binding.ArrayLocal);
-        IL.Emit(OpCodes.Brfalse, genericReceiver);
-        IL.Emit(OpCodes.Ldloc, binding.ArrayLocal);
-        IL.Emit(OpCodes.Ldc_I4, intIndex);
-        IL.Emit(OpCodes.Callvirt, _ctx.Runtime!.ArrayStorage.CanGetDouble);
-        IL.Emit(OpCodes.Brfalse, boxedArrayValue);
-        IL.Emit(OpCodes.Ldloc, binding.ArrayLocal);
-        IL.Emit(OpCodes.Ldc_I4, intIndex);
-        IL.Emit(OpCodes.Callvirt, _ctx.Runtime.ArrayStorage.GetDouble);
-        IL.Emit(OpCodes.Stloc, result);
-        IL.Emit(OpCodes.Br, end);
-
-        // Holes and non-numeric backing modes still avoid boxing the literal key.
-        IL.MarkLabel(boxedArrayValue);
-        IL.Emit(OpCodes.Ldloc, binding.ArrayLocal);
-        IL.Emit(OpCodes.Ldc_I8, (long)intIndex);
-        IL.Emit(OpCodes.Callvirt, _ctx.Runtime.ArrayStorage.GetLong);
-        IL.Emit(OpCodes.Call, _ctx.Runtime.NumericCoercion.ConvertToNumber);
-        IL.Emit(OpCodes.Stloc, result);
-        IL.Emit(OpCodes.Br, end);
-
-        IL.MarkLabel(genericReceiver);
-        IL.Emit(OpCodes.Ldloc, binding.ObjectLocal);
-        EmitDoubleConstant(index);
-        IL.Emit(OpCodes.Box, _ctx.Types.Double);
-        IL.Emit(OpCodes.Call, _ctx.Runtime.ObjectRead.Index);
-        IL.Emit(OpCodes.Call, _ctx.Runtime.NumericCoercion.ConvertToNumber);
-        IL.Emit(OpCodes.Stloc, result);
-
-        IL.MarkLabel(end);
-        IL.Emit(OpCodes.Ldloc, result);
-        SetStackType(StackType.Double);
+        if (numeric) SetStackType(StackType.Double);
+        else SetStackUnknown();
         return true;
     }
 
