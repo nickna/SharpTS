@@ -202,18 +202,19 @@ function inspectValue(value: any, opts: InspectOpts, current: number, seen: any[
         return colorize(name ? '[Function: ' + name + ']' : '[Function (anonymous)]', 'special', opts);
     }
 
+    if (isRegExp(value)) return colorize(String(structuredClone(value)), 'regexp', opts);
+
     // Custom inspection hook (util.inspect.custom). Only consulted for plain
     // objects — arrays/typed values don't support arbitrary symbol-keyed reads
     // in SharpTS, and Node's own custom-inspect targets are objects.
     if (opts.customInspect && value != null && t === 'object' && !Array.isArray(value)
-        && !(value instanceof Date) && !(value instanceof RegExp)
+        && !(value instanceof Date)
         && typeof value[kInspectCustom] === 'function') {
         const produced = value[kInspectCustom](opts.depth, opts);
         return typeof produced === 'string' ? produced : inspectValue(produced, opts, current, seen);
     }
 
     if (value instanceof Date) return colorize(value.toISOString(), 'date', opts);
-    if (value instanceof RegExp) return colorize(String(value), 'regexp', opts);
 
     // Cycle guard.
     for (let i = 0; i < seen.length; i++) {
@@ -304,12 +305,17 @@ function deepEqual(a: any, b: any, seen: any[]): boolean {
     }
     if (a instanceof Date || b instanceof Date) { seen.pop(); return false; }
 
-    if (a instanceof RegExp && b instanceof RegExp) {
-        const eq = a.source === b.source && a.flags === b.flags;
+    const aIsRegExp = isRegExp(a);
+    const bIsRegExp = isRegExp(b);
+    if (aIsRegExp || bIsRegExp) {
         seen.pop();
-        return eq;
+        if (!aIsRegExp || !bIsRegExp) return false;
+        // Cloning reads the stored matcher even if its prototype no longer
+        // supplies source and flags, or those properties have been shadowed.
+        const left = structuredClone(a);
+        const right = structuredClone(b);
+        return left.source === right.source && left.flags === right.flags && a.lastIndex === b.lastIndex;
     }
-    if (a instanceof RegExp || b instanceof RegExp) { seen.pop(); return false; }
 
     if (a instanceof Map && b instanceof Map) {
         if (a.size !== b.size) { seen.pop(); return false; }
@@ -719,8 +725,16 @@ function isUndefined(value: any): boolean {
 function isPromise(value: any): boolean {
     return value instanceof Promise;
 }
+// The intrinsic getter checks the RegExp internal slots. It returns undefined
+// on RegExp.prototype itself, and throws for other non-RegExp receivers.
+const readRegExpGlobal = Object.getOwnPropertyDescriptor(RegExp.prototype, 'global')!.get!;
 function isRegExp(value: any): boolean {
-    return value instanceof RegExp;
+    if (value === null || typeof value !== 'object') return false;
+    try {
+        return readRegExpGlobal.call(value) !== undefined;
+    } catch {
+        return false;
+    }
 }
 function isMap(value: any): boolean {
     return value instanceof Map;
