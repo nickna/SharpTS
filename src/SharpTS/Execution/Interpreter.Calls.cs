@@ -1243,7 +1243,7 @@ public partial class Interpreter
     /// <summary>
     /// ECMA-262 §7.3.21 OrdinaryHasInstance — walks <paramref name="left"/>'s
     /// __proto__ chain looking for a link === <paramref name="ctor"/>.prototype.
-    /// Capped at depth 64 to prevent runaway loops on cyclic chains.
+    /// A proxy can report a cycle, but acyclic chains may have arbitrary depth.
     /// </summary>
     private bool InstanceOfByPrototype(object? left, ISharpTSCallable ctor)
     {
@@ -1251,13 +1251,14 @@ public partial class Interpreter
         object? protoObj = GetPropertyValue(ctor, "prototype");
         if (!IsJsObject(protoObj))
             throw new ThrowException(new SharpTSTypeError("Function has non-object prototype in instanceof check"));
+        HashSet<object>? visited = null;
         object? current = left;
-        for (int i = 0; i < 64 && current is not (null or SharpTSUndefined); i++)
+        while (current is not (null or SharpTSUndefined))
         {
-            object? next = ObjectBuiltIns.PrototypeOf(this, current);
-            if (ReferenceEquals(next, protoObj)) return true;
-            if (ReferenceEquals(next, current)) break;
-            current = next;
+            current = ObjectBuiltIns.PrototypeOf(this, current);
+            if (ReferenceEquals(current, protoObj)) return true;
+            if (current is not null && !(visited ??= new(System.Collections.Generic.ReferenceEqualityComparer.Instance)).Add(current))
+                break;
         }
         return false;
     }
@@ -1353,7 +1354,7 @@ public partial class Interpreter
                 "WeakMap" => left is SharpTSWeakMap,
                 "WeakSet" => left is SharpTSWeakSet,
                 "Date" => left is SharpTSDate,
-                "RegExp" => left is SharpTSRegExp,
+                "RegExp" => InstanceOfByPrototype(left, ctor),
                 "TextEncoder" => left is SharpTSTextEncoder,
                 "TextDecoder" => left is SharpTSTextDecoder,
                 "Promise" => left is SharpTSPromise || left is System.Threading.Tasks.Task,

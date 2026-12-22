@@ -6,6 +6,7 @@
 import { Buffer } from 'buffer';
 import { memoryUsage } from 'process';
 import { totalmem } from 'os';
+import { isRegExp } from 'util';
 
 function cloneError(message: string): Error {
     const error = new Error(message);
@@ -43,8 +44,10 @@ function encodeGraph(root: any): any {
             nodes[id] = { kind: 'buffer', value: value.toString('base64') };
         } else if (value instanceof Date) {
             nodes[id] = { kind: 'date', value: value.getTime() };
-        } else if (value instanceof RegExp) {
-            nodes[id] = { kind: 'regexp', source: value.source, flags: value.flags };
+        } else if (isRegExp(value)) {
+            // Copy the stored matcher without invoking the input's property getters.
+            const matcher = structuredClone(value);
+            nodes[id] = { kind: 'regexp', source: matcher.source, flags: matcher.flags };
         } else if (value instanceof Map) {
             const entries: any[] = [];
             for (const entry of value) entries.push([encode(entry[0]), encode(entry[1])]);

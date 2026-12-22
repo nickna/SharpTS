@@ -1581,6 +1581,7 @@ public class SharpTSProxy : ISharpTSCallable
             SharpTSObject obj => obj.IsExtensible,
             SharpTSInstance instance => instance.IsExtensible,
             SharpTSArray array => array.IsExtensible,
+            SharpTSRegExp regex => regex.IsExtensible,
             Dictionary<string, object?> dictionary
                 => PropertyDescriptorStore.IsExtensible(dictionary),
             System.Collections.IDictionary dictionary

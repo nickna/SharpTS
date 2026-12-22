@@ -350,16 +350,14 @@ public static class RegExpBuiltIns
         // constructor. Wiring it here makes `RegExp.prototype.constructor ===
         // RegExp` hold and gives property-descriptor introspection
         // (propertyHelper verifyProperty) something to read. The same
-        // singleton is returned for instance `.constructor` access (see
-        // Interpreter EvaluateGetOnRegExp).
+        // singleton is inherited by ordinary RegExp instances.
         if (Execution.Interpreter.RegExpConstructorObject is { } rxCtor)
             DefineMethod("constructor", rxCtor);
         // ECMA-262 §22.2.5: the flag/source accessors live on the prototype as
         // accessor properties { enumerable: false, configurable: true } so
         // descriptor introspection works (getOwnPropertyDescriptor returns a
         // callable `get`, propertyIsEnumerable is false, the property is
-        // deletable). Instance `re.flags`/`re.global`/… continue to resolve
-        // through EvaluateGetOnRegExp; these are for prototype/introspection use.
+        // deletable). Instance reads traverse this same prototype.
         void DefineAccessor(string name, BuiltInMethod getter) =>
             proto.DefineProperty(name, new SharpTSPropertyDescriptor
             {
@@ -420,12 +418,13 @@ public static class RegExpBuiltIns
         }).WithSpecLength(1).AsNonConstructor();
 
     private static readonly BuiltInMethod _protoToString =
-        BuiltInMethod.CreateV2("toString", 0, static (_, recv, _) =>
+        BuiltInMethod.CreateV2("toString", 0, static (interp, recv, _) =>
         {
-            if (recv.ToObject() is not SharpTSRegExp regex)
-                throw new ThrowException(new SharpTSTypeError(
-                    "RegExp.prototype.toString called on non-RegExp"));
-            return RuntimeValue.FromString(regex.ToString());
+            var receiver = recv.ToObject();
+            RequireObject(receiver, ".toString");
+            string source = interp.ToStringForBuiltInArgument(interp.GetProperty(receiver, "source"));
+            string flags = interp.ToStringForBuiltInArgument(interp.GetProperty(receiver, "flags"));
+            return RuntimeValue.FromString($"/{source}/{flags}");
         }).WithSpecLength(0).AsNonConstructor();
 
     // ECMA-262 §22.2.5.3 `get RegExp.prototype.flags` — a GENERIC accessor: it
@@ -577,7 +576,7 @@ public static class RegExpBuiltIns
         Interpreter interp, SharpTSRegExp regex, BuiltInMethod intrinsic)
     {
         string name = intrinsic.Name;
-        if (regex.HasOwnProperty(name)) return null;
+        if (regex.HasExplicitPrototype || regex.HasOwnProperty(name)) return null;
 
         var prototype = interp.GetRegExpPrototype();
         return !prototype.IsAccessorProperty(name)
@@ -790,7 +789,7 @@ public static class RegExpBuiltIns
         int length = 0;
         foreach (var (name, flag, intrinsic) in FlagReadOrder)
         {
-            bool enabled = regex is not null && !regex.HasOwnProperty(name)
+            bool enabled = regex is { HasExplicitPrototype: false } && !regex.HasOwnProperty(name)
                 && proto!.GetGetter(name) is BuiltInMethod getter && getter.HasSameImplementation(intrinsic)
                 ? regex.Flags.Contains(flag)
                 : Compilation.RuntimeTypes.IsTruthy(interp.GetProperty(receiver, name));

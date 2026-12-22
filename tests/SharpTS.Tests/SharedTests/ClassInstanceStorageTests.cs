@@ -49,16 +49,21 @@ public sealed class ClassInstanceStorageTests
     }
 
     [Theory, ModeData]
-    public void FreezingInstanceMakesOwnAccessorNonConfigurable(ExecutionMode mode)
+    public void FreezingOrSealingInstanceMakesOwnAccessorNonConfigurable(ExecutionMode mode)
     {
         const string source = """
             class Box {}
-            const box: any = new Box();
-            Object.defineProperty(box, "x", { get() { return 1; }, configurable: true });
-            Object.freeze(box);
-            console.log(Object.getOwnPropertyDescriptor(box, "x")!.configurable, box.x);
+            function read() { return 1; }
+            for (const freeze of [true, false]) {
+                const box: any = new Box();
+                Object.defineProperty(box, "x", { get: read, configurable: true });
+                if (freeze) Object.freeze(box);
+                else Object.seal(box);
+                const desc = Object.getOwnPropertyDescriptor(box, "x")!;
+                console.log(desc.configurable, desc.get === read, box.x);
+            }
             """;
-        Assert.Equal("false 1\n", TestHarness.Run(source, mode));
+        Assert.Equal("false true 1\nfalse true 1\n", TestHarness.Run(source, mode));
     }
 
     [Theory, ModeData]

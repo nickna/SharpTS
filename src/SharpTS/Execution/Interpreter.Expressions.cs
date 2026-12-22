@@ -1320,7 +1320,7 @@ public partial class Interpreter
         }
 
         if (obj is ISharpTSOwnPropertyObject or SharpTSObjectNamespace or SharpTSObjectPrototype
-            or SharpTSPromise { HasExplicitPrototype: true } || UsesPrimitivePrototypePropertyReads(obj))
+            or SharpTSRegExp or SharpTSPromise { HasExplicitPrototype: true } || UsesPrimitivePrototypePropertyReads(obj))
         {
             object key = ToPropertyKey(index);
             return RuntimeValue.FromBoxed(key is SharpTSSymbol symbol
@@ -1472,39 +1472,6 @@ public partial class Interpreter
         if (obj is ISharpTSSymbolPropertyBag && index is SharpTSSymbol)
             return RuntimeValue.Undefined;
 
-        // ECMA-262 §22.2.5: RegExp.prototype has well-known-symbol-keyed methods
-        // (@@match, @@matchAll, @@replace, @@search, @@split). These are bracket-only
-        // and don't appear in ResolveIndexTarget — dispatch them here.
-        if (obj is SharpTSRegExp regexObj && index is SharpTSSymbol regexSym)
-        {
-            // A user-set own symbol property (`re[Symbol.match] = false`) shadows
-            // the inherited RegExp.prototype well-known-symbol method — IsRegExp
-            // depends on this override winning.
-            if (regexObj.TryGetSymbolAccessor(regexSym, out var ownGetter, out _))
-            {
-                return ownGetter is null
-                    ? RuntimeValue.Undefined
-                    : RuntimeValue.FromBoxed(
-                        BindAccessorToObject(ownGetter, regexObj).Call(this, []));
-            }
-            if (regexObj.TryGetSymbolProperty(regexSym, out var ownSym))
-                return RuntimeValue.FromBoxed(ownSym);
-            var prototype = GetRegExpPrototype();
-            if (prototype.TryGetSymbolAccessor(regexSym, out var getter, out _))
-            {
-                return getter is null
-                    ? RuntimeValue.Undefined
-                    : RuntimeValue.FromBoxed(
-                        BindAccessorToObject(getter, regexObj).Call(this, []));
-            }
-            // Property Get returns the exact data-property value. Method-call
-            // evaluation binds the receiver later; binding here creates a new
-            // wrapper and breaks observable function identity.
-            return prototype.TryGetSymbolDataProperty(regexSym, out var member)
-                ? RuntimeValue.FromBoxed(member)
-                : RuntimeValue.Undefined;
-        }
-
         return RuntimeValue.FromBoxed(ResolveIndexTarget(obj, index) switch
         {
             IndexTarget.Array t => GetArrayIndexValue(t.Target, t.Index),
@@ -1524,7 +1491,7 @@ public partial class Interpreter
             IndexTarget.ObjectString t => EvaluateGetOnRecordRV(t.Target, t.Key).ToObject(),
             IndexTarget.ObjectSymbol t => t.Target.GetBySymbol(t.Key) ?? SharpTSUndefined.Instance,
             IndexTarget.InstanceString t => t.Target.Get(new Token(TokenType.IDENTIFIER, t.Key, null, 0)),
-            IndexTarget.InstanceSymbol t => GetInstanceSymbolValue(t.Target, t.Key),
+            IndexTarget.InstanceSymbol t => GetInstanceSymbolValue(t.Target, t.Key, t.Target),
             // String keys on classes are normally intercepted by the synthetic-Get
             // path above; this arm catches non-string keys (numbers, booleans)
             // after ToPropertyKey normalization.
@@ -1594,16 +1561,16 @@ public partial class Interpreter
     /// first, then a declared symbol-keyed getter (`get [Symbol.x]()`) from the
     /// class chain.
     /// </summary>
-    private object? GetInstanceSymbolValue(SharpTSInstance instance, SharpTSSymbol symbol)
+    private object? GetInstanceSymbolValue(SharpTSInstance instance, SharpTSSymbol symbol, object receiver)
     {
-        if (TryReadDescriptor(instance.GetOwnPropertyDescriptor(symbol), instance, out var ownValue))
+        if (TryReadDescriptor(instance.GetOwnPropertyDescriptor(symbol), receiver, out var ownValue))
             return ownValue;
         if (instance.UsesDynamicPrototypeChain)
             return instance.Prototype is { } prototype
-                ? GetSymbolPropertyValue(prototype, symbol, instance)
+                ? GetSymbolPropertyValue(prototype, symbol, receiver)
                 : SharpTSUndefined.Instance;
         var descriptor = instance.GetClass().FindInstanceSymbolPropertyDescriptor(symbol);
-        if (!TryReadDescriptor(descriptor, instance, out var value)) return SharpTSUndefined.Instance;
+        if (!TryReadDescriptor(descriptor, receiver, out var value)) return SharpTSUndefined.Instance;
         // A method is an ordinary data-property value. Member calls provide
         // the dynamic receiver separately, preserving identity on every read.
         return value;

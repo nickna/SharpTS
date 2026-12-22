@@ -115,7 +115,6 @@ public partial class RuntimeEmitter
         EmittedStringCoercionRuntime StringCoercion,
         EmittedSymbolRuntime Symbols,
         MethodBuilder TSFunctionGetMethodInfo,
-        MethodBuilder TSFunctionInvokeWithThis,
         TypeBuilder TSFunctionType,
         ConstructorBuilder TSTypeErrorCtor,
         Type UndefinedType
@@ -132,12 +131,9 @@ public partial class RuntimeEmitter
         MethodBuilder SetProperty,
         FieldBuilder StickyField,
         EmittedStringCoercionRuntime StringCoercion,
-        EmittedSymbolRuntime Symbols,
         MethodBuilder TSFunctionGetMethodInfo,
-        MethodBuilder TSFunctionInvokeWithThis,
         TypeBuilder TSFunctionType,
-        ConstructorBuilder TSTypeErrorCtor,
-        Type UndefinedType
+        ConstructorBuilder TSTypeErrorCtor
     );
 
     private readonly record struct TSRegExpSymMatchAllHelperInputs(
@@ -194,9 +190,7 @@ public partial class RuntimeEmitter
         EmittedObjectStorageRuntime ObjectStorage,
         MethodBuilder SetProperty,
         EmittedStringCoercionRuntime StringCoercion,
-        EmittedSymbolRuntime Symbols,
         MethodBuilder TSFunctionInvokeWithThis,
-        TypeBuilder TSFunctionType,
         ConstructorBuilder TSTypeErrorCtor,
         FieldInfo UndefinedInstance,
         Type UndefinedType
@@ -210,8 +204,6 @@ public partial class RuntimeEmitter
         MethodBuilder SetProperty,
         EmittedStringCoercionRuntime StringCoercion,
         EmittedSymbolRuntime Symbols,
-        MethodBuilder TSFunctionInvokeWithThis,
-        TypeBuilder TSFunctionType,
         ConstructorBuilder TSTypeErrorCtor,
         Type UndefinedType
     );
@@ -222,11 +214,7 @@ public partial class RuntimeEmitter
         MethodBuilder GetProperty,
         EmittedObjectStorageRuntime ObjectStorage,
         MethodBuilder SetProperty,
-        EmittedSymbolRuntime Symbols,
-        MethodBuilder TSFunctionInvokeWithThis,
-        TypeBuilder TSFunctionType,
-        ConstructorBuilder TSTypeErrorCtor,
-        Type UndefinedType
+        ConstructorBuilder TSTypeErrorCtor
     );
 
     private readonly record struct StrictWritableCheckInputs(
@@ -234,16 +222,6 @@ public partial class RuntimeEmitter
         EmittedDescriptorStorageRuntime DescriptorStorage,
         EmittedObjectStorageRuntime ObjectStorage,
         ConstructorBuilder TSTypeErrorCtor
-    );
-
-    private readonly record struct RegExpExecSlowInputs(
-        MethodBuilder CreateException,
-        MethodBuilder GetProperty,
-        EmittedSymbolRuntime Symbols,
-        MethodBuilder TSFunctionInvokeWithThis,
-        TypeBuilder TSFunctionType,
-        ConstructorBuilder TSTypeErrorCtor,
-        Type UndefinedType
     );
 
     private readonly record struct TSRegExpSymSplitHelperInputs(
@@ -300,8 +278,6 @@ public partial class RuntimeEmitter
         ConstructorBuilder PadUndefinedAttrCtor,
         EmittedStringCoercionRuntime StringCoercion,
         EmittedSymbolRuntime Symbols,
-        MethodBuilder TSFunctionInvokeWithThis,
-        TypeBuilder TSFunctionType,
         ConstructorBuilder TSTypeErrorCtor,
         Type UndefinedType
     );
@@ -315,17 +291,15 @@ public partial class RuntimeEmitter
 
     private readonly record struct ProtoTestMethodInputs(
         MethodBuilder CreateException,
-        MethodBuilder GetProperty,
         ConstructorBuilder PadUndefinedAttrCtor,
         EmittedStringCoercionRuntime StringCoercion,
         EmittedSymbolRuntime Symbols,
-        MethodBuilder TSFunctionInvokeWithThis,
-        TypeBuilder TSFunctionType,
         ConstructorBuilder TSTypeErrorCtor,
         Type UndefinedType
     );
 
-    private readonly record struct ProtoToStringMethodInputs(MethodBuilder CreateException, ConstructorBuilder TSTypeErrorCtor);
+    private readonly record struct ProtoToStringMethodInputs(
+        RequireObjectArgInputs Receiver, MethodBuilder GetProperty, MethodBuilder ToJsString);
 
     private readonly record struct RequireObjectArgInputs(
         MethodBuilder CreateException,
@@ -566,8 +540,6 @@ public partial class RuntimeEmitter
                 inputs.PadUndefinedAttrCtor,
                 inputs.StringCoercion,
                 inputs.Symbols,
-                inputs.TSFunctionInvokeWithThis,
-                inputs.TSFunctionType,
                 inputs.TSTypeErrorCtor,
                 inputs.UndefinedType
             )
@@ -591,7 +563,6 @@ public partial class RuntimeEmitter
                 inputs.StringCoercion,
                 inputs.Symbols,
                 inputs.TSFunctionGetMethodInfo,
-                inputs.TSFunctionInvokeWithThis,
                 inputs.TSFunctionType,
                 inputs.TSTypeErrorCtor,
                 inputs.UndefinedType
@@ -645,8 +616,6 @@ public partial class RuntimeEmitter
                 inputs.SetProperty,
                 inputs.StringCoercion,
                 inputs.Symbols,
-                inputs.TSFunctionInvokeWithThis,
-                inputs.TSFunctionType,
                 inputs.TSTypeErrorCtor,
                 inputs.UndefinedType
             )
@@ -3857,12 +3826,9 @@ public partial class RuntimeEmitter
                 inputs.SetProperty,
                 inputs.StickyField,
                 inputs.StringCoercion,
-                inputs.Symbols,
                 inputs.TSFunctionGetMethodInfo,
-                inputs.TSFunctionInvokeWithThis,
                 inputs.TSFunctionType,
-                inputs.TSTypeErrorCtor,
-                inputs.UndefinedType
+                inputs.TSTypeErrorCtor
             ),
             sLocal
         );
@@ -4008,21 +3974,10 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.String, "Contains", _types.String));
         il.Emit(OpCodes.Brtrue, globalPathLabel);
 
-        EmitRegExpExecSlow(
-            il,
-            new RegExpExecSlowInputs(
-                inputs.CreateException,
-                inputs.GetProperty,
-                inputs.Symbols,
-                inputs.TSFunctionInvokeWithThis,
-                inputs.TSFunctionType,
-                inputs.TSTypeErrorCtor,
-                inputs.UndefinedType
-            ),
-            rxObjLocal,
-            sLocal,
-            execResultLocal
-        );
+        il.Emit(OpCodes.Ldloc, rxObjLocal);
+        il.Emit(OpCodes.Ldloc, sLocal);
+        il.Emit(OpCodes.Call, regExp.Exec);
+        il.Emit(OpCodes.Stloc, execResultLocal);
         il.Emit(OpCodes.Ldloc, execResultLocal);
         il.Emit(OpCodes.Ret);
 
@@ -4070,21 +4025,10 @@ public partial class RuntimeEmitter
         var afterEmptyAdvLabel = il.DefineLabel();
         il.MarkLabel(loopTopLabel);
 
-        EmitRegExpExecSlow(
-            il,
-            new RegExpExecSlowInputs(
-                inputs.CreateException,
-                inputs.GetProperty,
-                inputs.Symbols,
-                inputs.TSFunctionInvokeWithThis,
-                inputs.TSFunctionType,
-                inputs.TSTypeErrorCtor,
-                inputs.UndefinedType
-            ),
-            rxObjLocal,
-            sLocal,
-            execResultLocal
-        );
+        il.Emit(OpCodes.Ldloc, rxObjLocal);
+        il.Emit(OpCodes.Ldloc, sLocal);
+        il.Emit(OpCodes.Call, regExp.Exec);
+        il.Emit(OpCodes.Stloc, execResultLocal);
         il.Emit(OpCodes.Ldloc, execResultLocal);
         il.Emit(OpCodes.Brfalse, nullResultLabel);
 
@@ -4753,9 +4697,7 @@ public partial class RuntimeEmitter
                 inputs.ObjectStorage,
                 inputs.SetProperty,
                 inputs.StringCoercion,
-                inputs.Symbols,
                 inputs.TSFunctionInvokeWithThis,
-                inputs.TSFunctionType,
                 inputs.TSTypeErrorCtor,
                 inputs.UndefinedInstance,
                 inputs.UndefinedType
@@ -4769,8 +4711,9 @@ public partial class RuntimeEmitter
 
     /// <summary>
     /// Branches to <paramref name="intrinsicLabel"/> only when a native RegExp
-    /// has no own <c>exec</c> descriptor and RegExp.prototype still exposes the
-    /// intrinsic data method. Descriptor inspection is deliberately
+    /// inherits from the default prototype, has no own <c>exec</c> descriptor
+    /// and RegExp.prototype still exposes the intrinsic data method.
+    /// Descriptor inspection is deliberately
     /// non-observable: invoking an accessor here would change the number and
     /// order of Gets performed by RegExpExec.
     /// </summary>
@@ -4787,6 +4730,9 @@ public partial class RuntimeEmitter
         var descriptorLocal = il.DeclareLocal(inputs.DescriptorStorage.DescriptorType);
         var functionLocal = il.DeclareLocal(inputs.TSFunctionType);
 
+        il.Emit(OpCodes.Ldloc, regexLocal);
+        il.Emit(OpCodes.Call, inputs.DescriptorStorage.HasPrototypeEntry);
+        il.Emit(OpCodes.Brtrue, fallbackLabel);
         il.Emit(OpCodes.Ldloc, regexLocal);
         il.Emit(OpCodes.Ldstr, "exec");
         il.Emit(OpCodes.Call, inputs.DescriptorStorage.GetPropertyDescriptor);
@@ -4907,21 +4853,10 @@ public partial class RuntimeEmitter
         var collected = il.DefineLabel();
         var nonEmptyMatch = il.DefineLabel();
         il.MarkLabel(collect);
-        EmitRegExpExecSlow(
-            il,
-            new RegExpExecSlowInputs(
-                inputs.CreateException,
-                inputs.GetProperty,
-                inputs.Symbols,
-                inputs.TSFunctionInvokeWithThis,
-                inputs.TSFunctionType,
-                inputs.TSTypeErrorCtor,
-                inputs.UndefinedType
-            ),
-            rx,
-            sLocal,
-            execResult
-        );
+        il.Emit(OpCodes.Ldloc, rx);
+        il.Emit(OpCodes.Ldloc, sLocal);
+        il.Emit(OpCodes.Call, regExp.Exec);
+        il.Emit(OpCodes.Stloc, execResult);
         il.Emit(OpCodes.Ldloc, execResult);
         il.Emit(OpCodes.Brfalse, collected);
         il.Emit(OpCodes.Ldloc, matches);
@@ -5291,17 +5226,14 @@ public partial class RuntimeEmitter
         EmitArgToJsString(il, inputs.StringCoercion, argIndex: 1, sLocal);
         EmitSymSearchSlowPath(
             il,
+            regExp,
             new SymSearchSlowPathInputs(
                 inputs.CreateException,
                 inputs.DescriptorStorage,
                 inputs.GetProperty,
                 inputs.ObjectStorage,
                 inputs.SetProperty,
-                inputs.Symbols,
-                inputs.TSFunctionInvokeWithThis,
-                inputs.TSFunctionType,
-                inputs.TSTypeErrorCtor,
-                inputs.UndefinedType
+                inputs.TSTypeErrorCtor
             ),
             sLocal
         );
@@ -5312,7 +5244,7 @@ public partial class RuntimeEmitter
     /// on a non-$RegExp <c>this</c>. <paramref name="sLocal"/> already holds
     /// the ToString'd <c>string</c> argument.
     /// </summary>
-    private void EmitSymSearchSlowPath(ILGenerator il, SymSearchSlowPathInputs inputs, LocalBuilder sLocal)
+    private void EmitSymSearchSlowPath(ILGenerator il, EmittedRegExpImplementation regExp, SymSearchSlowPathInputs inputs, LocalBuilder sLocal)
     {
         var rxObjLocal = il.DeclareLocal(_types.Object);
         var prevLILocal = il.DeclareLocal(_types.Object);
@@ -5353,21 +5285,10 @@ public partial class RuntimeEmitter
         il.MarkLabel(skipResetLabel);
 
         // result = RegExpExec(rx, S)
-        EmitRegExpExecSlow(
-            il,
-            new RegExpExecSlowInputs(
-                inputs.CreateException,
-                inputs.GetProperty,
-                inputs.Symbols,
-                inputs.TSFunctionInvokeWithThis,
-                inputs.TSFunctionType,
-                inputs.TSTypeErrorCtor,
-                inputs.UndefinedType
-            ),
-            rxObjLocal,
-            sLocal,
-            resultLocal
-        );
+        il.Emit(OpCodes.Ldloc, rxObjLocal);
+        il.Emit(OpCodes.Ldloc, sLocal);
+        il.Emit(OpCodes.Call, regExp.Exec);
+        il.Emit(OpCodes.Stloc, resultLocal);
 
         // currentLastIndex = Get(rx, "lastIndex")
         il.Emit(OpCodes.Ldloc, rxObjLocal);
@@ -5414,14 +5335,6 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ret);
     }
 
-    /// <summary>
-    /// Emits ECMA-262 §22.2.5.2.1 RegExpExec(rx, S) for a non-$RegExp
-    /// <paramref name="rxObjLocal"/>. Reads <c>exec</c> via Get; if it is
-    /// callable ($TSFunction) invokes it with rx as receiver and stores
-    /// the result in <paramref name="resultLocal"/>. Throws TypeError if
-    /// exec is not callable (the spec fallback only covers built-in
-    /// regexes which we already handled in the fast path).
-    /// </summary>
     /// <summary>
     /// ECMA-262 strict-Set writability guard: looks up the PDS data descriptor
     /// for <paramref name="propName"/> on <paramref name="rxObjLocal"/> and
@@ -5505,9 +5418,14 @@ public partial class RuntimeEmitter
         il.MarkLabel(skipLabel);
     }
 
+    /// <summary>
+    /// RegExpExec reads exec from the live chain. A missing or non-callable
+    /// exec falls back to RegExpBuiltinExec only on a genuine RegExp.
+    /// </summary>
     private void EmitRegExpExecSlow(
         ILGenerator il,
-        RegExpExecSlowInputs inputs,
+        EmittedRegExpImplementation regExp,
+        RegExpExecInputs inputs,
         LocalBuilder rxObjLocal,
         LocalBuilder sLocal,
         LocalBuilder resultLocal
@@ -5522,15 +5440,23 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Call, inputs.GetProperty);
         il.Emit(OpCodes.Stloc, execLocal);
 
-        // If exec isn't a $TSFunction → TypeError.
         var execOkLabel = il.DefineLabel();
+        var resultOkLabel = il.DefineLabel();
         il.Emit(OpCodes.Ldloc, execLocal);
-        il.Emit(OpCodes.Isinst, inputs.TSFunctionType);
+        il.Emit(OpCodes.Call, inputs.TypeOf);
+        il.Emit(OpCodes.Ldstr, "function");
+        il.Emit(OpCodes.Call, _types.GetMethod(_types.String, "op_Equality", _types.String, _types.String));
         il.Emit(OpCodes.Brtrue, execOkLabel);
-        GuestErrorEmitter.ThrowError(il, inputs.CreateException, inputs.TSTypeErrorCtor, "RegExp.prototype method called on non-RegExp without a callable exec");
+
+        // PrototypeExec checks the internal brand even if [[Prototype]] is null.
+        il.Emit(OpCodes.Ldloc, rxObjLocal);
+        il.Emit(OpCodes.Ldloc, sLocal);
+        il.Emit(OpCodes.Call, regExp.PrototypeExec);
+        il.Emit(OpCodes.Stloc, resultLocal);
+        il.Emit(OpCodes.Br, resultOkLabel);
         il.MarkLabel(execOkLabel);
 
-        // result = exec.InvokeWithThis(rx, [S])
+        // InvokeMethodValue also handles bound functions and callable proxies.
         il.Emit(OpCodes.Ldc_I4_1);
         il.Emit(OpCodes.Newarr, _types.Object);
         il.Emit(OpCodes.Stloc, argsLocal);
@@ -5539,17 +5465,15 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldloc, sLocal);
         il.Emit(OpCodes.Stelem_Ref);
 
-        il.Emit(OpCodes.Ldloc, execLocal);
-        il.Emit(OpCodes.Castclass, inputs.TSFunctionType);
         il.Emit(OpCodes.Ldloc, rxObjLocal);
+        il.Emit(OpCodes.Ldloc, execLocal);
         il.Emit(OpCodes.Ldloc, argsLocal);
-        il.Emit(OpCodes.Callvirt, inputs.TSFunctionInvokeWithThis);
+        il.Emit(OpCodes.Call, inputs.InvokeMethodValue);
         il.Emit(OpCodes.Stloc, resultLocal);
 
         // ECMA-262 §22.2.5.2.1 step 5c: if the user-provided exec returned a
         // value that is neither Object nor Null, throw TypeError. Undefined,
         // numbers, strings, booleans, symbols all qualify as non-Object.
-        var resultOkLabel = il.DefineLabel();
         var nonObjectLabel = il.DefineLabel();
 
         // null is permitted — short-circuit to ok and let caller distinguish
@@ -6094,22 +6018,21 @@ public partial class RuntimeEmitter
         );
         regExp.PrototypeTest = EmitProtoTestMethod(
             typeBuilder,
+            regExp,
             new ProtoTestMethodInputs(
                 inputs.CreateException,
-                inputs.GetProperty,
                 inputs.PadUndefinedAttrCtor,
                 inputs.StringCoercion,
                 inputs.Symbols,
-                inputs.TSFunctionInvokeWithThis,
-                inputs.TSFunctionType,
                 inputs.TSTypeErrorCtor,
                 inputs.UndefinedType
             )
         );
         regExp.PrototypeToString = EmitProtoToStringMethod(
             typeBuilder,
-            regExps,
-            new ProtoToStringMethodInputs(inputs.CreateException, inputs.TSTypeErrorCtor)
+            new ProtoToStringMethodInputs(
+                new RequireObjectArgInputs(inputs.CreateException, inputs.Symbols, inputs.TSTypeErrorCtor, inputs.UndefinedType),
+                inputs.GetProperty, inputs.StringCoercion.ToJsString)
         );
     }
 
@@ -6149,7 +6072,7 @@ public partial class RuntimeEmitter
         return method;
     }
 
-    private MethodBuilder EmitProtoTestMethod(TypeBuilder typeBuilder, ProtoTestMethodInputs inputs)
+    private MethodBuilder EmitProtoTestMethod(TypeBuilder typeBuilder, EmittedRegExpImplementation regExp, ProtoTestMethodInputs inputs)
     {
         var method = typeBuilder.DefineMethod(
             "ProtoTest",
@@ -6187,21 +6110,10 @@ public partial class RuntimeEmitter
         // RegExp.prototype.test is specified in terms of RegExpExec. Resolve
         // `exec` live so own/prototype overrides and accessors remain visible;
         // the intrinsic exec method still performs strict lastIndex writes.
-        EmitRegExpExecSlow(
-            il,
-            new RegExpExecSlowInputs(
-                inputs.CreateException,
-                inputs.GetProperty,
-                inputs.Symbols,
-                inputs.TSFunctionInvokeWithThis,
-                inputs.TSFunctionType,
-                inputs.TSTypeErrorCtor,
-                inputs.UndefinedType
-            ),
-            rxLocal,
-            sLocal,
-            resultLocal
-        );
+        il.Emit(OpCodes.Ldloc, rxLocal);
+        il.Emit(OpCodes.Ldloc, sLocal);
+        il.Emit(OpCodes.Call, regExp.Exec);
+        il.Emit(OpCodes.Stloc, resultLocal);
         il.Emit(OpCodes.Ldloc, resultLocal);
         il.Emit(OpCodes.Ldnull);
         il.Emit(OpCodes.Cgt_Un);
@@ -6210,46 +6122,27 @@ public partial class RuntimeEmitter
         return method;
     }
 
-    private MethodBuilder EmitProtoToStringMethod(TypeBuilder typeBuilder, EmittedRegExpRuntime regExps, ProtoToStringMethodInputs inputs)
+    private MethodBuilder EmitProtoToStringMethod(TypeBuilder typeBuilder, ProtoToStringMethodInputs inputs)
     {
-        var regExp = regExps.RequireImplementation();
         var method = typeBuilder.DefineMethod(
             "ProtoToString",
             MethodAttributes.Public | MethodAttributes.Static,
             _types.Object,
             [_types.Object]);
-        try { method.DefineParameter(1, ParameterAttributes.None, "__this"); }
-        catch { /* already named — ignore */ }
-
         var il = method.GetILGenerator();
-        var rxLocal = il.DeclareLocal(regExp.Type);
+        EmitRequireObjectArg(il, inputs.Receiver, method, 0, "RegExp.prototype.toString");
 
-        // Allow this === RegExp.prototype to return "/(?:)/" (spec default).
-        var notProtoLabel = il.DefineLabel();
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldsfld, regExps.Prototype);
-        il.Emit(OpCodes.Ceq);
-        il.Emit(OpCodes.Brfalse, notProtoLabel);
-        il.Emit(OpCodes.Ldstr, "/(?:)/");
-        il.Emit(OpCodes.Ret);
-        il.MarkLabel(notProtoLabel);
-
-        var okLabel = il.DefineLabel();
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Isinst, regExp.Type);
-        il.Emit(OpCodes.Stloc, rxLocal);
-        il.Emit(OpCodes.Ldloc, rxLocal);
-        il.Emit(OpCodes.Brtrue, okLabel);
-        GuestErrorEmitter.ThrowError(il, inputs.CreateException, inputs.TSTypeErrorCtor, "RegExp.prototype.toString called on non-RegExp");
-        il.MarkLabel(okLabel);
-
-        // return "/" + rx.Source + "/" + rx.Flags
+        // Coercing source may change the prototype before flags is read.
         il.Emit(OpCodes.Ldstr, "/");
-        il.Emit(OpCodes.Ldloc, rxLocal);
-        il.Emit(OpCodes.Callvirt, regExp.SourceGetter);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldstr, "source");
+        il.Emit(OpCodes.Call, inputs.GetProperty);
+        il.Emit(OpCodes.Call, inputs.ToJsString);
         il.Emit(OpCodes.Ldstr, "/");
-        il.Emit(OpCodes.Ldloc, rxLocal);
-        il.Emit(OpCodes.Callvirt, regExp.FlagsGetter);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldstr, "flags");
+        il.Emit(OpCodes.Call, inputs.GetProperty);
+        il.Emit(OpCodes.Call, inputs.ToJsString);
         il.Emit(OpCodes.Call, _types.GetMethod(_types.String, "Concat", _types.String, _types.String, _types.String, _types.String));
         il.Emit(OpCodes.Ret);
         return method;

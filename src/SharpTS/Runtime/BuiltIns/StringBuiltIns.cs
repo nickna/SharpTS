@@ -208,47 +208,6 @@ public static class StringBuiltIns
         return true;
     }
 
-    internal static bool TryInvokeCustomSplit(
-        Interpreter interpreter,
-        object receiver,
-        List<object?> arguments,
-        out object? result)
-    {
-        object? separator = arguments.Count > 0
-            ? arguments[0]
-            : SharpTSUndefined.Instance;
-        if (separator is null or SharpTSUndefined)
-        {
-            result = null;
-            return false;
-        }
-
-        object? splitter = interpreter.GetSymbolPropertyValue(
-            separator, SharpTSSymbol.Split);
-        if (separator is SharpTSRegExp && splitter is BuiltInMethod)
-        {
-            result = null;
-            return false;
-        }
-        if (splitter is null or SharpTSUndefined)
-        {
-            result = null;
-            return false;
-        }
-        if (splitter is not ISharpTSCallable callable)
-        {
-            throw new ThrowException(new SharpTSTypeError(
-                "Symbol.split property is not callable"));
-        }
-
-        object? limit = arguments.Count > 1
-            ? arguments[1]
-            : SharpTSUndefined.Instance;
-        result = FunctionBuiltIns.CallWithThis(
-            interpreter, callable, separator, [receiver, limit]);
-        return true;
-    }
-
     internal static bool TryInvokeCustomMatchAll(
         Interpreter interpreter,
         object receiver,
@@ -422,30 +381,37 @@ public static class StringBuiltIns
     }
 
     private static RuntimeValue SplitV2(Interpreter interpreter, string str, ReadOnlySpan<RuntimeValue> args)
+        => Split(interpreter, str, ArgumentOrUndefined(args, 0), ArgumentOrUndefined(args, 1));
+
+    internal static RuntimeValue Split(
+        Interpreter interpreter, object receiver, object? separatorValue, object? limitValue)
     {
-        object? separatorValue = ArgumentOrUndefined(args, 0);
+        // GetMethod must run once, before coercing a borrowed receiver. The
+        // selected method receives the original receiver and limit.
+        SharpTSRegExp? intrinsic = null;
         if (separatorValue is not (null or SharpTSUndefined))
         {
-            object? splitter = interpreter.GetSymbolPropertyValue(
-                separatorValue, SharpTSSymbol.Split);
-            if (splitter is not (null or SharpTSUndefined)
-                && !(separatorValue is SharpTSRegExp && splitter is BuiltInMethod))
+            object? splitter = interpreter.GetSymbolPropertyValue(separatorValue, SharpTSSymbol.Split);
+            if (separatorValue is SharpTSRegExp { HasExplicitPrototype: false } regex && splitter is BuiltInMethod)
+                intrinsic = regex;
+            else if (splitter is not (null or SharpTSUndefined))
             {
                 if (splitter is not ISharpTSCallable callable)
-                {
-                    throw new ThrowException(new SharpTSTypeError(
-                        "Symbol.split property is not callable"));
-                }
-
-                object? limitValue = ArgumentOrUndefined(args, 1);
+                    throw new ThrowException(new SharpTSTypeError("Symbol.split property is not callable"));
                 return RuntimeValue.FromBoxed(FunctionBuiltIns.CallWithThis(
-                    interpreter, callable, separatorValue, [str, limitValue]));
+                    interpreter, callable, separatorValue, [receiver, limitValue]));
             }
         }
 
-        uint limit = args.Length < 2 || args[1].IsUndefined
+        string str = receiver switch
+        {
+            string text => text,
+            SharpTSStringPrototype => "",
+            _ => interpreter.ToStringForBuiltInArgument(receiver)
+        };
+        uint limit = limitValue is SharpTSUndefined
             ? uint.MaxValue
-            : ToUint32(interpreter.ToNumberWithPrimitive(args[1].ToObject()));
+            : ToUint32(interpreter.ToNumberWithPrimitive(limitValue));
 
         if (separatorValue is SharpTSUndefined)
         {
@@ -454,12 +420,14 @@ public static class StringBuiltIns
                 : new SharpTSArray([(object?)str]));
         }
 
-        if (separatorValue is SharpTSRegExp regex)
+        // A replaced prototype can remove @@split entirely. In that case the
+        // separator follows ordinary string coercion despite its RegExp slots.
+        if (intrinsic is not null)
         {
             if (limit == 0)
                 return RuntimeValue.FromObject(new SharpTSArray());
 
-            string[] parts = regex.Split(str);
+            string[] parts = intrinsic.Split(str);
             IEnumerable<string> resultParts = limit < parts.Length
                 ? parts.Take((int)limit)
                 : parts;

@@ -1106,6 +1106,29 @@ public partial class RuntimeEmitter
                 il.Emit(OpCodes.Box, _types.Double);
                 il.MarkLabel(doneLabel);
             });
+
+            // Only lastIndex is an intrinsic own property. A replacement
+            // prototype owns all further lookup, including getters whose
+            // receiver must remain the original RegExp.
+            var intrinsicPrototype = il.DefineLabel();
+            var hasParent = il.DefineLabel();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Call, inputs.DescriptorStorage.HasPrototypeEntry);
+            il.Emit(OpCodes.Brfalse, intrinsicPrototype);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Call, inputs.DescriptorStorage.GetPrototype);
+            il.Emit(OpCodes.Dup);
+            il.Emit(OpCodes.Brtrue, hasParent);
+            il.Emit(OpCodes.Pop);
+            il.Emit(OpCodes.Ldsfld, inputs.UndefinedInstance);
+            il.Emit(OpCodes.Ret);
+            il.MarkLabel(hasParent);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Call, inputs.Reflect.Get);
+            il.Emit(OpCodes.Ret);
+            il.MarkLabel(intrinsicPrototype);
+
             // "constructor" — inherited from RegExp.prototype.constructor, which
             // is the RegExp constructor (the $RegExp Type token, == what `RegExp`
             // evaluates to as a value). Without this an instance read returns

@@ -1,9 +1,9 @@
 // Node.js 'assert' module — SharpTS embedded stdlib implementation.
 // Target: Node.js 24.15.0. See https://nodejs.org/api/assert.html.
 //
-// Pure-logic leaf. No host dependencies: assertions are just value
-// comparisons that throw AssertionError on failure. Node's assert API
-// is wide but individually each method is small.
+// Assertions compare values and throw AssertionError on failure.
+
+import { isRegExp } from 'util';
 
 /**
  * Error class thrown by assert.* when an assertion fails. Mirrors Node's
@@ -308,7 +308,7 @@ export function doesNotThrow(fn: Function, message?: string | Error): void {
 
 function errorMatches(actual: any, expected: any): boolean {
     if (expected == null) return true;
-    if (expected instanceof RegExp) {
+    if (isRegExp(expected)) {
         const subject = (actual != null && actual.message != null) ? String(actual.message) : String(actual);
         return expected.test(subject);
     }
@@ -390,7 +390,7 @@ export async function doesNotReject(asyncFnOrPromise: any, error?: any, message?
 
 /** Throws if `regexp` does not match `str`. */
 export function match(str: any, regexp: any, message?: string | Error): void {
-    if (!(regexp instanceof RegExp)) {
+    if (!isRegExp(regexp)) {
         fail_('The "regexp" argument must be an instance of RegExp', regexp, undefined, 'match');
     }
     if (typeof str !== 'string') {
@@ -405,7 +405,7 @@ export function match(str: any, regexp: any, message?: string | Error): void {
 
 /** Throws if `regexp` matches `str`. */
 export function doesNotMatch(str: any, regexp: any, message?: string | Error): void {
-    if (!(regexp instanceof RegExp)) {
+    if (!isRegExp(regexp)) {
         fail_('The "regexp" argument must be an instance of RegExp', regexp, undefined, 'doesNotMatch');
     }
     if (typeof str !== 'string') {

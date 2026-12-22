@@ -37,6 +37,7 @@ public partial class RuntimeEmitter
         Type HasFieldsType,
         MethodInfo GetSymbolDictionary,
         FieldInfo SymbolToPrimitive,
+        MethodInfo ReflectGet,
         Type DescriptorType,
         MethodInfo DescriptorGetter,
         MethodInfo DescriptorSetter,
@@ -921,17 +922,11 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Brtrue, isObjectLikeLabel);
         if (regExpType is not null)
         {
-            // RegExp keeps its compact literal Stringify form by default, but
-            // an own toString override participates in OrdinaryToPrimitive.
-            var notRegExpWithOwnToStringLabel = il.DefineLabel();
+            // RegExp.prototype.toString is generic and observes both the
+            // live prototype and overrides of source and flags.
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Isinst, regExpType);
-            il.Emit(OpCodes.Brfalse, notRegExpWithOwnToStringLabel);
-            il.Emit(OpCodes.Ldarg_0);
-            il.Emit(OpCodes.Ldstr, "toString");
-            il.Emit(OpCodes.Call, peers.HasOwnProperty);
             il.Emit(OpCodes.Brtrue, isObjectLikeLabel);
-            il.MarkLabel(notRegExpWithOwnToStringLabel);
         }
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Isinst, peers.HasFieldsType);
@@ -948,6 +943,22 @@ public partial class RuntimeEmitter
         var afterToPrimSymLabel = il.DefineLabel();
         var symDictForToPrimLocal = il.DeclareLocal(_types.DictionaryObjectObject);
         var toPrimFnLocal = il.DeclareLocal(_types.Object);
+        var descriptorValueReadyLabel = il.DefineLabel();
+        if (regExpType is not null)
+        {
+            // A replacement prototype can also supply @@toPrimitive.
+            var ownSymbolLookup = il.DefineLabel();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Isinst, regExpType);
+            il.Emit(OpCodes.Brfalse, ownSymbolLookup);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldsfld, peers.SymbolToPrimitive);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Call, peers.ReflectGet);
+            il.Emit(OpCodes.Stloc, toPrimFnLocal);
+            il.Emit(OpCodes.Br, descriptorValueReadyLabel);
+            il.MarkLabel(ownSymbolLookup);
+        }
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Call, peers.GetSymbolDictionary);
         il.Emit(OpCodes.Stloc, symDictForToPrimLocal);
@@ -967,7 +978,6 @@ public partial class RuntimeEmitter
         // Symbol storage may contain either a data or accessor descriptor.
         // Materialize the property value using ordinary [[Get]] semantics.
         var notDescriptorLabel = il.DefineLabel();
-        var descriptorValueReadyLabel = il.DefineLabel();
         il.Emit(OpCodes.Ldloc, toPrimFnLocal);
         il.Emit(OpCodes.Isinst, peers.DescriptorType);
         il.Emit(OpCodes.Brfalse, notDescriptorLabel);
@@ -1077,6 +1087,12 @@ public partial class RuntimeEmitter
         // natural string repr (`new Object(true).valueOf()` gives wrapper, not true).
         var primValLocal = il.DeclareLocal(_types.Object);
         var notBoxedLabel = il.DefineLabel();
+        if (regExpType is not null)
+        {
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Isinst, regExpType);
+            il.Emit(OpCodes.Brtrue, notBoxedLabel);
+        }
         // #574: an own (instance) toString override must win over the boxed
         // __primitiveValue fast-path — ECMA-262 OrdinaryToPrimitive(O, "string")
         // calls the own toString first. When the wrapper carries an own toString,
