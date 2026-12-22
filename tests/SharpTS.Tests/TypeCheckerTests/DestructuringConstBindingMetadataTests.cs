@@ -58,6 +58,25 @@ public sealed class DestructuringConstBindingMetadataTests
         Assert.False(checkedProgram.Map.IsConstBinding(outer));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LoweredTemporaryCannotCaptureSourceReferences(bool modules)
+    {
+        const string source = "let _dest0 = 7; { const [a, b] = [1, 2]; let copy = _dest0; }";
+        var program = Check(source, modules);
+        Assert.Empty(program.Diagnostics);
+        var variables = Variables(program.Statements);
+        var declared = Assert.Single(variables, variable => variable.Name.Lexeme == "_dest0");
+        var temporary = Assert.Single(variables, variable => variable.Name.IsGeneratedTemporary);
+        var copy = Assert.Single(variables, variable => variable.Name.Lexeme == "copy");
+        var read = Assert.IsType<Expr.Variable>(copy.Initializer);
+        var binding = program.Map.GetValueBinding(declared.Name);
+        Assert.NotNull(binding);
+        Assert.Same(binding, program.Map.GetValueBinding(read.Name));
+        Assert.NotSame(binding, program.Map.GetValueBinding(temporary.Name));
+    }
+
     public static IEnumerable<object[]> StablePrograms()
     {
         foreach (string source in new[]

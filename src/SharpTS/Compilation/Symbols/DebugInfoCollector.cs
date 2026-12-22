@@ -373,7 +373,8 @@ internal sealed class DebugInfoCollector
 
     /// <summary>Recognizes lowering temporaries when source declaration provenance is unavailable.</summary>
     private static bool IsCompilerGenerated(string name) =>
-        name.StartsWith('$') || name.StartsWith("__") || name.StartsWith("_dest");
+        name.StartsWith('$') || name.StartsWith("__") ||
+        name.StartsWith(Token.DestructuringTemporaryPrefix, StringComparison.Ordinal);
 
     /// <summary>Returns the one document all points share, or null when they span several.</summary>
     private static SourceFile? SingleDocument(List<Point> points)

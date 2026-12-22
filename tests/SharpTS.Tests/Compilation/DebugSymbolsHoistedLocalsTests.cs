@@ -8,6 +8,7 @@ using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
 using SharpTS.Compilation;
 using SharpTS.Compilation.Symbols;
+using SharpTS.Parsing;
 using SharpTS.Testing;
 using SharpTS.Tests.Infrastructure;
 using Xunit;
@@ -166,23 +167,25 @@ public partial class DebugSymbolsTests
     public void DestructuringAndVarLoweringKeepUserBindingsWithoutProjectingSpills(string kind)
     {
         string source = StateMachineSource(kind, """
+            const _dest0 = seed;
             const [first, second] = [seed, seed + 1];
             const __user = first;
             const _destUser = second;
             if (seed > 0) { var carried = first + second; }
             SUSPEND
-            console.log(first, second, __user, _destUser, carried); // after-lowering
+            console.log(first, second, __user, _destUser, _dest0, carried); // after-lowering
             return first;
             """);
         CompilationArtifacts artifacts = CompileTypeScript(source, emitDebugSymbols: true);
         HoistedStateMachineScopes machine = Assert.Single(ReadAndValidateHoistedScopes(artifacts));
         IReadOnlyList<HoistedFieldScope> fields = ReadHoistedFieldScopes(artifacts, machine);
-        string[] userNames = ["seed", "first", "second", "__user", "_destUser", "carried"];
+        string[] userNames = ["seed", "first", "second", "__user", "_destUser", "_dest0", "carried"];
         Assert.Equal(userNames.Order(StringComparer.Ordinal), fields.Select(field => field.SourceName).Order(StringComparer.Ordinal));
         int offset = SourceMarkerOffset(artifacts, machine, source, "after-lowering");
         Assert.All(fields, field => Assert.True(field.Scope.Contains(offset)));
-        Assert.All(AllLocals(artifacts).Where(local => local.Name.StartsWith("_dest", StringComparison.Ordinal)),
-            local => Assert.True(local.Hidden));
+        var temporary = Assert.Single(AllLocals(artifacts),
+            local => local.Name.StartsWith(Token.DestructuringTemporaryPrefix, StringComparison.Ordinal));
+        Assert.True(temporary.Hidden);
     }
 
     [Theory]

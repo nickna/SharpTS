@@ -368,7 +368,7 @@ public partial class TypeChecker
     /// sources (arrays, tuples, <c>any</c>) pass through with their precise type so the desugared
     /// positional index access stays accurate — notably tuples keep their per-position element types.
     /// Any other iterable (Set, Map, generators, typed arrays, Buffers, <c>[Symbol.iterator]</c> objects)
-    /// becomes <c>Array&lt;element&gt;</c>, so the subsequent <c>_dest0[i]</c> reads the element type
+    /// becomes <c>Array&lt;element&gt;</c>, so the subsequent <c>temp[i]</c> reads the element type
     /// instead of dispatching through the source's original runtime representation. A <b>string</b> is
     /// deliberately NOT passed through: it iterates to <c>string[]</c> so a rest element binds a fresh
     /// array (<c>const [a, ...rest] = "hi"</c> → <c>rest: string[]</c>), matching ECMA-262 instead of

@@ -110,7 +110,11 @@ public class Token(TokenType type, string lexeme, object? literal, int line, int
     /// <summary>Parse origin for comparing offsets when no source document is available.</summary>
     internal object? SourceIdentity { get; init; }
 
-    /// <summary>Parser-owned destructuring spill, never a declared public export.</summary>
+    // Local storage and debug symbols can retain only the spelling. Use a
+    // prefix that cannot occur in a TypeScript binding identifier.
+    internal const string DestructuringTemporaryPrefix = "<dest:";
+
+    /// <summary>Parser-owned temporary, never a declared public export.</summary>
     internal bool IsGeneratedTemporary { get; init; }
 
     /// <summary>

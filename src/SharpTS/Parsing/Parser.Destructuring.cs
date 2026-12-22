@@ -221,7 +221,7 @@ public partial class Parser
         Token temp = GenerateTempVar(pattern.Line);
         Expr normalizedInit = ArrayBindingSource(initializer, pattern.Line, incremental);
         // Carry the pattern's shape as a contextual type so a mixed array-literal source (`[[7], 8]`)
-        // infers as a tuple instead of an array — otherwise `_dest[0]` is a non-indexable union and a
+        // infers as a tuple instead of an array — otherwise `temp[0]` is a non-indexable union and a
         // nested pattern (`[m]`) fails to type-check (#783). Erased at runtime.
         statements.Add(new Stmt.Var(temp, null, normalizedInit,
             InitializerContext: BuildArrayPatternShape(pattern),
@@ -239,7 +239,7 @@ public partial class Parser
 
             if (element.Pattern is RestPattern rest)
             {
-                // const rest = _dest0.slice(index);
+                // const rest = temp.slice(index);
                 Expr sliceCall = ArrayBindingRest(new Expr.Variable(temp), index, pattern.Line);
                 statements.Add(new Stmt.Var(rest.Name, null, sliceCall, IsVar: isVar) { IsSourceConst = isConst });
                 break; // Rest must be last
@@ -281,7 +281,7 @@ public partial class Parser
         List<Stmt> statements = [];
         List<Expr> usedKeys = [];
 
-        // const _dest0 = initializer;
+        // const temp = initializer;
         Token temp = GenerateTempVar(pattern.Line);
         statements.Add(new Stmt.Var(temp, null, initializer,
             DestructuringSource: DestructuringSourceKind.Object));
@@ -291,7 +291,7 @@ public partial class Parser
             // Handle rest pattern: const { x, ...rest } = obj
             if (prop.Value is RestPattern rest)
             {
-                // Generate: const rest = __objectRest(_dest0, ["x", "y", ...usedKeys]);
+                // const rest = __objectRest(temp, ["x", "y", ...usedKeys]);
                 var excludeKeysExpr = new Expr.ArrayLiteral(usedKeys);
                 var restCall = new Expr.Call(
                     new Expr.Variable(new Token(TokenType.IDENTIFIER, "__objectRest", null, pattern.Line)),
@@ -354,7 +354,7 @@ public partial class Parser
 
     // ============== CONTEXTUAL SHAPE FROM BINDING PATTERN (#783) ==============
     // A mixed array literal (`[[7], 8]`) infers as the array `(number[] | number)[]` rather than the
-    // tuple `[number[], number]`, so the desugared positional read `_dest[0]` is a non-indexable union
+    // tuple `[number[], number]`, so the desugared positional read `temp[0]` is a non-indexable union
     // and a nested pattern (`[m]`) fails to type-check. tsc avoids this by using the binding pattern as a
     // contextual type. These helpers reconstruct that shape as a synthetic `TupleTypeNode` attached to
     // the source temp's `InitializerContext`: only positions whose binding is itself a nested array get a
@@ -432,7 +432,7 @@ public partial class Parser
     {
         ValidateAssignmentRest(pattern);
         var stmts = new List<Stmt>();
-        // _destN = rhs — evaluate the source exactly once; it is also the expression's result value.
+        // Evaluate the source once and keep its value as the assignment result.
         // Carry the target pattern's shape as a contextual type so a mixed array-literal rhs infers as
         // a tuple, not an array union — keeping nested targets (`[[m], n] = [[7], 8]`) indexable (#783).
         Token rhsTemp = GenerateTempVar(line);
