@@ -227,7 +227,7 @@ public class TypeScriptConformanceRunnerTests
     [InlineData("jsx/jsxs/jsxJsxsCjsTransformSubstitutesNamesFragment.tsx")]
     [InlineData("jsx/tsxEmit2.tsx")]
     [InlineData("jsx/tsxExternalModuleEmit1.tsx")]
-    [InlineData("jsx/tsxPreserveEmit1.tsx")]
+    [InlineData("jsx/tsxPreserveEmit3.tsx")]
     [InlineData("jsx/tsxPreserveEmit2.tsx")]
     [InlineData("jsx/tsxReactEmit6.tsx")]
     [InlineData("jsx/tsxReactEmit7.tsx")]
@@ -336,7 +336,7 @@ public class TypeScriptConformanceRunnerTests
     {
         string? root = TypeScriptConformancePaths.TryFindRoot();
         Assert.NotNull(root);
-        Assert.True(File.Exists(Path.Combine(root, "tests", "lib", "react16.d.ts")),
+        Assert.True(File.Exists(Path.Combine(TypeScriptConformancePaths.LibDir(root), "react16.d.ts")),
             "The pinned real React16 declaration fixture is required for this regression.");
         string path = Path.Combine(Path.GetTempPath(), $"sharpts_ambient_react_props_{Guid.NewGuid():N}.tsx");
         try
@@ -513,6 +513,54 @@ public class TypeScriptConformanceRunnerTests
     }
 
     [Fact]
+    public void RunOne_MatchesSkipByStableCaseId()
+    {
+        const string id = "tests/cases/conformance/es2019/globalThisAmbientModules.ts";
+        var root = Path.GetTempPath();
+        var runner = new TypeScriptConformanceRunner(root, skipTests: new HashSet<string> { id });
+        var result = runner.RunOne(Path.Combine(TypeScriptConformancePaths.DataRoot(root), id));
+        Assert.Equal(TypeScriptConformanceOutcome.Skipped, result.Outcome);
+        Assert.Equal("explicitly-skipped", result.SkipReason);
+    }
+
+    [Theory]
+    [InlineData("6e")]
+    [InlineData("D800")]
+    [InlineData("110000")]
+    [InlineData("FFFFFFFFFFFF")]
+    public void EscapedJsxNamesRecoverWithDiagnostics(string digits)
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"sharpts-escape-{Guid.NewGuid():N}.tsx");
+        try
+        {
+            File.WriteAllText(path, "// @jsx: preserve\nconst tag = <a-\\u{" + digits + "} />;");
+            var result = new TypeScriptConformanceRunner(Path.GetTempPath()).RunOne(path);
+            Assert.Contains(result.ActualDiagnostics!, diagnostic => diagnostic.TsCode == "TS17021");
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void AtomicsPauseUsesTheDeclaredSignatureAndRespectsLocalShadowing()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"sharpts-pause-{Guid.NewGuid():N}.ts");
+        try
+        {
+            File.WriteAllText(path, """
+                // @lib: esnext
+                Atomics.pause(1);
+                function local(Atomics: { pause(n: number): void }) { Atomics.pause(1); }
+                function dynamic(Atomics: any) { Atomics.pause(1); }
+                function missing(Atomics: { other: number }) { Atomics.pause(); }
+                """);
+            var result = new TypeScriptConformanceRunner(Path.GetTempPath()).RunOne(path);
+            Assert.Equal([new BaselineDiagnostic(1, "TS2554"), new BaselineDiagnostic(4, "TS2339")],
+                result.ActualDiagnostics);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
     public void RunOne_NonexistentFile_ReturnsHarnessError()
     {
         var runner = new TypeScriptConformanceRunner("/nonexistent");
@@ -578,11 +626,11 @@ public class TypeScriptConformanceRunnerTests
     public void ResolveBaselinePath_SelectsFinalModuleAndTargetVariant()
     {
         string root = Path.Combine(Path.GetTempPath(), $"sharpts-ts-{Guid.NewGuid():N}");
-        string baselines = Path.Combine(root, "tests", "baselines", "reference");
+        string baselines = TypeScriptConformancePaths.BaselinesDir(root);
         Directory.CreateDirectory(baselines);
         try
         {
-            string expected = Path.Combine(baselines, "sample(module=es2020,target=es5).errors.txt");
+            string expected = Path.Combine(baselines, "sample(module=es2020,target=esnext).errors.txt");
             File.WriteAllText(expected, "");
             File.WriteAllText(Path.Combine(baselines, "sample(module=esnext,target=esnext).errors.txt"), "");
             var metadata = TypeScriptConformanceMetadataParser.Parse(
@@ -601,7 +649,7 @@ public class TypeScriptConformanceRunnerTests
     public void ResolveBaselinePath_UsesEsNextForWildcardModuleVariant()
     {
         string root = Path.Combine(Path.GetTempPath(), $"sharpts-ts-{Guid.NewGuid():N}");
-        string baselines = Path.Combine(root, "tests", "baselines", "reference");
+        string baselines = TypeScriptConformancePaths.BaselinesDir(root);
         Directory.CreateDirectory(baselines);
         try
         {

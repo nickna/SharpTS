@@ -4,10 +4,30 @@ namespace SharpTS.TypeScriptConformance;
 
 public sealed class TypeScriptConformanceGateTests : IDisposable
 {
-    private const string Revision = "050880ce59e30b356b686bd3144efe24f875ebc8";
+    private const string Revision = TypeScriptConformancePaths.Revision;
     private readonly string _root = Path.Combine(Path.GetTempPath(), $"sharpts-tsgate-{Guid.NewGuid():N}");
 
     public TypeScriptConformanceGateTests() => Directory.CreateDirectory(_root);
+
+    [Fact]
+    public void PinnedReferenceContainsExpectedErrors()
+    {
+        string root = TypeScriptConformancePaths.TryFindRoot()
+            ?? throw new DirectoryNotFoundException("The TypeScript gate requires the pinned corpus.");
+        Assert.Equal(Revision, TypeScriptConformancePaths.GetCorpusRevision(root));
+        var path = Path.Combine(TypeScriptConformancePaths.ConformanceDir(root), "es2019", "globalThisAmbientModules.ts");
+        var result = new TypeScriptConformanceRunner(root).RunOne(path);
+        Assert.Equal(TypeScriptConformanceOutcome.Pass, result.Outcome);
+        Assert.Equal([new BaselineDiagnostic(8, "TS2339"), new BaselineDiagnostic(11, "TS2339")],
+            result.ExpectedDiagnostics);
+    }
+
+    [Fact]
+    public void Es2026TargetLoadsTheFullLibrary()
+    {
+        Assert.Equal("lib.es2026.full.d.ts", TypeScriptConformanceRunner.DefaultLibraryForTarget("ES2026"));
+        Assert.Equal("lib.d.ts", TypeScriptConformanceRunner.DefaultLibraryForTarget("ES5"));
+    }
 
     [Fact]
     public void MissingBaselineFailsWithoutCreatingExpectations()
@@ -19,7 +39,7 @@ public sealed class TypeScriptConformanceGateTests : IDisposable
 
     [Theory]
     [InlineData("# legacy baseline")]
-    [InlineData("# SharpTS baseline-format=2 suite=TypeScript corpus=050880ce59e30b356b686bd3144efe24f875ebc8 ")]
+    [InlineData("# SharpTS baseline-format=2 suite=TypeScript corpus=" + Revision + " ")]
     [InlineData("# SharpTS baseline-format=1 suite=TypeScript corpus=0000000000000000000000000000000000000000 ")]
     public void IncompatibleBaselineFails(string header)
     {

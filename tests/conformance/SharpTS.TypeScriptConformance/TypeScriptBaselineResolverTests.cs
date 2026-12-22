@@ -33,11 +33,11 @@ public class TypeScriptBaselineResolverTests
         string suffix)
     {
         using TempTypeScriptRoot root = new();
-        root.WriteBaseline("sample(target=es5)" + suffix);
+        root.WriteBaseline("sample(target=esnext)" + suffix);
         root.WriteBaseline("sample(module=es2020)" + suffix);
-        string expected = root.WriteBaseline("sample(module=es2020,target=es5)" + suffix);
+        string expected = root.WriteBaseline("sample(module=es2020,target=esnext)" + suffix);
         TypeScriptConformanceMetadata metadata = Metadata(
-            "// @target: esnext, es5\n// @module: esnext, commonjs, es2020\n");
+            "// @target: es2015, esnext, es5\n// @module: esnext, commonjs, es2020, system, umd\n");
 
         TypeScriptBaselineResolution result = TypeScriptBaselineResolver.Resolve(
             root.Path,
@@ -55,7 +55,7 @@ public class TypeScriptBaselineResolverTests
         using TempTypeScriptRoot root = new();
         string expected = root.WriteBaseline("sample(module=esnext,target=es2015).types");
         TypeScriptConformanceMetadata metadata = Metadata(
-            "// @target: es6\n// @module: *\n");
+            "// @target: es6\n// @module: *, -amd\n");
 
         TypeScriptBaselineResolution result = TypeScriptBaselineResolver.Resolve(
             root.Path,
@@ -144,7 +144,7 @@ public class TypeScriptBaselineResolverTests
             Path = System.IO.Path.Combine(
                 System.IO.Path.GetTempPath(),
                 $"sharpts-baseline-resolver-{Guid.NewGuid():N}");
-            Baselines = System.IO.Path.Combine(Path, "tests", "baselines", "reference");
+            Baselines = TypeScriptConformancePaths.BaselinesDir(Path);
             Directory.CreateDirectory(Baselines);
         }
 

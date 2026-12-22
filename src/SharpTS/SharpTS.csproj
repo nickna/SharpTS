@@ -157,8 +157,8 @@
     <EmbeddedResource Include="stdlib\npm\react-dom\*.ts"
                       LogicalName="SharpTS.stdlib.npm.react-dom.%(Filename)%(Extension)" />
     <None Remove="stdlib\**\*.ts" />
-    <!-- Keep the reference corpus's 6.0.3 declarations isolated from the
-         7.1.2 program libraries. Neither requires an installed TypeScript. -->
+    <!-- Keep the legacy 6.0.3 declarations isolated from the 7.1.2 libraries
+         used by both ordinary programs and the conformance suite. -->
     <EmbeddedResource Include="Modules\TypeScriptLibResources\lib*.d.ts"
                       LogicalName="SharpTS.TypeScriptLib.%(Filename)%(Extension)" />
     <None Remove="Modules\TypeScriptLibResources\lib*.d.ts" />

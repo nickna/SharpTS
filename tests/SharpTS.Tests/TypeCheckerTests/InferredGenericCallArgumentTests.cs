@@ -1,3 +1,4 @@
+using SharpTS.Parsing;
 using SharpTS.Tests.Infrastructure;
 using SharpTS.TypeSystem;
 using Xunit;
@@ -66,6 +67,36 @@ public sealed class InferredGenericCallArgumentTests
             const textResult: string = use(text);
             const numberResult: number = use(number);
             """).Diagnostics);
+    }
+
+    [Fact]
+    public void MatchingDeferredCallbackParametersInferTheOriginalTypeVariable()
+    {
+        var statements = TestHarness.ParseOrThrow("""
+            declare function use<X, T>(cb: (arg: X extends unknown ? { value: T } : never) => void): T;
+            function forward<U>(cb: (arg: U extends unknown ? { value: U } : never) => void, input: U) {
+                const result = use(cb);
+                const accept: typeof result = input;
+            }
+            """);
+        var checker = new TypeChecker(TypeCheckerOptions.Strict);
+        var map = checker.Check(statements);
+        Assert.Empty(checker.GetDiagnostics());
+        var function = Assert.IsType<Stmt.Function>(statements[^1]);
+        var result = Assert.IsType<Stmt.Const>(function.Body![0]);
+        Assert.Equal("U", Assert.IsType<TypeInfo.TypeParameter>(map.Get(result.Initializer)).Name);
+    }
+
+    [Fact]
+    public void MismatchedDeferredCallbackParametersRemainIncompatible()
+    {
+        var result = Check("""
+            declare function use<X, T>(cb: (arg: X extends unknown ? { value: T } : never) => void): T;
+            function forward<U>(cb: (arg: U extends unknown ? { other: U } : never) => void) {
+                use(cb);
+            }
+            """);
+        Assert.Equal("TS2345", Assert.Single(result.Diagnostics).TsCode);
     }
 
     [Fact]

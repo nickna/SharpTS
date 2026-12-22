@@ -728,6 +728,7 @@ public partial class TypeChecker
         // diagnostics (TS2411) can be reported at the offending property rather than
         // aggregated onto the interface declaration line (matches tsc).
         Dictionary<string, int> memberLines = [];
+        HashSet<string>? reportedSymbolDuplicates = null;
         Dictionary<string, List<TypeInfo>> pendingOverloads = []; // Track overloaded methods
         HashSet<string> optionalMembers = [];
         HashSet<string> readonlyMembers = [];
@@ -786,6 +787,18 @@ public partial class TypeChecker
             // Check if this is a duplicate member name (overload)
             if (members.TryGetValue(member.Name.Lexeme, out var existingType))
             {
+                // A repeated symbol property is a duplicate declaration. Symbol
+                // methods may still overload one another.
+                if ((!member.IsMethod || !methodMembers.Contains(member.Name.Lexeme)) &&
+                    member.Name.Lexeme.StartsWith("@@", StringComparison.Ordinal))
+                {
+                    string symbolName = member.ComputedSymbolReference?.Lexeme ?? $"Symbol.{member.Name.Lexeme[2..]}";
+                    string message = $"Duplicate identifier '[{symbolName}]'.";
+                    if ((reportedSymbolDuplicates ??= []).Add(member.Name.Lexeme))
+                        RecordTypeError(new TypeCheckException(message, memberLines[member.Name.Lexeme], tsCode: "TS2300"));
+                    RecordTypeError(new TypeCheckException(message, member.Name.Line, tsCode: "TS2300"));
+                    continue;
+                }
                 // This is an overloaded method - collect signatures
                 if (!pendingOverloads.TryGetValue(member.Name.Lexeme, out var overloadList))
                 {

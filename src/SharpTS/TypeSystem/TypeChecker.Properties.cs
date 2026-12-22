@@ -243,10 +243,23 @@ public partial class TypeChecker
             get.Object is Expr.Variable { Name.Lexeme: "Intl" })
             return TypeInfo.Any.Shared;
 
+        // A local value named Atomics uses ordinary property lookup, even when
+        // its type is any or it lacks a member supplied by the global interface.
         if (_hasDefaultLibraries &&
-            get.Object is Expr.Variable { Name.Lexeme: "Atomics" })
+            get.Object is Expr.Variable { Name.Lexeme: "Atomics" } &&
+            ReferenceEquals(_environment.GetValueBinding("Atomics"), _defaultLibraryAtomicsBinding))
         {
             TypeInfo atomicsType = CheckExpr(get.Object);
+            // The optional pause count was removed in the 7.1 ESNext declarations.
+            // Let the selected library decide the arity when it supplies this member.
+            if (get.Name.Lexeme == "pause" && Options.RespectLoadedLibraries)
+            {
+                var pause = GetMemberType(atomicsType, "pause") ??
+                    (_environment.GetTypeBinding("Atomics") as TypeInfo.Interface)?.Members.GetValueOrDefault("pause");
+                if (pause is TypeInfo.Function function)
+                    return function with { HasExplicitArity = true };
+                if (pause is not null) return pause;
+            }
             if (get.Name.Lexeme == "waitAsync" &&
                 GetMemberType(atomicsType, get.Name.Lexeme) is null)
             {
@@ -266,7 +279,7 @@ public partial class TypeChecker
             TryGetGlobalThisMember(get.Name.Lexeme, out TypeInfo? windowGlobalMember))
             return windowGlobalMember;
 
-        TypeInfo objType = RefreshCompletedInterfaceBinding(CheckExpr(get.Object));
+        TypeInfo objType = RefreshCompletedInterfaceBinding(ConditionalMemberReceiver(CheckExpr(get.Object)));
         objType = DeclaredTypedArrayReceiver(WidenFreshArrayReceiver(get.Object, objType));
         ExpectSourceMemberReceiver(objType);
 
@@ -796,6 +809,23 @@ public partial class TypeChecker
             c => c.Core.OrdinaryOptionalMembers,
             gc => gc.Core.OrdinaryOptionalMembers)?.Contains((isStatic, name)) == true);
 
+    private TypeInfo ConditionalMemberReceiver(TypeInfo receiver)
+    {
+        if (receiver is not TypeInfo.ConditionalType conditional) return receiver;
+        var evaluated = EvaluateConditionalType(conditional);
+        if (evaluated is not TypeInfo.ConditionalType deferred) return evaluated;
+        // With only one inhabited branch, retain the original type variables
+        // in its members. Intersecting T with the constraint would change the
+        // meaning of a nested conditional such as [T] extends [string] ? ... .
+        if (deferred is { TrueType: TypeInfo.Record record, FalseType: TypeInfo.Never })
+        {
+            Dictionary<string, TypeInfo> bindings = [];
+            CollectInferSubstitutions(deferred.ExtendsType, bindings);
+            if (bindings.Count == 0) return record;
+        }
+        return deferred;
+    }
+
     private TypeInfo CheckSet(Expr.Set set)
     {
         using var memberLookup = BeginSourceMemberLookup(set, set.Name, MemberOperation.Write);
@@ -816,8 +846,7 @@ public partial class TypeChecker
                     $"Property '{set.Name.Lexeme}' does not exist on type 'typeof globalThis'.",
                     set.Name.Line,
                     tsCode: "TS2339");
-            // Checked JavaScript permits creating globals through `this`/`globalThis`.
-            if (_filePath?.EndsWith(".js", StringComparison.OrdinalIgnoreCase) == true || !_noImplicitAny)
+            if (!_noImplicitAny)
                 return CheckExpr(set.Value);
             throw new TypeCheckException(
                 "Element implicitly has an 'any' type because type 'typeof globalThis' has no index signature.",
@@ -826,7 +855,7 @@ public partial class TypeChecker
         }
 
         TypeInfo objType = checkedObjectType ??
-            DeclaredTypedArrayReceiver(RefreshCompletedInterfaceBinding(CheckExpr(set.Object)));
+            DeclaredTypedArrayReceiver(RefreshCompletedInterfaceBinding(ConditionalMemberReceiver(CheckExpr(set.Object))));
         EnsureWritableClassIndex(objType, new TypeInfo.StringLiteral(set.Name.Lexeme),
             new Expr.Literal(set.Name.Lexeme));
         EnsureWritableInterfaceIndex(objType, new TypeInfo.StringLiteral(set.Name.Lexeme),

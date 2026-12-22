@@ -322,6 +322,18 @@ public partial class TypeChecker
         }
         else if (paramType is TypeInfo.ConditionalType conditional)
         {
+            // Match deferred conditionals part by part so inference through a
+            // callback parameter preserves its original type variable (inferTypes1).
+            if (argType is TypeInfo.ConditionalType argument &&
+                conditional.IsDistributive == argument.IsDistributive)
+            {
+                InferFromType(conditional.CheckType, argument.CheckType, inferred, combineCandidates);
+                InferFromType(conditional.ExtendsType, argument.ExtendsType, inferred, combineCandidates);
+                InferFromType(conditional.TrueType, argument.TrueType, inferred, combineCandidates);
+                InferFromType(conditional.FalseType, argument.FalseType, inferred, combineCandidates);
+                return;
+            }
+
             foreach (var branch in new[] { conditional.TrueType, conditional.FalseType })
             {
                 var branchInferences = new Dictionary<string, TypeInfo>(inferred);

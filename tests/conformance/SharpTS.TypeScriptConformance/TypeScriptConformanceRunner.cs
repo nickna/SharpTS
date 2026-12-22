@@ -54,7 +54,7 @@ public sealed class TypeScriptConformanceRunner
         // open the file.
         if (_skipTests is not null)
         {
-            var rel = Path.GetRelativePath(_typescriptRoot, testFilePath).Replace('\\', '/');
+            var rel = Path.GetRelativePath(TypeScriptConformancePaths.DataRoot(_typescriptRoot), testFilePath).Replace('\\', '/');
             if (_skipTests.Contains(rel))
                 return new TypeScriptConformanceResult(
                     TypeScriptConformanceOutcome.Skipped,
@@ -122,9 +122,7 @@ public sealed class TypeScriptConformanceRunner
             {
                 string fixturePath = match.Groups["path"].Value;
                 string fixtureSourcePath = Path.Combine(
-                    _typescriptRoot,
-                    "tests",
-                    "lib",
+                    TypeScriptConformancePaths.LibDir(_typescriptRoot),
                     fixturePath[".lib/".Length..].Replace('/', Path.DirectorySeparatorChar));
                 if (File.Exists(fixtureSourcePath))
                 {
@@ -145,7 +143,6 @@ public sealed class TypeScriptConformanceRunner
 
         TypeScriptProgramOptions programOptions = new()
         {
-            Libraries = TypeScriptLibProvider.Pinned,
             LoadDefaultLib = true,
             NoLib = DirectiveBool(metadata, "nolib") ?? false,
             Lib = metadata.Lib.Count > 0
@@ -224,7 +221,7 @@ public sealed class TypeScriptConformanceRunner
         try
         {
             // Each strictness knob follows the test's directives, with the specific directive
-            // overriding @strict. TypeScript 6's compiler defaults @strict to true; the metadata
+            // overriding @strict. TypeScript defaults @strict to true. The metadata
             // parser supplies that default while preserving an explicit @strict: false.
             bool strictNullChecks = metadata.StrictNullChecks ?? metadata.Strict;
             bool noImplicitAny = metadata.NoImplicitAny ?? metadata.Strict;
@@ -381,12 +378,9 @@ public sealed class TypeScriptConformanceRunner
             StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
     }
 
-    private static string DefaultLibraryForTarget(string? target)
+    internal static string DefaultLibraryForTarget(string? target)
     {
-        string selected = target?
-            .Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
-            .LastOrDefault()?
-            .ToLowerInvariant() ?? "es5";
+        string selected = TypeScriptBaselineResolver.SelectTarget(target);
 
         return selected switch
         {
@@ -394,7 +388,7 @@ public sealed class TypeScriptConformanceRunner
             "es6" or "es2015" => "lib.es6.d.ts",
             "es2016" or "es2017" or "es2018" or "es2019" or
             "es2020" or "es2021" or "es2022" or "es2023" or
-            "es2024" or "es2025" =>
+            "es2024" or "es2025" or "es2026" =>
                 $"lib.{selected}.full.d.ts",
             "esnext" or "latest" => "lib.esnext.full.d.ts",
             _ => "lib.d.ts",
@@ -403,14 +397,14 @@ public sealed class TypeScriptConformanceRunner
 
     /// <summary>
     /// Locates the <c>*.errors.txt</c> baseline for a given test path. TS uses
-    /// <c>tests/baselines/reference/&lt;testname&gt;.errors.txt</c> (flat directory,
+    /// <c>tsc/testdata/baselines/reference/conformance/&lt;testname&gt;.errors.txt</c> (flat directory,
     /// no folder mirroring). Returns the expected path even if the file
     /// doesn't exist — caller treats absence as "no expected diagnostics."
     ///
     /// Harness-variant tests emit files such as
     /// <c>name(module=esnext,target=es5).errors.txt</c> instead of a plain
     /// baseline. Select the variant represented by this runner's single-run
-    /// model: the final value of a comma-separated directive, with <c>*</c>
+    /// model: the final supported value of a comma-separated directive, with <c>*</c>
     /// represented by the modern <c>esnext</c> module form.
     /// </summary>
     internal string ResolveBaselinePath(

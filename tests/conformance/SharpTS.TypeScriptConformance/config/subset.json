@@ -18,6 +18,17 @@
     "tests/cases/conformance/jsx"
   ],
   "files": [
+    "tests/cases/conformance/controlFlow/switchWithConstrainedTypeVariable.ts",
+    "tests/cases/conformance/importSource/importSource1.ts",
+    "tests/cases/conformance/importSource/importSource2.ts",
+    "tests/cases/conformance/importSource/importSource3.ts",
+    "tests/cases/conformance/importSource/importSource9.ts",
+    "tests/cases/conformance/es2026/mathSumPrecise.ts",
+    "tests/cases/conformance/es2026/arrayFromAsyncES2026.ts",
+    "tests/cases/conformance/es2026/mapGetOrInsert.ts",
+    "tests/cases/conformance/es2026/uint8ArrayBase64Hex.ts",
+    "tests/cases/conformance/es2026/errorIsError.ts",
+    "tests/cases/conformance/es2026/jsonRawJSON1.ts",
     "tests/cases/conformance/types/typeAliases/typeAliasesForObjectTypes.ts",
     "tests/cases/conformance/types/mapped/mappedTypeModifiers.ts",
     "tests/cases/conformance/types/union/unionTypeMembers.ts",

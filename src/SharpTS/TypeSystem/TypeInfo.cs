@@ -635,14 +635,16 @@ public abstract record TypeInfo
                     : member;
             }
 
-            // Then inherited members (that don't shadow own members)
+            // Multiple bases can expose the same member, including a shared
+            // ancestor reached both directly and through another base.
             if (Extends != null)
             {
+                HashSet<string>? inherited = Extends.Count > 1 ? new(StringComparer.Ordinal) : null;
                 foreach (var baseInterface in Extends)
                 {
                     foreach (var member in baseInterface.GetAllMembers())
                     {
-                        if (!Members.ContainsKey(member.Key))
+                        if (!Members.ContainsKey(member.Key) && (inherited is null || inherited.Add(member.Key)))
                         {
                             yield return member;
                         }

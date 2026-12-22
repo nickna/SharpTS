@@ -1,5 +1,6 @@
 using SharpTS.IO;
 using System.Collections.Frozen;
+using System.Globalization;
 using SharpTS.Configuration;
 using SharpTS.Diagnostics;
 using System.Text.Json;
@@ -1988,13 +1989,26 @@ public class ModuleResolver
                     : clause.StartsWith('=') ? "="
                     : "";
                 string versionText = clause[op.Length..];
-                if (!Version.TryParse(versionText, out Version? version))
+                // A partial bound compares only the supplied components. For
+                // example, 7.1.2 satisfies both "7.1" and "<=7.1", and fails ">7.1".
+                var compiler = _programOptions.TypesVersionsCompilerVersion;
+                int comparison;
+                if (Version.TryParse(versionText, out Version? version))
+                {
+                    comparison = version.Build < 0
+                        ? (compiler.Major, compiler.Minor).CompareTo((version.Major, version.Minor))
+                        : compiler.CompareTo(version);
+                }
+                else if (int.TryParse(versionText, NumberStyles.None, CultureInfo.InvariantCulture, out int major))
+                {
+                    comparison = compiler.Major.CompareTo(major);
+                }
+                else
                 {
                     matches = false;
                     break;
                 }
 
-                int comparison = _programOptions.TypesVersionsCompilerVersion.CompareTo(version);
                 matches &= op switch
                 {
                     "<=" => comparison <= 0,

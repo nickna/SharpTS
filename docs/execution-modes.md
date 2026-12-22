@@ -227,7 +227,7 @@ Library selection controls declarations. It does not implement every declared AP
 change the .NET output selected with `--target`. SharpTS embeds the
 [TypeScript 7.1.2 files](../src/SharpTS/Modules/TypeScriptLibResources71/README.md)
 and can resolve additional custom libraries from a project's `node_modules/typescript/lib`.
-Package `typesVersions` resolution and the conformance suite still use TypeScript 6.0.3.
+Package `typesVersions` resolution and the conformance suite also use TypeScript 7.1.2.
 
 ### ESNext iterator helpers
 

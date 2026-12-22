@@ -56,7 +56,7 @@ public class SignatureRelationshipConformanceTests
             return;
 
         var result = new TypeScriptConformanceRunner(root).RunOne(
-            Path.Combine(root, relativePath.Replace('/', Path.DirectorySeparatorChar)));
+            Path.Combine(TypeScriptConformancePaths.DataRoot(root), relativePath.Replace('/', Path.DirectorySeparatorChar)));
 
         Assert.True(
             result.Outcome == TypeScriptConformanceOutcome.Pass,

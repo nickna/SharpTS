@@ -72,6 +72,19 @@ public class TypesBaselineParserTests
     }
 
     [Fact]
+    public void Parse_SeparatesTernaryExpressionAndConditionalTypeWithoutUnderline()
+    {
+        const string expression = "flag ? left : right";
+        const string source = "const value = " + expression + ";";
+        const string type = "U extends unknown ? U : never";
+        var result = TypesBaselineParser.Parse($"=== edge.ts ===\n{source}\n>{expression} : {type}\n",
+            [new TypeScriptConformanceFile("edge.ts", source)]);
+        var observation = Assert.Single(result.Observations);
+        Assert.Equal(expression, observation.SourceText);
+        Assert.Equal(type, observation.ExpectedTypeText);
+    }
+
+    [Fact]
     public void Parse_AllowsWriterObservationWithoutUnderline()
     {
         const string baseline = "=== error.ts ===\ndeclare const missing: any;\n>missing : error\n";

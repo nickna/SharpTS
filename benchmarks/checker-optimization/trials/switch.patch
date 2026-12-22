@@ -1,0 +1,48 @@
+diff --git a/src/SharpTS/TypeSystem/TypeChecker.Compatibility.TypeGuards.cs b/src/SharpTS/TypeSystem/TypeChecker.Compatibility.TypeGuards.cs
+index ffedb2f62..3173369c4 100644
+--- a/src/SharpTS/TypeSystem/TypeChecker.Compatibility.TypeGuards.cs
++++ b/src/SharpTS/TypeSystem/TypeChecker.Compatibility.TypeGuards.cs
+@@ -1427,19 +1427,20 @@ public partial class TypeChecker
+     }
+
+     private static (TypeInfo? Matching, TypeInfo? NonMatching) SplitDiscriminatedUnion(
+-        TypeInfo.Union union, string discriminantProp, string literalValue)
++        TypeInfo.Union union, string discriminantProp, string literalValue, bool includeNonMatching = true)
+     {
+-        List<TypeInfo> matching = [], nonMatching = [];
++        List<TypeInfo> matching = [];
++        List<TypeInfo>? nonMatching = includeNonMatching ? [] : null;
+         foreach (var t in union.FlattenedTypes)
+         {
+             var propType = GetDiscriminantPropertyType(t, discriminantProp);
+             if (propType != null && DiscriminantMatches(propType, literalValue))
+                 matching.Add(t);
+             else
+-                nonMatching.Add(t);
++                nonMatching?.Add(t);
+         }
+         return (matching.Count == 0 ? null : CollapseOrCreateUnion(matching),
+-            nonMatching.Count == 0 ? null : CollapseOrCreateUnion(nonMatching));
++            nonMatching is { Count: > 0 } ? CollapseOrCreateUnion(nonMatching) : null);
+     }
+
+     private (string? VarName, TypeInfo? NarrowedType, TypeInfo? ExcludedType)
+diff --git a/src/SharpTS/TypeSystem/TypeChecker.Statements.ControlFlow.cs b/src/SharpTS/TypeSystem/TypeChecker.Statements.ControlFlow.cs
+index 4b69b89cf..d23b0996d 100644
+--- a/src/SharpTS/TypeSystem/TypeChecker.Statements.ControlFlow.cs
++++ b/src/SharpTS/TypeSystem/TypeChecker.Statements.ControlFlow.cs
+@@ -104,10 +104,11 @@ public partial class TypeChecker
+                             clause.IsDefault ? caseTypes : [caseTypes[index]], clause.IsDefault);
+                     }
+                     else if (discriminantProperty is not null && canNarrow[index] &&
+-                        clause.Value is Expr.Literal { Value: string literalValue })
++                        clause.Value is Expr.Literal { Value: string literalValue } &&
++                        entryType is TypeInfo.Union discriminatedUnion)
+                     {
+-                        (_, var narrowed, _) = AnalyzeDiscriminatedUnionGuard(
+-                            discriminatedVariable.Name.Lexeme, discriminantProperty.Lexeme, literalValue);
++                        var (narrowed, _) = SplitDiscriminatedUnion(discriminatedUnion,
++                            discriminantProperty.Lexeme, literalValue, includeNonMatching: false);
+                         entryType = narrowed ?? entryType;
+                     }
+                     else if (discriminantProperty is not null && clause.IsDefault &&

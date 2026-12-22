@@ -5,15 +5,15 @@ using SharpTS.Parsing;
 namespace SharpTS.Modules;
 
 /// <summary>
-/// Reads the TypeScript 6.0.3 reference libraries and the TypeScript 7.1.2
-/// program libraries. Each bundle owns its cache, including common filenames.
+/// Reads the TypeScript 7.1.2 program libraries and the legacy 6.0.3 bundle.
+/// Each bundle owns its cache, including common filenames.
 /// </summary>
 internal sealed class TypeScriptLibProvider
 {
     // Package typesVersions resolution is independent of the declaration bundle.
-    internal static readonly Version CompilerVersion = new(6, 0, 3);
+    internal static readonly Version CompilerVersion = new(7, 1, 2);
     internal const string VirtualPathPrefix = "typescript-lib:";
-    internal static readonly TypeScriptLibProvider Pinned = new("SharpTS.TypeScriptLib.");
+    internal static readonly TypeScriptLibProvider Legacy603 = new("SharpTS.TypeScriptLib.");
     internal static readonly TypeScriptLibProvider Current = new("SharpTS.TypeScriptLib71.");
     private readonly string _resourcePrefix;
     private readonly FrozenSet<string> _files;
@@ -48,7 +48,7 @@ internal sealed class TypeScriptLibProvider
             name = "lib." + name;
         if (!name.EndsWith(".d.ts", StringComparison.Ordinal))
             name += ".d.ts";
-        if (this == Pinned)
+        if (this == Legacy603)
             return name;
 
         // 7.1.2 tsc/internal/tsoptions/declarations_generated.go. Canonicalize

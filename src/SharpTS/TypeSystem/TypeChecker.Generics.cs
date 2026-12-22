@@ -421,7 +421,8 @@ public partial class TypeChecker
     /// <summary>
     /// A type argument failed its constraint (TS2344). While resolving an <c>extends</c>/superclass
     /// clause (<see cref="_extendsClauseConstraintLine"/> set) this is RECORDED at the declaration's
-    /// line and the caller keeps instantiating with the offending argument — tsc reports TS2344 and
+    /// line and the caller keeps instantiating with the offending argument. TypeScript 7 reports
+    /// missing required properties directly when comparing the argument with the constraint and
     /// continues, so sibling declarations and the declaration's own index-signature checks still run
     /// (#895). Everywhere else the violation throws, as before. Returns true when recorded (caller
     /// should <c>continue</c>); never returns when it throws.
@@ -431,7 +432,9 @@ public partial class TypeChecker
         var msg = $" Type '{typeArg}' does not satisfy constraint '{constraint}' for type parameter '{tp.Name}'.";
         if (_extendsClauseConstraintLine is int extLine)
         {
-            RecordTypeError(new TypeCheckException(msg, line: extLine, tsCode: "TS2344"));
+            var code = AssignmentDiagnosticCode(constraint, typeArg);
+            RecordTypeError(new TypeCheckException(msg, line: extLine,
+                tsCode: code is "TS2741" or "TS2739" ? code : "TS2344"));
             return true;
         }
         throw new TypeCheckException(msg, tsCode: "TS2344");

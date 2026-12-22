@@ -11,7 +11,7 @@ that `Pair<A, B>` is valid in the true branch. A tuple check such as
 
 The [focused tests](../../tests/SharpTS.Tests/TypeCheckerTests/DistributiveConstraintTests.cs)
 cover this intentional change from TypeScript 6.0.3. The strict-mode comparison below
-uses one-based line and column numbers. The pinned corpus stays at 6.0.3.
+uses one-based line and column numbers. It was recorded before the corpus moved to 7.1.2.
 
 | Case | TypeScript 6.0.3 | TypeScript 7.1.2 and SharpTS |
 | --- | --- | --- |

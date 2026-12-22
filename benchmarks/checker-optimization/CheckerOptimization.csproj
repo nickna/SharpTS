@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <LibraryDirectory Condition="'$(LibraryDirectory)' == ''">$(MSBuildThisFileDirectory)../../src/SharpTS/bin/Release/net10.0</LibraryDirectory>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="obj/**/*.cs" />
+    <Reference Include="$(LibraryDirectory)/*.dll" />
+    <Content Include="../../samples/SharpPaint/document.ts;../../samples/SharpPaint/demo.ts;../../samples/SharpPaint/document.tests.ts"
+             Link="SharpPaint/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

@@ -12,7 +12,7 @@ public class TypeScriptProgramTests
 
     public static IEnumerable<object[]> BundledLibraries =>
         TypeScriptLibProvider.Current.AvailableLibraries.Select(library => new object[] { library, false })
-            .Concat(TypeScriptLibProvider.Pinned.AvailableLibraries.Select(library => new object[] { library, true }));
+            .Concat(TypeScriptLibProvider.Legacy603.AvailableLibraries.Select(library => new object[] { library, true }));
 
     public static IEnumerable<object[]> HostLibraryCombinations =>
     [
@@ -130,8 +130,8 @@ public class TypeScriptProgramTests
     public void ShortEditionNamesLeaveExplicitEs6FileAndConformanceBundleIntact()
     {
         Assert.Equal("lib.es6.d.ts", TypeScriptLibProvider.Current.NormalizeFileName("lib.es6.d.ts"));
-        Assert.Equal("lib.es6.d.ts", TypeScriptLibProvider.Pinned.NormalizeFileName("es6"));
-        Assert.Equal("lib.es7.d.ts", TypeScriptLibProvider.Pinned.NormalizeFileName("es7"));
+        Assert.Equal("lib.es6.d.ts", TypeScriptLibProvider.Legacy603.NormalizeFileName("es6"));
+        Assert.Equal("lib.es7.d.ts", TypeScriptLibProvider.Legacy603.NormalizeFileName("es7"));
     }
 
     [Theory]
@@ -156,22 +156,23 @@ public class TypeScriptProgramTests
     }
 
     [Fact]
-    public void LoadProgram_PinnedConformanceAndCurrentLibrariesUseIndependentGraphs()
+    public void LoadProgram_LegacyAndCurrentLibrariesUseIndependentGraphs()
     {
-        foreach (var bundle in new[] { TypeScriptLibProvider.Current, TypeScriptLibProvider.Pinned, TypeScriptLibProvider.Current })
+        Assert.Same(TypeScriptLibProvider.Current, TypeScriptProgramOptions.Default.Libraries);
+        foreach (var bundle in new[] { TypeScriptLibProvider.Current, TypeScriptLibProvider.Legacy603, TypeScriptLibProvider.Current })
         {
             string path = VirtualPath("bundles", "main.ts");
             var resolver = new ModuleResolver(path, new Dictionary<string, string> { [path] = "" },
                 TypeScriptProgramOptions.Default with { Libraries = bundle, Lib = ["esnext"] });
             var modules = resolver.GetModulesInOrder(resolver.LoadProgram(path));
-            Assert.Equal(bundle == TypeScriptLibProvider.Pinned, modules.Any(m => m.Path == "typescript-lib:lib.esnext.array.d.ts"));
+            Assert.Equal(bundle == TypeScriptLibProvider.Legacy603, modules.Any(m => m.Path == "typescript-lib:lib.esnext.array.d.ts"));
             Assert.Equal(bundle == TypeScriptLibProvider.Current, modules.Any(m => m.Path == "typescript-lib:lib.es2026.array.d.ts"));
         }
     }
 
     [Theory]
     [MemberData(nameof(BundledLibraries))]
-    public void LoadProgram_ParsesEveryBundledLibraryGraph(string library, bool pinned)
+    public void LoadProgram_ParsesEveryBundledLibraryGraph(string library, bool legacy)
     {
         string entryPath = VirtualPath("all-libraries", library, "main.ts");
         var resolver = new ModuleResolver(
@@ -180,7 +181,7 @@ public class TypeScriptProgramTests
             TypeScriptProgramOptions.Default with
             {
                 Lib = [library],
-                Libraries = pinned ? TypeScriptLibProvider.Pinned : TypeScriptLibProvider.Current,
+                Libraries = legacy ? TypeScriptLibProvider.Legacy603 : TypeScriptLibProvider.Current,
             });
 
         var entry = resolver.LoadProgram(entryPath);
@@ -446,9 +447,9 @@ public class TypeScriptProgramTests
         foreach (string library in new[] { "es2026", "esnext" })
         {
             var options = TypeScriptProgramOptions.Default with { Lib = [library] };
-            Assert.Equal(new Version(6, 0, 3), options.TypesVersionsCompilerVersion);
-            Assert.Equal(old, ResolveDeclaration(options));
-            Assert.Equal(current, ResolveDeclaration(options with { TypesVersionsCompilerVersion = new Version(7, 1, 2) }));
+            Assert.Equal(new Version(7, 1, 2), options.TypesVersionsCompilerVersion);
+            Assert.Equal(current, ResolveDeclaration(options));
+            Assert.Equal(old, ResolveDeclaration(options with { TypesVersionsCompilerVersion = new Version(6, 0, 3) }));
         }
 
         string ResolveDeclaration(TypeScriptProgramOptions options)
@@ -459,35 +460,45 @@ public class TypeScriptProgramTests
         }
     }
 
-    [Fact]
-    public void AutomaticTypes_AppliesPackageTypesVersions()
+    [Theory]
+    [InlineData("7.1.2", true)]
+    [InlineData("<7.1.2", false)]
+    [InlineData(">=7.1.3", false)]
+    [InlineData("7.1", true)]
+    [InlineData("<=7.1", true)]
+    [InlineData(">7.1", false)]
+    [InlineData(">=7 <8", true)]
+    [InlineData(">7", false)]
+    public void AutomaticTypes_SelectsFirstMatchingTypesVersionsRange(string range, bool matches)
     {
         string entryPath = VirtualPath("types-versions", "src", "main.ts");
         string packageRoot = VirtualPath(
             "types-versions", "node_modules", "@types", "example");
         string rootDeclaration = Path.Combine(packageRoot, "index.d.ts");
-        string versionedDeclaration = Path.Combine(packageRoot, "ts6.0", "index.d.ts");
+        string versionedDeclaration = Path.Combine(packageRoot, "versioned", "index.d.ts");
+        string fallback = Path.Combine(packageRoot, "fallback", "index.d.ts");
         var resolver = new ModuleResolver(entryPath, new Dictionary<string, string>
         {
             [entryPath] = "export const value: VersionedGlobal = { version: 5 };",
-            [Path.Combine(packageRoot, "package.json")] = """
+            [Path.Combine(packageRoot, "package.json")] = $$"""
                 {
                     "types": "index.d.ts",
                     "typesVersions": {
-                        "<=6.0.3": { "*": ["ts6.0/*"] },
-                        "<=6.1": { "*": ["ts6.1/*"] }
+                        "{{range}}": { "*": ["versioned/*"] },
+                        ">=0.0": { "*": ["fallback/*"] }
                     }
                 }
                 """,
             [rootDeclaration] = "interface WrongRoot { value: string; }",
+            [fallback] = "interface Fallback {}",
             [versionedDeclaration] = "interface VersionedGlobal { version: number; }",
         }, TypeScriptProgramOptions.Default with { Lib = [] });
 
         var entry = resolver.LoadProgram(entryPath);
         var modules = resolver.GetModulesInOrder(entry);
 
-        Assert.Contains(modules, module => module.Path == versionedDeclaration);
-        Assert.DoesNotContain(modules, module => module.Path == rootDeclaration);
+        var declaration = Assert.Single(modules, module => module.Path.StartsWith(packageRoot, StringComparison.Ordinal));
+        Assert.Equal(matches ? versionedDeclaration : fallback, declaration.Path);
     }
 
     [Fact]

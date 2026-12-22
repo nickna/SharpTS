@@ -221,8 +221,9 @@ public class SymbolSemanticsTests
             """);
 
         AssertCodeAtLine(diagnostics, "TS2564", 4);
+        AssertCodeAtLine(diagnostics, "TS2300", 5);
         AssertCodeAtLine(diagnostics, "TS2322", 6);
-        AssertCodeAtLine(diagnostics, "TS2322", 7);
+        Assert.DoesNotContain(diagnostics, d => d.TsCode == "TS2322" && d.Line == 7);
         AssertCodeAtLine(diagnostics, "TS2300", 7);
         AssertCodeAtLine(diagnostics, "TS2300", 8);
     }

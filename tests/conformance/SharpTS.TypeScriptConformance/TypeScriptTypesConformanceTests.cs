@@ -9,7 +9,7 @@ namespace SharpTS.TypeScriptConformance;
 
 public class TypeScriptTypesConformanceTests(ITestOutputHelper output)
 {
-    private const string PinnedRevision = "050880ce59e30b356b686bd3144efe24f875ebc8";
+    private const string PinnedRevision = TypeScriptConformancePaths.Revision;
 
     [Fact]
     public async Task TypesPilotBaseline()
@@ -29,7 +29,7 @@ public class TypeScriptTypesConformanceTests(ITestOutputHelper output)
         if (reportDirectory is not null) Directory.CreateDirectory(reportDirectory);
         foreach (string relative in config.Files.Order(StringComparer.Ordinal))
         {
-            var result = await Task.Run(() => runner.RunOne(Path.Combine(root, relative.Replace('/', Path.DirectorySeparatorChar))))
+            var result = await Task.Run(() => runner.RunOne(Path.Combine(TypeScriptConformancePaths.DataRoot(root), relative.Replace('/', Path.DirectorySeparatorChar))))
                 .WaitAsync(config.Timeout);
             string summary = $"{relative} {result.Outcome} matches={result.Matches}" +
                 $" mismatches={Count(TypeObservationDifferenceKind.TypeTextMismatch)}" +
