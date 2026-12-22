@@ -525,6 +525,15 @@ public partial class Interpreter
                 continue;
             }
 
+            // Plain adapters have no stored prototype. Continue the ordinary
+            // lookup with the original receiver, including Reflect.get's third argument.
+            if (current is SharpTSIterator and not SharpTSIteratorObject
+                && name is "chunks" or "join" or "includes")
+            {
+                current = GetIteratorPrototype();
+                continue;
+            }
+
             if (current is ISharpTSOwnPropertyObject ownPropertyObject)
             {
                 if (TryReadDescriptor(ownPropertyObject.OwnProperties.GetOwnPropertyDescriptor(name),
@@ -1545,12 +1554,9 @@ public partial class Interpreter
         if (obj is ISharpTSPrimitiveConstructor primitiveConstructor)
             return RuntimeValue.FromBoxed(GetPropertyValue(primitiveConstructor, get.Name.Lexeme));
 
-        // Plain adapters (Iterator.from, map/set iterators) have no guest
-        // prototype storage. Return the same unbound intrinsic as the
-        // prototype-backed iterator objects do, including for detached calls.
         if (obj is SharpTSIterator and not SharpTSIteratorObject
             && get.Name.Lexeme is "chunks" or "join" or "includes")
-            return RuntimeValue.FromBoxed(GetPropertyValue(GetIteratorPrototype(), get.Name.Lexeme, obj));
+            return RuntimeValue.FromBoxed(GetPropertyValue(obj, get.Name.Lexeme));
 
         if (obj is ISharpTSGeneratorFunctionValue or SharpTSGenerator or SharpTSAsyncGenerator
             or SharpTSIteratorObject or SharpTSMap or SharpTSWeakMap or SharpTSSet or SharpTSSuppressedError or SharpTSArrayBuffer

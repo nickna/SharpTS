@@ -41,14 +41,15 @@ public partial class RuntimeEmitter
         // Helper to normalize any iterable source to IEnumerator<object>
         EmitNormalizeToEnumerator(typeBuilder, iteratorHelpers, inputs.WrapperCtor, inputs.Errors);
         var withCallback = EmitNormalizeIteratorWithCallback(typeBuilder, iteratorHelpers, inputs);
-        var callback = new IteratorCallbackInputs(inputs.InvokeMethod, inputs.IsTruthy);
+        var invokeCallback = EmitIteratorCallback(typeBuilder, inputs.InvokeMethod, inputs.CloseIterator);
+        var callback = new IteratorCallbackInputs(invokeCallback, inputs.IsTruthy);
 
         // Lazy wrapper types
         EmitMapIteratorType(moduleBuilder, iteratorHelpers, callback, inputs.CloseIterator);
         EmitFilterIteratorType(moduleBuilder, iteratorHelpers, callback, inputs.CloseIterator);
         EmitTakeIteratorType(moduleBuilder, iteratorHelpers, inputs.CloseIterator);
         EmitDropIteratorType(moduleBuilder, iteratorHelpers, inputs.CloseIterator);
-        EmitFlatMapIteratorType(moduleBuilder, iteratorHelpers, inputs.InvokeMethod, inputs.CloseIterator);
+        EmitFlatMapIteratorType(moduleBuilder, iteratorHelpers, invokeCallback, inputs.CloseIterator);
 
         // Lazy factory methods (on $Runtime)
         EmitIteratorMap(typeBuilder, iteratorHelpers, withCallback);
@@ -59,14 +60,42 @@ public partial class RuntimeEmitter
         EmitIteratorFlatMap(typeBuilder, iteratorHelpers, withCallback);
 
         // Eager methods (on $Runtime)
-        EmitIteratorReduce(typeBuilder, iteratorHelpers, inputs.InvokeMethod, inputs.Errors, withCallback);
+        EmitIteratorReduce(typeBuilder, iteratorHelpers, invokeCallback, inputs.Errors, withCallback);
         EmitIteratorToArray(typeBuilder, iteratorHelpers);
-        EmitIteratorForEach(typeBuilder, iteratorHelpers, inputs.InvokeMethod, inputs.UndefinedInstance, withCallback);
+        EmitIteratorForEach(typeBuilder, iteratorHelpers, invokeCallback, inputs.UndefinedInstance, withCallback);
         EmitIteratorSome(typeBuilder, iteratorHelpers, callback, withCallback);
         EmitIteratorEvery(typeBuilder, iteratorHelpers, callback, withCallback);
         EmitIteratorFind(typeBuilder, iteratorHelpers, callback, withCallback);
         EmitIteratorNext(typeBuilder, iteratorHelpers, inputs.Generators, inputs.UndefinedInstance);
         EmitIteratorFrom(typeBuilder, iteratorHelpers, inputs.From);
+    }
+
+    // A failing callback closes the active cursor with a throw completion.
+    // For lazy helpers, closing the helper itself marks it complete before
+    // forwarding return() to the source, even when that method also throws.
+    private MethodBuilder EmitIteratorCallback(TypeBuilder owner, MethodInfo invoke, MethodInfo close)
+    {
+        var method = owner.DefineMethod("IteratorCallback", MethodAttributes.Public | MethodAttributes.Static,
+            _types.Object, [_types.Object, _types.Object, _types.ObjectArray]);
+        var il = method.GetILGenerator();
+        var result = il.DeclareLocal(_types.Object);
+        var done = il.BeginExceptionBlock();
+        il.Emit(OpCodes.Ldnull);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Ldarg_2);
+        il.Emit(OpCodes.Call, invoke);
+        il.Emit(OpCodes.Stloc, result);
+        il.Emit(OpCodes.Leave, done);
+        il.BeginCatchBlock(_types.Exception);
+        il.Emit(OpCodes.Pop);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Call, close);
+        il.Emit(OpCodes.Rethrow);
+        il.EndExceptionBlock();
+        il.Emit(OpCodes.Ldloc, result);
+        il.Emit(OpCodes.Ret);
+        return method;
     }
 
     // Validate at helper creation, even when the source is empty or never
@@ -536,7 +565,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Callvirt, _types.GetMethodNoParams(_types.IEnumerator, "MoveNext"));
         il.Emit(OpCodes.Brfalse, returnFalseLabel);
 
-        // result = InvokeMethodValue(null, callback, [source.Current, _index++])
+        // result = IteratorCallback(this, callback, [source.Current, _index++])
         // Build args array
         il.Emit(OpCodes.Ldc_I4_2);
         il.Emit(OpCodes.Newarr, _types.Object);
@@ -564,10 +593,10 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Add);
         il.Emit(OpCodes.Stfld, indexField);
 
-        // Call InvokeMethodValue
+        // Call IteratorCallback
         var argsLocal = il.DeclareLocal(_types.ObjectArray);
         il.Emit(OpCodes.Stloc, argsLocal);
-        il.Emit(OpCodes.Ldnull); // receiver
+        il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldfld, callbackField);
         il.Emit(OpCodes.Ldloc, argsLocal);
@@ -668,10 +697,10 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Add);
         il.Emit(OpCodes.Stfld, indexField);
 
-        // result = InvokeMethodValue(null, callback, args)
+        // result = IteratorCallback(this, callback, args)
         var argsLocal = il.DeclareLocal(_types.ObjectArray);
         il.Emit(OpCodes.Stloc, argsLocal);
-        il.Emit(OpCodes.Ldnull);
+        il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldfld, callbackField);
         il.Emit(OpCodes.Ldloc, argsLocal);
@@ -1000,8 +1029,8 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Callvirt, _types.GetPropertyGetter(_types.IEnumeratorOfObject, "Current"));
         il.Emit(OpCodes.Stelem_Ref);
 
-        // acc = InvokeMethodValue(null, callback, args)
-        il.Emit(OpCodes.Ldnull);
+        // acc = IteratorCallback(source, callback, args)
+        il.Emit(OpCodes.Ldloc, enumLocal);
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Ldloc, argsLocal);
         il.Emit(OpCodes.Call, invokeMethod);
@@ -1109,7 +1138,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Add);
         il.Emit(OpCodes.Stloc, indexLocal);
 
-        il.Emit(OpCodes.Ldnull);
+        il.Emit(OpCodes.Ldloc, enumLocal);
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Ldloc, argsLocal);
         il.Emit(OpCodes.Call, invokeMethod);
@@ -1188,7 +1217,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Add);
         il.Emit(OpCodes.Stloc, indexLocal);
 
-        il.Emit(OpCodes.Ldnull);
+        il.Emit(OpCodes.Ldloc, enumLocal);
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Ldloc, argsLocal);
         il.Emit(OpCodes.Call, callback.InvokeMethod);
@@ -1271,7 +1300,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Add);
         il.Emit(OpCodes.Stloc, indexLocal);
 
-        il.Emit(OpCodes.Ldnull);
+        il.Emit(OpCodes.Ldloc, enumLocal);
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Ldloc, argsLocal);
         il.Emit(OpCodes.Call, callback.InvokeMethod);

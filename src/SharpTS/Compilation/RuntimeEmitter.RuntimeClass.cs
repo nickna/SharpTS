@@ -2605,7 +2605,8 @@ public partial class RuntimeEmitter
                 Errors: runtime.Errors,
                 Buffer: runtime.Buffer,
                 TypedArrays: runtime.TypedArrays,
-                HasPrototypeEntry: runtime.DescriptorStorage.HasPrototypeEntry
+                HasPrototypeEntry: runtime.DescriptorStorage.HasPrototypeEntry,
+                IteratorHelperLookup: iteratorHelperLookup
             )
         );
         if (runtime.Reflect.Assignment is not null)

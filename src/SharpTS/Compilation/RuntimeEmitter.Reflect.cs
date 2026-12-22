@@ -21,7 +21,8 @@ public partial class RuntimeEmitter
         MethodInfo GetFunctionMethod, MethodInfo InvokeMethodValue, FieldInfo UndefinedInstance, Type UndefinedType,
         MethodInfo GetProperty, MethodInfo GetPrototypeOf, MethodInfo GetIndex, MethodInfo IsSymbol,
         MethodInfo FindOwnSymbolMethod, MethodInfo? NativeProxyRejection, EmittedErrorRuntime Errors,
-        EmittedBufferRuntime? Buffer, EmittedTypedArrayRuntime TypedArrays, MethodInfo HasPrototypeEntry);
+        EmittedBufferRuntime? Buffer, EmittedTypedArrayRuntime TypedArrays, MethodInfo HasPrototypeEntry,
+        MethodInfo IteratorHelperLookup);
 
     private readonly record struct ReflectToPropertyKeyInputs(Type SymbolType, FieldInfo SymbolToPrimitive,
         Type UndefinedType, MethodInfo ToJsString, MethodInfo GetProperty, MethodInfo InvokeMethodValue,
@@ -278,14 +279,23 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Call, inputs.HasPrototypeEntry);
         il.Emit(OpCodes.Brtrue, ordinaryIteratorRead);
-        foreach (string name in new[] { "next", "return" })
-        {
-            il.Emit(OpCodes.Ldloc, key);
-            il.Emit(OpCodes.Isinst, _types.String);
-            il.Emit(OpCodes.Ldstr, name);
-            il.Emit(OpCodes.Call, _types.StringOpEquality);
-            il.Emit(OpCodes.Brtrue, readTargetLabel);
-        }
+        il.Emit(OpCodes.Ldloc, key);
+        il.Emit(OpCodes.Isinst, _types.String);
+        il.Emit(OpCodes.Ldstr, "next");
+        il.Emit(OpCodes.Call, _types.StringOpEquality);
+        il.Emit(OpCodes.Brtrue, readTargetLabel);
+        // Only helper carriers supply return. A return getter inherited by
+        // an array iterator must keep the explicit receiver.
+        var noHelperMethod = il.DefineLabel();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldloc, key);
+        il.Emit(OpCodes.Isinst, _types.String);
+        il.Emit(OpCodes.Call, inputs.IteratorHelperLookup);
+        il.Emit(OpCodes.Dup);
+        il.Emit(OpCodes.Brfalse, noHelperMethod);
+        il.Emit(OpCodes.Ret);
+        il.MarkLabel(noHelperMethod);
+        il.Emit(OpCodes.Pop);
         il.MarkLabel(ordinaryIteratorRead);
         if (inputs.Buffer is { } buffer)
         {

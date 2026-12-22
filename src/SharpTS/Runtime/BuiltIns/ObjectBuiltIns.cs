@@ -2100,6 +2100,8 @@ public static partial class ObjectBuiltIns
                 .Concat(json.GetSymbolPropertyNames().Cast<object?>()).ToList(),
             SharpTSRegExp regex => regex.OwnStringKeys().Cast<object?>().ToList(),
             SharpTSProxy proxy => proxy.TrapOwnPropertyKeys(interpreter),
+            SharpTSStringPrototype stringPrototype => stringPrototype.OwnStringKeys().Cast<object?>()
+                .Concat(stringPrototype.GetSymbolPropertyNames()).ToList(),
             SharpTSNumberPrototype numberPrototype => numberPrototype.OwnStringKeys().Cast<object?>()
                 .Concat(numberPrototype.GetSymbolPropertyNames().Cast<object?>()).ToList(),
             SharpTSBooleanPrototype booleanPrototype => booleanPrototype.OwnStringKeys().Cast<object?>()
