@@ -243,8 +243,11 @@ public partial class TypeChecker
             get.Object is Expr.Variable { Name.Lexeme: "Intl" })
             return TypeInfo.Any.Shared;
 
+        // A local value named Atomics uses ordinary property lookup, even when
+        // its type is any or it lacks a member supplied by the global interface.
         if (_hasDefaultLibraries &&
-            get.Object is Expr.Variable { Name.Lexeme: "Atomics" })
+            get.Object is Expr.Variable { Name.Lexeme: "Atomics" } &&
+            ReferenceEquals(_environment.GetValueBinding("Atomics"), _defaultLibraryAtomicsBinding))
         {
             TypeInfo atomicsType = CheckExpr(get.Object);
             // The optional pause count was removed in the 7.1 ESNext declarations.

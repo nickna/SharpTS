@@ -550,9 +550,12 @@ public class TypeScriptConformanceRunnerTests
                 // @lib: esnext
                 Atomics.pause(1);
                 function local(Atomics: { pause(n: number): void }) { Atomics.pause(1); }
+                function dynamic(Atomics: any) { Atomics.pause(1); }
+                function missing(Atomics: { other: number }) { Atomics.pause(); }
                 """);
             var result = new TypeScriptConformanceRunner(Path.GetTempPath()).RunOne(path);
-            Assert.Equal([new BaselineDiagnostic(1, "TS2554")], result.ActualDiagnostics);
+            Assert.Equal([new BaselineDiagnostic(1, "TS2554"), new BaselineDiagnostic(4, "TS2339")],
+                result.ActualDiagnostics);
         }
         finally { File.Delete(path); }
     }

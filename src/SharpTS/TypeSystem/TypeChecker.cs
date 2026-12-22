@@ -281,6 +281,7 @@ public partial class TypeChecker
     private bool AllowEs2026Fallbacks => !_hasDefaultLibraries ||
         (!Options.RespectLoadedLibraries && _moduleResolver?.HasExplicitLibrarySelection != true);
     private BindingSymbol? _defaultLibraryArrayBinding;
+    private BindingSymbol? _defaultLibraryAtomicsBinding;
     private TypeInfo? _iteratorConcat;
     private TypeInfo? _iteratorFrom;
     private TypeInfo? _iteratorZip;
@@ -1456,6 +1457,7 @@ public partial class TypeChecker
         _hasDefaultLibraries = false;
         _hasEs2023IntlLibrary = false;
         _defaultLibraryArrayBinding = null;
+        _defaultLibraryAtomicsBinding = null;
         _iteratorConcat = BuiltInTypes.GetIteratorStaticMethodType("concat");
         _iteratorFrom = BuiltInTypes.GetIteratorStaticMethodType("from");
         _iteratorZip = BuiltInTypes.GetIteratorStaticMethodType("zip");
@@ -1915,6 +1917,7 @@ public partial class TypeChecker
             foreach (var module in modules.Where(module => module.IsDefaultLibrary))
                 PrepareModule(module);
             _defaultLibraryArrayBinding = scriptEnv.GetValueBinding("Array");
+            _defaultLibraryAtomicsBinding = scriptEnv.GetValueBinding("Atomics");
             _defaultLibraryJsonBinding = scriptEnv.GetValueBinding("JSON");
             _defaultLibraryObjectType = scriptEnv.GetTypeBinding("Object") as TypeInfo.Interface;
             _defaultLibraryPromiseBinding = scriptEnv.GetValueBinding("Promise");
