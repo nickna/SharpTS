@@ -11,6 +11,8 @@ public sealed class IteratorStaticEmitter : IStaticTypeEmitterStrategy
     public bool TryEmitStaticCall(IEmitterContext emitter, string methodName, List<Expr> arguments)
     {
         var ctx = emitter.Context;
+        if (ctx.RuntimeFeatures?.UsesIteratorConstructorMutation == true)
+            return false;
         var il = ctx.IL;
 
         switch (methodName)
@@ -43,6 +45,8 @@ public sealed class IteratorStaticEmitter : IStaticTypeEmitterStrategy
     {
         if (propertyName is not ("from" or "concat")) return false;
         var ctx = emitter.Context;
+        if (ctx.RuntimeFeatures?.UsesIteratorConstructorMutation == true)
+            return false;
         ctx.IL.Emit(OpCodes.Ldtoken, ctx.Types.IEnumeratorOfObject);
         ctx.IL.Emit(OpCodes.Call, ctx.Types.TypeGetTypeFromHandle);
         ctx.IL.Emit(OpCodes.Ldstr, propertyName);

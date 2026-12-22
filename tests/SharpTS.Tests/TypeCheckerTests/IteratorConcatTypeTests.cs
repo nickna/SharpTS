@@ -29,6 +29,44 @@ public sealed class IteratorConcatTypeTests
     }
 
     [Theory]
+    [InlineData("T extends number[]", "T")]
+    [InlineData("T extends Iterable<number> & object", "T")]
+    [InlineData("T extends Set<string> | number[]", "T")]
+    [InlineData("T extends number", "Iterable<T> & object")]
+    public void ConstrainedIterablesPreserveTheElementUnion(string parameters, string input)
+    {
+        string source = $$"""
+            function collect<{{parameters}}>(source: {{input}}) {
+                const concat = Iterator.concat;
+                const result: (number | string)[] = concat(source, ["a"]).take(2).toArray();
+            }
+            """;
+        Assert.Empty(Check(source, "es2026"));
+        Assert.Single(Check(source.Replace("(number | string)[]", "string[]"), "es2026"));
+        Assert.Single(Check(source.Replace("(number | string)[]", "number[]"), "es2026"));
+    }
+
+    [Theory]
+    [InlineData("Iterable<number> & Iterable<string>", "string", "number")]
+    [InlineData("Iterable<string> & Iterable<number>", "number", "string")]
+    public void IntersectionInfersFromLastIteratorSignature(string input, string valid, string invalid)
+    {
+        string source = $"function collect(a: {input}) {{ const result: {valid}[] = Iterator.concat(a).toArray(); }}";
+        Assert.Empty(Check(source, "es2026"));
+        Assert.Single(Check(source.Replace($"{valid}[]", $"{invalid}[]"), "es2026"));
+    }
+
+    [Theory]
+    [InlineData("string")]
+    [InlineData("number[] | string")]
+    [InlineData("{ name: string } & object")]
+    public void ConstraintsMustGuaranteeAnIterableObject(string constraint)
+    {
+        string source = $"function collect<T extends {constraint}>(source: T) {{ return Iterator.concat(source); }}";
+        Assert.Equal("TS2345", Assert.Single(Check(source, "es2026")));
+    }
+
+    [Theory]
     [InlineData("42")]
     [InlineData("'text'")]
     [InlineData("null")]

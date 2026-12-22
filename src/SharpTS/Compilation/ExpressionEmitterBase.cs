@@ -3544,6 +3544,8 @@ public abstract partial class ExpressionEmitterBase : IEmitterContext
     /// </summary>
     protected bool CanUseStaticTypeStrategy(string name)
     {
+        if (name == "Iterator" && Ctx.RuntimeFeatures?.UsesIteratorConstructorMutation == true)
+            return false;
         if (name == "Array")
             return Ctx.RuntimeFeatures?.UsesArrayConstructorMutation != true &&
                 !Resolver.HasVariable(name) && !Ctx.HasVisibleValueBinding(name);

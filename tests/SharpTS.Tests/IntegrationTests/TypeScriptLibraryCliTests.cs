@@ -5,6 +5,7 @@ namespace SharpTS.Tests.IntegrationTests;
 public sealed class TypeScriptLibraryCliTests
 {
     [Theory]
+    [InlineData("es7", "const includes: boolean = [1, 2].includes(1);")]
     [InlineData("es2026", "const total: number = Math.sumPrecise([1, 2]);")]
     [InlineData("es2026,dom", "document.title = Uint8Array.fromHex('ab').toHex();")]
     [InlineData("es2026,webworker", "const ctx: WorkerGlobalScope = self; importScripts('file.js');")]
@@ -13,6 +14,7 @@ public sealed class TypeScriptLibraryCliTests
     [InlineData("es2025,esnext.array,esnext.collection,esnext.error,esnext.typedarrays", """
         const items: Promise<number[]> = Array.fromAsync([1]);
         const values = new Map<string, number>();
+        const value: number = values.getOrInsert("key", 1);
         const bytes = Uint8Array.fromHex('ff');
         const check = Error.isError(1);
         """)]
@@ -64,6 +66,7 @@ public sealed class TypeScriptLibraryCliTests
     [Theory]
     [InlineData("", "Math.sumPrecise([1]);", "sumPrecise")]
     [InlineData("--lib es5", "Uint8Array.fromHex('ff');", "fromHex")]
+    [InlineData("--lib es6", "document.title = 'page';", "document")]
     [InlineData("--lib es2025", "Math.sumPrecise([1]);", "sumPrecise")]
     [InlineData("--lib es2026", "document.title = 'page';", "document")]
     [InlineData("--noLib", "document.title = 'page';", "document")]
