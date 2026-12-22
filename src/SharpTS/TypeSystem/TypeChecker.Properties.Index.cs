@@ -851,8 +851,11 @@ public partial class TypeChecker
             foreach (var member in union.FlattenedTypes) EnsureWritableInterfaceIndex(member, index, syntax);
             return;
         }
+        // A named symbol member can be readonly without a readonly index
+        // signature, as in AbstractModuleSource[Symbol.toStringTag].
         if (receiver is not TypeInfo.Interface itf ||
-            !(itf.ReadonlyNumberIndex || itf.ReadonlyStringIndex || itf.ReadonlySymbolIndex)) return;
+            !(itf.ReadonlyNumberIndex || itf.ReadonlyStringIndex || itf.ReadonlySymbolIndex ||
+              index is TypeInfo.Symbol or TypeInfo.UniqueSymbol)) return;
         // Generic numeric/symbol and composite domains retain TypeScript's admission
         // behavior. A string-only signature also governs a string/number generic key.
         if (index is TypeInfo.TypeParameter parameter)

@@ -1422,6 +1422,7 @@ public partial class TypeChecker
     {
         IndexNewTargetContexts(statements);
         Bindings.Clear();
+        _sourceImportBindings = null;
         _typeMap.ClearDeclaredValueTypes();
         _optionalChainMemberTargets.Clear();
         _members?.Clear();
@@ -2921,6 +2922,12 @@ public partial class TypeChecker
             {
                 try
                 {
+                    if (import.IsSourcePhase)
+                    {
+                        BindSourcePhaseImport(import, env, reportErrors);
+                        continue;
+                    }
+
                     if (import.IsSynthesizedJsxRuntime)
                     {
                         // Resolution already loaded a real runtime when one exists. For the
@@ -3320,6 +3327,7 @@ public partial class TypeChecker
         Expr.This t => t.Keyword.Line,
         Expr.NewTarget nt => nt.Keyword.Line,
         Expr.ImportMeta im => im.Keyword.Line,
+        Expr.DynamicImport import => import.Keyword.Line,
         Expr.Set s => s.Name.Line,
         Expr.SetSuper s => s.Target.Method?.Line ?? s.Target.Keyword.Line,
         Expr.Get g => g.Name.Line,

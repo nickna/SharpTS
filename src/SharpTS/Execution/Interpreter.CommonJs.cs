@@ -94,6 +94,10 @@ public partial class Interpreter
             throw new Runtime.Exceptions.ThrowException(err);
         }
 
+        // A runtime require can reach ESM imports outside the initial graph.
+        foreach (var dependency in _moduleResolver.GetRuntimeModulesInOrder(parsed))
+            dependency.EnsureRuntimeImportsSupported();
+
         if (parsed.IsCommonJs)
         {
             return ExecuteCommonJsModule(parsed);

@@ -65,7 +65,9 @@ public static class TsConfigLoader
     /// Loads an explicit tsconfig.json and folds its <c>extends</c> chain.
     /// </summary>
     /// <exception cref="Exception">Malformed JSON, an unresolvable or circular <c>extends</c>.</exception>
-    public static TsConfigResult Load(string path)
+    public static TsConfigResult Load(string path) => Load(path, showConfig: false);
+
+    internal static TsConfigResult Load(string path, bool showConfig)
     {
         string full = Path.GetFullPath(path);
         if (!CompilerFileSystem.FileExists(full))
@@ -75,7 +77,7 @@ public static class TsConfigLoader
         var onStack = new List<string>();
         LoadInto(full, chain, onStack);
 
-        return Fold(chain);
+        return Fold(chain, showConfig || TsConfigKeyCatalog.Verbose);
     }
 
     /// <summary>
@@ -186,7 +188,7 @@ public static class TsConfigLoader
     /// Folds the chain base-first so a deriving file's keys win, and resolves every path-valued
     /// option against the directory of the file that declared it.
     /// </summary>
-    private static TsConfigResult Fold(List<(string Path, TsConfigJson Json)> chain)
+    private static TsConfigResult Fold(List<(string Path, TsConfigJson Json)> chain, bool verbose)
     {
         var strictness = new StrictnessOptions();
         bool? checkJs = null, allowJs = null, preserveConstEnums = null, emitDecoratorMetadata = null;
@@ -207,7 +209,7 @@ public static class TsConfigLoader
         foreach (var (path, json) in chain)
         {
             string dir = Path.GetDirectoryName(path)!;
-            warnings.AddRange(TsConfigKeyCatalog.Diagnose(path, json));
+            warnings.AddRange(TsConfigKeyCatalog.Diagnose(path, json, verbose));
 
             var opts = json.CompilerOptions;
             if (opts is not null)

@@ -1012,6 +1012,7 @@ public class ModuleResolver
             var statements = parseResult.Statements;
             var module = new ParsedModule(absolutePath, statements)
             {
+                FirstDynamicSourceImport = parseResult.FirstDynamicSourceImport,
                 Tokens = retainedTokens,
                 Pragmas = lexer.Pragmas,
                 HitParseErrorLimit = parseResult.HitErrorLimit,
@@ -1114,7 +1115,9 @@ public class ModuleResolver
             foreach (var stmt in statements)
             {
                 ThrowIfCancellationRequested();
-                if (stmt is Stmt.Import import)
+                // Source-phase imports describe the uninstantiated module itself.
+                // Their targets never enter the type or execution dependency graph.
+                if (stmt is Stmt.Import { IsSourcePhase: false } import)
                 {
                     if (module.IsDeclarationFile
                         && IsRuntimeFacadeSpecifier(import.ModulePath))
@@ -1353,6 +1356,7 @@ public class ModuleResolver
 
             var module = new ParsedModule(virtualPath, parseResult.Statements)
             {
+                FirstDynamicSourceImport = parseResult.FirstDynamicSourceImport,
                 Tokens = tokens.ToArray(),
                 IsScript = false,
                 IsCommonJs = false,
@@ -1367,7 +1371,7 @@ public class ModuleResolver
             foreach (var stmt in parseResult.Statements)
             {
                 ThrowIfCancellationRequested();
-                if (stmt is Stmt.Import import)
+                if (stmt is Stmt.Import { IsSourcePhase: false } import)
                 {
                     var importedPath = ResolveModulePath(import.ModulePath, virtualPath, importAttributes: import.ImportAttributes);
                     var importedModule = LoadModule(importedPath, decoratorMode);

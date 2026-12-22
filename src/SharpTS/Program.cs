@@ -109,7 +109,7 @@ switch (command)
             string projectPath = TsConfigLoader.ResolveProjectPath(project.Options.ProjectPath!);
             if (project.Options.ShowConfig)
             {
-                var (resolved, config) = project.Options.ResolveProject(TsConfigLoader.Load(projectPath));
+                var (resolved, config) = project.Options.ResolveProject(TsConfigLoader.Load(projectPath, showConfig: true));
                 PrintResolvedConfig(resolved, project.Options.Strictness, config);
                 return Environment.ExitCode;
             }
@@ -393,7 +393,7 @@ static (GlobalOptions Options, TsConfigResult? Config) ApplyTsConfig(
         if (path is null)
             return (cli, null);
 
-        var config = TsConfigLoader.Load(path);
+        var config = TsConfigLoader.Load(path, cli.ShowConfig);
 
         // Warnings never affect the exit code. They go straight to the console rather than
         // through the diagnostic stream, which the run path only prints when there are errors.
@@ -592,6 +592,8 @@ static void RunModuleFile(
     {
         var graph = ModuleGraph.Load(absolutePath, project, options.TypeScriptProgramOptions,
             options.ResolvedJsxOptions, decoratorMode);
+        if (!options.NoEmit)
+            graph.EnsureRuntimeImportsSupported();
 
         var checker = new TypeChecker(options.TypeCheckerOptions)
             .WithSourceDiagnosticPolicy(options.CheckJs);
@@ -798,6 +800,8 @@ static void CompileModuleFile(string absolutePath, string outputPath, bool prese
     var graph = MeasurePhase(timings, ExecutionPhaseTiming.LoadModules, () =>
         ModuleGraph.Load(absolutePath, project, globalOptions.TypeScriptProgramOptions,
             globalOptions.ResolvedJsxOptions, decoratorMode));
+    if (!globalOptions.NoEmit && !globalOptions.EmitDeclarationOnly)
+        graph.EnsureRuntimeImportsSupported();
     var checker = new TypeChecker(globalOptions.TypeCheckerOptions)
         .WithSourceDiagnosticPolicy(globalOptions.CheckJs);
     if (hosted)

@@ -10,6 +10,7 @@ public partial class Parser
     /// - import { x, y } from './module';           (named imports)
     /// - import { x as alias } from './module';     (aliased imports)
     /// - import Default from './module';            (default import)
+    /// - import source mod from './module.wasm';    (source phase import)
     /// - import * as Module from './module';        (namespace import)
     /// - import Default, { x, y } from './module';  (combined)
     /// - import type { x } from './module';         (type-only import)
@@ -22,13 +23,24 @@ public partial class Parser
         // Check for 'import type' (statement-level type-only import)
         bool isTypeOnlyImport = Match(TokenType.TYPE);
 
+        // "source" remains a default binding before a comma or from "path".
+        // The second token matters because the source binding can itself be
+        // named "from", as in import source from from "path".
+        Token? sourcePhase = !isTypeOnlyImport && Check(TokenType.IDENTIFIER) &&
+            Peek().Lexeme == "source" && !CheckNext(TokenType.COMMA) &&
+            !(CheckNext(TokenType.FROM) && PeekAt(2).Type == TokenType.STRING)
+                ? Advance() : null;
+
         // import './module' (side-effect import)
         if (Check(TokenType.STRING))
         {
+            if (sourcePhase is not null)
+                RecordErrorAt(sourcePhase.Line, "A source phase import must specify a local binding.", "TS18111");
             string path = (string)Consume(TokenType.STRING, "Expect module path.").Literal!;
             var attributes = ParseImportAttributes();
             ConsumeSemicolon("Expect ';' after import.");
-            return new Stmt.Import(keyword, null, null, null, path, isTypeOnlyImport, attributes);
+            return new Stmt.Import(keyword, null, null, null, path, isTypeOnlyImport, attributes)
+                { IsSourcePhase = sourcePhase is not null };
         }
 
         Token? defaultImport = null;
@@ -42,9 +54,9 @@ public partial class Parser
             namespaceImport = Consume(TokenType.IDENTIFIER, "Expect namespace name.");
         }
         // import { x, y } or import Default or import Default, { x, y }
-        else if (Check(TokenType.IDENTIFIER))
+        else if (CanBeIdentifier(Peek().Type))
         {
-            defaultImport = Advance();
+            defaultImport = ConsumeIdentifierName("Expect default import name.");
 
             // Check for combined: import Default, { named } or import Default, * as NS
             if (Match(TokenType.COMMA))
@@ -73,12 +85,17 @@ public partial class Parser
             throw new Exception($"Line {Peek().Line}: Expect import specifiers.");
         }
 
-        Consume(TokenType.FROM, "Expect 'from' after import specifiers.");
+        if (sourcePhase is not null && (namedImports is not null || namespaceImport is not null))
+            RecordErrorAt(sourcePhase.Line,
+                "Named and namespace imports are not allowed in a source phase import.", "TS18112");
+        if (!Match(TokenType.FROM))
+            throw new ParseError("'from' expected.", "TS1005");
         string modulePath = (string)Consume(TokenType.STRING, "Expect module path string.").Literal!;
         var importAttributes = ParseImportAttributes();
         ConsumeSemicolon("Expect ';' after import declaration.");
 
-        return new Stmt.Import(keyword, namedImports, defaultImport, namespaceImport, modulePath, isTypeOnlyImport, importAttributes);
+        return new Stmt.Import(keyword, namedImports, defaultImport, namespaceImport, modulePath, isTypeOnlyImport, importAttributes)
+            { IsSourcePhase = sourcePhase is not null };
     }
 
     // Import and re-export clauses are lists of string-valued attributes.

@@ -89,6 +89,10 @@ public partial class TypeChecker
 
             case NamedTypeNode { TypeArguments: null } bare:
                 BindTypeUse(bare);
+                // An unused alias still has to distinguish a source import
+                // from a type parameter or declaration with the same name.
+                if (IsSourceImportBinding(bare.Name))
+                    _ = ResolveTypeName(bare.Name);
                 // A name that is only bound as an infer of an enclosing conditional, referenced
                 // from a position where infers are not in scope (check type, false branch).
                 // Restricted to KNOWN infer names — general unknown-name TS2304 is parked (the

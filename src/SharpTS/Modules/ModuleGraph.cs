@@ -26,6 +26,14 @@ internal sealed class ModuleGraph(
 
     public ModuleResolver Resolver => resolver;
 
+    // Runtime requests must fail even when a checking library is absent.
+    // The engines also validate directly supplied and dynamically loaded modules.
+    public void EnsureRuntimeImportsSupported()
+    {
+        foreach (var module in _runtimeModules)
+            module.EnsureRuntimeImportsSupported();
+    }
+
     public static ModuleGraph Load(
         string entryPath,
         TsConfigResult? project,

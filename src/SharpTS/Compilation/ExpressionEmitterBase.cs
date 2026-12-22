@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Reflection.Emit;
 using SharpTS.Compilation.Emitters;
 using SharpTS.Diagnostics.Exceptions;
+using SharpTS.Modules;
 using SharpTS.Parsing;
 
 namespace SharpTS.Compilation;
@@ -378,6 +379,8 @@ public abstract partial class ExpressionEmitterBase : IEmitterContext
                 EmitRegexLiteral(re);
                 break;
             case Expr.DynamicImport di:
+                if (di.IsSourcePhase)
+                    throw ParsedModule.UnsupportedSourceImport(Ctx.CurrentModulePath, di.Keyword);
                 EmitDynamicImport(di);
                 break;
             case Expr.ImportMeta im:

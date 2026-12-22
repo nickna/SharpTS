@@ -306,7 +306,7 @@ internal sealed class WithStatementLowering(Token storage, SpanTable spans, Func
             Expr.TypeAssertion e => e with { Expression = Expression(e.Expression) },
             Expr.Satisfies e => e with { Expression = Expression(e.Expression) },
             Expr.NonNullAssertion e => e with { Expression = Expression(e.Expression) },
-            Expr.DynamicImport e => e with { PathExpression = Expression(e.PathExpression) },
+            Expr.DynamicImport e => e with { PathExpression = Expression(e.PathExpression), Options = Optional(e.Options) },
             Expr.DestructuringAssign e => e with { Assignments = e.Assignments.Select(Rewrite).ToList(), ResultValue = Expression(e.ResultValue) },
             Expr.AssertedAssignment e => e with { LoweredAssignment = Expression(e.LoweredAssignment) },
             _ => expression

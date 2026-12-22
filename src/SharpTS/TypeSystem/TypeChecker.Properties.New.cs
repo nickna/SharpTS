@@ -192,7 +192,14 @@ public partial class TypeChecker
         // Compatibility constructor fast paths may not call CheckExpr on a
         // bare callee. Still retain its existing lexical identity so imported
         // native constructors remain distinct from same-named local values.
-        if (newExpr.Callee is Expr.Variable variable) BindValueUse(variable.Name);
+        if (newExpr.Callee is Expr.Variable variable)
+        {
+            BindValueUse(variable.Name);
+            if (IsSourceImportBinding(variable.Name.Lexeme) &&
+                _environment.Get(variable.Name.Lexeme) is TypeInfo.Interface { IsConstructable: false })
+                throw new TypeCheckException("This expression is not constructable.",
+                    variable.Name.Line, tsCode: "TS2351");
+        }
         // Built-in types only apply when callee is a simple identifier
         bool isSimpleName = IsSimpleIdentifier(newExpr.Callee);
         string? simpleClassName = GetSimpleClassName(newExpr.Callee);

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text.RegularExpressions;
 using SharpTS.Diagnostics;
 using SharpTS.Diagnostics.Exceptions;
+using SharpTS.Modules;
 using SharpTS.Parsing;
 using SharpTS.Parsing.Visitors;
 using SharpTS.TypeSystem;
@@ -259,7 +260,7 @@ internal static class SingleSourceAnalyzer
             // The automatic JSX-runtime import is compiler-generated and does not grant source
             // code access to the module loader.
             if (!stmt.IsSynthesizedJsxRuntime)
-                Add(stmt.Keyword);
+                Add(stmt.Keyword, stmt.IsSourcePhase);
         }
 
         protected override void VisitImportRequire(Stmt.ImportRequire stmt) => Add(stmt.Keyword);
@@ -273,7 +274,7 @@ internal static class SingleSourceAnalyzer
 
         protected override void VisitDynamicImport(Expr.DynamicImport expr)
         {
-            Add(expr.Keyword);
+            Add(expr.Keyword, expr.IsSourcePhase);
             base.VisitDynamicImport(expr);
         }
 
@@ -284,9 +285,9 @@ internal static class SingleSourceAnalyzer
             base.VisitCall(expr);
         }
 
-        private void Add(Token token) => _diagnostics.Add(
+        private void Add(Token token, bool sourcePhase = false) => _diagnostics.Add(
             Diagnostic.ModuleError(
-                ModuleLoadingUnavailableMessage,
+                sourcePhase ? ParsedModule.SourcePhaseImportMessage : ModuleLoadingUnavailableMessage,
                 new SourceLocation(fileName, token.Line)));
     }
 }

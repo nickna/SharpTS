@@ -18,6 +18,8 @@ public record ParseDiagnosticResult(
     bool HitErrorLimit = false
 ) : IDiagnosticResult
 {
+    internal Token? FirstDynamicSourceImport { get; init; }
+
     /// <summary>Gets whether parsing succeeded without errors.</summary>
     public bool IsSuccess => DiagnosticResults.IsSuccess(Diagnostics);
 

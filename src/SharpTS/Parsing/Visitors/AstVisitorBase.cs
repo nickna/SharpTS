@@ -426,6 +426,7 @@ public abstract class AstVisitorBase
     protected virtual void VisitDynamicImport(Expr.DynamicImport expr)
     {
         Visit(expr.PathExpression);
+        if (expr.Options is not null) Visit(expr.Options);
     }
 
     protected virtual void VisitImportMeta(Expr.ImportMeta expr)

@@ -1,4 +1,7 @@
+using System.Diagnostics;
 using System.Text.Json;
+using SharpTS.Configuration;
+using SharpTS.Testing;
 using Xunit;
 
 namespace SharpTS.Tests.IntegrationTests;
@@ -195,9 +198,140 @@ public class CliTsConfigTests
         Assert.Equal("ran\n", result.StandardOutput);
     }
 
+    private static void CreateSharedTypeScript71Config(TempTestDirectory dir)
+    {
+        dir.CreateFile("shared.json", """
+            {
+              "contentMappers": [{ "package": "nonexistent-sharpts-mapper", "extensions": [".widget"] }],
+              "compilerOptions": { "rewriteRelativeImportExtensions": true }
+            }
+            """);
+        dir.CreateFile("tsconfig.json", """
+            {
+              "extends": "./shared.json",
+              "compilerOptions": { "disableDynamicImportExtensionRewriting": true }
+            }
+            """);
+    }
+
+    [Fact]
+    public void MissingMapperDoesNotBlockExecutionOrChangeImportSpecifiers()
+    {
+        using var dir = CliTestHelper.CreateTempDirectory();
+        CreateSharedTypeScript71Config(dir);
+        dir.CreateFile("input.widget", "not TypeScript");
+        dir.CreateFile("dep.ts", """export const mark = "ts";""");
+        dir.CreateFile("main.ts", """
+            import { mark } from "./dep.ts";
+            console.log(mark);
+            import("./dep.ts").then(module => console.log("dynamic", module.mark));
+            export { mark } from "./dep.ts";
+            """);
+
+        var run = CliTestHelper.RunCli("main.ts", dir.Path);
+        Assert.Equal(0, run.ExitCode);
+        Assert.Equal("ts\ndynamic ts\n", run.StandardOutput);
+        Assert.Empty(run.StandardError);
+
+        var compile = CliTestHelper.RunCli(
+            "--compile main.ts --declaration --declarationDir types --verify -o main.dll", dir.Path);
+        Assert.True(compile.ExitCode == 0, compile.StandardOutput + compile.StandardError);
+        Assert.True(File.Exists(dir.GetPath("main.dll")));
+        Assert.False(File.Exists(dir.GetPath("main.js")));
+        var declaration = File.ReadAllText(dir.GetPath("types/main.d.ts"));
+        Assert.Contains("from \"./dep.ts\"", declaration);
+        Assert.DoesNotContain("./dep.js", declaration);
+        var compiled = TestProcess.Run(new ProcessStartInfo("dotnet", "main.dll")
+        {
+            WorkingDirectory = dir.Path,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false
+        }, CliTestHelper.DefaultTimeout);
+        Assert.True(compiled.ExitCode == 0, compiled.StandardError);
+        Assert.Equal(run.StandardOutput, CliTestHelper.NormalizeOutput(compiled.StandardOutput));
+    }
+
+    [Fact]
+    public void VerboseEnvironmentReportsInheritedIgnoredSettingsDuringExecution()
+    {
+        using var dir = CliTestHelper.CreateTempDirectory();
+        CreateSharedTypeScript71Config(dir);
+        dir.CreateFile("main.ts", """console.log("ran");""");
+        var start = new ProcessStartInfo("dotnet")
+        {
+            ArgumentList = { typeof(TsConfigLoader).Assembly.Location, "main.ts" },
+            WorkingDirectory = dir.Path,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            Environment = { ["SHARPTS_TSCONFIG_VERBOSE"] = "1" }
+        };
+
+        var result = TestProcess.Run(start, CliTestHelper.DefaultTimeout);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Contains("shared.json", result.StandardOutput);
+        Assert.Contains("'contentMappers' is a recognized TypeScript option", result.StandardOutput);
+        Assert.Contains("'rewriteRelativeImportExtensions' is a TypeScript emit option", result.StandardOutput);
+        Assert.Contains("'disableDynamicImportExtensionRewriting' is a TypeScript emit option", result.StandardOutput);
+        Assert.DoesNotContain("Warning:", result.StandardOutput);
+        Assert.Contains("ran", result.StandardOutput);
+    }
+
+    [Fact]
+    public void MisplacedTypeScript71OptionsStillWarn()
+    {
+        using var dir = CliTestHelper.CreateTempDirectory();
+        dir.CreateFile("tsconfig.json", """
+            {
+              "rewriteRelativeImportExtensions": true,
+              "disableDynamicImportExtensionRewriting": true,
+              "compilerOptions": { "contentMappers": [] }
+            }
+            """);
+        dir.CreateFile("main.ts", """console.log("ran");""");
+
+        var result = CliTestHelper.RunCli("main.ts", dir.Path);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Contains("unknown key 'rewriteRelativeImportExtensions'", result.StandardOutput);
+        Assert.Contains("unknown key 'disableDynamicImportExtensionRewriting'", result.StandardOutput);
+        Assert.Contains("unknown compiler option 'contentMappers'", result.StandardOutput);
+        Assert.Contains("ran", result.StandardOutput);
+    }
+
     #endregion
 
     #region --showConfig
+
+    [Theory]
+    [InlineData("main.ts")]
+    [InlineData("-p .")]
+    public void ShowConfig_ListsInheritedIgnoredSettingsInsideJson(string target)
+    {
+        using var dir = CliTestHelper.CreateTempDirectory();
+        CreateSharedTypeScript71Config(dir);
+        dir.CreateFile("main.ts", """console.log("must not run");""");
+
+        var result = CliTestHelper.RunCli($"--showConfig {target}", dir.Path);
+
+        Assert.Equal(0, result.ExitCode);
+        using var doc = JsonDocument.Parse(result.StandardOutput);
+        var root = doc.RootElement;
+        var notes = root.GetProperty("sharpts").GetProperty("notes").EnumerateArray()
+            .Select(note => note.GetString()!).ToArray();
+        Assert.Equal(3, notes.Length);
+        Assert.All(notes, note => Assert.StartsWith("Note: ", note));
+        Assert.Contains(notes, note => note.Contains("shared.json") && note.Contains("'contentMappers'"));
+        Assert.Contains(notes, note => note.Contains("shared.json") && note.Contains("'rewriteRelativeImportExtensions'"));
+        Assert.Contains(notes, note => note.Contains(dir.GetPath("tsconfig.json")) &&
+            note.Contains("'disableDynamicImportExtensionRewriting'"));
+        Assert.False(root.TryGetProperty("contentMappers", out _));
+        var options = root.GetProperty("compilerOptions");
+        Assert.False(options.TryGetProperty("rewriteRelativeImportExtensions", out _));
+        Assert.False(options.TryGetProperty("disableDynamicImportExtensionRewriting", out _));
+    }
 
     [Theory]
     [InlineData("main.ts")]
