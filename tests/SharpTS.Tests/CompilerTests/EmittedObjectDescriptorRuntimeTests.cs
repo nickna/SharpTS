@@ -150,6 +150,43 @@ public sealed class EmittedObjectDescriptorRuntimeTests
         Assert.Equal("unhandled", Call(savedProbe, "Lookup", new object(), "name"));
     }
 
+    [Fact]
+    public void StaticDescriptorsReuseMethodValuesAndKeepNumberConstantsFrozen()
+    {
+        var builder = NewAssembly();
+        var features = Detect(false);
+        features.UsesIteratorHelpers = true;
+        var runtime = new RuntimeEmitter(TypeProvider.Runtime).EmitAll(builder.DefineDynamicModule("main"), features);
+        var loaded = SaveVerifyLoad(builder);
+        var type = loaded.GetType("$Runtime")!;
+
+        Dictionary<string, object?> Descriptor(Type receiver, string name) =>
+            Assert.IsType<Dictionary<string, object?>>(Call(type, "ObjectGetOwnPropertyDescriptor", receiver, name));
+
+        foreach (var (receiver, name) in new[]
+        {
+            (typeof(object), "assign"), (typeof(object), "values"), (typeof(IList<object>), "from"),
+            (typeof(double), "isFinite"), (typeof(IEnumerator<object>), "zipKeyed")
+        })
+        {
+            var descriptor = Descriptor(receiver, name);
+            var method = Call(type, "LookupBuiltInStaticMember", receiver, name);
+            Assert.NotNull(method);
+            Assert.Same(method, descriptor["value"]);
+            Assert.Equal(true, descriptor["writable"]);
+            Assert.Equal(false, descriptor["enumerable"]);
+            Assert.Equal(true, descriptor["configurable"]);
+        }
+
+        var constant = Descriptor(typeof(double), "MAX_VALUE");
+        Assert.Equal(double.MaxValue, constant["value"]);
+        Assert.Equal(false, constant["writable"]);
+        Assert.Equal(false, constant["enumerable"]);
+        Assert.Equal(false, constant["configurable"]);
+        var missing = Call(type, "ObjectGetOwnPropertyDescriptor", typeof(object), "zipKeyed");
+        Assert.Equal(loaded.GetType(runtime.Sentinels.UndefinedType.FullName!), missing!.GetType());
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]

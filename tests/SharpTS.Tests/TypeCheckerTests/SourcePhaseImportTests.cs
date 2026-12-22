@@ -129,6 +129,59 @@ public sealed class SourcePhaseImportTests
     }
 
     [Fact]
+    public void LogicalAssignmentsAndLoopTargetsCannotOverwriteSourceImports()
+    {
+        var (checker, _) = Check("""
+            import source mod from "./missing";
+            mod &&= mod;
+            mod ||= mod;
+            mod ??= mod;
+            for (mod of [mod]) {}
+            for (mod in {}) {}
+            for (const mod of [1]) {}
+            for (let mod in {}) {}
+            function shadowed(mod: string) {
+                mod &&= "local";
+                for (mod of ["ok"]) {}
+                for (mod in {}) {}
+            }
+            """, "esnext");
+
+        Assert.Equal([("TS2632", 2), ("TS2632", 3), ("TS2632", 4), ("TS2632", 5), ("TS2632", 6)],
+            checker.GetDiagnostics().Select(d => (d.TsCode, d.Line)));
+    }
+
+    [Fact]
+    public void GroupingAndNonNullAssertionsDoNotMakeSourceImportsConstructable()
+    {
+        var (checker, _) = Check("""
+            import source mod from "./missing";
+            new ((mod))();
+            new (mod!)();
+            new (mod as any)();
+            function shadowed(mod: any) { new (mod)(); }
+            """, "esnext");
+
+        Assert.Equal([("TS2351", 2), ("TS2351", 3)],
+            checker.GetDiagnostics().Select(d => (d.TsCode, d.Line)));
+    }
+
+    [Fact]
+    public void AttributeBagsUseTheConstraintOfAGenericParameter()
+    {
+        var (checker, _) = Check("""
+            function load<T extends ImportAttributes>(attrs: T) {
+                return import.source("./missing", { with: attrs });
+            }
+            function bad<T extends { type: number }>(attrs: T) {
+                return import.source("./missing", { with: attrs });
+            }
+            """, "esnext");
+
+        Assert.Equal([("TS2322", 5)], checker.GetDiagnostics().Select(d => (d.TsCode, d.Line)));
+    }
+
+    [Fact]
     public void UnusedAliasesDistinguishSourceValuesFromTypeParameters()
     {
         var (checker, _) = Check("""

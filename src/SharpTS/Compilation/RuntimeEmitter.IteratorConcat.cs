@@ -16,7 +16,7 @@ public partial class RuntimeEmitter
     /// time. Construction must not invoke any of the captured methods.
     /// </summary>
     private void EmitIteratorConcat(TypeBuilder owner, ModuleBuilder module, IteratorConcatInputs inputs,
-        MethodBuilder lookup)
+        MethodBuilder lookup, Type zip)
     {
         var type = EmitTypeDefinitions.DefineType(module, "$ConcatIterator",
             TypeAttributes.Public | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit, _types.Object,
@@ -236,7 +236,7 @@ public partial class RuntimeEmitter
         type.CreateType();
 
         EmitIteratorConcatFactory(owner, inputs, ctor);
-        EmitIteratorHelperLookup(owner, inputs, lookup, type);
+        EmitIteratorHelperLookup(owner, inputs, lookup, type, zip);
     }
 
     private void EmitIteratorConcatFactory(TypeBuilder owner, IteratorConcatInputs inputs, ConstructorBuilder ctor)
@@ -337,7 +337,8 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ret);
     }
 
-    private void EmitIteratorHelperLookup(TypeBuilder owner, IteratorConcatInputs inputs, MethodBuilder lookup, Type concat)
+    private void EmitIteratorHelperLookup(TypeBuilder owner, IteratorConcatInputs inputs, MethodBuilder lookup,
+        Type? concat, Type? zip)
     {
         var helpers = inputs.IteratorHelpers;
         var close = owner.DefineMethod("IteratorHelperReturn", MethodAttributes.Public | MethodAttributes.Static,
@@ -376,24 +377,16 @@ public partial class RuntimeEmitter
             il.MarkLabel(skip);
         }
 
-        // Untyped, computed and aliased chains cannot use IteratorEmitter's
-        // compile-time dispatch. Reuse the exact same operations dynamically.
-        Expose("toArray", helpers.ToArray, 0);
-        Expose("map", helpers.Map, 1);
-        Expose("take", helpers.Take, 1);
-        Expose("filter", helpers.Filter, 1);
-        Expose("drop", helpers.Drop, 1);
-        Expose("flatMap", helpers.FlatMap, 1);
-        Expose("forEach", helpers.ForEach, 1);
-        Expose("some", helpers.Some, 1);
-        Expose("every", helpers.Every, 1);
-        Expose("find", helpers.Find, 1);
+        // Only protocol methods are native to the helper carriers. Named
+        // helper methods are inherited from the live Iterator.prototype.
         var helper = il.DefineLabel();
         var missing = il.DefineLabel();
-        foreach (var carrier in new[] { concat, helpers.MapIteratorCtor.DeclaringType!,
+        foreach (var carrier in new[] { concat, zip, helpers.MapIteratorCtor.DeclaringType!,
+            helpers.ChunksIteratorCtor.DeclaringType!,
             helpers.FilterIteratorCtor.DeclaringType!, helpers.DropIteratorCtor.DeclaringType!,
             helpers.TakeIteratorCtor.DeclaringType!, helpers.FlatMapIteratorCtor.DeclaringType! })
         {
+            if (carrier is null) continue;
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Isinst, carrier);
             il.Emit(OpCodes.Brtrue, helper);

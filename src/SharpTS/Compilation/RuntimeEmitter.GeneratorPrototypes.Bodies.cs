@@ -14,7 +14,8 @@ public partial class RuntimeEmitter
         EmittedFunctionAttributesRuntime Attributes,
         EmittedFunctionPrototypeRuntime FunctionPrototypes,
         EmittedObjectPrototypeRuntime ObjectPrototypes,
-        EmittedSymbolRuntime Symbols);
+        EmittedSymbolRuntime Symbols,
+        EmittedIteratorHelpersRuntime IteratorHelpers);
 
     private readonly record struct GeneratorPrototypeProtocolInputs(
         EmittedGeneratorRuntime Sync,
@@ -134,7 +135,23 @@ public partial class RuntimeEmitter
         }
         // Publish every node before cyclic constructor/prototype edges are installed.
         il.Emit(OpCodes.Ldc_I4_1); il.Emit(OpCodes.Stsfld, initialized);
-        var descriptor = il.DeclareLocal(inputs.Descriptors.DescriptorType);
+        // Share the descriptor construction IL across the prototype graph.
+        // Each property still receives a separate mutable descriptor.
+        var descriptor = prototypes.Type.DefineMethod("DataDescriptor",
+            MethodAttributes.Private | MethodAttributes.Static, inputs.Descriptors.DescriptorType,
+            [_types.Object, _types.Boolean, _types.Boolean]);
+        var body = descriptor.GetILGenerator();
+        body.Emit(OpCodes.Newobj, inputs.Descriptors.DescriptorConstructor);
+        body.Emit(OpCodes.Dup); body.Emit(OpCodes.Ldarg_0);
+        body.Emit(OpCodes.Callvirt, inputs.Descriptors.DescriptorValue.GetSetMethod()!);
+        body.Emit(OpCodes.Dup); body.Emit(OpCodes.Ldarg_1);
+        body.Emit(OpCodes.Callvirt, inputs.Descriptors.DescriptorWritable.GetSetMethod()!);
+        body.Emit(OpCodes.Dup); body.Emit(OpCodes.Ldc_I4_0);
+        body.Emit(OpCodes.Callvirt, inputs.Descriptors.DescriptorEnumerable.GetSetMethod()!);
+        body.Emit(OpCodes.Dup); body.Emit(OpCodes.Ldarg_2);
+        body.Emit(OpCodes.Callvirt, inputs.Descriptors.DescriptorConfigurable.GetSetMethod()!);
+        body.Emit(OpCodes.Ret);
+
         foreach (var (kind, isAsync) in kinds)
         {
             Parent(kind.FunctionPrototype, () => il.Emit(OpCodes.Ldsfld, inputs.FunctionPrototypes.Prototype));
@@ -151,6 +168,26 @@ public partial class RuntimeEmitter
                 () => il.Emit(OpCodes.Ldstr, isAsync ? "AsyncGenerator" : "Generator"), false);
             foreach (var (name, method) in new[] { ("next", kind.Next), ("return", kind.Return), ("throw", kind.Throw) })
                 Named(kind.GeneratorPrototype, name, () => Callable(method, name, 1), true, true);
+            if (!isAsync)
+            {
+                var methods = inputs.IteratorHelpers;
+                // Resolve helpers through the actual prototype chain so a
+                // generator's own prototype can shadow them, even with undefined.
+                foreach (var (name, method) in new[]
+                {
+                    ("map", methods.Map), ("filter", methods.Filter), ("take", methods.Take),
+                    ("drop", methods.Drop), ("flatMap", methods.FlatMap), ("forEach", methods.ForEach),
+                    ("some", methods.Some), ("every", methods.Every), ("find", methods.Find),
+                    ("toArray", methods.ToArray)
+                })
+                {
+                    method.SetCustomAttribute(inputs.Attributes.ExpectsThisCtor, CustomAttributeEncoder.EmptyBlob);
+                    method.SetCustomAttribute(inputs.Attributes.NonConstructibleCtor, CustomAttributeEncoder.EmptyBlob);
+                    Named(kind.IteratorPrototype, name, () => Callable(method, name, name == "toArray" ? 0 : 1), true, true);
+                }
+                foreach (var (name, method) in new[] { ("chunks", methods.Chunks), ("join", methods.Join), ("includes", methods.Includes) })
+                    Named(kind.IteratorPrototype, name, () => Callable(method, name, 1), true, true);
+            }
             Symbol(kind.IteratorPrototype, isAsync ? inputs.Symbols.AsyncIterator : inputs.Symbols.Iterator,
                 () => Callable(kind.Identity, isAsync ? "[Symbol.asyncIterator]" : "[Symbol.iterator]", 0), true);
         }
@@ -180,27 +217,22 @@ public partial class RuntimeEmitter
         }
         void Descriptor(Action value, bool writable, bool configurable)
         {
-            il.Emit(OpCodes.Newobj, inputs.Descriptors.DescriptorConstructor); il.Emit(OpCodes.Stloc, descriptor);
-            il.Emit(OpCodes.Ldloc, descriptor); value();
-            il.Emit(OpCodes.Callvirt, inputs.Descriptors.DescriptorValue.GetSetMethod()!);
-            foreach (var (property, flag) in new[] { (inputs.Descriptors.DescriptorWritable, writable),
-                         (inputs.Descriptors.DescriptorEnumerable, false), (inputs.Descriptors.DescriptorConfigurable, configurable) })
-            {
-                il.Emit(OpCodes.Ldloc, descriptor); il.Emit(flag ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0);
-                il.Emit(OpCodes.Callvirt, property.GetSetMethod()!);
-            }
+            value();
+            il.Emit(writable ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0);
+            il.Emit(configurable ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0);
+            il.Emit(OpCodes.Call, descriptor);
         }
         void Named(FieldInfo field, string name, Action value, bool writable, bool configurable)
         {
+            il.Emit(OpCodes.Ldsfld, field); il.Emit(OpCodes.Ldstr, name);
             Descriptor(value, writable, configurable);
-            il.Emit(OpCodes.Ldsfld, field); il.Emit(OpCodes.Ldstr, name); il.Emit(OpCodes.Ldloc, descriptor);
             il.Emit(OpCodes.Call, inputs.Descriptors.DefineProperty); il.Emit(OpCodes.Pop);
         }
         void Symbol(FieldInfo field, FieldInfo symbol, Action value, bool writable)
         {
-            Descriptor(value, writable, true);
             il.Emit(OpCodes.Ldsfld, field); il.Emit(OpCodes.Call, inputs.Symbols.GetStorage);
-            il.Emit(OpCodes.Ldsfld, symbol); il.Emit(OpCodes.Ldloc, descriptor);
+            il.Emit(OpCodes.Ldsfld, symbol);
+            Descriptor(value, writable, true);
             il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.DictionaryObjectObject, "set_Item", _types.Object, _types.Object));
         }
     }

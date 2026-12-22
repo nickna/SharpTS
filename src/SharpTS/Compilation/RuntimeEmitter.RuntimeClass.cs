@@ -1212,10 +1212,10 @@ public partial class RuntimeEmitter
         );
         runtime.Invocation.CompleteEmission();
         var arrayIteratorType = DefineArrayIteratorType(moduleBuilder);
-        var iteratorHelperLookup = _features.UsesIteratorHelpers
-            ? typeBuilder.DefineMethod("LookupIteratorHelper", MethodAttributes.Private | MethodAttributes.Static,
-                _types.Object, [_types.Object, _types.String])
-            : null;
+        // Generators and array iterators expose instance helpers independently
+        // of whether the program mentions the global Iterator constructor.
+        var iteratorHelperLookup = typeBuilder.DefineMethod("LookupIteratorHelper",
+            MethodAttributes.Private | MethodAttributes.Static, _types.Object, [_types.Object, _types.String]);
         var arrayIteratorNext = _features.UsesVm || _features.UsesArrayMethodValues || _features.UsesReflect
             ? EmitCapturedNativeIteratorNext(typeBuilder,
                 new NativeIteratorNextInputs(runtime.Errors, runtime.FunctionAttributes, runtime.Sentinels.UndefinedInstance),
@@ -1958,13 +1958,6 @@ public partial class RuntimeEmitter
                 new IteratorFromInputs(runtime.Symbols.Iterator, runtime.IteratorProtocol.Function,
                     runtime.Invocation.Method, runtime.ArrayOperations.IteratorCtor,
                     runtime.IteratorWrappers.Ctor, runtime.Sentinels.UndefinedType)));
-        if (iteratorHelperLookup is not null)
-            EmitIteratorConcat(typeBuilder, moduleBuilder,
-                new IteratorConcatInputs(GetCollectionConsumerInputs(runtime), runtime.IteratorHelpers,
-                    runtime.FunctionAttributes, runtime.FunctionConstruction.GetOrCreate,
-                    runtime.Sentinels.UndefinedInstance, runtime.NumericCoercion.ToNumber, runtime.Operators),
-                iteratorHelperLookup);
-        runtime.IteratorHelpers.CompleteEmission();
         // Arrays - must come AFTER iterator methods since ConcatArrays/ExpandCallArgs use IterateToList.
         // SetArrayElement* helpers (including Object variant) are emitted earlier, BEFORE SetIndex,
         // since SetIndex's object-list branch also calls SetArrayElement for auto-extend semantics.
@@ -1986,6 +1979,25 @@ public partial class RuntimeEmitter
         // isExtensible up front so key consumers can capture stable delegates.
         EmitObjectIsExtensible(runtime.ObjectState, new ObjectIsExtensibleInputs(runtime.DescriptorStorage, runtime.ObjectRead.Property, runtime.ReflectedMethods.InvokeUnwrapped, NativeProxyRejection: runtime.ReflectedMethods.NativeProxyRejection));
         DeclareProxyOwnKeysHelpers(typeBuilder, runtime.ObjectKeys);
+        var iteratorInputs = new IteratorConcatInputs(GetCollectionConsumerInputs(runtime), runtime.IteratorHelpers,
+            runtime.FunctionAttributes, runtime.FunctionConstruction.GetOrCreate,
+            runtime.Sentinels.UndefinedInstance, runtime.NumericCoercion.ToNumber, runtime.Operators);
+        EmitIteratorInstanceMethods(typeBuilder, moduleBuilder, iteratorInputs, runtime.StringCoercion.ToJsString);
+        if (_features.UsesIteratorHelpers)
+        {
+            // zipKeyed snapshots all own keys before reading individual descriptors.
+            var zip = EmitIteratorZip(typeBuilder, moduleBuilder, runtime.IteratorHelpers,
+                new IteratorZipInputs(iteratorInputs.Iteration, runtime.FunctionAttributes, runtime.Sentinels.UndefinedInstance,
+                    runtime.DescriptorStorage.SetPrototype,
+                    new ProxyOwnKeysCallInputs(runtime.ObjectKeys.Ordinary, runtime.ObjectKeys.CreateProxyList,
+                        runtime.ObjectDescriptors.GetOwnPropertyDescriptor, runtime.ObjectState.IsExtensible,
+                        runtime.Symbols.IsSymbol, runtime.ObjectRead.Property, runtime.ReflectedMethods.InvokeUnwrapped,
+                        NativeProxyRejection: runtime.ReflectedMethods.NativeProxyRejection)));
+            EmitIteratorConcat(typeBuilder, moduleBuilder, iteratorInputs, iteratorHelperLookup, zip);
+        }
+        else
+            EmitIteratorHelperLookup(typeBuilder, iteratorInputs, iteratorHelperLookup, null, null);
+        runtime.IteratorHelpers.CompleteEmission();
         EmitNormalizeOwnPropertyKeys(typeBuilder, runtime.ObjectKeys);
         if (runtime.GuestOwnProperties is { } guestOwnProperties)
             EmitGuestOwnPropertySnapshot(guestOwnProperties, runtime.ObjectKeys.Normalize);
@@ -2595,7 +2607,8 @@ public partial class RuntimeEmitter
                 Errors: runtime.Errors,
                 Buffer: runtime.Buffer,
                 TypedArrays: runtime.TypedArrays,
-                HasPrototypeEntry: runtime.DescriptorStorage.HasPrototypeEntry
+                HasPrototypeEntry: runtime.DescriptorStorage.HasPrototypeEntry,
+                IteratorHelperLookup: iteratorHelperLookup
             )
         );
         if (runtime.Reflect.Assignment is not null)
@@ -3435,7 +3448,7 @@ public partial class RuntimeEmitter
         EmitGeneratorPrototypeBodies(runtime.GeneratorPrototypes,
             new GeneratorPrototypeGraphInputs(runtime.DescriptorStorage, runtime.ObjectStorage,
                 runtime.FunctionValues, runtime.FunctionConstruction, runtime.FunctionAttributes,
-                runtime.FunctionPrototypes, runtime.ObjectPrototypes, runtime.Symbols),
+                runtime.FunctionPrototypes, runtime.ObjectPrototypes, runtime.Symbols, runtime.IteratorHelpers),
             new GeneratorPrototypeProtocolInputs(runtime.Generators, runtime.AsyncGenerators, runtime.Errors,
                 runtime.Promise?.CoerceAwaitableToTaskMethod),
             new GeneratorPrototypeAccessInputs(runtime.DescriptorStorage, runtime.ObjectStorage,

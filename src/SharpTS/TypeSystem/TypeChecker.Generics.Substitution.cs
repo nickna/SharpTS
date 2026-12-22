@@ -82,6 +82,8 @@ public partial class TypeChecker
                 new TypeInfo.Array(Sub(arr.ElementType), arr.IsReadonly),
             TypeInfo.Promise promise =>
                 new TypeInfo.Promise(Sub(promise.ValueType)),
+            TypeInfo.Iterator iterator =>
+                iterator with { ElementType = Sub(iterator.ElementType) },
             TypeInfo.Generator generator =>
                 new TypeInfo.Generator(Sub(generator.YieldType)) { ReturnType = Sub(generator.ReturnType), NextType = Sub(generator.NextType) },
             TypeInfo.AsyncGenerator generator =>

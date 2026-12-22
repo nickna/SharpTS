@@ -208,31 +208,10 @@ public partial class RuntimeEmitter
         EmitLoadElementUnholed(il, indexLocal, runtime, isLazyLocal);
         il.Emit(OpCodes.Stloc, elementLocal);
 
-        // ECMA-262 SameValueZero: StrictEquals plus NaN equal to NaN.
-        var ordinaryCompare = il.DefineLabel();
         var matched = il.DefineLabel();
-        il.Emit(OpCodes.Ldloc, elementLocal);
-        il.Emit(OpCodes.Isinst, _types.Double);
-        il.Emit(OpCodes.Brfalse, ordinaryCompare);
-        il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Isinst, _types.Double);
-        il.Emit(OpCodes.Brfalse, ordinaryCompare);
-        il.Emit(OpCodes.Ldloc, elementLocal);
-        il.Emit(OpCodes.Unbox_Any, _types.Double);
-        il.Emit(OpCodes.Call, _types.DoubleIsNaN);
-        il.Emit(OpCodes.Brfalse, ordinaryCompare);
-        il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Unbox_Any, _types.Double);
-        il.Emit(OpCodes.Call, _types.DoubleIsNaN);
-        il.Emit(OpCodes.Brtrue, matched);
-
-        il.MarkLabel(ordinaryCompare);
-        il.Emit(OpCodes.Ldloc, elementLocal);
-        il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Call, runtime.Operators.StrictEquals);
-
         var notMatch = il.DefineLabel();
-        il.Emit(OpCodes.Brfalse, notMatch);
+        EmitIncludesMatch(il, elementLocal, runtime.Operators.StrictEquals, matched);
+        il.Emit(OpCodes.Br, notMatch);
         il.MarkLabel(matched);
         il.Emit(OpCodes.Ldc_I4_1);
         il.Emit(OpCodes.Box, _types.Boolean);
@@ -249,6 +228,33 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldc_I4_0);
         il.Emit(OpCodes.Box, _types.Boolean);
         il.Emit(OpCodes.Ret);
+    }
+
+    // Array and iterator includes both receive searchElement in argument 1.
+    // Their SameValueZero comparison adds a NaN match to strict equality.
+    private void EmitIncludesMatch(ILGenerator il, LocalBuilder element, MethodInfo strictEquals, Label matched)
+    {
+        var ordinaryCompare = il.DefineLabel();
+        il.Emit(OpCodes.Ldloc, element);
+        il.Emit(OpCodes.Isinst, _types.Double);
+        il.Emit(OpCodes.Brfalse, ordinaryCompare);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Isinst, _types.Double);
+        il.Emit(OpCodes.Brfalse, ordinaryCompare);
+        il.Emit(OpCodes.Ldloc, element);
+        il.Emit(OpCodes.Unbox_Any, _types.Double);
+        il.Emit(OpCodes.Call, _types.DoubleIsNaN);
+        il.Emit(OpCodes.Brfalse, ordinaryCompare);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Unbox_Any, _types.Double);
+        il.Emit(OpCodes.Call, _types.DoubleIsNaN);
+        il.Emit(OpCodes.Brtrue, matched);
+
+        il.MarkLabel(ordinaryCompare);
+        il.Emit(OpCodes.Ldloc, element);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Call, strictEquals);
+        il.Emit(OpCodes.Brtrue, matched);
     }
 
     /// <summary>

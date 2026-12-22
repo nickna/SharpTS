@@ -93,6 +93,34 @@ public sealed class EmittedIteratorHelpersRuntime
         internal set => SetHandle(ref _find, value);
     }
 
+    private MethodBuilder? _chunks;
+    public MethodBuilder Chunks
+    {
+        get => Require(_chunks);
+        internal set => SetHandle(ref _chunks, value);
+    }
+
+    private MethodBuilder? _join;
+    public MethodBuilder Join
+    {
+        get => Require(_join);
+        internal set => SetHandle(ref _join, value);
+    }
+
+    private MethodBuilder? _includes;
+    public MethodBuilder Includes
+    {
+        get => Require(_includes);
+        internal set => SetHandle(ref _includes, value);
+    }
+
+    private ConstructorBuilder? _chunksIteratorCtor;
+    public ConstructorBuilder ChunksIteratorCtor
+    {
+        get => Require(_chunksIteratorCtor);
+        internal set => SetHandle(ref _chunksIteratorCtor, value);
+    }
+
     private MethodBuilder? _next;
     public MethodBuilder Next
     {
@@ -112,6 +140,20 @@ public sealed class EmittedIteratorHelpersRuntime
     {
         get => _concat;
         set => SetHandle(ref _concat, value!);
+    }
+
+    private MethodBuilder? _zip;
+    internal MethodBuilder? Zip
+    {
+        get => _zip;
+        set => SetHandle(ref _zip, value!);
+    }
+
+    private MethodBuilder? _zipKeyed;
+    internal MethodBuilder? ZipKeyed
+    {
+        get => _zipKeyed;
+        set => SetHandle(ref _zipKeyed, value!);
     }
 
     private ConstructorBuilder? _mapIteratorCtor;
@@ -182,6 +224,10 @@ public sealed class EmittedIteratorHelpersRuntime
         _ = Some;
         _ = Every;
         _ = Find;
+        _ = Chunks;
+        _ = Join;
+        _ = Includes;
+        _ = ChunksIteratorCtor;
         _ = Next;
         _ = From;
         _ = MapIteratorCtor;

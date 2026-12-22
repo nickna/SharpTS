@@ -200,6 +200,12 @@ public partial class TypeChecker
         if (Runtime.BuiltIns.BuiltInTypes.GetInstanceMemberNames(type) is { } builtInMemberNames)
             foreach (var memberName in builtInMemberNames)
                 keys.Add(new TypeInfo.StringLiteral(memberName));
+        if (HasEsNextIteratorHelpers && type is TypeInfo.Iterator { IsProtocolOnly: false } or TypeInfo.Generator)
+        {
+            keys.Add(new TypeInfo.StringLiteral("chunks"));
+            keys.Add(new TypeInfo.StringLiteral("join"));
+            keys.Add(new TypeInfo.StringLiteral("includes"));
+        }
 
         return keys.Distinct(TypeInfoEqualityComparer.Instance).ToList();
     }

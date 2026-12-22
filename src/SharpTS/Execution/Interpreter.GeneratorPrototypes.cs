@@ -67,7 +67,7 @@ public partial class Interpreter
         if (!isAsync)
         {
             foreach (var name in new[] { "map", "filter", "take", "drop", "flatMap", "reduce",
-                "toArray", "forEach", "some", "every", "find" })
+                "toArray", "forEach", "some", "every", "find", "chunks", "join", "includes" })
                 iteratorPrototype.DefineProperty(name, SharpTSPropertyDescriptor.ForMethod(
                     ((BuiltInMethod)GeneratorBuiltIns.GetMember(null!, name)!).MarkRealmOwned()));
         }

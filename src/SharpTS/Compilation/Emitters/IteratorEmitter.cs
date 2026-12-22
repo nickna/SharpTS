@@ -15,6 +15,12 @@ public sealed class IteratorEmitter : ITypeEmitterStrategy
         var ctx = emitter.Context;
         var il = ctx.IL;
 
+        // A generator function owns a mutable prototype. Resolve helper
+        // methods through it before argument evaluation, just like a read.
+        if (ctx.TypeMap?.Get(receiver) is TypeSystem.TypeInfo.Generator
+            && methodName is not ("next" or "reduce"))
+            return false;
+
         switch (methodName)
         {
             case "map":

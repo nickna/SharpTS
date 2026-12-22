@@ -2029,6 +2029,40 @@ public static partial class ObjectBuiltIns
             throw new ThrowException(new SharpTSTypeError(
                 "Object.getOwnPropertyDescriptors called on null or undefined"));
 
+        var result = new SharpTSObject([]);
+        foreach (var key in SnapshotOwnKeys(interpreter, target))
+        {
+            var descriptor = GetOwnPropertyDescriptor(interpreter, [target, key]);
+            if (descriptor is not (null or SharpTSUndefined))
+            {
+                if (key is SharpTSSymbol symbol)
+                    result.SetBySymbol(symbol, descriptor);
+                else
+                    result.SetProperty((string)key!, descriptor);
+            }
+        }
+        return result;
+    }
+
+    // Snapshot keys once, but check each descriptor only as its turn arrives.
+    // A preceding getter or iterator factory can delete or hide a later key.
+    internal static IEnumerable<object> EnumerableOwnKeysIncludingSymbols(Interpreter interpreter, object target)
+    {
+        foreach (var key in SnapshotOwnKeys(interpreter, target))
+        {
+            bool enumerable = target is SharpTSObject obj
+                ? key is SharpTSSymbol symbol
+                    ? obj.IsOwnEnumerableProperty(symbol)
+                    : obj.IsOwnEnumerableProperty((string)key!)
+                : GetOwnPropertyDescriptor(interpreter, [target, key]) is { } descriptor
+                    && descriptor is not SharpTSUndefined
+                    && RuntimeTypes.IsTruthy(interpreter.GetPropertyValue(descriptor, "enumerable"));
+            if (enumerable) yield return key!;
+        }
+    }
+
+    private static List<object?> SnapshotOwnKeys(Interpreter interpreter, object target)
+    {
         // [[OwnPropertyKeys]] order: strings (including non-enumerable ones)
         // followed by symbols, each in the order supplied by the target.
         List<object?> keys = FunctionObjectProperties.TryGetStorage(target, interpreter, out var properties)
@@ -2067,6 +2101,8 @@ public static partial class ObjectBuiltIns
                 .Concat(json.GetSymbolPropertyNames().Cast<object?>()).ToList(),
             SharpTSRegExp regex => regex.OwnStringKeys().Cast<object?>().ToList(),
             SharpTSProxy proxy => proxy.TrapOwnPropertyKeys(interpreter),
+            SharpTSStringPrototype stringPrototype => stringPrototype.OwnStringKeys().Cast<object?>()
+                .Concat(stringPrototype.GetSymbolPropertyNames()).ToList(),
             SharpTSNumberPrototype numberPrototype => numberPrototype.OwnStringKeys().Cast<object?>()
                 .Concat(numberPrototype.GetSymbolPropertyNames().Cast<object?>()).ToList(),
             SharpTSBooleanPrototype booleanPrototype => booleanPrototype.OwnStringKeys().Cast<object?>()
@@ -2077,22 +2113,7 @@ public static partial class ObjectBuiltIns
 
         if (interpreter.TryGetPromiseConstructorSymbolProperties(target, out var intrinsicProperties))
             keys.AddRange(intrinsicProperties.GetSymbolPropertyNames());
-
-        var result = new SharpTSObject([]);
-
-        foreach (var key in keys)
-        {
-            var descriptor = GetOwnPropertyDescriptor(interpreter, [target, key]);
-            if (descriptor is not (null or SharpTSUndefined))
-            {
-                if (key is SharpTSSymbol symbol)
-                    result.SetBySymbol(symbol, descriptor);
-                else
-                    result.SetProperty((string)key!, descriptor);
-            }
-        }
-
-        return result;
+        return keys;
     }
 
     private static List<object?> GetArrayPrototypeOwnKeys(SharpTSArrayPrototype prototype)

@@ -9,6 +9,39 @@ namespace SharpTS.TypeSystem;
 /// </summary>
 public partial class TypeChecker
 {
+    // The library declares the prototype indirectly via typeof the abstract
+    // Iterator class. Match the merged intrinsic even through constructor aliases.
+    private TypeInfo.Iterator? IteratorPrototypeMember(TypeInfo.Interface receiver, string name) =>
+        name == "prototype" && _iteratorFrom is not null &&
+        ReferenceEquals(receiver.Members.GetValueOrDefault("from"), _iteratorFrom) &&
+        !receiver.Members.ContainsKey(name)
+            ? new TypeInfo.Iterator(TypeInfo.Any.Shared) : null;
+
+    private bool HasEsNextIteratorHelpers => AllowEs2026Fallbacks || _hasEsNextIteratorLibrary;
+
+    private TypeInfo? ResolveSyncIteratorMember(string name, TypeInfo element, bool protocolOnly = false)
+    {
+        // A mapped zip row can be consumed by includes or chunks. Preserve
+        // the mapper result through the selected library's map<U> signature.
+        if (name == "map" && _hasEsNextIteratorLibrary && !protocolOnly)
+        {
+            var mapped = new TypeInfo.TypeParameter("U");
+            return new TypeInfo.GenericFunction([mapped],
+                [new TypeInfo.Function([element, TypeInfo.Primitive.Number], mapped)],
+                new TypeInfo.Iterator(mapped));
+        }
+        if (name is not ("chunks" or "join" or "includes"))
+            return BuiltInTypes.GetIteratorMemberType(name, element);
+        if (!HasEsNextIteratorHelpers || protocolOnly) return null;
+
+        return name switch
+        {
+            "chunks" => new TypeInfo.Function([TypeInfo.Primitive.Number], new TypeInfo.Iterator(new TypeInfo.Array(element))),
+            "join" => new TypeInfo.Function([TypeInfo.String.Shared], TypeInfo.String.Shared, RequiredParams: 0),
+            _ => new TypeInfo.Function([element, TypeInfo.Primitive.Number], TypeInfo.Primitive.Boolean, RequiredParams: 1)
+        };
+    }
+
     private TypeInfo? ResolveMapMember(TypeInfo receiver, string name)
     {
         if (name is "getOrInsert" or "getOrInsertComputed" && !AllowEs2026Fallbacks)
@@ -65,11 +98,11 @@ public partial class TypeChecker
             TypeCategory.AbortController => BuiltInTypes.GetAbortControllerMemberType(memberName),
             TypeCategory.AbortSignal => BuiltInTypes.GetAbortSignalMemberType(memberName),
             TypeCategory.Iterator when objType is TypeInfo.Iterator iter =>
-                BuiltInTypes.GetIteratorMemberType(memberName, iter.ElementType),
+                ResolveSyncIteratorMember(memberName, iter.ElementType, iter.IsProtocolOnly),
             TypeCategory.Iterable when objType is TypeInfo.Iterable iterable =>
                 BuiltInTypes.GetIterableMemberType(memberName, iterable.ElementType),
             TypeCategory.Generator when objType is TypeInfo.Generator gen =>
-                BuiltInTypes.GetIteratorMemberType(memberName, gen.YieldType),
+                ResolveSyncIteratorMember(memberName, gen.YieldType),
             TypeCategory.AsyncGenerator when objType is TypeInfo.AsyncGenerator asyncGen =>
                 BuiltInTypes.GetIteratorMemberType(memberName, asyncGen.YieldType),
             TypeCategory.AsyncGenerator when objType is TypeInfo.AsyncIterable asyncIter =>
@@ -419,6 +452,8 @@ public partial class TypeChecker
                     : member.Value;
             }
         }
+        if (IteratorPrototypeMember(itf, memberName.Lexeme) is { } iteratorPrototype)
+            return iteratorPrototype;
         if (ResolveApparentFunctionMember(itf, memberName.Lexeme) is { } functionMember)
             return functionMember;
         if (ResolveObjectPrototypeMember(memberName.Lexeme) is { } protoMember)

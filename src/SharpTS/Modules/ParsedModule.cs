@@ -1,5 +1,6 @@
 using SharpTS.Diagnostics;
 using SharpTS.Parsing;
+using SharpTS.Parsing.Visitors;
 using SharpTS.TypeSystem;
 
 namespace SharpTS.Modules;
@@ -29,7 +30,7 @@ public class ParsedModule
     /// </summary>
     public List<Stmt> Statements { get; }
 
-    internal Token? FirstDynamicSourceImport { get; init; }
+    private readonly Token? _firstDynamicSourceImport;
     internal const string SourcePhaseImportMessage =
         "Source-phase imports are not supported at runtime or in .NET IL. " +
         "Use --noEmit for type checking or --emitDeclarationOnly for declarations.";
@@ -57,7 +58,7 @@ public class ParsedModule
             }
         }
 
-        if (FirstDynamicSourceImport is { } keyword)
+        if (_firstDynamicSourceImport is { } keyword)
             throw UnsupportedSourceImport(Path, keyword);
 
         void Reject(string specifier, int line) =>
@@ -288,10 +289,46 @@ public class ParsedModule
     public List<ParsedModule> AugmentedBy { get; } = [];
 
     public ParsedModule(string path, List<Stmt> statements)
+        : this(path, statements, SourceImportFinder.Find(statements))
+    {
+    }
+
+    // The parser already found nested import.source calls while reading the
+    // module. Only callers supplying a bare AST need the extra traversal.
+    internal ParsedModule(string path, List<Stmt> statements, Token? firstDynamicSourceImport)
     {
         Path = path;
         ModuleName = System.IO.Path.GetFileNameWithoutExtension(path);
         Statements = statements;
+        _firstDynamicSourceImport = firstDynamicSourceImport;
+    }
+
+    private sealed class SourceImportFinder : AstVisitorBase
+    {
+        private Token? _keyword;
+
+        internal static Token? Find(List<Stmt> statements)
+        {
+            if (statements.Count == 0) return null;
+            var finder = new SourceImportFinder();
+            foreach (var statement in statements)
+            {
+                finder.Visit(statement);
+                if (finder._keyword is not null) break;
+            }
+            return finder._keyword;
+        }
+
+        protected override void VisitDynamicImport(Expr.DynamicImport expr)
+        {
+            if (!expr.IsSourcePhase)
+            {
+                base.VisitDynamicImport(expr);
+                return;
+            }
+            _keyword = expr.Keyword;
+            ShouldContinue = false;
+        }
     }
 
     public override string ToString() => $"Module({ModuleName})";

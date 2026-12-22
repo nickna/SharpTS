@@ -236,7 +236,9 @@ public static class SourceDeclarationEmitter
         {
             // Ambient and source import bindings already carry their declaration's
             // type. Preserve the binding instead of synthesizing a second one.
-            if ((export.DefaultExpr ?? export.ExportAssignment) is Expr.Variable local &&
+            Expr? operand = export.DefaultExpr ?? export.ExportAssignment;
+            while (operand is Expr.Grouping grouping) operand = grouping.Expression;
+            if (operand is Expr.Variable local &&
                 (_indent > 0 || module?.Statements.Any(statement => statement is Stmt.Import
                     { IsSourcePhase: true, DefaultImport: { } name } && name.Lexeme == local.Name.Lexeme) == true))
             {

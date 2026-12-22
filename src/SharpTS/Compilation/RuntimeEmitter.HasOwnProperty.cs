@@ -593,7 +593,7 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Ldtoken, _types.IEnumeratorOfObject);
             il.Emit(OpCodes.Call, _types.TypeGetTypeFromHandle);
             il.Emit(OpCodes.Bne_Un, notIterator);
-            NameEq("from"); NameEq("concat");
+            NameEq("from"); NameEq("concat"); NameEq("zip"); NameEq("zipKeyed");
             il.Emit(OpCodes.Br, falseLabel);
             il.MarkLabel(notIterator);
         }

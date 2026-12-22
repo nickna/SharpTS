@@ -5,7 +5,7 @@ namespace SharpTS.TypeSystem;
 public partial class TypeChecker
 {
     private int _constrainedCallbackReturnWideningDepth;
-    private TypeInfo WidenFreshArrayTuple(Expr.ArrayLiteral literal, TypeInfo.Tuple tuple)
+    private TypeInfo.Tuple WidenFreshArrayTuple(Expr.ArrayLiteral literal, TypeInfo.Tuple tuple)
     {
         if (tuple.IsReadonly || literal.Elements.Any(element => element is Expr.Spread) ||
             literal.Elements.Count != tuple.Elements.Count) return tuple;

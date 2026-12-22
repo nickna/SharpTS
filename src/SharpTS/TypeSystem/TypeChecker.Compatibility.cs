@@ -1005,6 +1005,8 @@ public partial class TypeChecker
         // to the separate async-iterator hierarchy and is not a sync Iterator.
         if (expected is TypeInfo.Iterator expIter)
         {
+            if (!expIter.IsProtocolOnly && actual is TypeInfo.Iterator { IsProtocolOnly: true })
+                return false;
             if ((actual switch
                 {
                     TypeInfo.Iterator it => it.ElementType,
@@ -1022,7 +1024,8 @@ public partial class TypeChecker
             // since #456 do not regress, while a real element mismatch is now rejected. Dedicated iterator
             // records are invisible to GetMemberType, so only genuine structural objects reach here.
             if (TryGetStructuralIteratorElement(actual, out var structuralIterElem))
-                return IsCompatible(expIter.ElementType, structuralIterElem);
+                return IsCompatible(expIter.ElementType, structuralIterElem) &&
+                    (expIter.IsProtocolOnly || SatisfiesIteratorObject(expIter, actual));
             // Not an iterator-shaped source: fall through to the remaining (ultimately rejecting) rules.
         }
 

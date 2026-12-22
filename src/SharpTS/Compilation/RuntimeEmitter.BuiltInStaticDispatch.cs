@@ -122,6 +122,10 @@ public partial class RuntimeEmitter
             EmitTypeGuard(_types.IEnumeratorOfObject, skipIterator);
             EmitNamedLookup("from", inputs.IteratorHelpers.From, 1);
             EmitNamedLookup("concat", concat, 0);
+            if (inputs.IteratorHelpers.Zip is { } zip)
+                EmitNamedLookup("zip", zip, 1);
+            if (inputs.IteratorHelpers.ZipKeyed is { } zipKeyed)
+                EmitNamedLookup("zipKeyed", zipKeyed, 1);
             il.MarkLabel(skipIterator);
         }
 
