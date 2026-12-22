@@ -21,9 +21,20 @@ public partial class TypeChecker
         using var invocationAttempt = BeginEditorInvocation(call, EditorInvocationKind.Call, call.Arguments);
         ForgetSourceMemberCall(call);
         TypeInfo result = CheckCallCore(call, contextualResultType);
+        // Promise.resolve(1) infers Promise<number>. Explicit literal type
+        // arguments and const assertions keep their narrower type.
+        if (result is TypeInfo.Promise promise && _promiseResolve != null &&
+            call.Arguments is [Expr.Literal] && call.TypeArgs is not { Count: > 0 } &&
+            ReferenceEquals(_typeMap.Get(call.Callee), _promiseResolve))
+            result = new TypeInfo.Promise(WidenLiteralType(promise.ValueType));
         result = ApplyImmediateArrowValueFlow(call, result);
         // A selected signature may retain the original shape of a merged declaration.
         result = RefreshCompletedInterfaceBinding(result);
+        // Non-generic guards retain the predicate on the callee for narrowing.
+        // Reading the call as a value produces a boolean.
+        if (result is TypeInfo.TypePredicate { IsAssertion: false } &&
+            _typeMap.Get(call.Callee) is TypeInfo.Function { ReturnType: TypeInfo.TypePredicate })
+            result = TypeInfo.Primitive.Boolean;
         if (OptionalCallCanShortCircuit(call))
         {
             result = CreateUnion(result, TypeInfo.Undefined.Shared);
@@ -62,6 +73,22 @@ public partial class TypeChecker
         if (TryGetOptionalMemberCallType(call.Callee, out var presentMemberType))
             sourceCalleeType = presentMemberType;
         TypeInfo calleeType = IndexedCallableConstraint(sourceCalleeType);
+        // Identify the actual static function, even when passed through an alias.
+        // A user-defined Iterator or an unrelated .concat uses ordinary call checking.
+        if (calleeType is TypeInfo.Function or TypeInfo.GenericFunction)
+        {
+            if (ReferenceEquals(calleeType, _iteratorConcat))
+                return CheckIteratorConcat(call);
+            if (ReferenceEquals(calleeType, _iteratorFrom))
+            {
+                var input = call.Arguments.Count > 0 ? CheckExpr(call.Arguments[0]) : TypeInfo.Any.Shared;
+                for (int i = 1; i < call.Arguments.Count; i++)
+                    CheckExpr(call.Arguments[i]);
+                if (call.Arguments.FirstOrDefault() is Expr.ArrayLiteral)
+                    input = WidenLiteralType(input);
+                return new TypeInfo.Iterator(TryGetIterableElementType(input, out var element) ? element : TypeInfo.Any.Shared);
+            }
+        }
         if (call.Callee is Expr.Get extensionGet &&
             calleeType is not (TypeInfo.Function or TypeInfo.OverloadedFunction or
                 TypeInfo.GenericFunction) &&
@@ -223,9 +250,13 @@ public partial class TypeChecker
                 argTypes = ContextualFreshCallArguments(call.Arguments, argTypes, instFunc.ParamTypes, instFunc.HasRestParam, publish: true);
                 // An explicit instantiation establishes the callback property's assignment
                 // context. Conflicting inferred sibling candidates retain argument diagnostics.
+                bool keyed = ReferenceEquals(genericFunc, _promiseAllKeyed) ||
+                    ReferenceEquals(genericFunc, _promiseAllSettledKeyed);
                 CheckInstantiatedGenericCallArguments(call, instFunc, argTypes,
                     reportCallbackProperties: call.TypeArgs is { Count: > 0 },
-                    enforceArity: genericTupleOriginal is not null || genericFunc.WrittenCallSignature is not null);
+                    enforceArity: keyed || genericTupleOriginal is not null || genericFunc.WrittenCallSignature is not null);
+                if (keyed)
+                    instFunc = CompleteKeyedPromiseSignature(instFunc, ReferenceEquals(genericFunc, _promiseAllSettledKeyed));
                 RecordEditorInvocationInstantiation(originalSignature, instFunc);
                 RecordEditorInvocationSelection(originalSignature, instFunc);
                 return instFunc.ReturnType;
@@ -665,7 +696,7 @@ public partial class TypeChecker
     /// callable resolution: bare-identifier globals (console.*, Symbol, BigInt, Date,
     /// Error family, parseInt/parseFloat/isNaN/isFinite/eval, timers, queueMicrotask,
     /// the __objectRest/__arrayDestructure desugaring helpers) and namespace statics
-    /// (Object/Array/Map/JSON/Number/Date/Buffer/AbortSignal/Response/String/Iterator).
+    /// (Object/Array/Map/JSON/Number/Date/Buffer/AbortSignal/Response/String).
     /// Returns <c>true</c> with <paramref name="result"/> set when the call is one of
     /// these; <c>false</c> (leaving the general path to run) otherwise. Extracted from
     /// CheckCall (#1140); no behaviour change.
@@ -839,6 +870,7 @@ public partial class TypeChecker
         if (call.Callee is Expr.Get jsonGet &&
             jsonGet.Object is Expr.Variable jsonVar &&
             jsonVar.Name.Lexeme == "JSON" &&
+            (jsonGet.Name.Lexeme != "parse" || AllowEs2026Fallbacks) &&
             ReferenceEquals(_environment.GetValueBinding("JSON"), _defaultLibraryJsonBinding))
         {
             var methodType = BuiltInTypes.GetJSONStaticMethodType(jsonGet.Name.Lexeme);
@@ -927,19 +959,6 @@ public partial class TypeChecker
             {
                 foreach (var arg in call.Arguments) CheckExpr(arg);
                 { result = stringMethodType.ReturnType; return true; }
-            }
-        }
-
-        // Handle Iterator.from()
-        if (call.Callee is Expr.Get iterGet &&
-            iterGet.Object is Expr.Variable iterVar &&
-            iterVar.Name.Lexeme == "Iterator")
-        {
-            var methodType = BuiltInTypes.GetIteratorStaticMethodType(iterGet.Name.Lexeme);
-            if (methodType is TypeInfo.Function iterMethodType)
-            {
-                foreach (var arg in call.Arguments) CheckExpr(arg);
-                { result = iterMethodType.ReturnType; return true; }
             }
         }
 

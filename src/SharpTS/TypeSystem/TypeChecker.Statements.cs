@@ -430,7 +430,7 @@ public partial class TypeChecker
                         // The parser's iterator-normalization wrapper preserves a fresh array's
                         // syntax for widening, but retained iterables keep the normalized carrier.
                         Expr wideningSource = stmt.DestructuringSource == DestructuringSourceKind.Array &&
-                            initializer is Expr.Call { Arguments: [var source] } &&
+                            initializer is Expr.Call { Arguments: [.., var source] } &&
                             UnwrapTransparentForWidening(source) is Expr.ArrayLiteral ? source : initializer;
                         initializerType = WidenClassFieldInitializerType(wideningSource, initializerType);
                     }

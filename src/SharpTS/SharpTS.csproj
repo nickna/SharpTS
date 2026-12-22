@@ -141,6 +141,7 @@
        TypeScript alone. -->
   <ItemGroup>
     <InternalsVisibleTo Include="SharpTS.Tests" />
+    <InternalsVisibleTo Include="SharpTS.TypeScriptConformance" />
     <InternalsVisibleTo Include="SharpTS.DebugAdapter" />
   </ItemGroup>
 
@@ -156,12 +157,14 @@
     <EmbeddedResource Include="stdlib\npm\react-dom\*.ts"
                       LogicalName="SharpTS.stdlib.npm.react-dom.%(Filename)%(Extension)" />
     <None Remove="stdlib\**\*.ts" />
-    <!-- TypeScript 6.0.3 declaration libraries are the checker contract.  They
-         describe types only; SharpTS's C# runtime implementations remain
-         unchanged. -->
+    <!-- Keep the reference corpus's 6.0.3 declarations isolated from the
+         7.1.2 program libraries. Neither requires an installed TypeScript. -->
     <EmbeddedResource Include="Modules\TypeScriptLibResources\lib*.d.ts"
                       LogicalName="SharpTS.TypeScriptLib.%(Filename)%(Extension)" />
     <None Remove="Modules\TypeScriptLibResources\lib*.d.ts" />
+    <EmbeddedResource Include="Modules\TypeScriptLibResources71\lib*.d.ts"
+                      LogicalName="SharpTS.TypeScriptLib71.%(Filename)%(Extension)" />
+    <None Remove="Modules\TypeScriptLibResources71\lib*.d.ts" />
   </ItemGroup>
 
 

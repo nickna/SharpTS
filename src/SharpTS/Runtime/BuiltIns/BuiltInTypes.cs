@@ -1085,16 +1085,19 @@ public static class BuiltInTypes
     }
 
     /// <summary>
-    /// Type signatures for static methods on the Iterator namespace.
+    /// Static signatures for the execution-oriented checker when no declarations
+    /// supply an Iterator constructor. Keep the same methods through aliases.
     /// </summary>
-    public static TypeInfo? GetIteratorStaticMethodType(string name)
-    {
-        return name switch
+    internal static readonly TypeInfo.Record IteratorConstructor = new(
+        new Dictionary<string, TypeInfo>
         {
-            "from" => new TypeInfo.Function([AnyType], new TypeInfo.Iterator(AnyType)),
-            _ => null
-        };
-    }
+            ["from"] = new TypeInfo.Function([AnyType], new TypeInfo.Iterator(AnyType)),
+            ["concat"] = new TypeInfo.Function([new TypeInfo.Array(AnyType)],
+                new TypeInfo.Iterator(AnyType), RequiredParams: 0, HasRestParam: true)
+        }.ToFrozenDictionary());
+
+    public static TypeInfo? GetIteratorStaticMethodType(string name) =>
+        IteratorConstructor.Fields.GetValueOrDefault(name);
 
     // ==================== APPARENT MEMBERS OF DECOMPOSABLE BUILT-INS (#512) ====================
     //

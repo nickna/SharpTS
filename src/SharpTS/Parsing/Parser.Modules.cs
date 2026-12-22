@@ -26,8 +26,9 @@ public partial class Parser
         if (Check(TokenType.STRING))
         {
             string path = (string)Consume(TokenType.STRING, "Expect module path.").Literal!;
+            var attributes = ParseImportAttributes();
             ConsumeSemicolon("Expect ';' after import.");
-            return new Stmt.Import(keyword, null, null, null, path, isTypeOnlyImport);
+            return new Stmt.Import(keyword, null, null, null, path, isTypeOnlyImport, attributes);
         }
 
         Token? defaultImport = null;
@@ -74,9 +75,61 @@ public partial class Parser
 
         Consume(TokenType.FROM, "Expect 'from' after import specifiers.");
         string modulePath = (string)Consume(TokenType.STRING, "Expect module path string.").Literal!;
+        var importAttributes = ParseImportAttributes();
         ConsumeSemicolon("Expect ';' after import declaration.");
 
-        return new Stmt.Import(keyword, namedImports, defaultImport, namespaceImport, modulePath, isTypeOnlyImport);
+        return new Stmt.Import(keyword, namedImports, defaultImport, namespaceImport, modulePath, isTypeOnlyImport, importAttributes);
+    }
+
+    // Import and re-export clauses are lists of string-valued attributes.
+    // Ambient modules use a type literal with string literal property types.
+    private IReadOnlyDictionary<string, string>? ParseImportAttributes(bool ambient = false)
+    {
+        if (!Match(TokenType.WITH)) return null;
+        if (!Match(TokenType.LEFT_BRACE)) throw new ParseError("'{' expected.", "TS1005");
+
+        var attributes = new Dictionary<string, string>(StringComparer.Ordinal);
+        while (!Check(TokenType.RIGHT_BRACE) && !IsAtEnd())
+        {
+            if (ambient && Check(TokenType.READONLY) && IsPropertyNameStart(PeekNext().Type))
+                throw new ParseError("An import attributes property cannot have a 'readonly' modifier.", "TS1558");
+            if (ambient && (Check(TokenType.LEFT_PAREN) ||
+                (Check(TokenType.LEFT_BRACKET) && PeekAt(2).Type == TokenType.COLON)))
+                throw new ParseError("An import attributes type may only contain property signatures.", "TS1552");
+            if (!Check(TokenType.STRING) && !IsIdentifierOrKeyword(Peek().Type))
+                throw ambient
+                    ? new ParseError("An import attributes property must have a string literal or identifier name.", "TS1554")
+                    : new ParseError("Identifier or string literal expected.", "TS1478");
+
+            Token name = ConsumePropertyNameOrLiteral("Expect import attribute name.");
+            if (ambient && Check(TokenType.QUESTION))
+                throw new ParseError("An import attributes property cannot be optional.", "TS1556");
+            if (ambient && (Check(TokenType.LEFT_PAREN) || Check(TokenType.LESS)))
+                throw new ParseError("An import attributes type may only contain property signatures.", "TS1552");
+            if (!Match(TokenType.COLON))
+                throw ambient
+                    ? new ParseError("An import attributes property must have a type annotation.", "TS1553")
+                    : new ParseError("':' expected.", "TS1005");
+
+            if (!Check(TokenType.STRING) ||
+                (ambient && PeekNext().Type is TokenType.PIPE or TokenType.AMPERSAND or TokenType.LEFT_BRACKET))
+                throw ambient
+                    ? new ParseError("An import attributes property must have a string literal type annotation.", "TS1555")
+                    : new ParseError("Import attribute values must be string literal expressions.", "TS2858");
+
+            string value = (string)Advance().Literal!;
+            // TypeScript resolves repeated import keys using the last value.
+            // Repeated property declarations in the ambient type are errors.
+            if (ambient && attributes.ContainsKey(name.Lexeme))
+                RecordErrorAt(name.Line, $"Duplicate identifier '{name.Lexeme}'.", "TS2300");
+            attributes[name.Lexeme] = value;
+            if (ambient)
+                ConsumeInterfaceMemberSeparator();
+            else if (!Match(TokenType.COMMA) && !Check(TokenType.RIGHT_BRACE) && !IsAtEnd())
+                throw new ParseError("',' expected.", "TS1005");
+        }
+        if (!Match(TokenType.RIGHT_BRACE)) throw new ParseError("'}' expected.", "TS1005");
+        return attributes;
     }
 
     /// <summary>
@@ -328,9 +381,10 @@ public partial class Parser
                 }
             }
 
+            var attributes = fromPath is null || HasLineTerminatorBeforeCurrent() ? null : ParseImportAttributes();
             ConsumeSemicolon("Expect ';' after export.");
             return new Stmt.Export(keyword, null, namedExports, null, fromPath,
-                IsDefaultExport: false, IsTypeOnly: isTypeOnlyExport);
+                IsDefaultExport: false, IsTypeOnly: isTypeOnlyExport, ImportAttributes: attributes);
         }
 
         // export * from './module' (re-export all) or
@@ -347,11 +401,12 @@ public partial class Parser
             }
             Consume(TokenType.FROM, "Expect 'from' after '*'.");
             string fromPath = (string)Consume(TokenType.STRING, "Expect module path.").Literal!;
+            var attributes = HasLineTerminatorBeforeCurrent() ? null : ParseImportAttributes();
             ConsumeSemicolon("Expect ';' after export.");
 
             // Represent as export with null named exports and a fromPath (meaning all)
             return new Stmt.Export(keyword, null, null, null, fromPath, IsDefaultExport: false,
-                NamespaceExportName: namespaceExportName, IsTypeOnly: isTypeOnlyExport);
+                NamespaceExportName: namespaceExportName, IsTypeOnly: isTypeOnlyExport, ImportAttributes: attributes);
         }
 
         // export import X = Namespace.Member (re-export alias)

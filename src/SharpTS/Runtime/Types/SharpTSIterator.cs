@@ -1,3 +1,4 @@
+using SharpTS.Runtime.Exceptions;
 using SharpTS.TypeSystem;
 
 namespace SharpTS.Runtime.Types;
@@ -27,17 +28,17 @@ public class SharpTSIterator : ITypeCategorized
     /// <summary>
     /// Gets the underlying enumerable for for...of iteration.
     /// </summary>
-    public IEnumerable<object?> Elements => _source;
+    public virtual IEnumerable<object?> Elements => _source;
 
     /// <summary>
     /// Gets an enumerator for manual iteration.
     /// </summary>
-    public IEnumerator<object?> GetEnumerator() => _source.GetEnumerator();
+    public IEnumerator<object?> GetEnumerator() => Elements.GetEnumerator();
 
     /// <summary>
     /// Advances the iterator and returns the next result.
     /// </summary>
-    public SharpTSIteratorResult Next()
+    public virtual SharpTSIteratorResult Next()
     {
         if (_done)
             return new SharpTSIteratorResult(SharpTSUndefined.Instance, true);
@@ -53,7 +54,7 @@ public class SharpTSIterator : ITypeCategorized
     /// <summary>
     /// Closes the iterator and returns the given value.
     /// </summary>
-    public SharpTSIteratorResult Return(object? value)
+    public virtual SharpTSIteratorResult Return(object? value)
     {
         _done = true;
         if (_enumerator is IDisposable d)
@@ -64,11 +65,69 @@ public class SharpTSIterator : ITypeCategorized
     public override string ToString() => "[object Iterator]";
 }
 
-/// <summary>An Array iterator carries its own cursor and its creation realm's prototype.</summary>
-internal sealed class SharpTSArrayIterator(IEnumerable<object?> source, object prototype)
+/// <summary>An iterator with guest properties and its creation realm's prototype.</summary>
+internal abstract class SharpTSIteratorObject(IEnumerable<object?> source, object prototype)
     : SharpTSIterator(source), ISharpTSOwnPropertyObject
 {
     public object? Prototype { get; set; } = prototype;
     private SharpTSObject? _ownProperties;
     SharpTSObject ISharpTSOwnPropertyObject.OwnProperties => _ownProperties ??= new([]);
+}
+
+internal sealed class SharpTSArrayIterator(IEnumerable<object?> source, object prototype)
+    : SharpTSIteratorObject(source, prototype);
+
+/// <summary>All consumers of a helper share a single, non-reentrant cursor.</summary>
+internal sealed class SharpTSIteratorHelper(IEnumerable<object?> source, object prototype, SharpTSIterator? underlying = null)
+    : SharpTSIteratorObject(source, prototype)
+{
+    private bool _running;
+
+    public override IEnumerable<object?> Elements
+    {
+        get
+        {
+            bool active = false;
+            try
+            {
+                while (true)
+                {
+                    active = false;
+                    var step = Next();
+                    if (step.Done) yield break;
+                    active = true;
+                    yield return step.Value;
+                }
+            }
+            finally
+            {
+                if (active) Return(SharpTSUndefined.Instance);
+            }
+        }
+    }
+
+    public override SharpTSIteratorResult Next() => Resume(close: false);
+    public override SharpTSIteratorResult Return(object? value) => Resume(close: true);
+
+    private SharpTSIteratorResult Resume(bool close)
+    {
+        if (_running)
+            throw new ThrowException(new SharpTSTypeError("Iterator helper is already running"));
+        _running = true;
+        try
+        {
+            // Before the first pull, map/take already own the source iterator
+            // but their enumerator has no finally block to close it yet.
+            var initialSource = underlying;
+            underlying = null;
+            if (!close) return base.Next();
+            var result = base.Return(SharpTSUndefined.Instance);
+            initialSource?.Return(SharpTSUndefined.Instance);
+            return result;
+        }
+        finally
+        {
+            _running = false;
+        }
+    }
 }

@@ -2299,6 +2299,7 @@ public partial class Interpreter
 
         // Load and execute the module
         ParsedModule module = _moduleResolver.LoadModule(absolutePath);
+        module.EnsureRuntimeImportsSupported();
 
         // Type check the new module (optional - errors become Promise rejections)
         // Note: Skipping type checking for dynamic imports for flexibility

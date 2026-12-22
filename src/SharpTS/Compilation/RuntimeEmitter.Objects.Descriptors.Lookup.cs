@@ -1018,6 +1018,17 @@ public partial class RuntimeEmitter
         EmitArrayMethodNameCheck("isArray");
         EmitArrayMethodNameCheck("of");
         il.MarkLabel(notArrayTypeLabel);
+        if (_features.UsesIteratorHelpers)
+        {
+            var notIterator = il.DefineLabel();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldtoken, _types.IEnumeratorOfObject);
+            il.Emit(OpCodes.Call, _types.TypeGetTypeFromHandle);
+            il.Emit(OpCodes.Bne_Un, notIterator);
+            EmitArrayMethodNameCheck("from");
+            EmitArrayMethodNameCheck("concat");
+            il.MarkLabel(notIterator);
+        }
     }
 
     // Type receiver stage. Empty entry/fallthrough; matched methods/constants branch

@@ -1540,6 +1540,22 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Br, appendStoredNames);
         il.MarkLabel(notArrayTypeForNamesLabel);
 
+        if (_features.UsesIteratorHelpers)
+        {
+            var notIterator = il.DefineLabel();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldtoken, _types.IEnumeratorOfObject);
+            il.Emit(OpCodes.Call, _types.TypeGetTypeFromHandle);
+            il.Emit(OpCodes.Bne_Un, notIterator);
+            AddOwnName("length");
+            AddOwnName("name");
+            AddOwnName("prototype");
+            AddOwnName("from");
+            AddOwnName("concat");
+            il.Emit(OpCodes.Br, appendStoredNames);
+            il.MarkLabel(notIterator);
+        }
+
         // System.Double Type → JS Number constructor own static names.
         var notNumberTypeForNamesLabel = il.DefineLabel();
         il.Emit(OpCodes.Ldarg_0);

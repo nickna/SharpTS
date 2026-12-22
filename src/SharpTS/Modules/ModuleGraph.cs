@@ -42,10 +42,17 @@ internal sealed class ModuleGraph(
             JsxOptions = jsxOptions,
         };
 
-        // Imports in the entry graph may resolve to ambient declarations.
+        // DeclarationFiles contains automatic type packages. A project's own
+        // .d.ts inputs from files/include are roots and may also declare assets.
+        var declarationRoots = (project?.RootFiles ?? []).Where(ModuleResolver.IsDeclarationFilePath)
+            .ToHashSet(StringComparer.Ordinal);
         var declarations = (project?.DeclarationFiles ?? [])
+            .Union(declarationRoots, StringComparer.Ordinal)
             .Select(path => resolver.LoadModule(path, decoratorMode))
             .ToArray();
+        foreach (var declaration in declarations)
+            if (declarationRoots.Contains(declaration.Path))
+                declaration.ReportDeclarationDiagnostics = true;
         resolver.RegisterAmbientModuleDeclarations(declarations);
         var entry = resolver.LoadProgram(entryPath, decoratorMode);
         return new ModuleGraph(resolver, entry, declarations, decoratorMode);

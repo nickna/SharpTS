@@ -469,10 +469,16 @@ internal static class GlobalFunctionHandlers
         IReadOnlyList<Expr> arguments,
         Interpreter interpreter)
     {
-        var args = new object?[arguments.Count];
-        for (int index = 0; index < args.Length; index++)
-            args[index] = (await evaluateArg(arguments[index])).ToObject();
-        return RuntimeValue.FromBoxed(interpreter.ExecuteArrayBinding(args));
+        // Operation, position and read-value are parser literals. Evaluate only
+        // the live operands, without allocating an argument array per step.
+        if (arguments[0] is not Expr.Literal { Value: string operation })
+            throw new InvalidOperationException("Expected an array binding operation.");
+        var state = arguments.Count > 1 ? (await evaluateArg(arguments[1])).ToObject() : null;
+        if (operation == "next" && arguments[2] is Expr.Literal { Value: double index }
+            && arguments[3] is Expr.Literal { Value: bool readValue })
+            return interpreter.ReadArrayBinding(state!, (long)index, readValue);
+        var source = operation == "start" ? (await evaluateArg(arguments[2])).ToObject() : null;
+        return RuntimeValue.FromBoxed(interpreter.ExecuteArrayBinding(operation, state, source));
     }
 
     private static async ValueTask<RuntimeValue> HandleArrayDestructure(

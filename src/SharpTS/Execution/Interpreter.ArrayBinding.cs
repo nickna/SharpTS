@@ -14,26 +14,41 @@ public partial class Interpreter
         internal bool Done;
     }
 
-    internal object? ExecuteArrayBinding(IReadOnlyList<object?> args)
+    internal RuntimeValue ReadArrayBinding(object state, long index, bool readValue)
     {
-        switch ((string)args[0]!)
+        if (state is SharpTSArray array)
+        {
+            // Even an elision advances the native iterator and can run an index getter.
+            if (!array.TryGetPresentDataIndexRV(index, out var value))
+                value = GetArrayIndexValue(array, index);
+            return readValue ? LocalizeBuiltInValue(value) : RuntimeValue.Undefined;
+        }
+        return RuntimeValue.FromBoxed(StepArrayBinding((ArrayBindingCursor)state, readValue));
+    }
+
+    internal object? ExecuteArrayBinding(string operation, object? state, object? source)
+    {
+        switch (operation)
         {
             case "scope": return new List<ArrayBindingCursor>();
             case "start":
             {
-                var scope = (List<ArrayBindingCursor>)args[1]!;
-                object iterator = TryAcquireSyncIterator(args[2])
+                // Unmodified arrays can use positional reads without constructing
+                // an iterator. An exposed iterator prototype may override next or return.
+                if (state is null && source is SharpTSArray array && _arrayIteratorPrototype is null
+                    && !RequiresArrayIteratorProtocol(array))
+                    return array;
+                object iterator = TryAcquireSyncIterator(source)
                     ?? throw new ThrowException(new SharpTSTypeError("source is not iterable"));
                 // A noncallable next fails on stepping, not on acquisition (even []
                 // acquires next before closing, but it does not invoke that value).
                 var cursor = new ArrayBindingCursor(iterator, GetPropertyValue(iterator, "next"));
-                scope.Add(cursor);
+                ((List<ArrayBindingCursor>?)state)?.Add(cursor);
                 return cursor;
             }
-            case "next": return StepArrayBinding((ArrayBindingCursor)args[1]!, (bool)args[3]!);
             case "rest":
             {
-                var cursor = (ArrayBindingCursor)args[1]!;
+                var cursor = (ArrayBindingCursor)state!;
                 var result = new List<object?>();
                 while (!cursor.Done)
                 {
@@ -42,9 +57,11 @@ public partial class Interpreter
                 }
                 return new SharpTSArray(result);
             }
-            case "close": CloseArrayBinding((ArrayBindingCursor)args[1]!, false); break;
-            case "abort": CloseArrayBindingScope((List<ArrayBindingCursor>)args[1]!, true); break;
-            case "finish": CloseArrayBindingScope((List<ArrayBindingCursor>)args[1]!, false); break;
+            case "close":
+                if (state is ArrayBindingCursor active) CloseArrayBinding(active, false);
+                break;
+            case "abort": CloseArrayBindingScope((List<ArrayBindingCursor>)state!, true); break;
+            case "finish": CloseArrayBindingScope((List<ArrayBindingCursor>)state!, false); break;
             default: throw new InvalidOperationException("Unknown array binding operation");
         }
         return SharpTSUndefined.Instance;

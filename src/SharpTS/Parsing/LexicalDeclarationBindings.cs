@@ -34,10 +34,9 @@ internal static class LexicalDeclarationBindings
                 if (statement is Stmt.Expression) continue;
                 if (statement is Stmt.Sequence { ParameterName: null } sequence)
                 {
-                    // Only flat groups of lexical declarations can skip the
-                    // general declaration reservation and hoisting pass.
+                    // Lowered iterator steps and closes have no bindings to reserve.
                     foreach (var declaration in sequence.Statements)
-                        if (!AddBinding(declaration)) return null;
+                        if (declaration is not Stmt.Expression && !AddBinding(declaration)) return null;
                 }
                 else if (!AddBinding(statement)) return null;
             }

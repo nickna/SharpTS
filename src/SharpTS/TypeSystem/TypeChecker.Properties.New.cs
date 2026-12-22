@@ -16,6 +16,30 @@ public partial class TypeChecker
 {
     private readonly Dictionary<string, BindingSymbol> _defaultLibraryTypedArrayBindings = new(StringComparer.Ordinal);
 
+    // An ordinary array literal combines the types of both entry positions.
+    // Keep the key and value candidates separate for Map and WeakMap inference.
+    private (TypeInfo Key, TypeInfo Value)? InferMapEntryTypes(Expr entries, TypeInfo input)
+    {
+        if (UnwrapTransparentForWidening(entries) is Expr.ArrayLiteral { Elements.Count: > 0 } pairs)
+        {
+            TypeInfo keys = TypeInfo.Never.Shared, values = TypeInfo.Never.Shared;
+            foreach (var pair in pairs.Elements)
+            {
+                if (pair is not Expr.ArrayLiteral { Elements: [var key, var value] } ||
+                    key is Expr.Spread || value is Expr.Spread ||
+                    _typeMap.Get(key) is not { } keyType || _typeMap.Get(value) is not { } valueType)
+                    return null;
+                keys = CreateUnion(keys, WidenLiteralType(keyType));
+                values = CreateUnion(values, WidenLiteralType(valueType));
+            }
+            return (keys, values);
+        }
+        if (TryGetIterableElementType(input, out var element) &&
+            element is TypeInfo.Tuple { ElementTypes: [var k, var v] })
+            return (k, v);
+        return null;
+    }
+
     private bool IsIntrinsicErrorConstructor(string name) =>
         BuiltInNames.IsErrorTypeName(name) &&
         (_environment.GetValueBinding(name) is not { } binding ||
@@ -254,11 +278,7 @@ public partial class TypeChecker
                 throw new TypeCheckException("Map constructor accepts at most 1 argument.", tsCode: "TS2554");
             }
 
-            // Validate argument if provided
-            foreach (var arg in newExpr.Arguments)
-            {
-                CheckExpr(arg);
-            }
+            var input = newExpr.Arguments is [var entries] ? CheckExpr(entries) : null;
 
             // Determine key and value types from type arguments or default to any
             TypeInfo keyType = TypeInfo.Any.Shared;
@@ -272,6 +292,10 @@ public partial class TypeChecker
             else if (newExpr.TypeArgs != null && newExpr.TypeArgs.Count != 0)
             {
                 throw new TypeCheckException("Map requires exactly 2 type arguments: Map<K, V>", tsCode: "TS2314");
+            }
+            else if (input is not null && InferMapEntryTypes(newExpr.Arguments[0], input) is { } inferred)
+            {
+                (keyType, valueType) = inferred;
             }
 
             return new TypeInfo.Map(keyType, valueType);
@@ -346,6 +370,8 @@ public partial class TypeChecker
                 // checked independently even when their types differ.
                 var pair = TypeInfo.Tuple.FromTypes([keyType, valueType], 2, isReadonly: true);
                 var input = CheckExprWithContext(entries, new TypeInfo.Array(pair));
+                if (newExpr.TypeArgs is not { Count: > 0 } && InferMapEntryTypes(entries, input) is { } inferred)
+                    (keyType, valueType) = inferred;
                 if (!IsTypeOfKind(input, t => t is TypeInfo.Null or TypeInfo.Undefined or TypeInfo.Never ||
                     t is TypeInfo.Tuple tuple && tuple.ElementTypes.All(item => IsCompatible(pair, item)) ||
                     TryGetIterableElementType(t, out var element) && IsCompatible(pair, element)))

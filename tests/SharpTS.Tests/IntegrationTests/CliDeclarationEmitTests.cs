@@ -115,6 +115,70 @@ public class CliDeclarationEmitTests
     }
 
     [Fact]
+    public void DeclarationEmitRoundTripsAttributeSelectedAmbientDefaultsAndReExports()
+    {
+        using var dir = CliTestHelper.CreateTempDirectory();
+        dir.CreateFile("src/assets.ts", """
+            declare module "*" with { type: "text" } {
+                const text: string;
+                export default text;
+            }
+            declare module "*" with { type: "bytes" } {
+                const bytes: Uint8Array;
+                export default bytes;
+            }
+            """);
+        dir.CreateFile("src/index.ts", """
+            import text from "./asset" with { type: "text", "x-mode": "raw" };
+            export { text };
+            export { default as bytes } from "./asset" with { type: "bytes" };
+            """);
+        dir.CreateFile("tsconfig.json", """
+            {
+                "files": ["src/index.ts", "src/assets.ts"],
+                "compilerOptions": {
+                    "declaration": true,
+                    "emitDeclarationOnly": true,
+                    "rootDir": "src",
+                    "declarationDir": "types",
+                    "module": "esnext",
+                    "target": "esnext",
+                    "strict": true
+                }
+            }
+            """);
+        var result = CliTestHelper.RunCli("-p .", dir.Path);
+        Assert.True(result.ExitCode == 0, result.StandardOutput + result.StandardError);
+        string declarations = File.ReadAllText(dir.GetPath("types/assets.d.ts"));
+        Assert.Contains("""declare module "*" with { type: "text" }""", declarations);
+        Assert.Contains("const text: string;", declarations);
+        Assert.Contains("export default text;", declarations);
+        Assert.Contains("""declare module "*" with { type: "bytes" }""", declarations);
+        Assert.Contains("export default bytes;", declarations);
+        string index = File.ReadAllText(dir.GetPath("types/index.d.ts"));
+        Assert.Contains("""import text from "./asset" with { type: "text", "x-mode": "raw" };""", index);
+        Assert.Contains("""export { default as bytes } from "./asset" with { type: "bytes" };""", index);
+
+        dir.CreateFile("recheck.json", """
+            {
+                "files": ["types/assets.d.ts", "types/index.d.ts", "consumer.ts"],
+                "compilerOptions": { "strict": true, "noEmit": true, "module": "esnext", "target": "esnext" }
+            }
+            """);
+        dir.CreateFile("consumer.ts", """
+            import { text, bytes } from "./types/index";
+            const s: string = text;
+            const b: Uint8Array = bytes;
+            """);
+        var rechecked = CliTestHelper.RunCli("-p recheck.json", dir.Path);
+        Assert.True(rechecked.ExitCode == 0, rechecked.StandardOutput + rechecked.StandardError);
+        File.AppendAllText(dir.GetPath("consumer.ts"), "\nconst wrong: string = bytes;");
+        var invalid = CliTestHelper.RunCli("-p recheck.json", dir.Path);
+        Assert.NotEqual(0, invalid.ExitCode);
+        Assert.Contains("is not assignable to type 'string'", invalid.StandardOutput + invalid.StandardError);
+    }
+
+    [Fact]
     public void ProjectDeclarationEmitUsesRootDirAndDeclarationDir()
     {
         using var dir = CliTestHelper.CreateTempDirectory();

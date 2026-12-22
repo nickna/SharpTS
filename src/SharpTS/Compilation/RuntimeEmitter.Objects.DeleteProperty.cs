@@ -686,6 +686,7 @@ public partial class RuntimeEmitter
             foreach (var (constructor, names) in new (Type?, string[])[]
             {
                 (_types.IListOfObject, ["from", "fromAsync", "isArray", "of"]),
+                (_features.UsesIteratorHelpers ? _types.IEnumeratorOfObject : null, ["from", "concat"]),
                 (_types.Double, ["isFinite", "isInteger", "isNaN", "isSafeInteger", "parseFloat", "parseInt"]),
                 (_types.String, ["fromCharCode", "fromCodePoint", "raw"]),
                 (inputs.DateConstructor, ["now", "UTC", "parse"])

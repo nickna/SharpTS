@@ -1212,6 +1212,10 @@ public partial class RuntimeEmitter
         );
         runtime.Invocation.CompleteEmission();
         var arrayIteratorType = DefineArrayIteratorType(moduleBuilder);
+        var iteratorHelperLookup = _features.UsesIteratorHelpers
+            ? typeBuilder.DefineMethod("LookupIteratorHelper", MethodAttributes.Private | MethodAttributes.Static,
+                _types.Object, [_types.Object, _types.String])
+            : null;
         var arrayIteratorNext = _features.UsesVm || _features.UsesArrayMethodValues || _features.UsesReflect
             ? EmitCapturedNativeIteratorNext(typeBuilder,
                 new NativeIteratorNextInputs(runtime.Errors, runtime.FunctionAttributes, runtime.Sentinels.UndefinedInstance),
@@ -1224,6 +1228,7 @@ public partial class RuntimeEmitter
                 runtime.ArrayOperations,
                 arrayIteratorType,
                 arrayIteratorNext,
+                iteratorHelperLookup,
                 runtime.FunctionConstruction.GetOrCreate,
                 runtime.FunctionBindings.BoundType,
                 runtime.Dates,
@@ -1407,6 +1412,7 @@ public partial class RuntimeEmitter
             new GetPropertyInputs(
                 runtime.ClassDefinitions,
                 runtime.ClassInitialization,
+                runtime.GeneratorPrototypes,
                 runtime.Abort,
                 runtime.Arguments.Type,
                 runtime.ArrayBuffer,
@@ -1684,6 +1690,8 @@ public partial class RuntimeEmitter
                 runtime.FunctionValues.Type,
                 DateType: runtime.Dates.Implementation?.Type,
                 Uint8ArrayType: runtime.TypedArrays.Implementation?.Uint8ArrayType,
+                MapType: runtime.Map is null ? null : _types.DictionaryObjectObject,
+                WeakMapType: runtime.WeakMap is null ? null : _types.ConditionalWeakTableObjectObject,
                 NativeProxyRejection: runtime.ReflectedMethods.NativeProxyRejection
             )
         );
@@ -1942,12 +1950,18 @@ public partial class RuntimeEmitter
         EmitIteratorHelperMethods(
             typeBuilder, moduleBuilder, runtime.IteratorHelpers,
             new IteratorHelperInputs(runtime.Errors, runtime.IteratorWrappers.Ctor,
-                runtime.Invocation.Method, runtime.Booleans.IsTruthy,
+                runtime.Invocation.Method, runtime.Booleans.IsTruthy, runtime.Operators.TypeOf,
                 runtime.Generators, runtime.NumericCoercion.ToNumber, runtime.IteratorProtocol.Close,
                 runtime.Sentinels.UndefinedInstance,
                 new IteratorFromInputs(runtime.Symbols.Iterator, runtime.IteratorProtocol.Function,
                     runtime.Invocation.Method, runtime.ArrayOperations.IteratorCtor,
                     runtime.IteratorWrappers.Ctor, runtime.Sentinels.UndefinedType)));
+        if (iteratorHelperLookup is not null)
+            EmitIteratorConcat(typeBuilder, moduleBuilder,
+                new IteratorConcatInputs(GetCollectionConsumerInputs(runtime), runtime.IteratorHelpers,
+                    runtime.FunctionAttributes, runtime.FunctionConstruction.GetOrCreate,
+                    runtime.Sentinels.UndefinedInstance, runtime.NumericCoercion.ToNumber, runtime.Operators),
+                iteratorHelperLookup);
         runtime.IteratorHelpers.CompleteEmission();
         // Arrays - must come AFTER iterator methods since ConcatArrays/ExpandCallArgs use IterateToList.
         // SetArrayElement* helpers (including Object variant) are emitted earlier, BEFORE SetIndex,
@@ -2451,6 +2465,7 @@ public partial class RuntimeEmitter
                 runtime.FunctionValues.GetMethodInfo,
                 runtime.GeneratorPrototypes.Kind,
                 runtime.GeneratorPrototypes.FunctionPrototype,
+                runtime.GeneratorPrototypes,
                 runtime.ObjectRead.Property,
                 runtime.ObjectFields.Interface,
                 runtime.ReflectedMethods.InvokeUnwrapped,
@@ -3501,6 +3516,7 @@ public partial class RuntimeEmitter
         EmitLookupBuiltInStaticMemberBody(runtime.BuiltInStatics,
             new BuiltInStaticDispatchInputs(
                 runtime.FunctionConstruction.GetOrCreate, runtime.ArrayOperations, runtime.Numbers,
+                runtime.IteratorHelpers,
                 runtime.Strings.FromCharCode, runtime.Strings.FromCodePoint, runtime.Templates.Raw,
                 runtime.ObjectKeys, runtime.ObjectOperations, runtime.ObjectState, runtime.ObjectPrototypes,
                 runtime.ObjectDescriptors, runtime.ObjectOwnProperties.HasOwn,

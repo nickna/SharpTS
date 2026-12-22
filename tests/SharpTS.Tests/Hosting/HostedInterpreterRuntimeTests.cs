@@ -1361,6 +1361,32 @@ public sealed class HostedInterpreterRuntimeTests
     }
 
     [Fact]
+    public void DynamicImportDiscovery_FollowsAwaitedConstantsOnlyThroughTheLibraryPromise()
+    {
+        string entry = Path.GetFullPath("dynamic-import.ts");
+        var resolver = new ModuleResolver(entry, new Dictionary<string, string>
+        {
+            [entry] = """
+                const path = await Promise.resolve('./lazy');
+                const alias = path;
+                await import(await Promise.resolve(alias));
+                let mutable = await Promise.resolve('./mutable');
+                await import(mutable);
+                async function load(Promise: PromiseConstructor) {
+                    await import(await Promise.resolve('./shadowed'));
+                }
+                export {};
+                """,
+        }, TypeScriptProgramOptions.Default);
+        var checker = new TypeChecker();
+        checker.EnableHostedTopLevelAwait();
+        checker.CheckModules(resolver.GetModulesInOrder(resolver.LoadProgram(entry)), resolver);
+
+        Assert.Empty(checker.GetDiagnostics());
+        Assert.Equal("./lazy", Assert.Single(checker.DynamicImportPaths));
+    }
+
+    [Fact]
     public void CompiledHostedTopLevelAwait_InitializesThroughVersionedAbi()
     {
         SharpTSProgram program = CreateProgram(

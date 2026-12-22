@@ -2,8 +2,7 @@ namespace SharpTS.Parsing;
 
 public partial class Parser
 {
-    // Only async loop heads use cursor lowering. The scope owns unfinished nested
-    // iterators until all bindings have completed, including suspended defaults.
+    // A for-await head additionally owns unfinished nested cursors across suspension.
     private Token? _arrayBindingScope;
 
     private static Expr.Call ArrayBindingCall(string operation, int line, params Expr[] arguments) => new(
@@ -11,11 +10,12 @@ public partial class Parser
         new Token(TokenType.RIGHT_PAREN, ")", null, line), null,
         [new Expr.Literal(operation), .. arguments]);
 
-    private Expr ArrayBindingSource(Expr source, int line) => _arrayBindingScope is { } scope
-        ? ArrayBindingCall("start", line, new Expr.Variable(scope), source)
+    private Expr ArrayBindingSource(Expr source, int line, bool incremental) => incremental
+        ? ArrayBindingCall("start", line,
+            _arrayBindingScope is { } scope ? new Expr.Variable(scope) : new Expr.Literal(null), source)
         : MakeArrayDestructureCall(source, line);
 
-    private Expr ArrayBindingElement(Expr source, int index, int line) => _arrayBindingScope is not null
+    private static Expr ArrayBindingElement(Expr source, int index, int line, bool incremental) => incremental
         ? ArrayBindingCall("next", line, source, new Expr.Literal((double)index), new Expr.Literal(true))
         : new Expr.GetIndex(source, new Expr.Literal((double)index));
 
@@ -23,18 +23,12 @@ public partial class Parser
         ? ArrayBindingCall("rest", line, source)
         : MakeSliceCall(source, index, line);
 
-    private void ArrayBindingElision(List<Stmt> statements, Expr source, int index, int line)
-    {
-        if (_arrayBindingScope is not null)
-            statements.Add(new Stmt.Expression(ArrayBindingCall("next", line,
-                source, new Expr.Literal((double)index), new Expr.Literal(false))));
-    }
+    private static void ArrayBindingElision(List<Stmt> statements, Expr source, int index, int line) =>
+        statements.Add(new Stmt.Expression(ArrayBindingCall("next", line,
+            source, new Expr.Literal((double)index), new Expr.Literal(false))) { HasEmptyCompletion = true });
 
-    private void ArrayBindingClose(List<Stmt> statements, Expr source, int line)
-    {
-        if (_arrayBindingScope is not null)
-            statements.Add(new Stmt.Expression(ArrayBindingCall("close", line, source)));
-    }
+    private static void ArrayBindingClose(List<Stmt> statements, Expr source, int line) =>
+        statements.Add(new Stmt.Expression(ArrayBindingCall("close", line, source)) { HasEmptyCompletion = true });
 
     private Stmt GuardArrayBindingHead(Token scope, List<Stmt> statements, int line)
     {
@@ -221,14 +215,11 @@ public partial class Parser
     {
         List<Stmt> statements = [];
 
-        // const temp = __arrayDestructure(initializer);
-        // JS array destructuring follows the iterator protocol, not positional
-        // indexing. The wrapper normalizes non-indexable iterables (generators,
-        // Set, Map, typed arrays, Buffers, strings, objects with [Symbol.iterator])
-        // into an array so the index access below is spec-correct (#685/#1288);
-        // arrays/tuples pass through unchanged to keep the fast index path.
+        // A fixed pattern consumes exactly its requested steps, then closes an
+        // unfinished iterator. Rest patterns collect all remaining elements.
+        bool incremental = _arrayBindingScope is not null || pattern.Elements.LastOrDefault()?.Pattern is not RestPattern;
         Token temp = GenerateTempVar(pattern.Line);
-        Expr normalizedInit = ArrayBindingSource(initializer, pattern.Line);
+        Expr normalizedInit = ArrayBindingSource(initializer, pattern.Line, incremental);
         // Carry the pattern's shape as a contextual type so a mixed array-literal source (`[[7], 8]`)
         // infers as a tuple instead of an array — otherwise `temp[0]` is a non-indexable union and a
         // nested pattern (`[m]`) fails to type-check (#783). Erased at runtime.
@@ -241,7 +232,7 @@ public partial class Parser
         {
             if (element.IsHole)
             {
-                ArrayBindingElision(statements, new Expr.Variable(temp), index, pattern.Line);
+                if (incremental) ArrayBindingElision(statements, new Expr.Variable(temp), index, pattern.Line);
                 index++;
                 continue;
             }
@@ -254,8 +245,7 @@ public partial class Parser
                 break; // Rest must be last
             }
 
-            // Read temp[index].
-            Expr accessExpr = ArrayBindingElement(new Expr.Variable(temp), index, pattern.Line);
+            Expr accessExpr = ArrayBindingElement(new Expr.Variable(temp), index, pattern.Line, incremental);
 
             // Apply an element's undefined-only default before entering its binding.
             // The shared helper spills the source read once and evaluates the default lazily.
@@ -280,7 +270,7 @@ public partial class Parser
             index++;
         }
 
-        ArrayBindingClose(statements, new Expr.Variable(temp), pattern.Line);
+        if (incremental) ArrayBindingClose(statements, new Expr.Variable(temp), pattern.Line);
         return new Stmt.Sequence(statements);
     }
 
@@ -476,9 +466,9 @@ public partial class Parser
 
     private void LowerArrayAssignmentTarget(Expr.ArrayLiteral arr, Expr source, List<Stmt> stmts, int line, bool underDefault = false)
     {
-        // _srcN = __arrayDestructure(source) — normalize any iterable to an indexable array (#685).
+        bool incremental = _arrayBindingScope is not null || arr.Elements.LastOrDefault() is not Expr.Spread;
         Token srcTemp = GenerateTempVar(line);
-        stmts.Add(new Stmt.Var(srcTemp, null, ArrayBindingSource(source, line),
+        stmts.Add(new Stmt.Var(srcTemp, null, ArrayBindingSource(source, line, incremental),
             DestructuringSource: DestructuringSourceKind.Array));
         Expr src = new Expr.Variable(srcTemp);
 
@@ -486,7 +476,7 @@ public partial class Parser
         {
             if (arr.IsHole(i))
             {
-                ArrayBindingElision(stmts, src, i, line);
+                if (incremental) ArrayBindingElision(stmts, src, i, line);
                 continue;
             }
             Expr element = PreserveArrayAssignmentElement(Unwrap(arr.Elements[i]), stmts, line);
@@ -498,9 +488,9 @@ public partial class Parser
                 break;
             }
 
-            LowerElementWithDefault(element, ArrayBindingElement(src, i, line), stmts, line, underDefault);
+            LowerElementWithDefault(element, ArrayBindingElement(src, i, line, incremental), stmts, line, underDefault);
         }
-        ArrayBindingClose(stmts, src, line);
+        if (incremental) ArrayBindingClose(stmts, src, line);
     }
 
     private void LowerObjectAssignmentTarget(Expr.ObjectLiteral obj, Expr source, List<Stmt> stmts, int line, bool underDefault = false)

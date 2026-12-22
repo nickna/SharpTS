@@ -15,6 +15,7 @@ public partial class RuntimeEmitter
         ConstructorInfo WrapperCtor,
         MethodInfo InvokeMethod,
         MethodInfo IsTruthy,
+        MethodInfo TypeOf,
         EmittedGeneratorRuntime Generators,
         MethodInfo ToNumber,
         MethodInfo CloseIterator,
@@ -39,31 +40,60 @@ public partial class RuntimeEmitter
     {
         // Helper to normalize any iterable source to IEnumerator<object>
         EmitNormalizeToEnumerator(typeBuilder, iteratorHelpers, inputs.WrapperCtor, inputs.Errors);
+        var withCallback = EmitNormalizeIteratorWithCallback(typeBuilder, iteratorHelpers, inputs);
+        var callback = new IteratorCallbackInputs(inputs.InvokeMethod, inputs.IsTruthy);
 
         // Lazy wrapper types
-        EmitMapIteratorType(moduleBuilder, iteratorHelpers, new IteratorCallbackInputs(inputs.InvokeMethod, inputs.IsTruthy), inputs.CloseIterator);
-        EmitFilterIteratorType(moduleBuilder, iteratorHelpers, new IteratorCallbackInputs(inputs.InvokeMethod, inputs.IsTruthy), inputs.CloseIterator);
+        EmitMapIteratorType(moduleBuilder, iteratorHelpers, callback, inputs.CloseIterator);
+        EmitFilterIteratorType(moduleBuilder, iteratorHelpers, callback, inputs.CloseIterator);
         EmitTakeIteratorType(moduleBuilder, iteratorHelpers, inputs.CloseIterator);
         EmitDropIteratorType(moduleBuilder, iteratorHelpers, inputs.CloseIterator);
         EmitFlatMapIteratorType(moduleBuilder, iteratorHelpers, inputs.InvokeMethod, inputs.CloseIterator);
 
         // Lazy factory methods (on $Runtime)
-        EmitIteratorMap(typeBuilder, iteratorHelpers);
-        EmitIteratorFilter(typeBuilder, iteratorHelpers);
+        EmitIteratorMap(typeBuilder, iteratorHelpers, withCallback);
+        EmitIteratorFilter(typeBuilder, iteratorHelpers, withCallback);
         var limits = new IteratorLimitInputs(inputs.Errors, inputs.ToNumber, inputs.CloseIterator);
         EmitIteratorTake(typeBuilder, iteratorHelpers, limits);
         EmitIteratorDrop(typeBuilder, iteratorHelpers, limits);
-        EmitIteratorFlatMap(typeBuilder, iteratorHelpers);
+        EmitIteratorFlatMap(typeBuilder, iteratorHelpers, withCallback);
 
         // Eager methods (on $Runtime)
-        EmitIteratorReduce(typeBuilder, iteratorHelpers, inputs.InvokeMethod, inputs.Errors);
+        EmitIteratorReduce(typeBuilder, iteratorHelpers, inputs.InvokeMethod, inputs.Errors, withCallback);
         EmitIteratorToArray(typeBuilder, iteratorHelpers);
-        EmitIteratorForEach(typeBuilder, iteratorHelpers, inputs.InvokeMethod, inputs.UndefinedInstance);
-        EmitIteratorSome(typeBuilder, iteratorHelpers, new IteratorCallbackInputs(inputs.InvokeMethod, inputs.IsTruthy));
-        EmitIteratorEvery(typeBuilder, iteratorHelpers, new IteratorCallbackInputs(inputs.InvokeMethod, inputs.IsTruthy));
-        EmitIteratorFind(typeBuilder, iteratorHelpers, new IteratorCallbackInputs(inputs.InvokeMethod, inputs.IsTruthy));
+        EmitIteratorForEach(typeBuilder, iteratorHelpers, inputs.InvokeMethod, inputs.UndefinedInstance, withCallback);
+        EmitIteratorSome(typeBuilder, iteratorHelpers, callback, withCallback);
+        EmitIteratorEvery(typeBuilder, iteratorHelpers, callback, withCallback);
+        EmitIteratorFind(typeBuilder, iteratorHelpers, callback, withCallback);
         EmitIteratorNext(typeBuilder, iteratorHelpers, inputs.Generators, inputs.UndefinedInstance);
         EmitIteratorFrom(typeBuilder, iteratorHelpers, inputs.From);
+    }
+
+    // Validate at helper creation, even when the source is empty or never
+    // consumed. A bad callback closes the receiver with a throw completion.
+    private MethodBuilder EmitNormalizeIteratorWithCallback(TypeBuilder typeBuilder,
+        EmittedIteratorHelpersRuntime iteratorHelpers, IteratorHelperInputs inputs)
+    {
+        var method = typeBuilder.DefineMethod("NormalizeIteratorWithCallback",
+            MethodAttributes.Private | MethodAttributes.Static, _types.IEnumeratorOfObject,
+            [_types.Object, _types.Object]);
+        var il = method.GetILGenerator();
+        var valid = il.DefineLabel();
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Call, inputs.TypeOf);
+        il.Emit(OpCodes.Ldstr, "function");
+        il.Emit(OpCodes.Call, _types.StringOpEquality);
+        il.Emit(OpCodes.Brtrue, valid);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Call, inputs.CloseIterator);
+        GuestErrorEmitter.ThrowError(il, inputs.Errors.CreateException, inputs.Errors.TypeErrorConstructor,
+            "Iterator callback must be callable");
+        il.MarkLabel(valid);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Call, iteratorHelpers.NormalizeToEnumerator);
+        il.Emit(OpCodes.Ret);
+        return method;
     }
 
     /// <summary>
@@ -793,7 +823,7 @@ public partial class RuntimeEmitter
 
     #region Lazy Factory Methods (on $Runtime)
 
-    private void EmitIteratorMap(TypeBuilder typeBuilder, EmittedIteratorHelpersRuntime iteratorHelpers)
+    private void EmitIteratorMap(TypeBuilder typeBuilder, EmittedIteratorHelpersRuntime iteratorHelpers, MethodInfo withCallback)
     {
         // static object IteratorMap(object source, object callback)
         // Returns a lazy $MapIterator wrapping the normalized source enumerator
@@ -804,13 +834,14 @@ public partial class RuntimeEmitter
 
         var il = method.GetILGenerator();
         il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Call, iteratorHelpers.NormalizeToEnumerator);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Call, withCallback);
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Newobj, iteratorHelpers.MapIteratorCtor);
         il.Emit(OpCodes.Ret);
     }
 
-    private void EmitIteratorFilter(TypeBuilder typeBuilder, EmittedIteratorHelpersRuntime iteratorHelpers)
+    private void EmitIteratorFilter(TypeBuilder typeBuilder, EmittedIteratorHelpersRuntime iteratorHelpers, MethodInfo withCallback)
     {
         var method = typeBuilder.DefineMethod(
             "IteratorFilter", MethodAttributes.Public | MethodAttributes.Static,
@@ -819,7 +850,8 @@ public partial class RuntimeEmitter
 
         var il = method.GetILGenerator();
         il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Call, iteratorHelpers.NormalizeToEnumerator);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Call, withCallback);
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Newobj, iteratorHelpers.FilterIteratorCtor);
         il.Emit(OpCodes.Ret);
@@ -882,7 +914,7 @@ public partial class RuntimeEmitter
         return method;
     }
 
-    private void EmitIteratorFlatMap(TypeBuilder typeBuilder, EmittedIteratorHelpersRuntime iteratorHelpers)
+    private void EmitIteratorFlatMap(TypeBuilder typeBuilder, EmittedIteratorHelpersRuntime iteratorHelpers, MethodInfo withCallback)
     {
         var method = typeBuilder.DefineMethod(
             "IteratorFlatMap", MethodAttributes.Public | MethodAttributes.Static,
@@ -891,7 +923,8 @@ public partial class RuntimeEmitter
 
         var il = method.GetILGenerator();
         il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Call, iteratorHelpers.NormalizeToEnumerator);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Call, withCallback);
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Newobj, iteratorHelpers.FlatMapIteratorCtor);
         il.Emit(OpCodes.Ret);
@@ -901,7 +934,7 @@ public partial class RuntimeEmitter
 
     #region Eager Methods (on $Runtime)
 
-    private void EmitIteratorReduce(TypeBuilder typeBuilder, EmittedIteratorHelpersRuntime iteratorHelpers, MethodInfo invokeMethod, EmittedErrorRuntime errors)
+    private void EmitIteratorReduce(TypeBuilder typeBuilder, EmittedIteratorHelpersRuntime iteratorHelpers, MethodInfo invokeMethod, EmittedErrorRuntime errors, MethodInfo withCallback)
     {
         // static object IteratorReduce(object source, object callback, object initial, bool hasInitial)
         var method = typeBuilder.DefineMethod(
@@ -930,7 +963,8 @@ public partial class RuntimeEmitter
 
         // enum = NormalizeToEnumerator(source)
         il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Call, iteratorHelpers.NormalizeToEnumerator);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Call, withCallback);
         il.Emit(OpCodes.Stloc, enumLocal);
 
         // Allocate args array [2]
@@ -1026,7 +1060,7 @@ public partial class RuntimeEmitter
     }
 
     private void EmitIteratorForEach(TypeBuilder typeBuilder, EmittedIteratorHelpersRuntime iteratorHelpers,
-        MethodInfo invokeMethod, FieldInfo undefinedInstance)
+        MethodInfo invokeMethod, FieldInfo undefinedInstance, MethodInfo withCallback)
     {
         // static object IteratorForEach(object source, object callback)
         var method = typeBuilder.DefineMethod(
@@ -1042,7 +1076,8 @@ public partial class RuntimeEmitter
         var doneLabel = il.DefineLabel();
 
         il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Call, iteratorHelpers.NormalizeToEnumerator);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Call, withCallback);
         il.Emit(OpCodes.Stloc, enumLocal);
 
         il.Emit(OpCodes.Ldc_I4_2);
@@ -1086,16 +1121,16 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ret);
     }
 
-    private void EmitIteratorSome(TypeBuilder typeBuilder, EmittedIteratorHelpersRuntime iteratorHelpers, IteratorCallbackInputs callback)
+    private void EmitIteratorSome(TypeBuilder typeBuilder, EmittedIteratorHelpersRuntime iteratorHelpers, IteratorCallbackInputs callback, MethodInfo withCallback)
     {
-        EmitIteratorPredicateMethod(typeBuilder, iteratorHelpers.NormalizeToEnumerator, callback, "IteratorSome",
+        EmitIteratorPredicateMethod(typeBuilder, withCallback, callback, "IteratorSome",
             trueOnMatch: true, out var methodBuilder);
         iteratorHelpers.Some = methodBuilder;
     }
 
-    private void EmitIteratorEvery(TypeBuilder typeBuilder, EmittedIteratorHelpersRuntime iteratorHelpers, IteratorCallbackInputs callback)
+    private void EmitIteratorEvery(TypeBuilder typeBuilder, EmittedIteratorHelpersRuntime iteratorHelpers, IteratorCallbackInputs callback, MethodInfo withCallback)
     {
-        EmitIteratorPredicateMethod(typeBuilder, iteratorHelpers.NormalizeToEnumerator, callback, "IteratorEvery",
+        EmitIteratorPredicateMethod(typeBuilder, withCallback, callback, "IteratorEvery",
             trueOnMatch: false, out var methodBuilder);
         iteratorHelpers.Every = methodBuilder;
     }
@@ -1105,7 +1140,7 @@ public partial class RuntimeEmitter
     /// For some: returns true on first truthy match, false if none match.
     /// For every: returns false on first falsy match, true if all match.
     /// </summary>
-    private void EmitIteratorPredicateMethod(TypeBuilder typeBuilder, MethodInfo normalizeToEnumerator, IteratorCallbackInputs callback,
+    private void EmitIteratorPredicateMethod(TypeBuilder typeBuilder, MethodInfo withCallback, IteratorCallbackInputs callback,
         string name, bool trueOnMatch, out MethodBuilder methodBuilder)
     {
         var method = typeBuilder.DefineMethod(
@@ -1122,7 +1157,8 @@ public partial class RuntimeEmitter
         var earlyReturnLabel = il.DefineLabel();
 
         il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Call, normalizeToEnumerator);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Call, withCallback);
         il.Emit(OpCodes.Stloc, enumLocal);
 
         il.Emit(OpCodes.Ldc_I4_2);
@@ -1183,7 +1219,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ret);
     }
 
-    private void EmitIteratorFind(TypeBuilder typeBuilder, EmittedIteratorHelpersRuntime iteratorHelpers, IteratorCallbackInputs callback)
+    private void EmitIteratorFind(TypeBuilder typeBuilder, EmittedIteratorHelpersRuntime iteratorHelpers, IteratorCallbackInputs callback, MethodInfo withCallback)
     {
         var method = typeBuilder.DefineMethod(
             "IteratorFind", MethodAttributes.Public | MethodAttributes.Static,
@@ -1200,7 +1236,8 @@ public partial class RuntimeEmitter
         var foundLabel = il.DefineLabel();
 
         il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Call, iteratorHelpers.NormalizeToEnumerator);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Call, withCallback);
         il.Emit(OpCodes.Stloc, enumLocal);
 
         il.Emit(OpCodes.Ldc_I4_2);

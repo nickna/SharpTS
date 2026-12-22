@@ -1,6 +1,7 @@
 using System.Reflection.Emit;
 using MethodInfo = System.Reflection.MethodInfo;
 using SharpTS.Parsing;
+using SharpTS.Runtime.BuiltIns;
 using SharpTS.TypeSystem;
 
 namespace SharpTS.Compilation;
@@ -685,9 +686,14 @@ public partial class ILEmitter
             _ctx.SelfCaptureVarName = v.Name.Lexeme;
             _ctx.SelfCaptureWriteBacks = [];
 
-            // number[] unboxing: a non-promoted (escaping) `number[]` local with an empty-array
-            // initializer is created as a NUMERIC $Array; otherwise emit the initializer normally.
-            if (!TryEmitNumericEmptyArrayInit(v.TypeAnnotation, v.Initializer))
+            // Keep the original array in the synthetic local on the stable path.
+            var arraySource = StableArrayDestructuringSource(v, local);
+            if (arraySource != null)
+            {
+                EmitExpression(arraySource);
+                EmitBoxIfNeeded(arraySource);
+            }
+            else if (!TryEmitNumericEmptyArrayInit(v.TypeAnnotation, v.Initializer))
             {
                 if (_ctx.Types.IsDouble(localType))
                     EmitExpressionAsDouble(v.Initializer);
@@ -709,7 +715,7 @@ public partial class ILEmitter
             IL.Emit(OpCodes.Stloc, local);
             TryInitializePrivateLoopReceiver(v, local, constructed: true);
             RegisterStableCompactRecordLocal(v, local);
-            RegisterStableDestructuringSource(v, local);
+            RegisterStableDestructuringSource(v, local, arraySource != null);
 
             foreach (var (dcInstance, field) in _ctx.SelfCaptureWriteBacks)
             {
@@ -3403,8 +3409,6 @@ public partial class ILEmitter
         // Loop variable
         var loopVar = DeclareIdentifierLoopHead(f.Variable, f.IsDeclaration && !f.IsVar, _ctx.Types.Object);
         var resultLocal = IL.DeclareLocal(_ctx.Types.Object);
-        var closeNeeded = IL.DeclareLocal(_ctx.Types.Boolean);
-        var throwing = IL.DeclareLocal(_ctx.Types.Boolean);
 
         builder.MarkLabel(startLabel);
         EmitCancellationCheck();
@@ -3417,6 +3421,21 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Call, _ctx.Runtime.IteratorProtocol.Done);
         builder.Emit_Brtrue(endLabel);
 
+        EmitForOfEnumeratorBody(f, generatorLocal, loopVar, startLabel, endLabel, continueLabel, () =>
+        {
+            IL.Emit(OpCodes.Ldloc, resultLocal);
+            IL.Emit(OpCodes.Call, _ctx.Runtime.IteratorProtocol.Value);
+        });
+    }
+
+    // Both generator and native helper loops must close on abrupt completion
+    // of the body. MoveNext and natural exhaustion are outside this region.
+    private void EmitForOfEnumeratorBody(Stmt.ForOf f, LocalBuilder iterator, LocalBuilder loopVar,
+        Label startLabel, Label endLabel, Label continueLabel, Action emitCurrent)
+    {
+        var builder = _ctx.ILBuilder;
+        var closeNeeded = IL.DeclareLocal(_ctx.Types.Boolean);
+        var throwing = IL.DeclareLocal(_ctx.Types.Boolean);
         IL.Emit(OpCodes.Ldc_I4_1);
         IL.Emit(OpCodes.Stloc, closeNeeded);
         IL.Emit(OpCodes.Ldc_I4_0);
@@ -3432,8 +3451,7 @@ public partial class ILEmitter
         _ctx.ExceptionBlockDepth++;
         builder.BeginExceptionBlock();
 
-        IL.Emit(OpCodes.Ldloc, resultLocal);
-        IL.Emit(OpCodes.Call, _ctx.Runtime.IteratorProtocol.Value);
+        emitCurrent();
         IL.Emit(OpCodes.Stloc, loopVar);
         InitializeIdentifierLoopHead(f.Variable, f.IsDeclaration && !f.IsVar, loopVar);
 
@@ -3456,9 +3474,9 @@ public partial class ILEmitter
         var skipClose = builder.DefineLabel("forof_gen_skip_close");
         IL.Emit(OpCodes.Ldloc, closeNeeded);
         builder.Emit_Brfalse(skipClose);
-        IL.Emit(OpCodes.Ldloc, generatorLocal);
+        IL.Emit(OpCodes.Ldloc, iterator);
         IL.Emit(OpCodes.Ldloc, throwing);
-        IL.Emit(OpCodes.Call, _ctx.Runtime.IteratorProtocol.Close);
+        IL.Emit(OpCodes.Call, _ctx.Runtime!.IteratorProtocol.Close);
         builder.MarkLabel(skipClose);
         builder.EndExceptionBlock();
         _ctx.ExceptionBlockDepth--;
@@ -3643,19 +3661,11 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Callvirt, moveNext);
         builder.Emit_Brfalse(endLabel);
 
-        IL.Emit(OpCodes.Ldloc, enumLocal);
-        IL.Emit(OpCodes.Callvirt, current);
-        IL.Emit(OpCodes.Stloc, loopVar);
-        InitializeIdentifierLoopHead(f.Variable, f.IsDeclaration && !f.IsVar, loopVar);
-
-        EmitStatement(f.Body);
-
-        builder.MarkLabel(continueLabel);
-        builder.Emit_Br(startLabel);
-
-        builder.MarkLabel(endLabel);
-        _ctx.Locals.ExitScope();
-        _ctx.ExitLoop();
+        EmitForOfEnumeratorBody(f, enumLocal, loopVar, startLabel, endLabel, continueLabel, () =>
+        {
+            IL.Emit(OpCodes.Ldloc, enumLocal);
+            IL.Emit(OpCodes.Callvirt, current);
+        });
     }
 
     private LocalBuilder DeclareIdentifierLoopHead(Token variable, bool isDeclaration, Type storageType) =>
@@ -4225,26 +4235,36 @@ public partial class ILEmitter
                                     DestructuringSource: DestructuringSourceKind.Array,
                                     Initializer: Expr.Call
                                     {
-                                        Callee: Expr.Variable { Name.Lexeme: "__arrayDestructure" },
-                                        Arguments: [Expr.Variable pairSource]
+                                        Callee: Expr.Variable { Name.Lexeme: BuiltInNames.ArrayBinding },
+                                        Arguments: [Expr.Literal { Value: "start" }, Expr.Literal { Value: null }, Expr.Variable pairSource]
                                     }
                                 },
                                 Stmt.Var
                                 {
                                     Name: var leftBinding,
-                                    Initializer: Expr.GetIndex
+                                    Initializer: Expr.Call
                                     {
-                                        Object: Expr.Variable leftSource,
-                                        Index: Expr.Literal { Value: 0.0 }
+                                        Callee: Expr.Variable { Name.Lexeme: BuiltInNames.ArrayBinding },
+                                        Arguments: [Expr.Literal { Value: "next" }, Expr.Variable leftSource,
+                                            Expr.Literal { Value: 0.0 }, Expr.Literal { Value: true }]
                                     }
                                 },
                                 Stmt.Var
                                 {
                                     Name: var rightBinding,
-                                    Initializer: Expr.GetIndex
+                                    Initializer: Expr.Call
                                     {
-                                        Object: Expr.Variable rightSource,
-                                        Index: Expr.Literal { Value: 1.0 }
+                                        Callee: Expr.Variable { Name.Lexeme: BuiltInNames.ArrayBinding },
+                                        Arguments: [Expr.Literal { Value: "next" }, Expr.Variable rightSource,
+                                            Expr.Literal { Value: 1.0 }, Expr.Literal { Value: true }]
+                                    }
+                                },
+                                Stmt.Expression
+                                {
+                                    Expr: Expr.Call
+                                    {
+                                        Callee: Expr.Variable { Name.Lexeme: BuiltInNames.ArrayBinding },
+                                        Arguments: [Expr.Literal { Value: "close" }, Expr.Variable closeSource]
                                     }
                                 }
                             ]
@@ -4280,6 +4300,7 @@ public partial class ILEmitter
             pairSource.Name.Lexeme != pairDeclaration.Name.Lexeme ||
             leftSource.Name.Lexeme != sourceTemporary.Lexeme ||
             rightSource.Name.Lexeme != sourceTemporary.Lexeme ||
+            closeSource.Name.Lexeme != sourceTemporary.Lexeme ||
             assignedAccumulator.Lexeme != accumulatorDeclaration.Name.Lexeme ||
             sumAccumulator.Name.Lexeme != accumulatorDeclaration.Name.Lexeme ||
             returnedAccumulator.Name.Lexeme != accumulatorDeclaration.Name.Lexeme ||

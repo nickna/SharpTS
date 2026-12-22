@@ -611,8 +611,8 @@ public partial class ILEmitter
             && TryEmitStableRecordDestructureGetAsDouble(stableRecordGet))
             return;
 
-        if (expr is Expr.GetIndex stableArrayGet
-            && TryEmitStableArrayDestructureGetAsDouble(stableArrayGet))
+        if (expr is Expr.GetIndex or Expr.Call
+            && TryEmitStableArrayDestructureGet(expr, numeric: true))
             return;
 
         if (expr is Expr.GetIndex flattenedRestIndex
