@@ -1762,6 +1762,7 @@ public partial class TypeChecker
             // The loop writes an existing binding. Keep the iteration type in
             // the body, but let references resolve to the outer storage.
             BindValueUse(stmt.Variable);
+            CheckSourceImportWrite(stmt.Variable);
             forOfEnv.Define(stmt.Variable.Lexeme, elementType);
             MarkDefinitelyAssigned(stmt.Variable);
         }
@@ -1848,6 +1849,7 @@ public partial class TypeChecker
         else
         {
             BindValueUse(stmt.Variable);
+            CheckSourceImportWrite(stmt.Variable);
             forInEnv.Define(
                 stmt.Variable.Lexeme,
                 GetDeclaredType(stmt.Variable.Lexeme) ?? loopKeyType);

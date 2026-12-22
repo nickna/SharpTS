@@ -15,6 +15,13 @@ public partial class TypeChecker
         _sourceImportBindings is not null && _environment.GetValueBinding(name) is { } symbol &&
         _sourceImportBindings.Contains(symbol);
 
+    private void CheckSourceImportWrite(Token name)
+    {
+        if (IsSourceImportBinding(name.Lexeme))
+            throw new TypeCheckException($"Cannot assign to '{name.Lexeme}' because it is an import.",
+                name.Line, tsCode: "TS2632");
+    }
+
     // The global declaration describes an uninstantiated module source. Neither
     // form of source import needs to inspect the target module or its exports.
     private TypeInfo GetModuleSourceType(bool reportErrors)
@@ -117,6 +124,8 @@ public partial class TypeChecker
         {
             TypeInfo.Any or TypeInfo.Never or TypeInfo.Undefined => true,
             TypeInfo.Null => !_strictNullChecks,
+            TypeInfo.TypeParameter parameter => ApparentTypeOf(parameter) is { } constraint &&
+                constraint is not TypeInfo.TypeParameter && Valid(constraint),
             TypeInfo.Union union => union.FlattenedTypes.All(Valid),
             TypeInfo.Record record => (record.StringIndexType is null || IsCompatible(value, record.StringIndexType)) &&
                 record.Fields.Values.All(field => IsCompatible(value, field)),

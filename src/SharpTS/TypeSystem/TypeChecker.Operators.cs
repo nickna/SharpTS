@@ -961,6 +961,7 @@ public partial class TypeChecker
     private TypeInfo CheckLogicalAssign(Expr.LogicalAssign logical)
     {
         TypeInfo varType = LookupVariable(logical.Name);
+        CheckSourceImportWrite(logical.Name);
 
         // `&&=` only evaluates (and assigns) its RHS when the LHS is truthy — narrow the LHS to
         // its truthy constituents while checking the RHS, mirroring plain `&&`'s CheckLogical.

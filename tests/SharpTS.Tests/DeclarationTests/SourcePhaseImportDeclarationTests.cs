@@ -9,6 +9,21 @@ namespace SharpTS.Tests.DeclarationTests;
 public sealed class SourcePhaseImportDeclarationTests
 {
     [Fact]
+    public void GroupedDefaultKeepsTheSourceBindingWhenALocalInterfaceShadowsItsType()
+    {
+        var input = Check("library.ts", """
+            import source mod from "./absent.wasm";
+            interface AbstractModuleSource { local: number }
+            export default ((mod));
+            """);
+        var declaration = Assert.Single(SourceDeclarationEmitter.EmitModules(
+            [input.Module], input.Types, [input.Module.Path]));
+        Assert.Contains("export default mod;", declaration.Content);
+        Assert.DoesNotContain("_default", declaration.Content);
+        Check("library.d.ts", declaration.Content);
+    }
+
+    [Fact]
     public void EmittedDeclarationsPreserveStaticSourceAndTypeTheDynamicResult()
     {
         const string source = """
