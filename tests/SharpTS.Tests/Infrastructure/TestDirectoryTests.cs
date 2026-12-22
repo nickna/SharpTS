@@ -32,6 +32,32 @@ public sealed class TestDirectoryTests
     }
 
     [SkippableFact]
+    public async Task RetriesWhenWindowsTemporarilyDeniesDllDeletion()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "Windows read-only file deletion semantics");
+        string directory = Directory.CreateTempSubdirectory("sharpts-cleanup-").FullName;
+        string dll = Path.Combine(directory, "output.dll");
+        var notes = new List<string>();
+        try
+        {
+            File.WriteAllBytes(dll, []);
+            File.SetAttributes(dll, FileAttributes.ReadOnly);
+            Task<bool> cleanup = TestDirectory.TryDeleteAsync(directory, notes.Add);
+            Assert.False(cleanup.IsCompleted);
+
+            File.SetAttributes(dll, FileAttributes.Normal);
+            Assert.True(await cleanup);
+            Assert.False(Directory.Exists(directory));
+            Assert.Empty(notes);
+        }
+        finally
+        {
+            if (File.Exists(dll)) File.SetAttributes(dll, FileAttributes.Normal);
+            await TestDirectory.TryDeleteAsync(directory, notes.Add);
+        }
+    }
+
+    [SkippableFact]
     public async Task RetriesUntilWindowsFileLockIsReleased()
     {
         Skip.IfNot(OperatingSystem.IsWindows(), "Windows file sharing semantics");

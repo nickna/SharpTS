@@ -4,6 +4,7 @@ using SharpTS.Testing;
 using SharpTS.Tests.Infrastructure;
 using SharpTS.TypeSystem;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace SharpTS.Tests.Compilation;
 
@@ -12,7 +13,7 @@ namespace SharpTS.Tests.Compilation;
 /// suspension. A proven numeric Promise callback can have a double capture field
 /// even when its source is stored in an object field on the async state machine.
 /// </summary>
-public sealed class NumericSuspendedLoopCaptureTests
+public sealed class NumericSuspendedLoopCaptureTests(ITestOutputHelper testOutput)
 {
     private const string TimerDelaySource =
         "const delay = () => new Promise<number>((resolve): void => { setTimeout(() => resolve(0), 1); });\n";
@@ -22,20 +23,20 @@ public sealed class NumericSuspendedLoopCaptureTests
     [InlineData(false, "for")]
     [InlineData(true, "for-of")]
     [InlineData(false, "for-of")]
-    public void AsyncFunction_ReadOnlyNumericSnapshotsAfterTimerSuspension(
+    public async Task AsyncFunction_ReadOnlyNumericSnapshotsAfterTimerSuspension(
         bool emitDebugSymbols, string loopKind)
     {
         string source = LoopSource(asyncGenerator: false, loopKind);
         const string expected = "result 3 7\n";
 
         Assert.Equal(expected, TestHarness.RunInterpreted(source));
-        Assert.Equal(expected, CompileVerifyAndRun(source, emitDebugSymbols));
+        await CompileVerifyAndAssertOutputAsync(source, emitDebugSymbols, expected);
     }
 
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void AsyncFunction_MixedNumericAndStringSnapshotsKeepEachCaptureRepresentation(
+    public async Task AsyncFunction_MixedNumericAndStringSnapshotsKeepEachCaptureRepresentation(
         bool emitDebugSymbols)
     {
         string source = TimerDelaySource + """
@@ -60,7 +61,7 @@ public sealed class NumericSuspendedLoopCaptureTests
         const string expected = "capture 0 row0\ncapture 1 row1\ncapture 2 row2\nresult 3 7\n";
 
         Assert.Equal(expected, TestHarness.RunInterpreted(source));
-        Assert.Equal(expected, CompileVerifyAndRun(source, emitDebugSymbols));
+        await CompileVerifyAndAssertOutputAsync(source, emitDebugSymbols, expected);
     }
 
     [Theory]
@@ -68,7 +69,7 @@ public sealed class NumericSuspendedLoopCaptureTests
     [InlineData(false, "for")]
     [InlineData(true, "for-of")]
     [InlineData(false, "for-of")]
-    public void AsyncGenerator_ReadOnlyNumericSnapshotsAfterTimerSuspension(
+    public async Task AsyncGenerator_ReadOnlyNumericSnapshotsAfterTimerSuspension(
         bool emitDebugSymbols, string loopKind)
     {
         // Async generators and for-of loops currently keep object capture fields.
@@ -77,7 +78,7 @@ public sealed class NumericSuspendedLoopCaptureTests
         const string expected = "result 3 7\nyield 3\ndone true\n";
 
         Assert.Equal(expected, TestHarness.RunInterpreted(source));
-        Assert.Equal(expected, CompileVerifyAndRun(source, emitDebugSymbols));
+        await CompileVerifyAndAssertOutputAsync(source, emitDebugSymbols, expected);
     }
 
     private static string LoopSource(bool asyncGenerator, string loopKind)
@@ -128,10 +129,11 @@ public sealed class NumericSuspendedLoopCaptureTests
             .Replace("LAUNCH", launch, StringComparison.Ordinal);
     }
 
-    private static string CompileVerifyAndRun(string source, bool emitDebugSymbols)
+    private async Task CompileVerifyAndAssertOutputAsync(string source, bool emitDebugSymbols, string expected)
     {
         string directory = Path.Combine(Path.GetTempPath(), $"sharpts_numeric_suspension_{Guid.NewGuid():N}");
         Directory.CreateDirectory(directory);
+        bool deleted;
         try
         {
             var document = new SourceDocument(Path.Combine(directory, "main.ts"), source);
@@ -165,11 +167,14 @@ public sealed class NumericSuspendedLoopCaptureTests
             File.WriteAllText(Path.Combine(directory, "output.runtimeconfig.json"), """
                 { "runtimeOptions": { "tfm": "net10.0", "framework": { "name": "Microsoft.NETCore.App", "version": "10.0.0" } } }
                 """);
-            return TestHarness.ExecuteCompiledDll(assemblyPath);
+            Assert.Equal(expected, TestHarness.ExecuteCompiledDll(assemblyPath));
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            deleted = await TestDirectory.TryDeleteAsync(directory, testOutput.WriteLine);
         }
+
+        // A persistent lock should fail a passing test without hiding a compilation or execution failure.
+        Assert.True(deleted, $"Could not remove the test directory '{directory}'.");
     }
 }
