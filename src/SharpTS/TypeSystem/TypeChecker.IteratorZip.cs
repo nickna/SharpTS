@@ -31,6 +31,7 @@ public partial class TypeChecker
                     widened.Elements[i] = widened.Elements[i] with { Type = new TypeInfo.Array(TypeInfo.Never.Shared) };
             input = widened;
         }
+        bool iterableOverload = false;
         if (call.TypeArgs is { Count: > 0 } typeArgs)
         {
             var target = ResolveTypeArg(typeArgs, call.TypeArgNodes, 0);
@@ -42,11 +43,16 @@ public partial class TypeChecker
             if ((keyed || target is TypeInfo.Array or TypeInfo.Tuple) && IsCompatible(target, input))
                 input = target;
             else if (!keyed && ZipElement(input) is { } item && IsCompatible(target, item))
+            {
+                iterableOverload = true;
                 input = new TypeInfo.Array(target);
+            }
             else
                 throw Invalid($"Argument of type '{input}' is not compatible with the requested zip inputs.");
         }
 
+        var declaredPadding = call.TypeArgs is { Count: 2 } arguments
+            ? ResolveTypeArg(arguments, call.TypeArgNodes, 1) : null;
         bool longest = false, partial = false;
         TypeInfo? padding = null;
         if (call.Arguments.Count == 2)
@@ -56,7 +62,8 @@ public partial class TypeChecker
             {
                 ["mode"] = new TypeInfo.Union([new TypeInfo.StringLiteral("shortest"),
                     new TypeInfo.StringLiteral("strict"), new TypeInfo.StringLiteral("longest")]),
-                ["padding"] = keyed ? TypeInfo.Object.Shared : tupleContext,
+                ["padding"] = declaredPadding is not null && !iterableOverload
+                    ? declaredPadding : keyed ? TypeInfo.Object.Shared : tupleContext,
             }.ToFrozenDictionary());
             var actual = CheckExprWithContext(options, context);
             if (actual is not (TypeInfo.Undefined or TypeInfo.Any))
@@ -89,7 +96,7 @@ public partial class TypeChecker
                     {
                         padding = pad;
                         partial |= ExtractOptionalProperties(actual).Contains("padding");
-                        if (pad is TypeInfo.Tuple values && literal?.Properties.LastOrDefault(p =>
+                        if (declaredPadding is null && pad is TypeInfo.Tuple values && literal?.Properties.LastOrDefault(p =>
                                 FreshCallPropertyName(p.Key) == "padding")?.Value is Expr.ArrayLiteral items)
                             padding = WidenFreshArrayTuple(items, values);
                         if (keyed ? !IsZipObject(padding) : ZipElement(padding) is null)
@@ -99,19 +106,24 @@ public partial class TypeChecker
             }
         }
 
-        if (call.TypeArgs is { Count: 2 } arguments)
+        if (declaredPadding is not null)
         {
-            var target = ResolveTypeArg(arguments, call.TypeArgNodes, 1);
-            if (padding is not null && !IsCompatible(target, padding) &&
-                (keyed || ZipElement(padding) is not { } element || !IsCompatible(target, element)))
+            // The iterable overload takes the padding element type. The mapped
+            // overloads use the declared tuple or object, even when the supplied
+            // value is narrower, and Partial<TPadding> when padding is omitted.
+            if (padding is not null &&
+                !IsCompatible(declaredPadding, iterableOverload ? ZipElement(padding)! : padding))
                 throw Invalid("Incompatible padding type.");
+            partial |= padding is null;
+            padding = iterableOverload ? new TypeInfo.Array(declaredPadding) : declaredPadding;
         }
+        bool includePadding = longest || declaredPadding is not null;
         if (keyed)
         {
             if (!IsZipObject(input))
                 throw Invalid("Expected an object of iterator inputs.");
             var literal = call.TypeArgs is { Count: > 0 } ? null : UnwrapTransparentForWidening(source) as Expr.ObjectLiteral;
-            return new TypeInfo.Iterator(ZipKeyedResult(input, longest, padding, partial, literal));
+            return new TypeInfo.Iterator(ZipKeyedResult(input, includePadding, padding, partial, literal));
         }
 
         if (input is TypeInfo.Tuple { Elements.Count: 0, RestElementType: null })
@@ -121,7 +133,7 @@ public partial class TypeChecker
             var elements = positions.Elements.Select((slot, index) =>
             {
                 var type = Yield(slot.Type);
-                if (longest)
+                if (includePadding)
                 {
                     TypeInfo? extra = padding switch
                     {
@@ -145,7 +157,7 @@ public partial class TypeChecker
 
         TypeInfo Yield(TypeInfo item) => ZipElement(item, allowIterator: true) ??
             throw Invalid($"Type '{item}' is not an iterator or iterable object.");
-        TypeInfo ArrayValue(TypeInfo item) => longest
+        TypeInfo ArrayValue(TypeInfo item) => includePadding
             ? WithZipPadding(Yield(item), padding is null ? null : ZipElement(padding), false)
             : Yield(item);
         TypeCheckException Invalid(string detail) => new($"No overload matches this call. {detail}",

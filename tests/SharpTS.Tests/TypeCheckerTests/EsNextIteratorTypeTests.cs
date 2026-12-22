@@ -61,6 +61,31 @@ public sealed class EsNextIteratorTypeTests
     }
 
     [Fact]
+    public void ExplicitPaddingTypesControlResultEvenWhenOmittedOrNarrowerAtTheCallSite()
+    {
+        const string source = """
+            const pair = Iterator.zip<[number[]], [string]>([[1]], { mode: "longest" }).toArray()[0];
+            const optional: number | string | undefined = pair[0];
+            const keyed = Iterator.zipKeyed<{ x: number[] }, { x: string | boolean }>(
+                { x: [1] }, { mode: "longest", padding: { x: false } }).toArray()[0];
+            const required: number | string | boolean = keyed.x;
+            const missing = Iterator.zipKeyed<{ x: number[] }, { x: string }>({ x: [1] }).toArray()[0];
+            const absent: number | string | undefined = missing.x;
+            const iterable = Iterator.zip<number[], string>(new Set<number[]>(), { mode: "longest" }).toArray()[0];
+            const element: number | string | undefined = iterable[0];
+            """;
+        Assert.Empty(Check(source));
+        const string invalid = """
+
+            const wrongA: number | undefined = pair[0];
+            const wrongB: number | boolean = keyed.x;
+            const wrongC: number | undefined = missing.x;
+            const wrongD: number | undefined = iterable[0];
+            """;
+        Assert.Equal(["TS2322", "TS2322", "TS2322", "TS2322"], Check(source + invalid));
+    }
+
+    [Fact]
     public void EmptyColumnsInferOnlyTheirPaddingAndExplicitUndefinedKeepsUnknown()
     {
         const string source = """
@@ -171,6 +196,8 @@ public sealed class EsNextIteratorTypeTests
     [InlineData("Iterator.zip<[], [], []>([])", "TS2558")]
     [InlineData("Iterator.zip<string>([[1]])", "TS2344")]
     [InlineData("Iterator.zipKeyed<{ x: number[] }>({ x: ['a'] })", "TS2769")]
+    [InlineData("Iterator.zip<[number[]], [string]>([[1]], { mode: 'longest', padding: [false] })", "TS2769")]
+    [InlineData("Iterator.zipKeyed<{ x: number[] }, { x: string }>({ x: [1] }, { mode: 'longest', padding: { x: false } })", "TS2769")]
     [InlineData("Iterator.zip([[1]], {}, {})", "TS2554")]
     [InlineData("Iterator.zip([[1], 'text'])", "TS2769")]
     [InlineData("Iterator.zip({ a: [1] })", "TS2769")]
