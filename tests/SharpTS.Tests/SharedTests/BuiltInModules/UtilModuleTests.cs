@@ -1491,7 +1491,7 @@ public class UtilModuleTests
         }
         finally
         {
-            try { Directory.Delete(tempDir, recursive: true); } catch { }
+            TestDirectory.TryDelete(tempDir);
         }
     }
 
@@ -1554,7 +1554,7 @@ public class UtilModuleTests
         }
         finally
         {
-            try { Directory.Delete(tempDir, recursive: true); } catch { }
+            TestDirectory.TryDelete(tempDir);
         }
     }
 

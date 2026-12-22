@@ -20,8 +20,7 @@ public sealed class TypedArrayReadRepresentationTests
         string name, string source, string expected, string[] nativeFunctions, string[] rawFunctions)
     {
         _ = name;
-        var (directory, path) = TestHarness.CompileWithRefAsm(source);
-        try
+        TestHarness.WithRefAsm(source, path =>
         {
             var (errors, output) = TestHarness.VerifySavedAssemblyAndRun(path, () =>
             {
@@ -35,10 +34,6 @@ public sealed class TypedArrayReadRepresentationTests
             });
             Assert.Empty(errors);
             Assert.Equal(expected, output);
-        }
-        finally
-        {
-            Directory.Delete(directory, recursive: true);
-        }
+        });
     }
 }

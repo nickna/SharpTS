@@ -8,6 +8,7 @@ using SharpTS.Compilation;
 using SharpTS.Modules;
 using SharpTS.Parsing;
 using SharpTS.Runtime;
+using SharpTS.Testing;
 using SharpTS.Tests.Infrastructure;
 using SharpTS.TypeSystem;
 using Xunit;
@@ -16262,86 +16263,79 @@ public partial class StandaloneDllTests
     }
 
     private static (string tempDir, string dllPath) CompileStandalone(string source)
-    {
-        var tempDir = Path.Combine(Path.GetTempPath(), $"sharpts_standalone_guard_{Guid.NewGuid()}");
-        Directory.CreateDirectory(tempDir);
-        var dllPath = Path.Combine(tempDir, "standalone_test.dll");
+        => CompileStandaloneArtifact(_ =>
+        {
+            var lexer = new Lexer(source);
+            var tokens = lexer.ScanTokens();
+            var parser = new Parser(tokens);
+            var statements = parser.ParseOrThrow();
 
-        var lexer = new Lexer(source);
-        var tokens = lexer.ScanTokens();
-        var parser = new Parser(tokens);
-        var statements = parser.ParseOrThrow();
+            var checker = new TypeChecker();
+            var typeMap = checker.Check(statements);
+            var deadCodeInfo = new DeadCodeAnalyzer(typeMap).Analyze(statements);
 
-        var checker = new TypeChecker();
-        var typeMap = checker.Check(statements);
-        var deadCodeInfo = new DeadCodeAnalyzer(typeMap).Analyze(statements);
-
-        var compiler = new ILCompiler("standalone_test");
-        compiler.Compile(statements, typeMap, deadCodeInfo);
-        compiler.Save(dllPath);
-
-        File.WriteAllText(
-            Path.Combine(tempDir, "standalone_test.runtimeconfig.json"),
-            """
-            {
-              "runtimeOptions": {
-                "tfm": "net10.0",
-                "framework": {
-                  "name": "Microsoft.NETCore.App",
-                  "version": "10.0.0"
-                }
-              }
-            }
-            """);
-
-        return (tempDir, dllPath);
-    }
+            var compiler = new ILCompiler("standalone_test");
+            compiler.Compile(statements, typeMap, deadCodeInfo);
+            return compiler;
+        });
 
     private static (string tempDir, string dllPath) CompileStandaloneModule(
         Dictionary<string, string> files,
         string entryPoint)
-    {
-        var tempDir = Path.Combine(Path.GetTempPath(), $"sharpts_standalone_guard_{Guid.NewGuid()}");
-        Directory.CreateDirectory(tempDir);
-        var dllPath = Path.Combine(tempDir, "standalone_test.dll");
-
-        foreach (var (path, content) in files)
+        => CompileStandaloneArtifact(tempDir =>
         {
-            var fullPath = Path.Combine(tempDir, path);
-            var dir = Path.GetDirectoryName(fullPath);
-            if (!string.IsNullOrEmpty(dir))
-                Directory.CreateDirectory(dir);
-            File.WriteAllText(fullPath, content);
-        }
-
-        var entryPath = Path.Combine(tempDir, entryPoint);
-        var resolver = new ModuleResolver(entryPath);
-        var entryModule = resolver.LoadModule(entryPath);
-        var modules = resolver.GetModulesInOrder(entryModule);
-
-        var checker = new TypeChecker();
-        var typeMap = TestHarness.CheckModulesOrThrow(checker, modules, resolver);
-        var deadCodeInfo = new DeadCodeAnalyzer(typeMap).Analyze(modules.SelectMany(m => m.Statements).ToList());
-
-        var compiler = new ILCompiler("standalone_test");
-        compiler.CompileModules(modules, resolver, typeMap, deadCodeInfo);
-        compiler.Save(dllPath);
-
-        File.WriteAllText(
-            Path.Combine(tempDir, "standalone_test.runtimeconfig.json"),
-            """
+            foreach (var (path, content) in files)
             {
-              "runtimeOptions": {
-                "tfm": "net10.0",
-                "framework": {
-                  "name": "Microsoft.NETCore.App",
-                  "version": "10.0.0"
-                }
-              }
+                var fullPath = Path.Combine(tempDir, path);
+                var dir = Path.GetDirectoryName(fullPath);
+                if (!string.IsNullOrEmpty(dir))
+                    Directory.CreateDirectory(dir);
+                File.WriteAllText(fullPath, content);
             }
-            """);
 
-        return (tempDir, dllPath);
+            var entryPath = Path.Combine(tempDir, entryPoint);
+            var resolver = new ModuleResolver(entryPath);
+            var entryModule = resolver.LoadModule(entryPath);
+            var modules = resolver.GetModulesInOrder(entryModule);
+
+            var checker = new TypeChecker();
+            var typeMap = TestHarness.CheckModulesOrThrow(checker, modules, resolver);
+            var deadCodeInfo = new DeadCodeAnalyzer(typeMap).Analyze(modules.SelectMany(m => m.Statements).ToList());
+
+            var compiler = new ILCompiler("standalone_test");
+            compiler.CompileModules(modules, resolver, typeMap, deadCodeInfo);
+            return compiler;
+        });
+
+    private static (string tempDir, string dllPath) CompileStandaloneArtifact(Func<string, ILCompiler> compile)
+    {
+        var tempDir = Directory.CreateTempSubdirectory("sharpts_standalone_guard_").FullName;
+        try
+        {
+            var dllPath = Path.Combine(tempDir, "standalone_test.dll");
+            compile(tempDir).Save(dllPath);
+            File.WriteAllText(
+                Path.Combine(tempDir, "standalone_test.runtimeconfig.json"),
+                """
+                {
+                  "runtimeOptions": {
+                    "tfm": "net10.0",
+                    "framework": {
+                      "name": "Microsoft.NETCore.App",
+                      "version": "10.0.0"
+                    }
+                  }
+                }
+                """);
+
+            return (tempDir, dllPath);
+        }
+        catch
+        {
+            // The caller only takes ownership after the entire artifact is ready.
+            CleanupTempDir(tempDir);
+            throw;
+        }
     }
 
     private static string ExecuteCompiledDllIsolated(
@@ -17054,17 +17048,7 @@ public partial class StandaloneDllTests
         return refs;
     }
 
-    private static void CleanupTempDir(string tempDir)
-    {
-        try
-        {
-            Directory.Delete(tempDir, true);
-        }
-        catch
-        {
-            // Ignore cleanup failures in tests.
-        }
-    }
+    private static void CleanupTempDir(string tempDir) => TestDirectory.TryDelete(tempDir);
 
     public static IEnumerable<object[]> SentinelPrograms =>
     [

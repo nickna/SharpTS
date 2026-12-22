@@ -1,5 +1,6 @@
 using System.Text;
 using SharpTS.Runtime;
+using SharpTS.Testing;
 using Xunit;
 
 namespace SharpTS.Tests.RuntimeTests;
@@ -14,10 +15,7 @@ public class EmbeddedManagedRuntimeTests : IDisposable
 {
     private readonly string _dir = Directory.CreateTempSubdirectory("sharpts-emr-").FullName;
 
-    public void Dispose()
-    {
-        try { Directory.Delete(_dir, recursive: true); } catch { }
-    }
+    public void Dispose() => TestDirectory.TryDelete(_dir);
 
     private static MemoryStream Payload(string content) =>
         new(Encoding.UTF8.GetBytes(content));

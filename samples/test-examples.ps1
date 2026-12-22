@@ -80,8 +80,10 @@ elseif ($NativeSku) {
 # ========== Configuration ==========
 
 $Script:ProjectRoot = Split-Path -Parent $PSScriptRoot
+Import-Module (Join-Path $Script:ProjectRoot 'scripts/TestDirectory.psm1') -Scope Local
 $Script:ExamplesDir = $PSScriptRoot
 $Script:TempRoot = Join-Path ([System.IO.Path]::GetTempPath()) "SharpTS-Tests-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+$Script:TempRootCreated = $false
 $Script:ProcessTimeout = 30000  # 30 seconds
 $Script:BuildTimeout = 120000   # 2 minutes for compilation
 
@@ -448,15 +450,16 @@ const arrow = () => 42;
 # ========== Fixture Functions ==========
 
 function Initialize-TempDirectory {
-    if (-not (Test-Path $Script:TempRoot)) {
-        New-Item -ItemType Directory -Path $Script:TempRoot -Force | Out-Null
-    }
+    New-Item -ItemType Directory -Path $Script:TempRoot | Out-Null
+    $Script:TempRootCreated = $true
 }
 
 function Remove-TempDirectory {
-    if ((Test-Path $Script:TempRoot) -and (-not $SkipCleanup)) {
-        Remove-Item -Path $Script:TempRoot -Recurse -Force -ErrorAction SilentlyContinue
+    if ($SkipCleanup -or -not $Script:TempRootCreated) { return }
+    try {
+        Remove-TestRunDirectory -LiteralPath $Script:TempRoot -ExpectedParent ([IO.Path]::GetTempPath()) -NamePattern '^SharpTS-Tests-[0-9a-f]{8}$'
     }
+    catch { [Console]::Error.WriteLine($_.Exception.Message) }
 }
 
 # ========== Execution Functions ==========
@@ -496,11 +499,18 @@ function Invoke-ProcessWithTimeout {
         $sw.Stop()
 
         if (-not $completed) {
-            $process.Kill()
-            # Wait for async reads to complete after killing the process
-            # This captures any output that was written before timeout
-            [void]$stdoutTask.Wait(5000)
-            [void]$stderrTask.Wait(5000)
+            try {
+                if (-not $process.HasExited) {
+                    if ($PSVersionTable.PSEdition -eq 'Desktop') { $process.Kill() }
+                    else { $process.Kill($true) }
+                }
+                if (-not $process.WaitForExit(5000)) {
+                    [Console]::Error.WriteLine("Timed-out process $($process.Id) did not exit within five seconds.")
+                }
+            }
+            catch { [Console]::Error.WriteLine("Process cleanup failed for PID $($process.Id). $($_.Exception.Message)") }
+            # Both output streams share one drain deadline after termination.
+            [void][Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($stdoutTask, $stderrTask), 5000)
 
             $stdout = if ($stdoutTask.IsCompleted) { $stdoutTask.Result } else { "" }
             $stderr = if ($stderrTask.IsCompleted) { $stderrTask.Result } else { "" }

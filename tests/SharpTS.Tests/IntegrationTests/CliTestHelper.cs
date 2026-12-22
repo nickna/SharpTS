@@ -144,20 +144,7 @@ public sealed class TempTestDirectory : IDisposable
     /// <summary>
     /// Cleans up the temporary directory.
     /// </summary>
-    public void Dispose()
-    {
-        try
-        {
-            if (Directory.Exists(Path))
-            {
-                Directory.Delete(Path, recursive: true);
-            }
-        }
-        catch
-        {
-            // Ignore cleanup errors
-        }
-    }
+    public void Dispose() => TestDirectory.TryDelete(Path);
 }
 
 /// <summary>

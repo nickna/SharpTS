@@ -37,8 +37,21 @@ public sealed class ExternalAssemblyFixture : IDisposable
     public ExternalAssemblyFixture()
     {
         _root = Path.Combine(Path.GetTempPath(), $"sharpts_extasm_fixture_{Guid.NewGuid():N}");
-        Directory.CreateDirectory(_root);
         PackageSourceDir = Path.Combine(_root, "pkgsource");
+        try
+        {
+            (GreeterDllPath, NativeWarningDllPath, NativeImportDllPath) = BuildFixtures();
+        }
+        catch
+        {
+            // xUnit cannot dispose a collection fixture whose constructor failed.
+            TestDirectory.TryDelete(_root);
+            throw;
+        }
+    }
+
+    private (string Greeter, string NativeWarning, string NativeImport) BuildFixtures()
+    {
         Directory.CreateDirectory(PackageSourceDir);
 
         // Classlib referenced via "references" / -r.
@@ -61,9 +74,9 @@ public sealed class ExternalAssemblyFixture : IDisposable
             }
             """));
         RunDotnet(libDir, "build -c Release --nologo -v q");
-        GreeterDllPath = Path.Combine(libDir, "bin", "Release", "net10.0", $"{GreeterAssemblyName}.dll");
-        if (!File.Exists(GreeterDllPath))
-            throw new InvalidOperationException($"Fixture build produced no DLL at {GreeterDllPath}");
+        string greeterDllPath = Path.Combine(libDir, "bin", "Release", "net10.0", $"{GreeterAssemblyName}.dll");
+        if (!File.Exists(greeterDllPath))
+            throw new InvalidOperationException($"Fixture build produced no DLL at {greeterDllPath}");
 
         // Two packages, Main depending on Base — exercises transitive restore + closure copy.
         string warningDir = WriteProject("native-warning", """
@@ -81,7 +94,7 @@ public sealed class ExternalAssemblyFixture : IDisposable
             }
             """));
         RunDotnet(warningDir, "build -c Release --nologo -v q");
-        NativeWarningDllPath = Path.Combine(warningDir, "bin", "Release", "net10.0", "ExternalNativeWarning.dll");
+        string nativeWarningDllPath = Path.Combine(warningDir, "bin", "Release", "net10.0", "ExternalNativeWarning.dll");
 
         string importDir = WriteProject("native-import", """
             <Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework>
@@ -96,7 +109,7 @@ public sealed class ExternalAssemblyFixture : IDisposable
             }
             """));
         RunDotnet(importDir, "build -c Release --nologo -v q");
-        NativeImportDllPath = Path.Combine(importDir, "bin", "Release", "net10.0", "UnprovedNativeAssets.dll");
+        string nativeImportDllPath = Path.Combine(importDir, "bin", "Release", "net10.0", "UnprovedNativeAssets.dll");
 
         string baseDir = WriteProject("pkgbase", $"""
             <Project Sdk="Microsoft.NET.Sdk">
@@ -137,6 +150,7 @@ public sealed class ExternalAssemblyFixture : IDisposable
             """));
         RunDotnet(baseDir, $"pack -c Release --nologo -v q -o \"{PackageSourceDir}\"");
         RunDotnet(mainDir, $"pack -c Release --nologo -v q -o \"{PackageSourceDir}\"");
+        return (greeterDllPath, nativeWarningDllPath, nativeImportDllPath);
     }
 
     /// <summary>
@@ -189,18 +203,7 @@ public sealed class ExternalAssemblyFixture : IDisposable
                 $"'dotnet {arguments}' failed ({result.ExitCode}) in {workingDirectory}:\n{result.StandardOutput}\n{result.StandardError}");
     }
 
-    public void Dispose()
-    {
-        try
-        {
-            if (Directory.Exists(_root))
-                Directory.Delete(_root, recursive: true);
-        }
-        catch
-        {
-            // Ignore cleanup errors
-        }
-    }
+    public void Dispose() => TestDirectory.TryDelete(_root);
 }
 
 [CollectionDefinition("ExternalAssembly")]

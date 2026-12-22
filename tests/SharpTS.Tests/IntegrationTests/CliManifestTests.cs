@@ -28,13 +28,21 @@ public class CliManifestTests(ExternalAssemblyFixture fixture)
     private TempTestDirectory CreateWorkspace(bool withManifest = true)
     {
         var dir = CliTestHelper.CreateTempDirectory();
-        Directory.CreateDirectory(dir.GetPath("libs"));
-        File.Copy(fixture.GreeterDllPath, dir.GetPath($"libs/{ExternalAssemblyFixture.GreeterAssemblyName}.dll"));
-        if (withManifest)
-            dir.CreateFile("sharpts.json",
-                $$"""{ "references": ["./libs/{{ExternalAssemblyFixture.GreeterAssemblyName}}.dll"] }""");
-        dir.CreateFile("main.ts", MainTs);
-        return dir;
+        try
+        {
+            Directory.CreateDirectory(dir.GetPath("libs"));
+            File.Copy(fixture.GreeterDllPath, dir.GetPath($"libs/{ExternalAssemblyFixture.GreeterAssemblyName}.dll"));
+            if (withManifest)
+                dir.CreateFile("sharpts.json",
+                    $$"""{ "references": ["./libs/{{ExternalAssemblyFixture.GreeterAssemblyName}}.dll"] }""");
+            dir.CreateFile("main.ts", MainTs);
+            return dir;
+        }
+        catch
+        {
+            dir.Dispose();
+            throw;
+        }
     }
 
     [Fact]

@@ -13,6 +13,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $repositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..\..")).Path
+Import-Module (Join-Path $repositoryRoot 'scripts/TestDirectory.psm1') -Scope Local
 $supportedPlatformsPath = Join-Path $repositoryRoot "src\SharpTS.Gui.Sdk\Sdk\SupportedPlatforms.props"
 [xml]$supportedPlatforms = Get-Content -LiteralPath $supportedPlatformsPath -Raw
 $supportedRuntimeAssetDirectories = @{}
@@ -68,14 +69,18 @@ if (-not [string]::IsNullOrWhiteSpace($CandidatePackage)) {
 }
 
 function Invoke-DotNet([string[]]$Arguments, [string]$WorkingDirectory = $repositoryRoot) {
+    $oldNodeReuse = $env:MSBUILDDISABLENODEREUSE
     Push-Location $WorkingDirectory
     try {
+        # A repeat run recreates the cache containing these MSBuild task DLLs.
+        if ($env:NUGET_PACKAGES -eq $packageCache) { $env:MSBUILDDISABLENODEREUSE = '1' }
         & dotnet @Arguments
         if ($LASTEXITCODE -ne 0) {
             throw "dotnet $($Arguments -join ' ') failed with exit code $LASTEXITCODE."
         }
     }
     finally {
+        $env:MSBUILDDISABLENODEREUSE = $oldNodeReuse
         Pop-Location
     }
 }
@@ -124,18 +129,14 @@ function RendererTrace($Events) {
     } | ForEach-Object { "$($_.Stage)|$($_.Detail)" })
 }
 
-if (Test-Path $artifactRoot) {
-    Remove-Item -LiteralPath $artifactRoot -Recurse -Force
-}
+Remove-TestRunDirectory -LiteralPath $artifactRoot -ExpectedParent (Join-Path $repositoryRoot 'artifacts/desktop-gui') -NamePattern ('^' + [regex]::Escape($RuntimeIdentifier) + '$')
 New-Item -ItemType Directory -Path $feed, $consumerRoot | Out-Null
 
 Invoke-DotNet @("restore", "src\SharpTS.Sdk.Tasks\SharpTS.Sdk.Tasks.csproj")
 Invoke-DotNet @("restore", "src\SharpTS.Gui.Host\SharpTS.Gui.Host.csproj")
 Invoke-DotNet @("build", "src\SharpTS.Sdk.Tasks\SharpTS.Sdk.Tasks.csproj", "-c", "Release", "--no-restore")
 Invoke-DotNet @("publish", "src\SharpTS.Gui.Host\SharpTS.Gui.Host.csproj", "-c", "Release", "--self-contained", "false", "--no-restore")
-if (Test-Path -LiteralPath $aotHostPublishRoot) {
-    Remove-Item -LiteralPath $aotHostPublishRoot -Recurse -Force
-}
+Remove-TestRunDirectory -LiteralPath $aotHostPublishRoot -ExpectedParent (Join-Path $repositoryRoot 'src/SharpTS.Gui.Host/bin/Release/net10.0') -NamePattern '^aot-publish$'
 
 function Measure-Application([string]$Executable, [string[]]$Arguments, [string]$WorkingDirectory) {
     $startInfo = [Diagnostics.ProcessStartInfo]::new()
@@ -753,7 +754,7 @@ New-Item -ItemType Directory -Path $missingRoot | Out-Null
 Copy-Item -LiteralPath $consumerProject -Destination $missingRoot
 Copy-Item -LiteralPath (Join-Path $consumerRoot "NuGet.config") -Destination $missingRoot
 Copy-Item -LiteralPath (Join-Path $consumerRoot "Directory.Build.props") -Destination $missingRoot
-$missingOutput = & dotnet build (Join-Path $missingRoot "SharpTS.Gui.Sdk.Consumer.csproj") -c $Configuration 2>&1 | Out-String
+$missingOutput = & dotnet build (Join-Path $missingRoot "SharpTS.Gui.Sdk.Consumer.csproj") -c $Configuration -nr:false 2>&1 | Out-String
 if ($LASTEXITCODE -eq 0 -or $missingOutput -notmatch "SharpTSEntryPoint.*does not exist") {
     throw "Missing-entry-point build did not produce the expected SDK diagnostic.`n$missingOutput"
 }

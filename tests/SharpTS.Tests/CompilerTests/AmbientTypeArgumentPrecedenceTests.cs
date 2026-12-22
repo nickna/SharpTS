@@ -2,6 +2,7 @@ using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 using SharpTS.Compilation;
 using SharpTS.Parsing;
+using SharpTS.Testing;
 using SharpTS.Tests.Infrastructure;
 using SharpTS.TypeSystem;
 using Xunit;
@@ -89,7 +90,7 @@ public class AmbientTypeArgumentPrecedenceTests
         }
         finally
         {
-            try { Directory.Delete(tempDir, recursive: true); } catch { /* best-effort */ }
+            TestDirectory.TryDelete(tempDir);
         }
     }
 

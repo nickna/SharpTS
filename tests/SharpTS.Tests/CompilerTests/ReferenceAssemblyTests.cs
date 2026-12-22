@@ -29,16 +29,11 @@ public class ReferenceAssemblyTests
             console.log(f(4, 10));
             """;
 
-        var (tempDir, dllPath) = TestHarness.CompileWithRefAsm(source);
-        try
+        TestHarness.WithRefAsm(source, dllPath =>
         {
             var output = TestHarness.ExecuteCompiledDll(dllPath);
             Assert.Equal("7\n14\n", output.Replace("\r\n", "\n"));
-        }
-        finally
-        {
-            CleanupTempDir(tempDir);
-        }
+        });
     }
 
     /// <summary>
@@ -60,17 +55,12 @@ public class ReferenceAssemblyTests
             main();
             """;
 
-        var (tempDir, dllPath) = TestHarness.CompileWithRefAsm(source);
-        try
+        TestHarness.WithRefAsm(source, dllPath =>
         {
             var refs = GetAssemblyReferences(dllPath);
             Assert.Contains(refs, r => r == "System.Runtime");
             Assert.DoesNotContain(refs, r => r == "System.Private.CoreLib");
-        }
-        finally
-        {
-            CleanupTempDir(tempDir);
-        }
+        });
     }
 
     /// <summary>
@@ -91,17 +81,12 @@ public class ReferenceAssemblyTests
             }
             """;
 
-        var (tempDir, dllPath) = TestHarness.CompileWithRefAsm(source);
-        try
+        TestHarness.WithRefAsm(source, dllPath =>
         {
             var refs = GetAssemblyReferences(dllPath);
             Assert.Contains(refs, r => r == "System.Runtime");
             Assert.DoesNotContain(refs, r => r == "System.Private.CoreLib");
-        }
-        finally
-        {
-            CleanupTempDir(tempDir);
-        }
+        });
     }
 
     /// <summary>
@@ -131,17 +116,12 @@ public class ReferenceAssemblyTests
             main();
             """;
 
-        var (tempDir, dllPath) = TestHarness.CompileWithRefAsm(source);
-        try
+        TestHarness.WithRefAsm(source, dllPath =>
         {
             var refs = GetAssemblyReferences(dllPath);
             Assert.Contains(refs, r => r == "System.Runtime");
             Assert.DoesNotContain(refs, r => r == "System.Private.CoreLib");
-        }
-        finally
-        {
-            CleanupTempDir(tempDir);
-        }
+        });
     }
 
     /// <summary>
@@ -172,16 +152,11 @@ public class ReferenceAssemblyTests
             main();
             """;
 
-        var (tempDir, dllPath) = TestHarness.CompileWithRefAsm(source);
-        try
+        TestHarness.WithRefAsm(source, dllPath =>
         {
             var output = TestHarness.ExecuteCompiledDll(dllPath);
             Assert.Equal("async works\n1\n2\n", output);
-        }
-        finally
-        {
-            CleanupTempDir(tempDir);
-        }
+        });
     }
 
     /// <summary>
@@ -201,17 +176,5 @@ public class ReferenceAssemblyTests
             refs.Add(name);
         }
         return refs;
-    }
-
-    private static void CleanupTempDir(string tempDir)
-    {
-        try
-        {
-            Directory.Delete(tempDir, true);
-        }
-        catch
-        {
-            // Ignore cleanup errors
-        }
     }
 }

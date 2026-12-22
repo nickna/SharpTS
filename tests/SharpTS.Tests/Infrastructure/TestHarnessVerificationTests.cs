@@ -1,11 +1,38 @@
 using System.Reflection;
 using System.Reflection.Emit;
+using SharpTS.Parsing;
 using Xunit;
 
 namespace SharpTS.Tests.Infrastructure;
 
 public sealed class TestHarnessVerificationTests
 {
+    [Fact]
+    public void ReflectionResultsDoNotKeepTemporaryDllsMapped()
+    {
+        var (assembly, output) = TestHarness.CompileAndRun("console.log(42);", DecoratorMode.None);
+        Assert.Equal("42\n", output);
+        Assert.NotNull(assembly.GetType("$Program"));
+        Assert.Empty(assembly.Location);
+    }
+
+    [Fact]
+    public void ReferenceAssemblyCleanupPreservesTheOriginalFailure()
+    {
+        string? directory = null;
+        var failure = new InvalidOperationException("inspection failed");
+        var thrown = Assert.Throws<InvalidOperationException>(() =>
+            TestHarness.WithRefAsm("console.log(42);", path =>
+            {
+                Assert.True(File.Exists(path));
+                directory = Path.GetDirectoryName(path);
+                throw failure;
+            }));
+        Assert.Same(failure, thrown);
+        Assert.NotNull(directory);
+        Assert.False(Directory.Exists(directory));
+    }
+
     [Fact]
     public void InvalidSavedMethodNeverReachesExecution()
     {

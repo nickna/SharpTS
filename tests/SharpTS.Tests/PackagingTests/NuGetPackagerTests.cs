@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using SharpTS.Packaging;
+using SharpTS.Testing;
 using Xunit;
 
 namespace SharpTS.Tests.PackagingTests;
@@ -17,11 +18,7 @@ public class NuGetPackagerTests : IDisposable
         Directory.CreateDirectory(_tempDir);
     }
 
-    public void Dispose()
-    {
-        try { Directory.Delete(_tempDir, true); }
-        catch { /* Ignore cleanup errors */ }
-    }
+    public void Dispose() => TestDirectory.TryDelete(_tempDir);
 
     [Fact]
     public void CreatePackage_BasicPackage_CreatesNupkg()

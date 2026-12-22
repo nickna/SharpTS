@@ -415,7 +415,7 @@ public static class TestHarness
     /// <exception cref="TimeoutException">Thrown if execution exceeds the timeout (likely an infinite loop bug)</exception>
     public static string RunCompiled(string source, DecoratorMode decoratorMode, TimeSpan timeout, string[]? scriptArgs = null, bool includeTestsAssembly = false, bool copySharpTsRuntime = true)
     {
-        // The default fast path is in-process Assembly.LoadFrom — it skips the ~4s
+        // The default fast path is in-process Assembly.Load — it skips the ~4s
         // dotnet-startup-plus-SharpTS-JIT cost per test by reusing the testhost's
         // already-warmed runtime. Two cases still need a real subprocess:
         //   1. scriptArgs != null — `process.argv` in compiled mode reads
@@ -640,14 +640,7 @@ public static class TestHarness
         }
         finally
         {
-            try
-            {
-                Directory.Delete(tempDir, true);
-            }
-            catch
-            {
-                // Ignore cleanup errors
-            }
+            TestDirectory.TryDelete(tempDir);
         }
     }
 
@@ -690,11 +683,6 @@ public static class TestHarness
     {
         // Use unique assembly name to avoid conflicts when loading multiple assemblies
         var assemblyName = $"test_{Guid.NewGuid():N}";
-        var tempDir = Path.Combine(Path.GetTempPath(), $"sharpts_{assemblyName}");
-        Directory.CreateDirectory(tempDir);
-
-        var dllPath = Path.Combine(tempDir, $"{assemblyName}.dll");
-
         // Compile
         var lexer = new Lexer(source);
         var tokens = lexer.ScanTokens();
@@ -711,10 +699,9 @@ public static class TestHarness
         var compiler = new ILCompiler(assemblyName);
         compiler.SetDecoratorMode(decoratorMode);
         compiler.Compile(statements, typeMap, deadCodeInfo);
-        compiler.Save(dllPath);
-
-        // Load assembly in-process for reflection
-        var assembly = Assembly.LoadFrom(dllPath);
+        // Reflection callers retain this assembly after the test helper returns.
+        // Loading the image directly avoids leaving a mapped DLL in the temp directory.
+        var assembly = Assembly.Load(compiler.SaveToBytes());
 
         // Capture output via AsyncLocal so concurrent tests don't fight over Console.Out.
         using var capture = AsyncLocalConsoleRedirector.Capture();
@@ -729,15 +716,26 @@ public static class TestHarness
 
     /// <summary>
     /// Compiles TypeScript source to a .NET DLL with reference assembly mode enabled.
-    /// Returns the path to the compiled DLL (in a temp directory that caller should clean up).
+    /// Owns the output directory through compilation, inspection and execution.
     /// </summary>
-    /// <param name="source">TypeScript source code</param>
-    /// <returns>Tuple of (tempDir, dllPath) - caller must clean up tempDir</returns>
-    public static (string tempDir, string dllPath) CompileWithRefAsm(string source)
+    public static void WithRefAsm(string source, Action<string> check)
     {
-        var tempDir = Path.Combine(Path.GetTempPath(), $"sharpts_refasm_test_{Guid.NewGuid()}");
-        Directory.CreateDirectory(tempDir);
+        string tempDir = Directory.CreateTempSubdirectory("sharpts_refasm_test_").FullName;
+        bool deleted;
+        try
+        {
+            check(CompileWithRefAsm(source, tempDir));
+        }
+        finally
+        {
+            deleted = TestDirectory.TryDelete(tempDir);
+        }
 
+        if (!deleted) throw new IOException($"Could not remove the test directory '{tempDir}'.");
+    }
+
+    private static string CompileWithRefAsm(string source, string tempDir)
+    {
         var dllPath = Path.Combine(tempDir, "test.dll");
 
         // Compile
@@ -779,7 +777,7 @@ public static class TestHarness
             }
             """);
 
-        return (tempDir, dllPath);
+        return dllPath;
     }
 
     /// <summary>
@@ -1161,14 +1159,7 @@ public static class TestHarness
         }
         finally
         {
-            try
-            {
-                Directory.Delete(tempDir, true);
-            }
-            catch
-            {
-                // Ignore cleanup errors
-            }
+            TestDirectory.TryDelete(tempDir);
         }
     }
 
@@ -1236,14 +1227,7 @@ public static class TestHarness
         }
         finally
         {
-            try
-            {
-                Directory.Delete(tempDir, true);
-            }
-            catch
-            {
-                // Ignore cleanup errors
-            }
+            TestDirectory.TryDelete(tempDir);
         }
     }
 
@@ -1301,7 +1285,7 @@ public static class TestHarness
         }
         finally
         {
-            try { Directory.Delete(tempDir, true); } catch { /* ignore cleanup errors */ }
+            TestDirectory.TryDelete(tempDir);
         }
     }
 
@@ -1416,14 +1400,7 @@ public static class TestHarness
         }
         finally
         {
-            try
-            {
-                Directory.Delete(tempDir, true);
-            }
-            catch
-            {
-                // Ignore cleanup errors
-            }
+            TestDirectory.TryDelete(tempDir);
         }
     }
 }
