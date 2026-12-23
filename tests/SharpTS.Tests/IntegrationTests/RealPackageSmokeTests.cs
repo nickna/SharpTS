@@ -26,9 +26,18 @@ public class NpmFixture : IDisposable
             return;
         }
 
-        // Reuse npm's download cache, never another test run's node_modules.
-        foreach (var file in new[] { "package.json", "package-lock.json" })
-            File.Copy(Path.Combine(AppContext.BaseDirectory, "RealNpmPackages", file), _directory.GetPath(file));
+        try
+        {
+            // Reuse npm's download cache, never another test run's node_modules.
+            foreach (var file in new[] { "package.json", "package-lock.json" })
+                File.Copy(Path.Combine(AppContext.BaseDirectory, "RealNpmPackages", file), _directory.GetPath(file));
+        }
+        catch
+        {
+            // xUnit cannot dispose a fixture whose constructor failed.
+            _directory.Dispose();
+            throw;
+        }
 
         try
         {
