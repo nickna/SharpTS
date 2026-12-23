@@ -18,6 +18,7 @@ public sealed class TestDirectoryTests
             using var file = File.Open(Path.Combine(directory, "locked.dll"), FileMode.Create, FileAccess.ReadWrite, FileShare.Read);
             Assert.False(TestDirectory.TryDelete(directory, notes.Add, TimeSpan.Zero));
             Assert.Contains(directory, Assert.Single(notes));
+            Assert.False(TestDirectory.TryDelete(directory, timeout: TimeSpan.Zero));
             Assert.Empty(guest.ToString());
         }
         finally { TestDirectory.TryDelete(directory); }
