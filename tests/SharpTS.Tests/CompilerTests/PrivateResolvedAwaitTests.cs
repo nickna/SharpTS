@@ -17,11 +17,13 @@ public sealed class PrivateResolvedAwaitTests
 
         """;
 
-    private static MethodInfo[] MoveNextCalls(string source)
-    {
-        var machine = Compile(source).GetTypes().Single(t => t.Name.StartsWith("<total>d__", StringComparison.Ordinal));
-        return ReadInstructions(machine.GetMethod("MoveNext")!).Select(i => i.Operand).OfType<MethodInfo>().ToArray();
-    }
+    private static Type Machine(string source) =>
+        Compile(source).GetTypes().Single(t => t.Name.StartsWith("<total>d__", StringComparison.Ordinal));
+
+    private static MethodInfo[] MoveNextCalls(Type machine) =>
+        ReadInstructions(machine.GetMethod("MoveNext")!).Select(i => i.Operand).OfType<MethodInfo>().ToArray();
+
+    private static MethodInfo[] MoveNextCalls(string source) => MoveNextCalls(Machine(source));
 
     [Fact]
     public void PrivateConst_ReusesNumberAndQueuesOneJobPerIteration()
@@ -38,13 +40,71 @@ public sealed class PrivateResolvedAwaitTests
             console.log("start");
             """;
         Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
-        var calls = MoveNextCalls(source);
-        Assert.DoesNotContain(calls, m => m.Name == "AwaitValueToTask");
+        var machine = Machine(source);
+        Assert.Null(machine.GetField("ready", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic));
+        var calls = MoveNextCalls(machine);
+        Assert.DoesNotContain(calls, m => m.Name is "AwaitValueToTask" or "FromResult" or "PromiseResolve");
         Assert.Single(calls, m => m.Name == "AwaitUnsafeOnCompleted" &&
             m.GetGenericArguments()[0].Name == "$PromiseJobAwaiter");
         const string expected = "start\na\nb\n14\nc\n";
         Assert.Equal(expected, TestHarness.Run(source, ExecutionMode.Interpreted));
         Assert.Equal(expected, TestHarness.RunCompiledStandalone(source));
+    }
+
+    [Fact]
+    public async Task PrivateConst_AllocatesNoMoreThanInlineLiteralBeforeDrain()
+    {
+        string inline = Function.Replace("total(", "inline(")
+            .Replace("const ready = Promise.resolve(7);", "")
+            .Replace("await ready", "await Promise.resolve(7)");
+        var assembly = Compile(Function + inline);
+        var drain = assembly.GetType("$Runtime")!.GetMethod("ProcessMicrotasks")!.CreateDelegate<Action>();
+        object count = 10d;
+
+        async Task<long> Measure(string name)
+        {
+            var run = FindFunction(assembly, name).CreateDelegate<Func<object, Task<object>>>();
+            long minimum = long.MaxValue;
+            for (int i = 0; i < 9; i++)
+            {
+                long before = GC.GetAllocatedBytesForCurrentThread();
+                var task = run(count);
+                long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+                Assert.False(task.IsCompleted);
+                drain();
+                Assert.True(task.IsCompletedSuccessfully);
+                Assert.Equal(70d, await task);
+                if (i >= 4) minimum = Math.Min(minimum, bytes);
+            }
+            return minimum;
+        }
+
+        long control = await Measure("inline");
+        long actual = await Measure("total");
+        Assert.True(actual <= control, $"Private initializer allocated {actual} B versus {control} B inline.");
+    }
+
+    [Theory, ModeData]
+    public void ZeroTrips_StillCallsReplacedResolveOnce(ExecutionMode mode)
+    {
+        const string source = """
+            (Promise as any).resolve = (x: number) => { console.log("resolve", x); return x; };
+            """ + Function + """
+            total(0).then(value => console.log(value));
+            console.log("after");
+            """;
+        Assert.Equal("resolve 7\nafter\n0\n", TestHarness.Run(source, mode));
+    }
+
+    [Fact]
+    public void DirectEval_KeepsInitializerAndHoistedPromise()
+    {
+        string source = Function.Replace("return sum;", "console.log(eval('1 + 2')); return sum;")
+            + "total(2).then(value => console.log(value));";
+        var machine = Machine(source);
+        Assert.NotNull(machine.GetField("ready", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic));
+        Assert.Contains(MoveNextCalls(machine), m => m.Name == "AwaitValueToTask");
+        Assert.Equal("3\n14\n", TestHarness.RunCompiled(source));
     }
 
     [Theory]
@@ -111,18 +171,25 @@ public sealed class PrivateResolvedAwaitTests
         Assert.Equal("stop\n", TestHarness.RunCompiledStandalone(source));
     }
 
-    [Fact]
-    public void PromiseInstanceConstructorAlias_CanReplaceTheProducer()
+    [Theory]
+    [InlineData("p.constructor")]
+    [InlineData("Reflect.get(p, 'constructor')")]
+    [InlineData("(Reflect as any)['g' + 'et'](p, 'constructor')")]
+    [InlineData("(globalThis as any)['Prom' + 'ise']")]
+    [InlineData("(globalThis as any)['Ref' + 'lect'].get(p, 'constructor')")]
+    [InlineData("Object.getOwnPropertyDescriptor(Object.getPrototypeOf(p), 'constructor')!.value")]
+    [InlineData("Object.getOwnPropertyDescriptor(globalThis, 'Promise')!.value")]
+    public void PromiseInstanceConstructorAlias_CanReplaceTheProducer(string getConstructor)
     {
-        const string source = """
+        string source = $$"""
             const p: any = Promise.resolve(1);
-            const ctor: any = p.constructor;
-            ctor.resolve = (x: number) => x + 10;
+            const ctor: any = {{getConstructor}};
+            ctor.resolve = (x: number) => { console.log("replaced"); return x + 10; };
             """ + Function + """
             total(2).then(value => console.log(value));
             """;
         Assert.Contains(MoveNextCalls(source), m => m.Name == "AwaitValueToTask");
         Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
-        Assert.Equal("34\n", TestHarness.RunCompiledStandalone(source));
+        Assert.Equal("replaced\n34\n", TestHarness.RunCompiledStandalone(source));
     }
 }

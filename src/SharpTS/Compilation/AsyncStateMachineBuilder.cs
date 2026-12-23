@@ -32,6 +32,9 @@ public class AsyncStateMachineBuilder : AsyncBuilderBase
     public Dictionary<string, FieldBuilder> HoistedParameters => _hoisting.HoistedParameters;
     public Dictionary<string, FieldBuilder> HoistedLocals => _hoisting.HoistedLocals;
     internal IReadOnlyDictionary<string, Type>? NativeLocalTypes { get; init; }
+    internal string? DeferredAwaitSource { get; init; }
+
+    internal void MaterializeAwaitSource(string name) => _hoisting.DefineHoistedLocals([name]);
 
     // Awaiter fields (one per await point)
     public Dictionary<int, FieldBuilder> AwaiterFields { get; } = [];
@@ -117,8 +120,11 @@ public class AsyncStateMachineBuilder : AsyncBuilderBase
 
         // Define hoisted variables using HoistingManager
         _hoisting = new HoistingManager(_stateMachineType, _types.Object);
+        var locals = DeferredAwaitSource is { } source
+            ? analysis.HoistedLocals.Except([source])
+            : analysis.HoistedLocals;
         _hoisting.DefineHoistedVariables(
-            analysis.HoistedParameters, analysis.HoistedLocals, DebugSymbols, hoistedParameterTypes, NativeLocalTypes);
+            analysis.HoistedParameters, locals, DebugSymbols, hoistedParameterTypes, NativeLocalTypes);
 
         // Define awaiter fields (one per await point)
         foreach (var awaitPoint in analysis.AwaitPoints)
