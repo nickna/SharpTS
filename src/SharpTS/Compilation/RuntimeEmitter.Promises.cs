@@ -650,7 +650,8 @@ public partial class RuntimeEmitter
         // one snapshot, but each reaction still runs in its own job.
         var additionChain = DefinePrimitivePromiseChainClass(
             moduleBuilder, runtime, typeof(double), addition: true);
-        EmitFulfillmentOnly(fulfillmentOnly.GetILGenerator(), primitiveAllSettlement, additionChain);
+        var numericLoop = DefineNumericPromiseLoop(moduleBuilder, runtime);
+        EmitFulfillmentOnly(fulfillmentOnly.GetILGenerator(), primitiveAllSettlement, additionChain, numericLoop);
         var tryThenAddNumber = typeBuilder.DefineMethod(
             "TryPromiseThenAddNumber", MethodAttributes.Public | MethodAttributes.Static,
             taskType, [taskType, typeof(double)]);

@@ -108,37 +108,36 @@ public partial class RuntimeEmitter
     // Only a private list awaiting publication and a chain of native
     // double additions have no possible guest rejection. Check task identity
     // as well as the carrier because a CLR caller can reuse an AsyncState.
-    private void EmitFulfillmentOnly(ILGenerator il, PrimitiveAllSettlement all, PrimitivePromiseChainClass addition)
+    private void EmitFulfillmentOnly(ILGenerator il, PrimitiveAllSettlement all, PrimitivePromiseChainClass addition,
+        FieldBuilder numericLoopCompletion)
     {
         var state = il.DeclareLocal(_types.Object);
-        var tryAll = il.DefineLabel();
-        var other = il.DefineLabel();
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Callvirt, _types.GetPropertyGetter(_types.TaskOfObject, "AsyncState"));
         il.Emit(OpCodes.Stloc, state);
-        il.Emit(OpCodes.Ldloc, state);
-        il.Emit(OpCodes.Isinst, addition.Type);
-        il.Emit(OpCodes.Dup);
-        il.Emit(OpCodes.Brfalse, tryAll);
-        il.Emit(OpCodes.Callvirt, addition.TaskGetter);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ceq);
-        il.Emit(OpCodes.Ret);
-        il.MarkLabel(tryAll);
-        il.Emit(OpCodes.Pop);
-        il.Emit(OpCodes.Ldloc, state);
-        il.Emit(OpCodes.Isinst, all.Type);
-        il.Emit(OpCodes.Dup);
-        il.Emit(OpCodes.Brfalse, other);
-        il.Emit(OpCodes.Ldfld, all.CompletionField);
-        il.Emit(OpCodes.Callvirt, _types.GetPropertyGetter(_types.TaskCompletionSourceOfObject, "Task"));
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ceq);
-        il.Emit(OpCodes.Ret);
-        il.MarkLabel(other);
-        il.Emit(OpCodes.Pop);
+        var taskGetter = _types.GetPropertyGetter(_types.TaskCompletionSourceOfObject, "Task");
+        CheckOwner(numericLoopCompletion.DeclaringType!, taskGetter, numericLoopCompletion);
+        CheckOwner(addition.Type, addition.TaskGetter);
+        CheckOwner(all.Type, taskGetter, all.CompletionField);
         il.Emit(OpCodes.Ldc_I4_0);
         il.Emit(OpCodes.Ret);
+
+        void CheckOwner(Type type, MethodInfo getter, FieldBuilder? completion = null)
+        {
+            var next = il.DefineLabel();
+            il.Emit(OpCodes.Ldloc, state);
+            il.Emit(OpCodes.Isinst, type);
+            il.Emit(OpCodes.Dup);
+            il.Emit(OpCodes.Brfalse, next);
+            if (completion != null)
+                il.Emit(OpCodes.Ldfld, completion);
+            il.Emit(OpCodes.Callvirt, getter);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ceq);
+            il.Emit(OpCodes.Ret);
+            il.MarkLabel(next);
+            il.Emit(OpCodes.Pop);
+        }
     }
 
     // Serial awaits normally finish the previous task before handling another.

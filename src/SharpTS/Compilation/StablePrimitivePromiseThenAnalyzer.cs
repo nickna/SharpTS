@@ -152,6 +152,25 @@ internal static class StablePrimitivePromiseThenAnalyzer
         };
     }
 
+    // The append helper and the complete-loop entry must agree on which
+    // handlers can be represented by a single independent numeric addend.
+    internal static Expr? GetNumericAddend(Expr.ArrowFunction handler, TypeMap types)
+    {
+        if (!types.IsSingleSitePromiseHandler(handler) || handler.Name != null || !HasNumericBody(handler, types)
+            || handler.ExpressionBody is not Expr.Binary
+                { Operator.Type: TokenType.PLUS, Left: Expr.Variable input, Right: var operand }
+            || input.Name.Lexeme != handler.Parameters[0].Name.Lexeme)
+            return null;
+
+        return operand switch
+        {
+            Expr.Literal { Value: double } => operand,
+            Expr.Variable variable when variable.Name.Lexeme != input.Name.Lexeme
+                && types.IsStableNumericCaptureField(handler, variable.Name.Lexeme) => operand,
+            _ => null
+        };
+    }
+
     private static bool IsIntrinsicResolveSeed(Expr expression)
     {
         expression = ExpressionUnwrapper.Unwrap(expression);

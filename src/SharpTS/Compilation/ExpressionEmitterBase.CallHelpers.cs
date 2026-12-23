@@ -2550,12 +2550,8 @@ public abstract partial class ExpressionEmitterBase
     // reads from the same native storage used by the arrow's display class.
     private bool TryEmitPromiseAddend(Expr.ArrowFunction handler)
     {
-        if (Ctx.TypeMap is not { } types || !types.IsSingleSitePromiseHandler(handler)
-            || Ctx.RuntimeFeatures?.UsesWithEnvironment == true
-            || handler.Name != null || !StablePrimitivePromiseThenAnalyzer.HasNumericBody(handler, types)
-            || handler.ExpressionBody is not Expr.Binary
-                { Operator.Type: TokenType.PLUS, Left: Expr.Variable input, Right: var operand }
-            || input.Name.Lexeme != handler.Parameters[0].Name.Lexeme)
+        if (Ctx.TypeMap is not { } types || Ctx.RuntimeFeatures?.UsesWithEnvironment == true
+            || StablePrimitivePromiseThenAnalyzer.GetNumericAddend(handler, types) is not { } operand)
             return false;
 
         if (operand is Expr.Literal { Value: double literal })
@@ -2564,8 +2560,7 @@ public abstract partial class ExpressionEmitterBase
             return true;
         }
 
-        if (operand is not Expr.Variable { Name.Lexeme: var name } || name == input.Name.Lexeme
-            || !types.IsStableNumericCaptureField(handler, name)
+        if (operand is not Expr.Variable { Name.Lexeme: var name }
             || Ctx.DisplayClassFields?.GetValueOrDefault(handler) is not { Count: 1 } fields
             || !fields.TryGetValue(name, out var snapshot) || snapshot.FieldType != Types.Double
             || Ctx.CellBindingLocals.ContainsKey(name))
