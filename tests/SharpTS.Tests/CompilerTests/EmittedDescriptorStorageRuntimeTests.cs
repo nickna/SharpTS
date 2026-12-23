@@ -39,11 +39,11 @@ public class EmittedDescriptorStorageRuntimeTests
         Assert.NotSame(first, new EmittedRuntime().DescriptorStorage);
         Assert.False(first.IsComplete);
         Assert.Null(first.DescriptorParameterCell);
-        Assert.Equal(37, Handles.Length);
+        Assert.Equal(38, Handles.Length);
         Assert.Equal(3, Handles.Count(property => property.PropertyType == typeof(Type)));
         Assert.Equal(10, Handles.Count(property => property.PropertyType == typeof(PropertyInfo)));
         Assert.Single(Handles, property => property.PropertyType == typeof(ConstructorInfo));
-        Assert.Equal(23, Handles.Count(property => property.PropertyType == typeof(MethodBuilder)));
+        Assert.Equal(24, Handles.Count(property => property.PropertyType == typeof(MethodBuilder)));
         Assert.Null(typeof(EmittedRuntime).GetProperty(nameof(EmittedRuntime.DescriptorStorage))!.SetMethod);
     }
 
@@ -166,6 +166,7 @@ public class EmittedDescriptorStorageRuntimeTests
             ("GetStaticShadow", descriptorType, [typeof(object), typeof(string)]),
             ("GetEnumerableExtraKeys", typeof(List<object>), [typeof(object), typeof(Dictionary<string, object>)]),
             ("AppendEnumerableExtraKeys", typeof(void), [typeof(object), typeof(Dictionary<string, object>), typeof(List<object>)]),
+            ("CountEnumerableKeys", typeof(int), [typeof(object), typeof(Dictionary<string, object>)]),
             ("GetAllExtraKeys", typeof(List<object>), [typeof(object), typeof(Dictionary<string, object>)])
         };
         var tokens = new List<int>();
