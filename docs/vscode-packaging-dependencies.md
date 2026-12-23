@@ -1,37 +1,45 @@
 # VS Code packaging dependency review
 
-The extension uses the locked VSCE 3.9.2 toolchain with Node 22. The Azure Identity
-override stays within VSCE's supported 4.x range: 4.13.0 retains MSAL Node 3.8.10,
-outside the affected 5.x–7.0.x range of
-[GHSA-xcx6-jx8p-x3h5](https://github.com/advisories/GHSA-xcx6-jx8p-x3h5).
-Review this override when Azure Identity supports the patched MSAL release.
-The existing brace-expansion override now selects 2.1.7.
+On 2026-12-22, `npm audit` reported 8 high and 8 moderate findings in the
+previous lockfile. The production-only audit reported one moderate finding.
+With Node 22.23.2 and the updated lockfile, both audits reported zero findings.
 
-The 2026-10-26 locked installation reports no high or critical advisories. Four
-moderate npm audit entries propagate one underlying advisory,
-[GHSA-w5hq-g745-h8pq](https://github.com/advisories/GHSA-w5hq-g745-h8pq), through
-`uuid -> @azure/msal-node -> @azure/identity -> @vscode/vsce`. The advisory concerns
-the v3/v5/v6 APIs with caller-provided output buffers. Inspection of the locked
-MSAL CommonJS bundle and ESM `crypto/GuidGenerator.mjs` shows its only UUID call is
-`v4()` without arguments. These affected APIs are not reached by that dependency
-path. Keep the advisory visible instead of forcing a UUID major version outside
-MSAL's supported dependency range.
+## Extension runtime
 
-VSCE and Azure authentication are development dependencies used for packaging and
-publishing. The extension's runtime production dependency is
-`vscode-languageclient`. Inspect the packaged archive independently of npm audit:
-VSCE's production file inventory excludes `@vscode/vsce`, `@azure/identity`,
-`@azure/msal-node`, and `uuid`.
+The only affected production package was `semver`. The lockfile selects
+[the patched 7.8.6 release](https://github.com/advisories/GHSA-rfgr-cjwv-66j6)
+within the range allowed by `vscode-languageclient` 9.0.1. The extension keeps
+its VS Code 1.85 minimum. The language client still uses `minimatch` 5.1.9
+with the existing `brace-expansion` 2.1.7 override.
 
-Reproduce the review from the repository root:
+## Packaging tools
+
+- VSCE 4.1.1 drops the old `cheerio` and `glob` dependency trees and uses
+  `parse5` 8.1.1 in this lockfile.
+- Removing the Azure Identity override lets `@azure/identity` 4.14.1 select
+  `@azure/msal-node` 7.2.5. This version includes the
+  [MSAL fix](https://github.com/advisories/GHSA-xcx6-jx8p-x3h5) and removes the
+  [affected UUID dependency](https://github.com/advisories/GHSA-w5hq-g745-h8pq).
+- VSCE 4.1.1 requests `minimatch` `^10.2.6`. Its scoped override selects 11.0.22
+  to address the [glob pattern](https://github.com/advisories/GHSA-g3hv-75wg-m249)
+  and [escaping](https://github.com/advisories/GHSA-c859-jr93-m5j4) advisories.
+  Remove the override when VSCE accepts a patched version. Check the VSIX file
+  list after each upgrade because VSCE uses `minimatch` to apply `.vscodeignore`.
+
+## Verification
+
+Run from the repository root with the Node version in `.node-version`.
 
 ```powershell
 npm ci --ignore-scripts --prefix extensions/vscode-sharpts
-npm audit --json --prefix extensions/vscode-sharpts
+npm audit --prefix extensions/vscode-sharpts
+npm audit --omit=dev --prefix extensions/vscode-sharpts
 npm test --prefix extensions/vscode-sharpts
+npm run package --prefix extensions/vscode-sharpts
 ```
 
-Use the [shipping preparation workflow](../scripts/editor-smoke/vscode-shipping/README.md)
-to produce a real VSIX with coordinated server and adapter binaries. Compare its
-ZIP entries with the locked production dependency tree before delivery. Revisit
-the advisory's reachability and this inventory whenever the lock file changes.
+Compare the VSIX under `extensions/vscode-sharpts` with the one produced by
+[shipping preparation](../scripts/editor-smoke/vscode-shipping/README.md).
+Both archives contained all eight production packages at their locked versions,
+the language server and the debug adapter. Neither included packaging tools,
+Azure authentication libraries, TypeScript sources or source maps.
