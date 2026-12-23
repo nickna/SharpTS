@@ -646,8 +646,8 @@ public partial class RuntimeEmitter
             primitiveThenFallback);
         primitiveChain.Type.CreateType();
 
-        // The callback is exactly input + snapshot. Keep the existing job
-        // schedule but store only one double for each individual reaction.
+        // The callback is exactly input + snapshot. A repeated prefix shares
+        // one snapshot, but each reaction still runs in its own job.
         var additionChain = DefinePrimitivePromiseChainClass(
             moduleBuilder, runtime, typeof(double), addition: true);
         EmitFulfillmentOnly(fulfillmentOnly.GetILGenerator(), primitiveAllSettlement, additionChain);
