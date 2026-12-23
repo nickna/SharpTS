@@ -383,24 +383,22 @@ See [dotnet-types.md](../docs/dotnet-types.md) for the full surface of the decor
 
 ### 10. npm Package: `uuid` (`NpmUuid/npm-uuid.ts`)
 
-**What it does:** Consumes the real [`uuid`](https://www.npmjs.com/package/uuid) package from `node_modules`. Generates v4 UUIDs, validates strings, reads the `NIL` constant, parses a UUID to its 16-byte form, and does a 1000-iteration uniqueness check.
+This example uses the [`uuid`](https://www.npmjs.com/package/uuid) npm package to generate and validate v4 UUIDs, read the `NIL` constant, and check 1,000 generated IDs for collisions.
 
-**Setup (one-time):**
+Install the locked dependency from the repository root.
+
 ```bash
-cd samples/NpmUuid
-npm install
+npm ci --ignore-scripts --prefix samples/NpmUuid
 ```
 
-**Usage:**
+Run the sample in either mode.
+
 ```bash
 sharpts samples/NpmUuid/npm-uuid.ts                            # interpreted
 sharpts --compile samples/NpmUuid/npm-uuid.ts -o u.dll && dotnet u.dll  # compiled
 ```
 
-**Demonstrates:**
-- Named ESM `import { v4, validate, ... } from 'uuid'` against a real npm package
-- Multiple named exports backed by Babel-style accessor descriptors
-- Working against `Uint8Array` return values
+The sample decodes the generated ID into 16 bytes and checks that `stringify(bytes)` reproduces the original ID. It uses `uuid.parse()` where `Uint8Array.of()` is available. In SharpTS it removes the hyphens and decodes the hex digits with `Uint8Array.fromHex()`.
 
 ---
 

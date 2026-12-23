@@ -26,8 +26,9 @@ other platforms use `code` from PATH. The runner stops after 45 seconds.
 
 The test opens and dirties a TypeScript document, then calls the actual editor
 save pipeline twice. The installed Prettier extension must produce exactly the
-output of local Prettier 3.9.9, and its current-run extension log must confirm that
-both saves used that exact local module and version. A small test-only hover bridge keeps a real
+output of the [pinned Prettier version](../../../tools/formatter-interop/package.json).
+The extension log for this run must confirm that both saves used that exact
+local module and version. A small test-only hover bridge keeps a real
 `sharpts-lsp --language-features interop-only` process active and obtains SharpTS
 .NET decorator hover through VS Code before and after both saves. The initialize
 response must advertise hover and no formatting capabilities. This verifies

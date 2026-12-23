@@ -11,25 +11,13 @@ namespace SharpTS.Tests.IntegrationTests;
 /// </summary>
 public class NpmFixture : IDisposable
 {
-    public string PackageDir { get; }
+    private readonly TempTestDirectory _directory = CliTestHelper.CreateTempDirectory();
+    public string PackageDir => _directory.Path;
     public bool NpmAvailable { get; private set; }
     public string? SkipReason { get; private set; }
 
-    /// <summary>Pinned package versions for reproducibility.</summary>
-    private static readonly (string Name, string Version)[] Packages =
-    [
-        ("ms", "2.1.3"),
-        ("uuid", "9.0.1"),
-        ("debug", "4.3.4"),
-        ("semver", "7.6.0"),
-        ("minimatch", "9.0.4"),
-        ("yaml", "2.4.1"),
-        ("lodash", "4.17.21"),
-    ];
-
     public NpmFixture()
     {
-        PackageDir = Path.Combine(Path.GetTempPath(), "sharpts_npm_smoke");
         NpmAvailable = IsNpmOnPath();
 
         if (!NpmAvailable)
@@ -38,25 +26,26 @@ public class NpmFixture : IDisposable
             return;
         }
 
-        // Reuse existing install if the marker file exists (avoids repeated downloads).
-        var marker = Path.Combine(PackageDir, ".sharpts_npm_installed");
-        if (File.Exists(marker)) return;
+        try
+        {
+            // Reuse npm's download cache, never another test run's node_modules.
+            foreach (var file in new[] { "package.json", "package-lock.json" })
+                File.Copy(Path.Combine(AppContext.BaseDirectory, "RealNpmPackages", file), _directory.GetPath(file));
+        }
+        catch
+        {
+            // xUnit cannot dispose a fixture whose constructor failed.
+            _directory.Dispose();
+            throw;
+        }
 
         try
         {
-            Directory.CreateDirectory(PackageDir);
-
-            // Initialize package.json so npm install works.
-            RunProcess("npm", "init -y", PackageDir, timeoutMs: 120_000);
-
-            // Install all packages in one shot.
-            var specs = string.Join(" ", Packages.Select(p => $"{p.Name}@{p.Version}"));
-            var result = RunProcess("npm", $"install --save {specs}", PackageDir, timeoutMs: 240_000);
+            var result = RunProcess("npm", "ci --ignore-scripts --prefer-offline --no-audit --no-fund",
+                PackageDir, timeoutMs: 240_000);
             if (result.ExitCode != 0)
                 throw new InvalidOperationException(
-                    $"npm install failed (exit {result.ExitCode}):\n{result.StdErr}");
-
-            File.WriteAllText(marker, DateTime.UtcNow.ToString("O"));
+                    $"npm ci failed (exit {result.ExitCode}):\n{result.StdErr}");
         }
         catch (Exception ex)
         {
@@ -67,11 +56,7 @@ public class NpmFixture : IDisposable
         }
     }
 
-    public void Dispose()
-    {
-        // Intentionally leave the directory for caching across test runs.
-        // CI can wipe temp if needed.
-    }
+    public void Dispose() => _directory.Dispose();
 
     private static bool IsNpmOnPath()
     {
@@ -111,7 +96,7 @@ public class NpmFixture : IDisposable
 
 /// <summary>
 /// xUnit collection that shares the <see cref="NpmFixture"/> across the npm-dependent
-/// test class so <c>npm init</c>/<c>npm install</c> only runs once. Parallelization
+/// test class so <c>npm ci</c> only runs once. Parallelization
 /// is left at xUnit's default (collections run in parallel against each other) —
 /// the fixture catches setup failures and degrades to skip rather than blocking
 /// other tests.
