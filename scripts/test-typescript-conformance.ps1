@@ -34,8 +34,15 @@ try {
         throw "Unexpected TypeScript 7.1.2 gitlink: $revision."
     }
     if (-not $NoAcquire) {
-        & git -c core.longpaths=true submodule update --init --depth 1 external/typescript
-        if ($LASTEXITCODE -ne 0) { throw 'Cannot acquire the pinned TypeScript corpus (network/submodule failure).' }
+        # Abort stalled HTTP transfers without limiting the duration of a progressing checkout.
+        for ($attempt = 1; $attempt -le 2; $attempt++) {
+            & git -c core.longpaths=true -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=30 `
+                submodule update --init --depth 1 external/typescript
+            if ($LASTEXITCODE -eq 0) { break }
+            if ($attempt -eq 2) { throw 'Cannot acquire the pinned TypeScript corpus (network/submodule failure).' }
+            Write-Warning "TypeScript corpus acquisition failed (git exit $LASTEXITCODE). Retrying once in 2 seconds."
+            Start-Sleep -Seconds 2
+        }
     }
     $corpus = Join-Path $repositoryRoot 'external/typescript'
     $versionFile = Join-Path $corpus 'tsc/internal/core/version.go'

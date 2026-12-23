@@ -115,6 +115,7 @@ function Get-Difftastic {
         return $null
     }
 
+    $ToolRoot = [IO.Path]::GetFullPath($ToolRoot, $PWD.ProviderPath)
     $installRoot = Join-Path $ToolRoot "difftastic-$difftasticVersion"
     $executable = Join-Path $installRoot $asset.Executable
     if (Test-Path -LiteralPath $executable -PathType Leaf) { return $executable }
@@ -125,7 +126,13 @@ function Get-Difftastic {
         New-Item -ItemType Directory -Path $downloadRoot -Force | Out-Null
         $uri = "https://github.com/Wilfred/difftastic/releases/download/$difftasticVersion/$($asset.Archive)"
         Write-Host "Downloading Difftastic $difftasticVersion from $uri"
-        Invoke-WebRequest -Uri $uri -OutFile $archivePath
+        # Keep a failed download's exit code out of the caller's full-CI fallback.
+        Import-Module (Join-Path $PSScriptRoot 'SmokeProcess.psm1') -Scope Local
+        $null = Invoke-SmokeProcess -Name difftastic -FileName 'curl' -WorkingDirectory $downloadRoot `
+            -LogDirectory $downloadRoot -TimeoutMilliseconds 150000 -Arguments @(
+                '--disable', '--fail', '--location', '--proto', '=https', '--no-progress-meter',
+                '--connect-timeout', '10', '--max-time', '40', '--retry', '2', '--retry-max-time', '100',
+                '--remove-on-error', '--output', $asset.Archive, $uri)
 
         $actualHash = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
         if ($actualHash -cne $asset.Sha256) {
