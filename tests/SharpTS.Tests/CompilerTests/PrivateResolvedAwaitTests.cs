@@ -172,6 +172,25 @@ public sealed class PrivateResolvedAwaitTests
     }
 
     [Theory]
+    [InlineData("Promise", "resolve")]
+    [InlineData("Reflect", "has")]
+    public void ComputedReceiverKey_CanExposeTheConstructor(string receiver, string member)
+    {
+        string source = $$"""
+            function alter(p: any) {
+                p.resolve = (x: number) => { console.log("replaced"); return x + 10; };
+            }
+            const ignored = (globalThis as any)[(alter(Promise), "{{receiver}}")].{{member}};
+            """ + Function + """
+            total(0).then(value => console.log(value));
+            total(2).then(value => console.log(value));
+            """;
+        Assert.Contains(MoveNextCalls(source), m => m.Name == "AwaitValueToTask");
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("replaced\nreplaced\n0\n34\n", TestHarness.RunCompiledStandalone(source));
+    }
+
+    [Theory]
     [InlineData("p.constructor")]
     [InlineData("Reflect.get(p, 'constructor')")]
     [InlineData("(Reflect as any)['g' + 'et'](p, 'constructor')")]

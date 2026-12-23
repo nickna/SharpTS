@@ -1354,7 +1354,13 @@ public sealed partial class RuntimeFeatureDetector
                     _set.UsesClassPrototypeMutation = true;
                 }
                 VisitConstructorReceiver(gi.Object);
-                VisitExpr(gi.Index);
+                // Only the constructor used as the receiver is a safe read.
+                // Its key can independently pass a constructor to guest code,
+                // as in globalThis[(alter(Promise), "Promise")].resolve.
+                int receiverReads = _constructorReceiverReads;
+                _constructorReceiverReads = 0;
+                try { VisitExpr(gi.Index); }
+                finally { _constructorReceiverReads = receiverReads; }
                 break;
             case Expr.SetIndex si:
                 MarkMutationTarget(si.Object);
