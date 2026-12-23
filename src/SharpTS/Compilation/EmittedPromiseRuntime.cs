@@ -196,6 +196,14 @@ public sealed class EmittedPromiseRuntime
         internal set => Set(ref _tryThenAddNumber, value);
     }
 
+    private MethodBuilder? _startNumericChain;
+    /// <summary>Returns a fresh task for a proven additive loop and its terminal await.</summary>
+    public MethodBuilder StartNumericChain
+    {
+        get => Require(_startNumericChain);
+        internal set => Set(ref _startNumericChain, value);
+    }
+
     private MethodBuilder? _thenPrimitiveWithRejection;
     /// <summary>$Runtime.PromiseThenPrimitiveWithRejection(Task&lt;object?&gt;, Func&lt;double,double&gt;, Func&lt;object,double&gt;) -> Task&lt;object?&gt; — stable intrinsic numeric continuation with a typed rejection handler and no thenable-result adoption.</summary>
     public MethodBuilder ThenPrimitiveWithRejection
@@ -701,6 +709,7 @@ public sealed class EmittedPromiseRuntime
         _ = ThenLinearBoxedPrimitive;
         _ = ThenPrimitive;
         _ = TryThenAddNumber;
+        _ = StartNumericChain;
         _ = ThenPrimitiveWithRejection;
         _ = Catch;
         _ = Finally;

@@ -220,7 +220,7 @@ public partial class AsyncMoveNextEmitter : AsyncFunctionMoveNextEmitter, IEmitt
         }
 
         // Emit the function body (will emit await points inline)
-        _functionBody = body;
+        PrepareAwaitSum(body);
         EmitAsyncUsingStatements(body);
 
         // Falling off the end of the body completes the async function with `undefined`,

@@ -45,10 +45,22 @@ public partial class ILCompiler
         var bodyAnalysis = analysis;
         analysis = AddAsyncReturnCompletionState(analysis);
 
-        // Create state machine builder
+        // A native counter establishes a single explicit await, with no debug
+        // bindings, parameter initializers or async arrows needing the local
+        // before MoveNext. Defer its source field until the full module and
+        // closure context can prove the initializer unobservable.
+        var nativeLocals = GetAsyncCounterFieldTypes(funcStmt, bodyAnalysis);
+        string? deferredSource = nativeLocals != null && _async.StablePromiseIntrinsics &&
+            bodyAnalysis.AwaitPoints[0].AwaitExpr?.Expression is Expr.Variable read &&
+            read.Name.Lexeme is not ("Promise" or "arguments") &&
+            analysis.HoistedLocals.Contains(read.Name.Lexeme) &&
+            _typeMap?.GetConstInitializer(read.Name) is Expr.Call { Arguments: [Expr.Literal { Value: double }] }
+            ? read.Name.Lexeme : null;
+
         var smBuilder = new AsyncStateMachineBuilder(_moduleBuilder, _types, _async.StateMachineCounter++)
         {
-            NativeLocalTypes = GetAsyncCounterFieldTypes(funcStmt, bodyAnalysis)
+            NativeLocalTypes = nativeLocals,
+            DeferredAwaitSource = deferredSource
         };
         ConfigureDebugStateMachineOwner(smBuilder, _programType, qualifiedFunctionName);
         ConfigureDebugHoistedBindings(smBuilder, funcStmt.Parameters, funcStmt.Body, analysis.BlockScopeRenames);
@@ -1152,14 +1164,6 @@ public partial class ILCompiler
             bool hasModuleReceiver = isHostedModuleRunner && fnModule != null &&
                 _modules.Resolver?.GetCachedModule(fnModule) is { IsScript: false, IsCommonJs: false };
 
-            // Emit stub method body
-            EmitAsyncStubMethod(
-                stubMethod,
-                smBuilder,
-                func,
-                coerceSloppyDynamicThis: !IsStrictFunction(func),
-                hasModuleReceiver: hasModuleReceiver);
-
             // Create context for MoveNext emission
             var il = smBuilder.MoveNextMethod.GetILGenerator();
             var ctx = CreateModuleMemberContext(il, smBuilder.MoveNextMethod);
@@ -1194,6 +1198,16 @@ public partial class ILCompiler
             // promoted captures through `outer.functionDC.field` (#625). Propagated to the arrow
             // MoveNext context in EmitAsyncArrowMoveNext.
             ctx.OuterFunctionDCField = smBuilder.FunctionDCField;
+
+            // Use the same module and binding context for both entry paths.
+            if (!isHostedModuleRunner)
+                EmitNumericPromiseLoopEntry(stubMethod, func, ctx);
+            EmitAsyncStubMethod(
+                stubMethod,
+                smBuilder,
+                func,
+                coerceSloppyDynamicThis: !IsStrictFunction(func),
+                hasModuleReceiver: hasModuleReceiver);
 
             // Emit MoveNext body
             var moveNextEmitter = new AsyncMoveNextEmitter(smBuilder, analysis, _types);

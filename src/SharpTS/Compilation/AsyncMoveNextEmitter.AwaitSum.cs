@@ -6,15 +6,42 @@ namespace SharpTS.Compilation;
 public partial class AsyncMoveNextEmitter
 {
     private List<Stmt>? _functionBody;
+    private AwaitSum? _preparedSum;
     private AwaitSum? _awaitSum;
 
-    private sealed record AwaitSum(Expr.Assign Update, Expr.Await Operand, FieldBuilder Boxed,
-        FieldBuilder Number, FieldBuilder? UseBoxed, Expr? FulfilledNumber);
+    private sealed record AwaitSum(Stmt.For Loop, double Seed, Expr.Assign Update, Expr.Await Operand,
+        FieldBuilder Boxed, FieldBuilder Number, FieldBuilder? UseBoxed, Expr? FulfilledNumber,
+        Stmt.Const? PrivateSource);
+
+    private void PrepareAwaitSum(List<Stmt> body)
+    {
+        _functionBody = body;
+        if (_builder.DeferredAwaitSource is not { } source) return;
+
+        // Run the same sole-use and intrinsic checks before emitting even a
+        // zero-trip loop's initializer. Keep the exact plan for loop emission.
+        if (body.Find(s => s is Stmt.For) is Stmt.For loop)
+            _preparedSum = TryPlanAwaitSum(loop);
+        if (_preparedSum?.PrivateSource is null)
+            _builder.MaterializeAwaitSource(source);
+    }
+
+    protected override void EmitConstDeclaration(Stmt.Const declaration)
+    {
+        if (!ReferenceEquals(declaration, _preparedSum?.PrivateSource))
+            base.EmitConstDeclaration(declaration);
+    }
 
     protected override void EmitFor(Stmt.For loop)
     {
         // The ordinary loop still owns cancellation, conditions, increments and resume labels.
-        var sum = TryStartAwaitSum(loop);
+        var sum = ReferenceEquals(loop, _preparedSum?.Loop) ? _preparedSum : TryPlanAwaitSum(loop);
+        if (sum != null)
+        {
+            IL.Emit(OpCodes.Ldarg_0);
+            IL.Emit(OpCodes.Ldc_R8, sum.Seed);
+            IL.Emit(OpCodes.Stfld, sum.Number);
+        }
         _awaitSum = sum;
         base.EmitFor(loop);
         _awaitSum = null;
@@ -34,7 +61,7 @@ public partial class AsyncMoveNextEmitter
         IL.MarkLabel(done);
     }
 
-    private AwaitSum? TryStartAwaitSum(Stmt.For loop)
+    private AwaitSum? TryPlanAwaitSum(Stmt.For loop)
     {
         // Only a private local immediately preceding a top-level loop can have its
         // writes deferred to loop exit. No handler, debugger or closure can see a
@@ -75,18 +102,15 @@ public partial class AsyncMoveNextEmitter
             return null;
 
         var number = DefineStateMachineField($"<>awaitSum{position}", Types.Double);
-        var producer = operand.Expression is Expr.Variable source ? PrivateResolve(source) : operand.Expression;
-        var fulfilled = GetFulfilledNumber(producer, counter);
+        var source = operand.Expression is Expr.Variable read ? PrivateResolve(read) : null;
+        var fulfilled = GetFulfilledNumber(source?.Initializer ?? operand.Expression, counter);
         var useBoxed = fulfilled is null ? DefineStateMachineField($"<>awaitSumBoxed{position}", Types.Boolean) : null;
-        IL.Emit(OpCodes.Ldarg_0);
-        IL.Emit(OpCodes.Ldc_R8, seed);
-        IL.Emit(OpCodes.Stfld, number);
-        return new(update, operand, boxed, number, useBoxed, fulfilled);
+        return new(loop, seed, update, operand, boxed, number, useBoxed, fulfilled, fulfilled is null ? null : source);
 
         // A const only protects the binding. An alias could install a constructor
         // getter on the Promise between jobs. Prove the await is its only use in
         // this function, including the loop bound and any surrounding expressions.
-        Expr.Call? PrivateResolve(Expr.Variable read)
+        Stmt.Const? PrivateResolve(Expr.Variable read)
         {
             string local = read.Name.Lexeme;
             if (local == "arguments" || local == counter.Name.Lexeme ||
@@ -98,18 +122,18 @@ public partial class AsyncMoveNextEmitter
                 TryGetFunctionDCField(local, out _) || !Independent(bound, local))
                 return null;
 
-            bool initialized = false;
+            Stmt.Const? initialized = null;
             foreach (var other in _functionBody)
             {
                 if (ReferenceEquals(other, loop))
                 {
-                    if (!initialized) return null;
+                    if (initialized is null) return null;
                     continue;
                 }
                 if (other is Stmt.Const constant && ReferenceEquals(constant.Initializer, resolve) &&
                     types.GetValueBinding(constant.Name) == symbol && !BlockScopeRenames.ContainsKey(constant))
                 {
-                    initialized = true;
+                    initialized = constant;
                     continue;
                 }
                 if (!(other switch
@@ -120,7 +144,7 @@ public partial class AsyncMoveNextEmitter
                     _ => false
                 })) return null;
             }
-            return resolve;
+            return initialized;
         }
 
         bool Independent(Expr expr, string excluded) => remaining-- > 0 && expr switch

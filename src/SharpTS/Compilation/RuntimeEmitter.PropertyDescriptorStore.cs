@@ -348,7 +348,7 @@ public partial class RuntimeEmitter
         EmitPDSHasPropertyDescriptors(typeBuilder, storage, descriptorsField, descriptorsTryGet, descriptorsDictType, keys);
         EmitPDSHasIndexedOwnProperty(typeBuilder, storage, descriptorsField, descriptorsTryGet, descriptorsDictType, keys);
         EmitPDSGetStaticShadow(typeBuilder, storage);
-        EmitPDSGetEnumerableExtraKeys(typeBuilder, storage, descriptorsField, descriptorsTryGet, descriptorsDictType, descriptorsDictTryGetValue, keys);
+        EmitPDSGetEnumerableExtraKeys(typeBuilder, storage, descriptorsField, descriptorsTryGet, descriptorsDictType, keys);
         EmitPDSGetAllExtraKeys(typeBuilder, storage, descriptorsField, descriptorsTryGet, descriptorsDictType, descriptorsDictTryGetValue, keys);
 
         var type = typeBuilder.CreateType()!;
@@ -1514,8 +1514,7 @@ public partial class RuntimeEmitter
     /// writes) in ECMA-262 §10.1.11.1 OrdinaryOwnPropertyKeys order.
     /// </summary>
     private void EmitPDSGetEnumerableExtraKeys(TypeBuilder typeBuilder, EmittedDescriptorStorageRuntime storage,
-        FieldBuilder descriptorsField, MethodInfo descriptorsTryGet, Type descriptorsDictType,
-        MethodInfo descriptorsDictTryGetValue, DescriptorKeyInputs keys)
+        FieldBuilder descriptorsField, MethodInfo descriptorsTryGet, Type descriptorsDictType, DescriptorKeyInputs keys)
     {
         var method = typeBuilder.DefineMethod(
             "GetEnumerableExtraKeys",
@@ -1540,12 +1539,40 @@ public partial class RuntimeEmitter
         create.Emit(OpCodes.Ldloc, result);
         create.Emit(OpCodes.Ret);
 
-        var il = append.GetILGenerator();
+        var count = typeBuilder.DefineMethod(
+            "CountEnumerableKeys", MethodAttributes.Public | MethodAttributes.Static,
+            _types.Int32, [_types.Object, _types.DictionaryStringObject]);
+        storage.CountEnumerableKeys = count;
+
+        EmitPDSEnumerableKeyScan(append.GetILGenerator(), storage, descriptorsField,
+            descriptorsTryGet, descriptorsDictType, keys, countOnly: false);
+        EmitPDSEnumerableKeyScan(count.GetILGenerator(), storage, descriptorsField,
+            descriptorsTryGet, descriptorsDictType, keys, countOnly: true);
+    }
+
+    private void EmitPDSEnumerableKeyScan(ILGenerator il, EmittedDescriptorStorageRuntime storage,
+        FieldBuilder descriptorsField, MethodInfo descriptorsTryGet, Type descriptorsDictType,
+        DescriptorKeyInputs keys, bool countOnly)
+    {
         var pdsDictLocal = il.DeclareLocal(descriptorsDictType);
         var keyLocal = il.DeclareLocal(_types.Object);
-        EmitNormalizePDSKey(il, keys, keyLocal);
+        LocalBuilder? count = null;
+        if (countOnly)
+        {
+            // The caller has checked for an exact $Object, so no function
+            // identity normalization is necessary. Start with all backing fields.
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Stloc, keyLocal);
+            count = il.DeclareLocal(_types.Int32);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Callvirt, _types.GetProperty(_types.DictionaryStringObject, "Count").GetMethod!);
+            il.Emit(OpCodes.Stloc, count);
+        }
+        else
+        {
+            EmitNormalizePDSKey(il, keys, keyLocal);
+        }
 
-        // A receiver without descriptors has no extra keys to append.
         il.Emit(OpCodes.Ldsfld, descriptorsField);
         il.Emit(OpCodes.Ldloc, keyLocal);
         il.Emit(OpCodes.Ldloca, pdsDictLocal);
@@ -1553,7 +1580,6 @@ public partial class RuntimeEmitter
         var returnResultLabel = il.DefineLabel();
         il.Emit(OpCodes.Brfalse, returnResultLabel);
 
-        // foreach (var kvp in pdsDict): if dict missing the key AND descriptor.Enumerable, result.Add(kvp.Key).
         // Use the dict's GetEnumerator → MoveNext → Current pattern via the
         // ResolveMethod-resolved methods (descriptorsDictType is a TypeBuilder
         // generic instantiation; direct GetMethod doesn't work).
@@ -1598,30 +1624,49 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldloca, kvpLocal);
         il.Emit(OpCodes.Call, resolvedKvpKey);
         il.Emit(OpCodes.Stloc, currentKeyLocal);
-        // Skip if dict (arg1) already contains the key.
-        il.Emit(OpCodes.Ldarg_1);
-        var skipDictNullLabel = il.DefineLabel();
-        il.Emit(OpCodes.Brfalse, skipDictNullLabel);
-        il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Ldloc, currentKeyLocal);
-        il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.DictionaryStringObject, "ContainsKey", _types.String));
-        il.Emit(OpCodes.Brtrue, loopStart);
-        il.MarkLabel(skipDictNullLabel);
-        // Skip if descriptor.Enumerable is false.
-        il.Emit(OpCodes.Ldloca, kvpLocal);
-        il.Emit(OpCodes.Call, resolvedKvpValue);
-        il.Emit(OpCodes.Callvirt, storage.DescriptorEnumerable.GetGetMethod()!);
-        il.Emit(OpCodes.Brfalse, loopStart);
-        // result.Add(currentKey)
-        il.Emit(OpCodes.Ldarg_2);
-        il.Emit(OpCodes.Ldloc, currentKeyLocal);
-        il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.ListOfObject, "Add", [_types.Object])!);
+        var containsKey = _types.GetMethod(_types.DictionaryStringObject, "ContainsKey", _types.String);
+        if (count is not null)
+        {
+            // Replace this key's contribution to fields.Count (0 or 1) with
+            // its enumerable bit. This covers hidden fields and descriptor-only
+            // accessors in one pass, with no property reads or duplicate keys.
+            il.Emit(OpCodes.Ldloc, count);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Ldloc, currentKeyLocal);
+            il.Emit(OpCodes.Callvirt, containsKey);
+            il.Emit(OpCodes.Sub);
+            il.Emit(OpCodes.Ldloca, kvpLocal);
+            il.Emit(OpCodes.Call, resolvedKvpValue);
+            il.Emit(OpCodes.Callvirt, storage.DescriptorEnumerable.GetGetMethod()!);
+            il.Emit(OpCodes.Add);
+            il.Emit(OpCodes.Stloc, count);
+        }
+        else
+        {
+            // Append only enumerable descriptors with no backing field.
+            il.Emit(OpCodes.Ldarg_1);
+            var skipDictNullLabel = il.DefineLabel();
+            il.Emit(OpCodes.Brfalse, skipDictNullLabel);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Ldloc, currentKeyLocal);
+            il.Emit(OpCodes.Callvirt, containsKey);
+            il.Emit(OpCodes.Brtrue, loopStart);
+            il.MarkLabel(skipDictNullLabel);
+            il.Emit(OpCodes.Ldloca, kvpLocal);
+            il.Emit(OpCodes.Call, resolvedKvpValue);
+            il.Emit(OpCodes.Callvirt, storage.DescriptorEnumerable.GetGetMethod()!);
+            il.Emit(OpCodes.Brfalse, loopStart);
+            il.Emit(OpCodes.Ldarg_2);
+            il.Emit(OpCodes.Ldloc, currentKeyLocal);
+            il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.ListOfObject, "Add", [_types.Object])!);
+        }
         il.Emit(OpCodes.Br, loopStart);
         il.MarkLabel(loopEnd);
         il.Emit(OpCodes.Ldloca, enumeratorLocal);
         il.Emit(OpCodes.Call, resolvedEnumDispose);
 
         il.MarkLabel(returnResultLabel);
+        if (count is not null) il.Emit(OpCodes.Ldloc, count);
         il.Emit(OpCodes.Ret);
     }
 

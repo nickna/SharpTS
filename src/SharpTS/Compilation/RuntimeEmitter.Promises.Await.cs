@@ -15,12 +15,35 @@ public partial class RuntimeEmitter
         var nativePromiseLabel = il.DefineLabel();
         var intrinsicPromiseLabel = il.DefineLabel();
         var normalizedLabel = il.DefineLabel();
+        var source = il.DeclareLocal(_types.TaskOfObject);
 
         il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Isinst, promise.Type);
-        il.Emit(OpCodes.Brtrue, nativePromiseLabel);
-        il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Isinst, _types.TaskOfObject);
+        if (!_emitHosted && runtime.Vm is null && !_features.UsesPromisePrototypeMutation)
+        {
+            // GetProperty's raw Task arm returns the intrinsic constructor
+            // unless there is an own descriptor or an explicit prototype.
+            // Check both stores on every await, even for the same task.
+            var notTask = il.DefineLabel();
+            il.Emit(OpCodes.Stloc, source);
+            il.Emit(OpCodes.Ldloc, source);
+            il.Emit(OpCodes.Brfalse, notTask);
+            il.Emit(OpCodes.Ldloc, source);
+            il.Emit(OpCodes.Call, runtime.DescriptorStorage.HasPropertyDescriptors);
+            il.Emit(OpCodes.Brtrue, nativePromiseLabel);
+            il.Emit(OpCodes.Ldloc, source);
+            il.Emit(OpCodes.Call, runtime.DescriptorStorage.HasPrototypeEntry);
+            il.Emit(OpCodes.Brtrue, nativePromiseLabel);
+            il.Emit(OpCodes.Ldloc, source);
+            il.Emit(OpCodes.Br, normalizedLabel);
+            il.MarkLabel(notTask);
+        }
+        else
+        {
+            il.Emit(OpCodes.Brtrue, nativePromiseLabel);
+        }
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Isinst, promise.Type);
         il.Emit(OpCodes.Brtrue, nativePromiseLabel);
 
         // A primitive cannot have an observable then getter. For other
@@ -69,7 +92,6 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Brtrue, alreadyFulfilled);
         il.Emit(OpCodes.Dup);
         il.Emit(OpCodes.Call, promise.NotifyPromiseRejectionHandler);
-        var source = il.DeclareLocal(_types.TaskOfObject);
         il.Emit(OpCodes.Stloc, source);
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Ldloc, source);

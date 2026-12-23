@@ -412,8 +412,38 @@ public sealed class StablePrimitivePromiseThenTests
         await Measure(1_000d, expectedLarge);
         long small = await Measure(100d, expectedSmall);
         long large = await Measure(1_000d, expectedLarge);
-        // Allow geometric growth of List<double> plus fixed call overhead.
-        Assert.True(large <= small + 900 * 24 + 4096, $"Append allocated {small} vs {large} bytes.");
+        // Only varying snapshots require a growing List<double>.
+        long allowance = addend == "1" ? 128 : 900 * 24 + 4096;
+        Assert.True(large <= small + allowance, $"Append allocated {small} vs {large} bytes.");
+    }
+
+    [Fact]
+    public async Task NumericAddition_KeepsSignedZeroAndOrderedSuffixAfterRepeatedPrefix()
+    {
+        var runtime = Compile(StableSource).GetType("$Runtime")!;
+        var append = runtime.GetMethod("TryPromiseThenAddNumber")!.CreateDelegate<Func<Task<object>, double, Task<object>>>();
+        var queue = runtime.GetMethod("QueuePromiseJob")!.CreateDelegate<Action<Action>>();
+        var drain = runtime.GetMethod("ProcessMicrotasks")!.CreateDelegate<Action>();
+
+        var negative = append(append(Task.FromResult<object>(-0d), -0d), -0d);
+        var mixed = append(append(Task.FromResult<object>(-0d), -0d), +0d);
+        var chain = append(append(Task.FromResult<object>(0d), 1d), 1d);
+        List<Task<object>> appended = [];
+        queue(() =>
+        {
+            // The first job has already consumed one copy. Appending a new
+            // value must not restart the prefix or queue a second drain.
+            appended.Add(append(chain, 1d));
+            appended.Add(append(chain, 1e20));
+            appended.Add(append(chain, -1e20));
+            appended.Add(append(chain, 1d));
+        });
+        drain();
+        Assert.Equal(4, appended.Count);
+        Assert.All(appended, task => Assert.Same(chain, task));
+        Assert.True(double.IsNegative((double)await negative));
+        Assert.False(double.IsNegative((double)await mixed));
+        Assert.Equal(1d, await chain);
     }
 
     [Fact]

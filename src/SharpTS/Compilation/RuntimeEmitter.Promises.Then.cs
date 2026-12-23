@@ -1128,6 +1128,12 @@ public partial class RuntimeEmitter
 
         var handlersField = chainType.DefineField(
             "_handlers", handlersType, FieldAttributes.Private);
+        // For numeric additions keep the initial run inline. A list, when
+        // needed, contains only the suffix starting at the first difference.
+        var addendField = addition ? chainType.DefineField(
+            "_addend", typeof(double), FieldAttributes.Private) : null;
+        var remainingField = addition ? chainType.DefineField(
+            "_remaining", typeof(int), FieldAttributes.Private) : null;
         var completionField = chainType.DefineField(
             "_completion", tcsType,
             FieldAttributes.Private | FieldAttributes.InitOnly);
@@ -1138,7 +1144,9 @@ public partial class RuntimeEmitter
             "_index", typeof(int), FieldAttributes.Private);
         var valueField = chainType.DefineField(
             "_value", valueType, FieldAttributes.Private);
-        var exceptionField = chainType.DefineField(
+        // A numeric addition cannot invoke guest code or reject. Only chains
+        // with delegates need to remember and propagate handler exceptions.
+        var exceptionField = addition ? null : chainType.DefineField(
             "_exception", typeof(Exception), FieldAttributes.Private);
 
         var runOne = chainType.DefineMethod(
@@ -1166,9 +1174,12 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Call, _types.GetDefaultConstructor(typeof(object)));
 
-            il.Emit(OpCodes.Ldarg_0);
-            il.Emit(OpCodes.Newobj, handlersType.GetConstructor(Type.EmptyTypes)!);
-            il.Emit(OpCodes.Stfld, handlersField);
+            if (!addition)
+            {
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Newobj, handlersType.GetConstructor(Type.EmptyTypes)!);
+                il.Emit(OpCodes.Stfld, handlersField);
+            }
 
             il.Emit(OpCodes.Ldarg_0);
             // The private task owns this chain. Each append can find it
@@ -1193,17 +1204,24 @@ public partial class RuntimeEmitter
         {
             var il = append.GetILGenerator();
             var done = il.DefineLabel();
-            il.Emit(OpCodes.Ldarg_0);
-            il.Emit(OpCodes.Ldfld, handlersField);
-            il.Emit(OpCodes.Ldarg_1);
-            il.Emit(OpCodes.Callvirt, handlersType.GetMethod("Add")!);
+            if (addition)
+            {
+                EmitAppendAddend(il, handlersField, addendField!, remainingField!);
+            }
+            else
+            {
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Ldfld, handlersField);
+                il.Emit(OpCodes.Ldarg_1);
+                il.Emit(OpCodes.Callvirt, handlersType.GetMethod("Add")!);
 
-            il.Emit(OpCodes.Ldarg_0);
-            il.Emit(OpCodes.Ldfld, handlersField);
-            il.Emit(OpCodes.Callvirt,
-                handlersType.GetProperty("Count")!.GetGetMethod()!);
-            il.Emit(OpCodes.Ldc_I4_1);
-            il.Emit(OpCodes.Bne_Un, done);
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Ldfld, handlersField);
+                il.Emit(OpCodes.Callvirt,
+                    handlersType.GetProperty("Count")!.GetGetMethod()!);
+                il.Emit(OpCodes.Ldc_I4_1);
+                il.Emit(OpCodes.Bne_Un, done);
+            }
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Ldfld, runActionField);
             il.Emit(OpCodes.Call, runtime.Microtasks.QueuePromiseJob);
@@ -1221,24 +1239,53 @@ public partial class RuntimeEmitter
 
         {
             var il = runOne.GetILGenerator();
-            var exceptionLocal = il.DeclareLocal(typeof(Exception));
             var afterHandler = il.DefineLabel();
             var complete = il.DefineLabel();
+            var queueNext = il.DefineLabel();
             var reject = il.DefineLabel();
 
-            // A rejected link still consumes one fulfillment reaction job per
-            // remaining handler. This preserves the observable number and FIFO
-            // position of Promise jobs without invoking those handlers.
-            il.Emit(OpCodes.Ldarg_0);
-            il.Emit(OpCodes.Ldfld, exceptionField);
-            il.Emit(OpCodes.Brtrue, afterHandler);
-
-            il.BeginExceptionBlock();
-            il.Emit(OpCodes.Ldarg_0);
             if (addition)
             {
+                // Consume just one copy per job, even when every addend is
+                // identical. Combining additions changes both rounding and FIFO.
+                var suffix = il.DefineLabel();
                 il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Ldfld, remainingField!);
+                il.Emit(OpCodes.Brfalse, suffix);
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Dup);
                 il.Emit(OpCodes.Ldfld, valueField);
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Ldfld, addendField!);
+                il.Emit(OpCodes.Add);
+                il.Emit(OpCodes.Stfld, valueField);
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Dup);
+                il.Emit(OpCodes.Ldfld, remainingField!);
+                il.Emit(OpCodes.Ldc_I4_1);
+                il.Emit(OpCodes.Sub);
+                il.Emit(OpCodes.Stfld, remainingField!);
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Ldfld, remainingField!);
+                il.Emit(OpCodes.Brtrue, queueNext);
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Ldfld, handlersField);
+                il.Emit(OpCodes.Brtrue, queueNext);
+                il.Emit(OpCodes.Br, complete);
+                il.MarkLabel(suffix);
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Dup);
+                il.Emit(OpCodes.Ldfld, valueField);
+            }
+            else
+            {
+                // A rejected link still consumes one fulfillment reaction job
+                // per remaining handler without invoking those handlers.
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Ldfld, exceptionField!);
+                il.Emit(OpCodes.Brtrue, afterHandler);
+                il.BeginExceptionBlock();
+                il.Emit(OpCodes.Ldarg_0);
             }
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Ldfld, handlersField);
@@ -1255,14 +1302,18 @@ public partial class RuntimeEmitter
                 il.Emit(OpCodes.Callvirt, handlerType.GetMethod("Invoke")!);
             }
             il.Emit(OpCodes.Stfld, valueField);
-            il.Emit(OpCodes.Leave, afterHandler);
-            il.BeginCatchBlock(typeof(Exception));
-            il.Emit(OpCodes.Stloc, exceptionLocal);
-            il.Emit(OpCodes.Ldarg_0);
-            il.Emit(OpCodes.Ldloc, exceptionLocal);
-            il.Emit(OpCodes.Stfld, exceptionField);
-            il.Emit(OpCodes.Leave, afterHandler);
-            il.EndExceptionBlock();
+            if (exceptionField is not null)
+            {
+                var exceptionLocal = il.DeclareLocal(typeof(Exception));
+                il.Emit(OpCodes.Leave, afterHandler);
+                il.BeginCatchBlock(typeof(Exception));
+                il.Emit(OpCodes.Stloc, exceptionLocal);
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Ldloc, exceptionLocal);
+                il.Emit(OpCodes.Stfld, exceptionField);
+                il.Emit(OpCodes.Leave, afterHandler);
+                il.EndExceptionBlock();
+            }
 
             il.MarkLabel(afterHandler);
             il.Emit(OpCodes.Ldarg_0);
@@ -1279,6 +1330,7 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Callvirt,
                 handlersType.GetProperty("Count")!.GetGetMethod()!);
             il.Emit(OpCodes.Bge, complete);
+            il.MarkLabel(queueNext);
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Ldfld, runActionField);
             il.Emit(OpCodes.Call, runtime.Microtasks.QueuePromiseJob);
@@ -1290,9 +1342,12 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Ldnull);
             il.Emit(OpCodes.Stfld, handlersField);
-            il.Emit(OpCodes.Ldarg_0);
-            il.Emit(OpCodes.Ldfld, exceptionField);
-            il.Emit(OpCodes.Brtrue, reject);
+            if (exceptionField is not null)
+            {
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Ldfld, exceptionField);
+                il.Emit(OpCodes.Brtrue, reject);
+            }
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Ldfld, completionField);
             il.Emit(OpCodes.Ldarg_0);
@@ -1303,14 +1358,17 @@ public partial class RuntimeEmitter
                 "SetResult", [typeof(object)])!);
             il.Emit(OpCodes.Ret);
 
-            il.MarkLabel(reject);
-            il.Emit(OpCodes.Ldarg_0);
-            il.Emit(OpCodes.Ldfld, completionField);
-            il.Emit(OpCodes.Ldarg_0);
-            il.Emit(OpCodes.Ldfld, exceptionField);
-            il.Emit(OpCodes.Callvirt, tcsType.GetMethod(
-                "SetException", [typeof(Exception)])!);
-            il.Emit(OpCodes.Ret);
+            if (exceptionField is not null)
+            {
+                il.MarkLabel(reject);
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Ldfld, completionField);
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Ldfld, exceptionField);
+                il.Emit(OpCodes.Callvirt, tcsType.GetMethod(
+                    "SetException", [typeof(Exception)])!);
+                il.Emit(OpCodes.Ret);
+            }
         }
 
         return new PrimitivePromiseChainClass
@@ -1321,6 +1379,62 @@ public partial class RuntimeEmitter
             AppendMethod = append,
             TaskGetter = taskGetter
         };
+    }
+
+    // Only the first append falls through to schedule a job. Once a different
+    // value arrives, append all further snapshots to the suffix in order.
+    private static void EmitAppendAddend(
+        ILGenerator il, FieldBuilder suffix, FieldBuilder addend, FieldBuilder remaining)
+    {
+        var first = il.DefineLabel();
+        var append = il.DefineLabel();
+        var different = il.DefineLabel();
+        var bits = typeof(BitConverter).GetMethod(nameof(BitConverter.DoubleToInt64Bits))!;
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, suffix);
+        il.Emit(OpCodes.Brtrue, append);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, remaining);
+        il.Emit(OpCodes.Brfalse, first);
+
+        // Floating-point equality would merge -0 and +0.
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, addend);
+        il.Emit(OpCodes.Call, bits);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Call, bits);
+        il.Emit(OpCodes.Bne_Un, different);
+        // Spill to the suffix instead of overflowing the repetition count.
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, remaining);
+        il.Emit(OpCodes.Ldc_I4, int.MaxValue);
+        il.Emit(OpCodes.Beq, different);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Dup);
+        il.Emit(OpCodes.Ldfld, remaining);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Add);
+        il.Emit(OpCodes.Stfld, remaining);
+        il.Emit(OpCodes.Ret);
+
+        il.MarkLabel(different);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Newobj, typeof(List<double>).GetConstructor(Type.EmptyTypes)!);
+        il.Emit(OpCodes.Stfld, suffix);
+        il.MarkLabel(append);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, suffix);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Callvirt, typeof(List<double>).GetMethod("Add")!);
+        il.Emit(OpCodes.Ret);
+
+        il.MarkLabel(first);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Stfld, addend);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Stfld, remaining);
     }
 
     private void EmitPrimitivePromiseChainAppend(

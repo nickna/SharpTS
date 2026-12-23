@@ -1067,7 +1067,7 @@ public sealed partial class RuntimeFeatureDetector
             case Expr.Variable v:
                 if (_constructorReceiverReads == 0 && IsDateConstructor(v))
                     _set.UsesDateConstructorMutation = true;
-                if (_constructorReceiverReads == 0 && IsPromiseConstructor(v))
+                if (_constructorReceiverReads == 0 && (IsPromiseConstructor(v) || IsReflectObject(v)))
                     _set.UsesPromisePrototypeMutation = true;
                 HandleIdentifier(v.Name.Lexeme);
                 break;
@@ -1354,7 +1354,13 @@ public sealed partial class RuntimeFeatureDetector
                     _set.UsesClassPrototypeMutation = true;
                 }
                 VisitConstructorReceiver(gi.Object);
-                VisitExpr(gi.Index);
+                // Only the constructor used as the receiver is a safe read.
+                // Its key can independently pass a constructor to guest code,
+                // as in globalThis[(alter(Promise), "Promise")].resolve.
+                int receiverReads = _constructorReceiverReads;
+                _constructorReceiverReads = 0;
+                try { VisitExpr(gi.Index); }
+                finally { _constructorReceiverReads = receiverReads; }
                 break;
             case Expr.SetIndex si:
                 MarkMutationTarget(si.Object);
@@ -2123,7 +2129,7 @@ public sealed partial class RuntimeFeatureDetector
     private void VisitConstructorReceiver(Expr receiver)
     {
         if (receiver is not Expr.Variable { Name.Lexeme: "Iterator" } &&
-            !IsDateConstructor(receiver) && !IsPromiseConstructor(receiver))
+            !IsDateConstructor(receiver) && !IsPromiseConstructor(receiver) && !IsReflectObject(receiver))
         {
             VisitExpr(receiver);
             return;
@@ -2460,16 +2466,42 @@ public sealed partial class RuntimeFeatureDetector
     private bool IsClassInstance(Expr receiver) =>
         _typeMap?.Get(receiver) is TypeInfo.Instance;
 
+    private bool IsGlobalBuiltin(Expr expr, string name) => ExpressionUnwrapper.Unwrap(expr) switch
+    {
+        Expr.Variable variable => variable.Name.Lexeme == name,
+        Expr.Get member => member.Name.Lexeme == name && IsGlobalObject(member.Object),
+        Expr.GetIndex member => IsGlobalObject(member.Object)
+            && GlobalEvaluatorProvenanceAnalysis.CouldBePropertyKey(member.Index, _typeMap, name),
+        _ => false
+    };
+
+    private bool IsReflectObject(Expr expr) => IsGlobalBuiltin(expr, "Reflect");
+    private bool IsPromiseConstructor(Expr expr) => IsGlobalBuiltin(expr, "Promise");
+
     // A Promise can expose the intrinsic constructor through its inherited
     // property, even when the instance has been widened to any. Once the
     // constructor escapes, a callback or alias can replace its static methods.
-    private bool IsPromiseConstructorEscape(Expr expr) => IsPromiseConstructor(expr) || expr switch
+    // Reflect.get and descriptors of the prototype or global object can
+    // expose the same constructor. Check method reads as well as calls.
+    private bool IsPromiseConstructorEscape(Expr expr) => IsPromiseConstructor(expr) || IsReflectObject(expr) || expr switch
     {
+        Expr.Get { Name.Lexeme: "get" } member => IsReflectObject(member.Object),
+        Expr.Get { Name.Lexeme: "getOwnPropertyDescriptor" or "getOwnPropertyDescriptors" } => true,
         Expr.Get { Name.Lexeme: "constructor" } member => CouldTargetPromiseInstance(member.Object),
-        Expr.GetIndex index => CouldTargetPromiseInstance(index.Object)
-            && GlobalEvaluatorProvenanceAnalysis.CouldBePropertyKey(index.Index, _typeMap, "constructor"),
+        Expr.GetIndex index => CouldReadPromiseConstructor(index),
         _ => false
     };
+
+    private bool CouldReadPromiseConstructor(Expr.GetIndex index)
+    {
+        bool CouldRead(string key) =>
+            GlobalEvaluatorProvenanceAnalysis.CouldBePropertyKey(index.Index, _typeMap, key);
+        bool reflect = IsReflectObject(index.Object);
+        return (reflect && CouldRead("get"))
+            || ((reflect || IsGlobalBuiltin(index.Object, "Object"))
+                && (CouldRead("getOwnPropertyDescriptor") || CouldRead("getOwnPropertyDescriptors")))
+            || (CouldTargetPromiseInstance(index.Object) && CouldRead("constructor"));
+    }
 
     private bool CouldTargetPromiseInstance(Expr expr)
     {
@@ -2484,14 +2516,6 @@ public sealed partial class RuntimeFeatureDetector
         return _typeMap?.Get(expr) is null or TypeInfo.Promise or TypeInfo.Any or TypeInfo.Unknown
             or TypeInfo.Object or TypeInfo.TypeParameter or TypeInfo.Union or TypeInfo.Intersection;
     }
-
-    private bool IsPromiseConstructor(Expr expr) => ExpressionUnwrapper.Unwrap(expr) switch
-    {
-        Expr.Variable { Name.Lexeme: "Promise" } => true,
-        Expr.Get { Name.Lexeme: "Promise" } member => IsGlobalObject(member.Object),
-        Expr.GetIndex { Index: Expr.Literal { Value: "Promise" } } member => IsGlobalObject(member.Object),
-        _ => false
-    };
 
     private bool IsPromisePrototype(Expr expr) => expr switch
     {
