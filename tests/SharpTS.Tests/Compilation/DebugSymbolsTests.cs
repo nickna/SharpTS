@@ -11,6 +11,7 @@ using SharpTS.Compilation;
 using SharpTS.Compilation.Symbols;
 using SharpTS.Modules;
 using SharpTS.Parsing;
+using SharpTS.Testing;
 using SharpTS.Tests.CompilerTests;
 using SharpTS.TypeSystem;
 using Xunit;
@@ -934,7 +935,7 @@ public partial class DebugSymbolsTests
         }
         finally
         {
-            try { Directory.Delete(directory, recursive: true); } catch { /* best effort */ }
+            TestDirectory.TryDelete(directory);
         }
     }
 

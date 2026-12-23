@@ -1,13 +1,19 @@
 using SharpTS.Packaging;
+using SharpTS.Testing;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace SharpTS.Tests.PackagingTests;
 
 /// <summary>
 /// Tests for PackageValidator validation logic.
 /// </summary>
-public class PackageValidatorTests
+public class PackageValidatorTests(ITestOutputHelper testOutput) : IDisposable
 {
+    private readonly string _tempDir = Directory.CreateTempSubdirectory("sharpts-package-validator-").FullName;
+
+    public void Dispose() => TestDirectory.TryDelete(_tempDir, testOutput.WriteLine);
+
     [Theory]
     [InlineData("my-package")]
     [InlineData("MyPackage")]
@@ -139,7 +145,7 @@ public class PackageValidatorTests
         var package = new PackageJson { Name = "test", Version = "1.0.0" };
 
         var result = PackageValidator.Validate(
-            "nonexistent.dll",
+            Path.Combine(_tempDir, "nonexistent.dll"),
             package);
 
         Assert.False(result.IsValid);
@@ -149,9 +155,9 @@ public class PackageValidatorTests
     /// <summary>
     /// Creates a dummy assembly file for testing validation.
     /// </summary>
-    private static string CreateDummyAssembly()
+    private string CreateDummyAssembly()
     {
-        var tempPath = Path.Combine(Path.GetTempPath(), $"test_{Guid.NewGuid()}.dll");
+        var tempPath = Path.Combine(_tempDir, "test.dll");
         // Create an empty file - just for existence check
         File.WriteAllBytes(tempPath, []);
         return tempPath;

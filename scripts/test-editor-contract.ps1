@@ -11,6 +11,7 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+Import-Module (Join-Path $PSScriptRoot 'TestDirectory.psm1') -Scope Local
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
 $resultsRoot = [IO.Path]::GetFullPath($ResultsDirectory, $repositoryRoot)
 $runDirectory = Join-Path $resultsRoot (Get-Date -Format 'yyyyMMddTHHmmss')
@@ -130,17 +131,6 @@ function Invoke-RequiredProcess {
         -TimeoutSeconds $TimeoutSeconds -WorkingDirectory $WorkingDirectory -Environment $Environment
     if (-not $record.passed) { throw "$Name failed; see $($record.stderr)." }
     return $record
-}
-
-function Remove-IsolatedDirectory([string]$Path) {
-    $absolute = [IO.Path]::GetFullPath($Path)
-    $expectedParent = [IO.Path]::GetFullPath((Join-Path $runDirectory 'packaged')) + [IO.Path]::DirectorySeparatorChar
-    $comparison = if ($IsWindows) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
-    if (-not $absolute.StartsWith($expectedParent, $comparison)) {
-        throw "Refusing cleanup outside this run's isolated packaged directory: $absolute"
-    }
-    if (Test-Path -LiteralPath $absolute) { Remove-Item -LiteralPath $absolute -Recurse -Force }
-    $cleanup.Add([ordered]@{ path = $absolute; removed = $true })
 }
 
 $originalPath = $env:PATH
@@ -277,7 +267,11 @@ catch {
 }
 finally {
     foreach ($name in @('tool', 'package-cache', 'cli-home', 'http-cache')) {
-        try { Remove-IsolatedDirectory (Join-Path $packagedRoot $name) }
+        $path = Join-Path $packagedRoot $name
+        try {
+            Remove-TestRunDirectory -LiteralPath $path -ExpectedParent $packagedRoot -NamePattern "^$name$"
+            $cleanup.Add([ordered]@{ path = $path; removed = $true })
+        }
         catch { $failures.Add("Isolated tool cleanup failed: $($_.Exception.Message)") }
     }
     $env:PATH = $originalPath

@@ -24,7 +24,7 @@ public sealed class NativeUnionArgumentConversionTests
     [InlineData(true, true)]
     public void VerifiedForeignUnionConversionHasAnExplicitBoundaryOnlyWithTheZeroProducerCertificate(bool native, bool producer)
     {
-        using var fixture = new Fixture(producer ? Producer : "console.log(42);", native);
+        var fixture = new Fixture(producer ? Producer : "console.log(42);", native);
         Assembly assembly = fixture.Assembly;
         var converter = assembly.GetType("$TSFunction")!.GetMethod("ConvertArgsForUnionTypes", Static)!;
         var foreign = Foreign();
@@ -84,7 +84,7 @@ public sealed class NativeUnionArgumentConversionTests
     [Fact]
     public void CompletedSnapshotIncludesActualStrictMappingsEvenWhenTheirSlotsWidenAndFeaturesAreOverridden()
     {
-        using var fixture = new Fixture(Producer, native: true, overrideFeatures: true);
+        var fixture = new Fixture(Producer, native: true, overrideFeatures: true);
         var session = fixture.Compiler.NativeUnionArguments!;
         Assert.True(session.IsComplete); Assert.True(session.UsesLegacy);
         Type contract = fixture.Assembly.GetType("$IUnionType")!;
@@ -192,24 +192,20 @@ public sealed class NativeUnionArgumentConversionTests
         using var bytes = new MemoryStream(); builder.Save(bytes); return VerifyLoad(bytes.ToArray());
     }
 
-    private sealed class Fixture : IDisposable
+    private sealed class Fixture
     {
-        private readonly IDisposable _directory;
         public ILCompiler Compiler { get; }
         public Assembly Assembly { get; }
         public Fixture(string source, bool native, bool overrideFeatures = false)
         {
-            var directory = CliTestHelper.CreateTempDirectory(); _directory = directory;
             var statements = new Parser(new Lexer(source).ScanTokens()).ParseOrThrow();
             var checker = new TypeChecker(); var types = checker.Check(statements);
             Assert.DoesNotContain(checker.GetDiagnostics(), diagnostic => diagnostic.Severity == SharpTS.Diagnostics.DiagnosticSeverity.Error);
             Compiler = NativeUnionArgumentConversionTests.Compiler(native);
             if (overrideFeatures) Compiler.SetRuntimeFeatures(Features());
             Compiler.Compile(statements, types);
-            byte[] bytes = Compiler.SaveToBytes(); Verify(bytes);
-            string path = directory.GetPath("Guest.dll"); File.WriteAllBytes(path, bytes); Assembly = Assembly.LoadFrom(path);
+            Assembly = VerifyLoad(Compiler.SaveToBytes());
         }
-        public void Dispose() => _directory.Dispose();
     }
 
     private static PersistedAssemblyBuilder NewAssembly() => new(new AssemblyName("union_conversion_" + Guid.NewGuid().ToString("N")), typeof(object).Assembly);

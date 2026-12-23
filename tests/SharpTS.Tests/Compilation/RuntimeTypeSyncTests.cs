@@ -34,21 +34,16 @@ public class RuntimeTypeSyncTests : IClassFixture<RuntimeTypeSyncTests.CompiledA
     /// <summary>
     /// Compiles a trivial TypeScript program once to produce a DLL with all emitted runtime types.
     /// </summary>
-    public class CompiledAssemblyFixture : IDisposable
+    public class CompiledAssemblyFixture
     {
         public Assembly? CompiledAssembly { get; }
         public string? Error { get; }
-        private readonly string _tempDir;
 
         public CompiledAssemblyFixture()
         {
-            _tempDir = Path.Combine(Path.GetTempPath(), $"sharpts_sync_test_{Guid.NewGuid():N}");
-            Directory.CreateDirectory(_tempDir);
-
             try
             {
                 const string source = "const x: number = 1;";
-                var dllPath = Path.Combine(_tempDir, "sync_test.dll");
 
                 var lexer = new Lexer(source);
                 var tokens = lexer.ScanTokens();
@@ -66,20 +61,12 @@ public class RuntimeTypeSyncTests : IClassFixture<RuntimeTypeSyncTests.CompiledA
                 // them. Force-emit everything so the sync invariants still hold.
                 compiler.SetRuntimeFeatures(RuntimeFeatureSet.EmitEverything());
                 compiler.Compile(statements, typeMap, deadCodeInfo);
-                compiler.Save(dllPath);
-
-                var bytes = File.ReadAllBytes(dllPath);
-                CompiledAssembly = Assembly.Load(bytes);
+                CompiledAssembly = Assembly.Load(compiler.SaveToBytes());
             }
             catch (Exception ex)
             {
                 Error = ex.ToString();
             }
-        }
-
-        public void Dispose()
-        {
-            try { Directory.Delete(_tempDir, true); } catch { }
         }
     }
 

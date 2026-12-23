@@ -562,6 +562,8 @@ public partial class DebugSymbolsTests
     {
         string directory = Path.Combine(Path.GetTempPath(), $"sharpts_hoisted_runtime_{Guid.NewGuid():N}");
         Directory.CreateDirectory(directory);
+        string output;
+        bool deleted;
         try
         {
             CompilationArtifacts artifacts = CompileTypeScript(source, emitDebugSymbols);
@@ -586,12 +588,14 @@ public partial class DebugSymbolsTests
             TestProcessResult result = TestProcess.Run(start, TestHarness.DefaultTimeout);
             Assert.True(result.ExitCode == 0, result.StandardError);
             Assert.Equal(emitDebugSymbols, File.Exists(Path.Combine(directory, "output.pdb")));
-            return result.StandardOutput.Replace("\r\n", "\n", StringComparison.Ordinal);
+            output = result.StandardOutput.Replace("\r\n", "\n", StringComparison.Ordinal);
         }
         finally
         {
-            Directory.Delete(directory, recursive: true);
+            deleted = TestDirectory.TryDelete(directory);
         }
+        Assert.True(deleted, $"Could not remove the test directory '{directory}'.");
+        return output;
     }
 
     private static void AssertNamedLocalSlotsAreValid(CompilationArtifacts artifacts)

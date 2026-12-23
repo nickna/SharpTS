@@ -6,13 +6,14 @@ using SharpTS.Parsing;
 using SharpTS.Tests.Infrastructure;
 using SharpTS.TypeSystem;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace SharpTS.Tests.SharedTests.BuiltInModules;
 
 /// <summary>
 /// Tests for the built-in 'util' module.
 /// </summary>
-public class UtilModuleTests
+public class UtilModuleTests(ITestOutputHelper testOutput)
 {
     #region Format Tests
 
@@ -1491,7 +1492,7 @@ public class UtilModuleTests
         }
         finally
         {
-            try { Directory.Delete(tempDir, recursive: true); } catch { }
+            TestDirectory.TryDelete(tempDir, testOutput.WriteLine);
         }
     }
 
@@ -1554,7 +1555,7 @@ public class UtilModuleTests
         }
         finally
         {
-            try { Directory.Delete(tempDir, recursive: true); } catch { }
+            TestDirectory.TryDelete(tempDir, testOutput.WriteLine);
         }
     }
 

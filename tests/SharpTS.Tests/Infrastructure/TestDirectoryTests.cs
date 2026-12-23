@@ -6,6 +6,26 @@ namespace SharpTS.Tests.Infrastructure;
 public sealed class TestDirectoryTests
 {
     [SkippableFact]
+    public void SynchronousCleanupReportsTheRetainedPathOutsideGuestStderr()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "Windows file sharing semantics");
+        string directory = Directory.CreateTempSubdirectory("sharpts-cleanup-").FullName;
+        using var guest = new StringWriter();
+        using var capture = AsyncLocalConsoleRedirector.WithErr(guest);
+        var notes = new List<string>();
+        try
+        {
+            using var file = File.Open(Path.Combine(directory, "locked.dll"), FileMode.Create, FileAccess.ReadWrite, FileShare.Read);
+            Assert.False(TestDirectory.TryDelete(directory, notes.Add, TimeSpan.Zero));
+            Assert.Contains(directory, Assert.Single(notes));
+            Assert.False(TestDirectory.TryDelete(directory, timeout: TimeSpan.Zero));
+            Assert.Empty(guest.ToString());
+        }
+        finally { TestDirectory.TryDelete(directory); }
+        Assert.False(Directory.Exists(directory));
+    }
+
+    [SkippableFact]
     public async Task LockedFileIsRetainedWithDiagnosticsWithoutMaskingPrimaryFailure()
     {
         Skip.IfNot(OperatingSystem.IsWindows(), "Windows file sharing semantics");

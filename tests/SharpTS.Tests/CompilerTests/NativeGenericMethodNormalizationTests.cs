@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Runtime.Loader;
 using SharpTS.Compilation;
 using SharpTS.Modules;
 using SharpTS.Parsing;
@@ -22,7 +23,7 @@ public sealed class NativeGenericMethodNormalizationTests
     [InlineData(true, true)]
     public void VerifiedForeignMarkersHaveAnExplicitNativeBoundaryWithAnyCompletedProducerInventory(bool native, bool producer)
     {
-        using var fixture = new Fixture(producer ? GenericSource : "console.log(1);", native);
+        var fixture = new Fixture(producer ? GenericSource : "console.log(1);", native);
         var assembly = fixture.Assembly;
         var normalize = assembly.GetType("$TSFunction")!.GetMethod("$ErasedSourceInvokerTarget", StaticMethods)!;
         var foreign = fixture.ForeignMarkedMethod();
@@ -68,7 +69,7 @@ public sealed class NativeGenericMethodNormalizationTests
         string source = newTarget
             ? "function identity<T>(value:any):any { const target = new.target; return value; } const alias = identity; console.log(alias(7));"
             : GenericSource;
-        using var fixture = new Fixture(source, native: true, overrideFeatures: !newTarget);
+        var fixture = new Fixture(source, native: true, overrideFeatures: !newTarget);
         var session = fixture.Compiler.NativeGenericMethods!;
         Assert.False(session.UsesLegacy);
         Assert.Empty(session.Blockers);
@@ -85,7 +86,7 @@ public sealed class NativeGenericMethodNormalizationTests
     [Fact]
     public void GenericClassesAloneDoNotBecomeMethodGenericProducers()
     {
-        using var fixture = new Fixture("class Box<T> { constructor(public value: T) {} } console.log(new Box(7).value);", native: true);
+        var fixture = new Fixture("class Box<T> { constructor(public value: T) {} } console.log(new Box(7).value);", native: true);
         Assert.Equal("7\n", Run(fixture.Assembly));
         Assert.Equal(0, fixture.Compiler.NativeGenericMethods!.GenericDefinitionCount);
         Assert.False(fixture.Compiler.NativeGenericMethods.UsesLegacy);
@@ -111,7 +112,7 @@ public sealed class NativeGenericMethodNormalizationTests
             console.log(third.value, third.target === Other, third.same, third.count, third.rest);
             console.log(ordinary.value, ordinary.target === undefined, ordinary.same, ordinary.count);
             """;
-        using var fixture = new Fixture(source, native: true);
+        var fixture = new Fixture(source, native: true);
         Assert.Equal("7 true true 1 0\nbound true true 4 2\nreflect true true 1 0\ncall true true 1\n", Run(fixture.Assembly));
         var session = fixture.Compiler.NativeGenericMethods!;
         Assert.False(session.UsesLegacy); Assert.Empty(session.Blockers);
@@ -338,16 +339,14 @@ public sealed class NativeGenericMethodNormalizationTests
             System.Globalization.CultureInfo? culture) => null;
     }
 
-    private sealed class Fixture : IDisposable
+    private sealed class Fixture
     {
-        private readonly IDisposable _directory;
-        private readonly string _root;
+        private readonly byte[] _image;
         public ILCompiler Compiler { get; }
         public Assembly Assembly { get; }
 
         public Fixture(string source, bool native, bool overrideFeatures = false)
         {
-            var directory = CliTestHelper.CreateTempDirectory(); _directory = directory; _root = directory.Path;
             var statements = new Parser(new Lexer(source).ScanTokens()).ParseOrThrow();
             var checker = new TypeChecker(); var types = checker.Check(statements);
             Assert.DoesNotContain(checker.GetDiagnostics(), diagnostic => diagnostic.Severity == SharpTS.Diagnostics.DiagnosticSeverity.Error);
@@ -356,9 +355,8 @@ public sealed class NativeGenericMethodNormalizationTests
             if (native) Compiler.EnableNativeAotProjectOutput();
             if (overrideFeatures) Compiler.SetRuntimeFeatures(Features());
             Compiler.Compile(statements, types);
-            byte[] bytes = Compiler.SaveToBytes(); Verify(bytes);
-            string path = directory.GetPath(name + ".dll"); File.WriteAllBytes(path, bytes);
-            Assembly = Assembly.LoadFrom(path);
+            _image = Compiler.SaveToBytes();
+            Assembly = VerifyLoad(_image);
             if (native)
             {
                 var actual = Assembly.GetTypes().SelectMany(type => type.GetMethods(BindingFlags.Public | BindingFlags.NonPublic |
@@ -380,11 +378,15 @@ public sealed class NativeGenericMethodNormalizationTests
             method.SetCustomAttribute(new CustomAttributeBuilder(Assembly.GetType("$PadUndefined")!.GetConstructor(Type.EmptyTypes)!, []));
             owner.CreateType();
             using var bytes = new MemoryStream(); builder.Save(bytes);
-            Verify(bytes.ToArray(), _root);
-            string path = Path.Combine(_root, builder.GetName().Name + ".dll"); File.WriteAllBytes(path, bytes.ToArray());
-            return Assembly.LoadFrom(path).GetType("Foreign")!.GetMethod("Identity")!;
+            // Only the verifier needs a file to resolve the marker attributes.
+            // Load both images in the same context so their attribute types agree.
+            using var directory = CliTestHelper.CreateTempDirectory();
+            File.WriteAllBytes(directory.GetPath(Assembly.GetName().Name + ".dll"), _image);
+            Verify(bytes.ToArray(), directory.Path);
+            bytes.Position = 0;
+            var foreign = AssemblyLoadContext.GetLoadContext(Assembly)!.LoadFromStream(bytes);
+            return foreign.GetType("Foreign")!.GetMethod("Identity")!;
         }
-        public void Dispose() => _directory.Dispose();
     }
 
     private static PersistedAssemblyBuilder NewAssembly() => new(new AssemblyName("generic_normalizer_runtime_" + Guid.NewGuid().ToString("N")), typeof(object).Assembly);

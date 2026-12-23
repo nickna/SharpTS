@@ -1,3 +1,4 @@
+using SharpTS.Testing;
 using SharpTS.Tests.Infrastructure;
 using Xunit;
 using Xunit.Abstractions;
@@ -799,7 +800,7 @@ public class ILVerificationTests
         }
         finally
         {
-            try { Directory.Delete(tempDir, true); } catch { /* ignore cleanup errors */ }
+            TestDirectory.TryDelete(tempDir);
         }
     }
 

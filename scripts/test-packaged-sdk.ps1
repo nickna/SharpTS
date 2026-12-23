@@ -8,6 +8,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+Import-Module (Join-Path $PSScriptRoot 'TestDirectory.psm1') -Scope Local
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) "sharpts-sdk-smoke-$([Guid]::NewGuid().ToString('N'))"
 $feedPath = Join-Path $tempRoot "feed"
@@ -90,6 +91,8 @@ $oldAddGlobalToolsToPath = $env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH
 $oldPath = $env:PATH
 $oldTelemetry = $env:DOTNET_CLI_TELEMETRY_OPTOUT
 $oldFirstTimeExperience = $env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE
+$oldNodeReuse = $env:MSBUILDDISABLENODEREUSE
+$smokePassed = $false
 
 try {
     # Prevent dotnet first-run setup from persisting the temporary CLI home's tools directory.
@@ -182,6 +185,8 @@ try {
     Copy-Item -LiteralPath (Join-Path $repoRoot "global.json") -Destination (Join-Path $tempRoot "global.json")
 
     $env:NUGET_PACKAGES = $packagesPath
+    # The SDK loads MSBuild tasks from this run's temporary package cache.
+    $env:MSBUILDDISABLENODEREUSE = '1'
     $env:DOTNET_CLI_HOME = $cliHomePath
     $env:DOTNET_CLI_TELEMETRY_OPTOUT = "1"
     $env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE = "1"
@@ -347,7 +352,7 @@ try {
         Write-Host "Packaged native SDK smoke passed: $NativeRuntimeIdentifier; evidence: $nativeEvidence"
     }
 
-    Write-Host "Packaged SharpTS.Sdk smoke test passed for version $PackageVersion."
+    $smokePassed = $true
 }
 finally {
     $env:NUGET_PACKAGES = $oldNuGetPackages
@@ -356,12 +361,15 @@ finally {
     $env:PATH = $oldPath
     $env:DOTNET_CLI_TELEMETRY_OPTOUT = $oldTelemetry
     $env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE = $oldFirstTimeExperience
+    $env:MSBUILDDISABLENODEREUSE = $oldNodeReuse
 
-    if (Test-Path -LiteralPath $tempRoot) {
-        $resolvedTemp = [IO.Path]::GetFullPath($tempRoot)
-        $tempParent = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
-        if (-not $resolvedTemp.StartsWith($tempParent, [StringComparison]::OrdinalIgnoreCase) -or
-            [IO.Path]::GetFileName($resolvedTemp) -notmatch '^sharpts-sdk-smoke-[0-9a-f]{32}$') { throw "Refusing unexpected cleanup path: $resolvedTemp" }
-        Remove-Item -LiteralPath $tempRoot -Recurse -Force
+    try {
+        Remove-TestRunDirectory -LiteralPath $tempRoot -ExpectedParent ([IO.Path]::GetTempPath()) -NamePattern '^sharpts-sdk-smoke-[0-9a-f]{32}$'
+    }
+    catch {
+        if ($smokePassed) { throw }
+        # Preserve the SDK failure if its temporary package cache is also locked.
+        Write-Warning $_.Exception.Message -WarningAction Continue
     }
 }
+Write-Host "Packaged SharpTS.Sdk smoke test passed for version $PackageVersion."

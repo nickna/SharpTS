@@ -1,3 +1,5 @@
+using SharpTS.Testing;
+
 namespace SharpTS.Tests.LanguageServer;
 
 /// <summary>
@@ -166,11 +168,5 @@ public static class LspTestFixtures
     /// <summary>
     /// Cleans up a temporary directory if it exists.
     /// </summary>
-    public static void CleanupTempDirectory(string path)
-    {
-        if (Directory.Exists(path))
-        {
-            try { Directory.Delete(path, recursive: true); } catch { }
-        }
-    }
+    public static void CleanupTempDirectory(string path) => TestDirectory.TryDelete(path);
 }
