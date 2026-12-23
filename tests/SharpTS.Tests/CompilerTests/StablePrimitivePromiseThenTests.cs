@@ -428,16 +428,19 @@ public sealed class StablePrimitivePromiseThenTests
         var negative = append(append(Task.FromResult<object>(-0d), -0d), -0d);
         var mixed = append(append(Task.FromResult<object>(-0d), -0d), +0d);
         var chain = append(append(Task.FromResult<object>(0d), 1d), 1d);
+        List<Task<object>> appended = [];
         queue(() =>
         {
             // The first job has already consumed one copy. Appending a new
             // value must not restart the prefix or queue a second drain.
-            Assert.Same(chain, append(chain, 1d));
-            Assert.Same(chain, append(chain, 1e20));
-            Assert.Same(chain, append(chain, -1e20));
-            Assert.Same(chain, append(chain, 1d));
+            appended.Add(append(chain, 1d));
+            appended.Add(append(chain, 1e20));
+            appended.Add(append(chain, -1e20));
+            appended.Add(append(chain, 1d));
         });
         drain();
+        Assert.Equal(4, appended.Count);
+        Assert.All(appended, task => Assert.Same(chain, task));
         Assert.True(double.IsNegative((double)await negative));
         Assert.False(double.IsNegative((double)await mixed));
         Assert.Equal(1d, await chain);

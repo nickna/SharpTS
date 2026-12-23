@@ -1164,14 +1164,6 @@ public partial class ILCompiler
             bool hasModuleReceiver = isHostedModuleRunner && fnModule != null &&
                 _modules.Resolver?.GetCachedModule(fnModule) is { IsScript: false, IsCommonJs: false };
 
-            // Emit stub method body
-            EmitAsyncStubMethod(
-                stubMethod,
-                smBuilder,
-                func,
-                coerceSloppyDynamicThis: !IsStrictFunction(func),
-                hasModuleReceiver: hasModuleReceiver);
-
             // Create context for MoveNext emission
             var il = smBuilder.MoveNextMethod.GetILGenerator();
             var ctx = CreateModuleMemberContext(il, smBuilder.MoveNextMethod);
@@ -1206,6 +1198,16 @@ public partial class ILCompiler
             // promoted captures through `outer.functionDC.field` (#625). Propagated to the arrow
             // MoveNext context in EmitAsyncArrowMoveNext.
             ctx.OuterFunctionDCField = smBuilder.FunctionDCField;
+
+            // Use the same module and binding context for both entry paths.
+            if (!isHostedModuleRunner)
+                EmitNumericPromiseLoopEntry(stubMethod, func, ctx);
+            EmitAsyncStubMethod(
+                stubMethod,
+                smBuilder,
+                func,
+                coerceSloppyDynamicThis: !IsStrictFunction(func),
+                hasModuleReceiver: hasModuleReceiver);
 
             // Emit MoveNext body
             var moveNextEmitter = new AsyncMoveNextEmitter(smBuilder, analysis, _types);
