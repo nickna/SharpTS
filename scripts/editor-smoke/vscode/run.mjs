@@ -16,6 +16,7 @@ const artifacts = path.resolve(root, values.get("artifacts") ?? "artifacts/forma
 const code = values.get("code") ?? (process.platform === "win32"
   ? path.join(process.env.LOCALAPPDATA, "Programs/Microsoft VS Code/Code.exe")
   : "code");
+const formatterManifest = JSON.parse(await fs.readFile(path.join(root, "tools/formatter-interop/package.json"), "utf8"));
 const config = {
   root,
   workspace: path.join(artifacts, "workspace"),
@@ -24,7 +25,7 @@ const config = {
   server: path.resolve(root, values.get("server") ?? "src/SharpTS.LanguageServer/bin/Release/net10.0/SharpTS.LanguageServer.dll"),
   dotnet: values.get("dotnet") ?? "dotnet",
   prettierPath: path.join(root, "tools/formatter-interop/node_modules/prettier"),
-  prettierVersion: "3.9.9",
+  prettierVersion: formatterManifest.devDependencies.prettier,
   extensionVersion: "12.4.0",
 };
 await fs.access(config.server);

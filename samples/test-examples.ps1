@@ -420,14 +420,13 @@ const arrow = () => 42;
 
     "npm-uuid" = @{
         File = "NpmUuid/npm-uuid.ts"
-        # Skip entirely if node_modules isn't present — surfaces a clear
-        # "run npm install first" message rather than an opaque resolve error.
+        # Show the locked install command when the example hasn't been set up.
         Setup = {
             $nm = Join-Path $Script:ExamplesDir "NpmUuid/node_modules"
             return @{ NodeModulesPresent = (Test-Path $nm) }
         }
         SkipIf = { param($ctx) -not $ctx.NodeModulesPresent }
-        SkipReason = "Run 'cd samples/NpmUuid && npm install' first"
+        SkipReason = "Run 'npm ci --ignore-scripts --prefix samples/NpmUuid' from the repository root first"
         Tests = @(
             @{
                 Name = "ConsumeUuidPackage"
@@ -439,6 +438,7 @@ const arrow = () => 42;
                     @{ Type = "Contains"; Value = "validate:  true" }
                     @{ Type = "Contains"; Value = "version:   4" }
                     @{ Type = "Contains"; Value = "NIL:  00000000-0000-0000-0000-000000000000" }
+                    @{ Type = "Contains"; Value = "bytes.length:   16" }
                     @{ Type = "Contains"; Value = "matches:      true" }
                     @{ Type = "Contains"; Value = "collisions in 1000: 0" }
                 )

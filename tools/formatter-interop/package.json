@@ -4,5 +4,5 @@
   "private": true,
   "description": "Optional, pinned development tools for the SharpTS formatter interoperability smoke test",
   "engines": { "node": ">=22" },
-  "devDependencies": { "prettier": "3.9.9" }
+  "devDependencies": { "prettier": "3.9.10" }
 }

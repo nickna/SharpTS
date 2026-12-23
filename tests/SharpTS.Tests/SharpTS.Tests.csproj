@@ -54,6 +54,8 @@
 
   <ItemGroup>
     <Compile Include="..\Shared\*.cs" Link="Infrastructure\%(Filename)%(Extension)" />
+    <Content Include="..\fixtures\RealNpmPackages\package*.json"
+             Link="RealNpmPackages\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="xunit.runner.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>

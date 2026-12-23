@@ -139,7 +139,7 @@ See [.NET types](docs/dotnet-types.md), [.NET integration](docs/dotnet-integrati
 | VS Code extension | ✅ | Diagnostics, interop IntelliSense, and separate interpreted and compiled debug commands. |
 | Standalone language server | ✅ | Full-mode checked hover, lexical/member completion, call/new signatures, source definitions/references, lexical rename and a bounded ECMAScript `#private` rename domain; interop features in both modes. |
 | General property/member rename | Deferred | Public/protected/TypeScript-private, structural and parameter-property rename remains unavailable, including in complete workspaces. |
-| Editor formatting | ✅ | External pinned Prettier 3.9.9; SharpTS advertises no formatting provider. Real TS/TSX save checks are recorded. |
+| Editor formatting | ✅ | The formatter tests pin Prettier 3.9.10. SharpTS advertises no formatting provider. See the [recorded TS/TSX save checks](docs/formatting.md#recorded-shipping-and-native-editing-smoke) for the versions tested. |
 | Editor contract validation | ✅ | Six real-stdio suites, formatter evidence and exact installed-tool checks share an Ubuntu/Windows CI aggregate. Shipping VS Code activation, native Neovim full/two-server editing and native Helix full-mode editing have separate recorded evidence. |
 
 See the [GUI overview](docs/gui/README.md), [language server guide](docs/language-server.md), and the

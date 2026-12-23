@@ -1,6 +1,6 @@
 # Formatting TypeScript and TSX
 
-Use Prettier **3.9.9**, pinned in [tools/formatter-interop](../tools/formatter-interop/package.json),
+Use Prettier **3.9.10**, pinned in [tools/formatter-interop](../tools/formatter-interop/package.json),
 to format SharpTS source. The editor owns formatting in both `full` and `interop-only` language-server
 modes. `sharpts-lsp` does not advertise document, range or on-type formatting and does not require
 Node.js or Prettier to run.
@@ -25,7 +25,7 @@ install a formatter.
 For a separate SharpTS application, install the same version as a project development dependency:
 
 ```powershell
-npm install --save-dev --save-exact prettier@3.9.9
+npm install --save-dev --save-exact prettier@3.9.10
 ```
 
 Use that application's `node_modules/prettier` in place of `tools/formatter-interop/node_modules/prettier`
