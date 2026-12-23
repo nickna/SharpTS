@@ -6,8 +6,23 @@ internal static class TestDirectory
 {
     // Synchronous fixtures and IDisposable implementations must finish cleanup
     // before returning. The retry delay below never captures the caller's context.
-    public static bool TryDelete(string path)
-        => TryDeleteAsync(path, Console.Error.WriteLine).GetAwaiter().GetResult();
+    public static bool TryDelete(string path, Action<string>? report = null, TimeSpan? timeout = null)
+        => TryDeleteAsync(path, report ?? ReportToHost, timeout).GetAwaiter().GetResult();
+
+    // Fixtures without a test output helper must bypass the test module's
+    // Console.Error proxy, which captures or discards guest program output.
+    private static void ReportToHost(string message)
+    {
+        try
+        {
+            using var writer = new StreamWriter(Console.OpenStandardError());
+            writer.WriteLine(message);
+        }
+        catch (Exception error) when (error is IOException or ObjectDisposedException)
+        {
+            // A closed testhost pipe must not obscure the original failure.
+        }
+    }
 
     /// <summary>Cleanup must never replace the test's primary exception.</summary>
     public static async Task<bool> TryDeleteAsync(string path, Action<string> report, TimeSpan? timeout = null)

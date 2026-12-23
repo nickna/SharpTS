@@ -1,17 +1,18 @@
 using SharpTS.Packaging;
 using SharpTS.Testing;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace SharpTS.Tests.PackagingTests;
 
 /// <summary>
 /// Tests for PackageValidator validation logic.
 /// </summary>
-public class PackageValidatorTests : IDisposable
+public class PackageValidatorTests(ITestOutputHelper testOutput) : IDisposable
 {
     private readonly string _tempDir = Directory.CreateTempSubdirectory("sharpts-package-validator-").FullName;
 
-    public void Dispose() => TestDirectory.TryDelete(_tempDir);
+    public void Dispose() => TestDirectory.TryDelete(_tempDir, testOutput.WriteLine);
 
     [Theory]
     [InlineData("my-package")]

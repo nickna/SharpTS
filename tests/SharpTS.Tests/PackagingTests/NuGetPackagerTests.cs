@@ -2,23 +2,18 @@ using System.IO.Compression;
 using SharpTS.Packaging;
 using SharpTS.Testing;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace SharpTS.Tests.PackagingTests;
 
 /// <summary>
 /// Integration tests for NuGetPackager package creation.
 /// </summary>
-public class NuGetPackagerTests : IDisposable
+public class NuGetPackagerTests(ITestOutputHelper testOutput) : IDisposable
 {
-    private readonly string _tempDir;
+    private readonly string _tempDir = Directory.CreateTempSubdirectory("nuget_test_").FullName;
 
-    public NuGetPackagerTests()
-    {
-        _tempDir = Path.Combine(Path.GetTempPath(), $"nuget_test_{Guid.NewGuid()}");
-        Directory.CreateDirectory(_tempDir);
-    }
-
-    public void Dispose() => TestDirectory.TryDelete(_tempDir);
+    public void Dispose() => TestDirectory.TryDelete(_tempDir, testOutput.WriteLine);
 
     [Fact]
     public void CreatePackage_BasicPackage_CreatesNupkg()

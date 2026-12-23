@@ -2,6 +2,7 @@ using System.Text;
 using SharpTS.Runtime;
 using SharpTS.Testing;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace SharpTS.Tests.RuntimeTests;
 
@@ -11,11 +12,11 @@ namespace SharpTS.Tests.RuntimeTests;
 /// tests pin the write discipline (temp + rename, overwrite, cleanup) that only
 /// misbehaves in conditions the smoke never creates.
 /// </summary>
-public class EmbeddedManagedRuntimeTests : IDisposable
+public class EmbeddedManagedRuntimeTests(ITestOutputHelper testOutput) : IDisposable
 {
     private readonly string _dir = Directory.CreateTempSubdirectory("sharpts-emr-").FullName;
 
-    public void Dispose() => TestDirectory.TryDelete(_dir);
+    public void Dispose() => TestDirectory.TryDelete(_dir, testOutput.WriteLine);
 
     private static MemoryStream Payload(string content) =>
         new(Encoding.UTF8.GetBytes(content));
