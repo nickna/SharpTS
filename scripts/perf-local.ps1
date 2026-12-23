@@ -140,7 +140,7 @@ export BUN_INSTALL="$HOME/.bun"
 export NVM_DIR="$HOME/.nvm"
 export PATH="$DOTNET_ROOT:$DOTNET_ROOT/tools:$BUN_INSTALL/bin:$PATH"
 . "$NVM_DIR/nvm.sh"
-nvm use 22.23.2 >/dev/null
+nvm use 22.24.0 >/dev/null
 export DOTNET_CLI_TELEMETRY_OPTOUT=1
 export DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1
 '@

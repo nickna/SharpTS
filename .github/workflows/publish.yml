@@ -776,9 +776,11 @@ jobs:
           merge-multiple: true
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           generate_release_notes: true
+          # Preserve existing release text on reruns, as in v3.0.4.
+          append_body: true
           files: |
             ./nupkg/SharpTS.${{ needs.build.outputs.version }}.nupkg
             ./nupkg/SharpTS.Hosting.${{ needs.build.outputs.version }}.nupkg

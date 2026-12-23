@@ -14,7 +14,7 @@ The defaults target the current numeric-loop tranche:
 
 The `int-arrays` script reports both `int32-kernel` and `accumulate` cases.
 
-Node 22.23.2 is the competitive reference. Bun is deliberately absent from the
+Node 22.24.0 is the competitive reference. Bun is deliberately absent from the
 acceptance comparison: a locally installed Bun can still be run directly with
 the cross-runtime harness, but its version is advisory and need not match the
 repository pin.
@@ -51,9 +51,9 @@ git commit -m "perf: checkpoint numeric loop work"
 ```
 
 The WSL toolchain is initialized explicitly by the script: .NET comes from
-`~/.dotnet`, NVM selects Node 22.23.2, and Bun is not part of acceptance.
+`~/.dotnet`, NVM selects Node 22.24.0, and Bun is not part of acceptance.
 On Windows, install the pinned Node version side by side with
-`nvm install 22.23.2`. The lab invokes that binary directly and does not change
+`nvm install 22.24.0`. The lab invokes that binary directly and does not change
 the global NVM selection, so unrelated worktrees can continue using Node 24.
 
 ## Fast loop

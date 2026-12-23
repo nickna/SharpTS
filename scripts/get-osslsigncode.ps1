@@ -14,9 +14,9 @@ if (-not $IsWindows -or [Runtime.InteropServices.RuntimeInformation]::OSArchitec
     throw 'The pinned independent Authenticode verifier requires Windows x64.'
 }
 
-$version = '2.14'
-$uri = 'https://github.com/mtrojnar/osslsigncode/releases/download/2.14/osslsigncode-2.14-windows-x64-mingw.zip'
-$sha256 = '9a1722aaf62a27852c4eb9c35749a0248065052d0ae0a93d4ed6bb49def027f2'
+$version = '2.16'
+$uri = 'https://github.com/mtrojnar/osslsigncode/releases/download/2.16/osslsigncode-2.16-windows-amd64.zip'
+$sha256 = '125903750deb7b633c57a81fe3c6ae945a271c30e382b9413a2af4e4d6248ee3'
 $installRoot = Join-Path ([IO.Path]::GetFullPath($ToolRoot)) ("osslsigncode-$version-" + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $installRoot | Out-Null
 
@@ -44,12 +44,13 @@ if ($actualHash -cne $sha256) {
 # Extract fresh after every checksum check; never trust an existing executable cache.
 $payload = Join-Path $installRoot 'payload'
 Expand-Archive -LiteralPath $archivePath -DestinationPath $payload
-$executable = Join-Path $payload 'bin/osslsigncode.exe'
+$executablePath = "osslsigncode-$version-windows-amd64/osslsigncode.exe"
+$executable = Join-Path $payload $executablePath
 if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) {
-    throw 'The verified osslsigncode archive did not contain bin/osslsigncode.exe.'
+    throw "The verified osslsigncode archive did not contain $executablePath."
 }
 $versionOutput = & $executable --version 2>&1 | Out-String
-if ($LASTEXITCODE -ne 0 -or $versionOutput -notmatch '(?m)^osslsigncode 2\.14(?:,|\s|$)') {
+if ($LASTEXITCODE -ne 0 -or $versionOutput -notmatch "(?m)^osslsigncode $([regex]::Escape($version))(?:,|\s|$)") {
     throw "The pinned independent signature verifier did not report osslsigncode $version."
 }
 Write-Host "Verified osslsigncode $version archive SHA256 $sha256."

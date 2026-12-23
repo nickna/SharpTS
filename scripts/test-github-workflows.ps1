@@ -107,9 +107,10 @@ if ($coreJob -match 'osslsigncode|signature-verifier' -or
 }
 $curlBudget = '--connect-timeout 10 --max-time 40 --retry 2 --retry-max-time 100'
 $signatureTool = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'get-osslsigncode.ps1') -Raw
-foreach ($requiredText in @("`$version = '2.14'",
-    'https://github.com/mtrojnar/osslsigncode/releases/download/2.14/osslsigncode-2.14-windows-x64-mingw.zip',
-    '9a1722aaf62a27852c4eb9c35749a0248065052d0ae0a93d4ed6bb49def027f2',
+foreach ($requiredText in @("`$version = '2.16'",
+    'https://github.com/mtrojnar/osslsigncode/releases/download/2.16/osslsigncode-2.16-windows-amd64.zip',
+    '125903750deb7b633c57a81fe3c6ae945a271c30e382b9413a2af4e4d6248ee3',
+    'osslsigncode-$version-windows-amd64/osslsigncode.exe',
     "curl.exe --disable --fail --location --proto '=https'", $curlBudget,
     '--remove-on-error --output $archivePath $uri',
     'Get-FileHash -LiteralPath $archivePath -Algorithm SHA256', 'archive checksum mismatch',
@@ -517,7 +518,7 @@ foreach ($requiredText in @(
     'timeout-minutes: 20',
     "pattern: 'managed-*'",
     "pattern: 'native-*'",
-    'softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3'
+    'softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5'
 )) {
     if (-not $releaseJob.Contains($requiredText, [StringComparison]::Ordinal)) {
         $errors.Add("release is missing the post-verification release contract text: $requiredText")
@@ -544,10 +545,10 @@ else {
     $toolManifest = Get-Content -LiteralPath $toolManifestPath -Raw | ConvertFrom-Json
     $waiter = $toolManifest.tools.'martincostello.waitfornugetpackage'
     if ($toolManifest.version -ne 1 -or -not $toolManifest.isRoot -or
-        $null -eq $waiter -or $waiter.version -cne '1.3.2' -or
+        $null -eq $waiter -or $waiter.version -cne '1.4.1' -or
         $waiter.rollForward -ne $false -or
         @($waiter.commands).Count -ne 1 -or $waiter.commands[0] -cne 'dotnet-wait-for-package') {
-        $errors.Add('The root tool manifest must pin MartinCostello.WaitForNuGetPackage 1.3.2 with roll-forward disabled.')
+        $errors.Add('The root tool manifest must pin MartinCostello.WaitForNuGetPackage 1.4.1 with roll-forward disabled.')
     }
 }
 

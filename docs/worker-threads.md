@@ -9,7 +9,7 @@ This is true in both execution modes:
   not-yet-ported cross-realm feature retain the interpreter-backed compatibility path described
   below.
 
-The compatibility target is the repository's pinned Node.js 22.23.2 `worker_threads` behavior.
+The compatibility target is the repository's pinned Node.js 22.24.0 `worker_threads` behavior.
 This target is an API and lifecycle contract, not an assertion that V8 isolates and .NET load
 contexts have identical implementation details.
 
