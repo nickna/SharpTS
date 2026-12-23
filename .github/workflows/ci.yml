@@ -99,9 +99,11 @@ jobs:
 
       - name: Install and run actionlint 1.7.12
         shell: bash
+        timeout-minutes: 3
         run: |
-          curl --fail --location --silent --show-error \
-            --output actionlint.tar.gz \
+          curl --disable --fail --location --proto '=https' --no-progress-meter \
+            --connect-timeout 10 --max-time 40 --retry 2 --retry-max-time 100 \
+            --remove-on-error --output actionlint.tar.gz \
             https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
           echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  actionlint.tar.gz" | sha256sum --check --strict
           tar --extract --gzip --file actionlint.tar.gz actionlint
@@ -155,12 +157,17 @@ jobs:
           cache: npm
           cache-dependency-path: extensions/vscode-sharpts/package-lock.json
 
+      - name: Install VS Code extension dependencies
+        if: matrix.os == 'ubuntu-24.04'
+        working-directory: extensions/vscode-sharpts
+        timeout-minutes: 5
+        run: npm ci --ignore-scripts --fetch-timeout=30000 --fetch-retries=2 --fetch-retry-mintimeout=1000
+
       - name: Package VS Code extension with interpreter adapter
         if: matrix.os == 'ubuntu-24.04'
         working-directory: extensions/vscode-sharpts
         shell: bash
         run: |
-          npm ci --ignore-scripts
           npm test
           npm run package
           unzip -l vscode-sharpts-*.vsix | grep 'extension/bin/server/SharpTS.DebugAdapter.dll'
@@ -407,7 +414,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Language-server restore failed.' }
           dotnet restore tests/fixtures/FormatterInterop/SharpTS.FormatterInteropEvidence.csproj
           if ($LASTEXITCODE -ne 0) { throw 'Formatter evidence restore failed.' }
-          npm ci --prefix tools/formatter-interop --ignore-scripts --no-audit --no-fund
+          npm ci --prefix tools/formatter-interop --ignore-scripts --no-audit --no-fund --fetch-timeout=30000 --fetch-retries=2 --fetch-retry-mintimeout=1000
           if ($LASTEXITCODE -ne 0) { throw 'Pinned formatter acquisition failed.' }
         timeout-minutes: 5
       - name: Acquire managed stack collector for hover timeouts
@@ -595,7 +602,8 @@ jobs:
         with:
           global-json-file: global.json
       - name: Install Native AOT prerequisites
-        run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
+        timeout-minutes: 5
+        run: bash ./scripts/install-native-aot-prerequisites.sh
 
       # The native compiler carries an ordinary AnyCPU SharpTS.dll for compiled
       # programs that late-bind to interpreter/runtime features. This must be a
@@ -797,7 +805,8 @@ jobs:
         with:
           global-json-file: global.json
       - name: Install Native AOT prerequisites
-        run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
+        timeout-minutes: 5
+        run: bash ./scripts/install-native-aot-prerequisites.sh
 
       - name: Publish and exercise a custom native interop host
         shell: bash

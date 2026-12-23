@@ -105,11 +105,12 @@ if ($coreJob -match 'osslsigncode|signature-verifier' -or
     [regex]::Matches($ci, 'get-osslsigncode\.ps1').Count -ne 1) {
     $errors.Add('Only the Windows process partition should acquire the signature verifier, once per run.')
 }
+$curlBudget = '--connect-timeout 10 --max-time 40 --retry 2 --retry-max-time 100'
 $signatureTool = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'get-osslsigncode.ps1') -Raw
 foreach ($requiredText in @("`$version = '2.14'",
     'https://github.com/mtrojnar/osslsigncode/releases/download/2.14/osslsigncode-2.14-windows-x64-mingw.zip',
     '9a1722aaf62a27852c4eb9c35749a0248065052d0ae0a93d4ed6bb49def027f2',
-    "curl.exe --disable --fail --location --proto '=https'", '--connect-timeout 10 --max-time 40 --retry 2 --retry-max-time 100',
+    "curl.exe --disable --fail --location --proto '=https'", $curlBudget,
     '--remove-on-error --output $archivePath $uri',
     'Get-FileHash -LiteralPath $archivePath -Algorithm SHA256', 'archive checksum mismatch',
     'Expand-Archive -LiteralPath $archivePath', '& $executable --version', '$LASTEXITCODE -ne 0 -or $versionOutput')) {
@@ -190,6 +191,12 @@ foreach ($requiredText in @('shard: [0, 1, 2, 3, 4, 5, 6, 7]', 'shell: pwsh',
     }
 }
 $policyJob = Get-WorkflowJob $ci 'workflow-policy' 'ci.yml'
+foreach ($requiredText in @("curl --disable --fail --location --proto '=https'", $curlBudget,
+    '--remove-on-error --output actionlint.tar.gz', 'sha256sum --check --strict')) {
+    if (-not $policyJob.Contains($requiredText, [StringComparison]::Ordinal)) {
+        $errors.Add("ci.yml must bound and verify the actionlint download: $requiredText")
+    }
+}
 if (-not $policyJob.Contains('./scripts/test-standalone-shard-plan.ps1', [StringComparison]::Ordinal)) {
     $errors.Add('ci.yml workflow-policy must execute the pure standalone planner regressions.')
 }
@@ -283,8 +290,12 @@ foreach ($requiredText in @('CHANGE_MODE:', "'csharp-trivia-only'", "'docs-only'
 }
 
 $ciScopeScript = Get-Content -LiteralPath (Join-Path $repositoryRoot 'scripts\get-ci-change-scope.ps1') -Raw
+if (-not $ciScopeScript.Replace("'", '').Replace(',', '').Contains($curlBudget)) {
+    $errors.Add('The Difftastic download must use the CI tool download timeouts and retry limit.')
+}
 foreach ($requiredText in @(
     "difftasticVersion = '0.70.0'",
+    '-TimeoutMilliseconds 150000',
     '2997d2bbe620534edbd79b0049f00ce84eef3fedb15c7822456d58e38d8b05c9',
     'b563ae76e22ce28c7080a8b628cfabf6fa86f9ee114a0f5697bc2ca26f9ce1d7',
     'Get-FileHash -LiteralPath $archivePath -Algorithm SHA256',
@@ -564,14 +575,24 @@ foreach ($requiredText in $wingetRequiredText) {
         $errors.Add("publish.yml is missing WinGet release contract text: $requiredText")
     }
 }
-$wingetJobStart = $publish.IndexOf("`n  winget:", [StringComparison]::Ordinal)
-if ($wingetJobStart -lt 0) {
-    $errors.Add('publish.yml is missing the downstream WinGet job.')
+$wingetJob = Get-WorkflowJob $publish 'winget' 'publish.yml'
+$wingetDownload = [regex]::Match($wingetJob, '(?ms)^      - name: Download pinned WinGetCreate\r?\n.*?(?=^      - |\z)').Value
+foreach ($requiredText in @("curl.exe --disable --fail --location --proto '=https'", $curlBudget,
+    '--remove-on-error --output $toolPath $toolUrl', 'Get-FileHash -LiteralPath $toolPath -Algorithm SHA256')) {
+    if (-not $wingetDownload.Contains($requiredText, [StringComparison]::Ordinal)) {
+        $errors.Add("publish.yml must bound and verify the WinGetCreate download: $requiredText")
+    }
 }
-else {
-    $wingetJob = $publish.Substring($wingetJobStart)
-    if ($wingetJob -match '(?m)^\s*(?:--token|-t)\s') {
-        $errors.Add('publish.yml must provide the WinGetCreate token only through WINGET_CREATE_GITHUB_TOKEN.')
+if ($wingetJob -match '(?m)^\s*(?:--token|-t)\s' -or
+    ($wingetJob -split 'name: Submit WinGet update')[0] -match 'WINGET_CREATE_GITHUB_TOKEN') {
+    $errors.Add('Only the WinGet submission step may receive the token through WINGET_CREATE_GITHUB_TOKEN.')
+}
+$homebrew = Get-Content -LiteralPath (Join-Path $workflowRoot 'homebrew.yml') -Raw
+$homebrewValidation = Get-WorkflowJob $homebrew 'validate' 'homebrew.yml'
+foreach ($requiredText in @('timeout-minutes: 12', 'Invoke-SmokeProcess', '-TimeoutMilliseconds 120000',
+    "foreach (`$sku in 'sharpts', 'sharpts-native')", '-Sku Managed -RequireSigned', '-Sku Native -RequireSigned')) {
+    if (-not $homebrewValidation.Contains($requiredText, [StringComparison]::Ordinal)) {
+        $errors.Add("homebrew.yml must bound each archive download and validate both signatures: $requiredText")
     }
 }
 $releaseCommand = Get-Content -LiteralPath (Join-Path $repositoryRoot 'scripts\nuget-release.ps1') -Raw

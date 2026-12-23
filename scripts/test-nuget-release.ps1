@@ -86,6 +86,63 @@ function Remove-TestFixture($Fixture) {
     Remove-Item -LiteralPath $root -Recurse -Force
 }
 
+function Get-FixtureVersions($State) {
+    # Load the cmdlet's HttpResponseException type without issuing a request.
+    $null = Get-Command Invoke-RestMethod
+    # Shadow the two commands only for this invocation of the real module.
+    & (Get-Module NuGetRelease) {
+        param($State)
+        function Invoke-RestMethod {
+            [CmdletBinding()]
+            param([string]$Uri, [string]$Method, [int]$ConnectionTimeoutSeconds, [int]$OperationTimeoutSeconds)
+            if ($Method -ne 'Get' -or $Uri -cne 'offline://fixture/sharpts.sdk/index.json' -or
+                $ConnectionTimeoutSeconds -ne 10 -or $OperationTimeoutSeconds -ne 15) {
+                throw 'Unexpected package index request or timeout.'
+            }
+            $step = $State.Steps[$State.Calls]
+            $State.Calls++
+            if ($step -is [int]) {
+                $response = [Net.Http.HttpResponseMessage]::new($step)
+                try { throw [Microsoft.PowerShell.Commands.HttpResponseException]::new("HTTP $step", $response) }
+                finally { $response.Dispose() }
+            }
+            if ($step -is [Exception]) { throw $step }
+            ConvertFrom-Json -InputObject $step -ErrorAction Stop
+        }
+        function Start-Sleep([int]$Seconds) { $State.Delays += $Seconds }
+        Get-NuGetPackageVersions -PackageId SharpTS.Sdk -FlatContainerBaseUri 'offline://fixture/'
+    } $State
+}
+
+Invoke-Test 'registration retries transient GETs and returns only the feed versions' {
+    $state = @{ Calls = 0; Delays = @(); Steps = @(
+        503
+        [Threading.Tasks.TaskCanceledException]::new('timed out')
+        '{"versions":["1.0.7","2.0.0-preview.1"]}'
+    ) }
+    $versions = @(Get-FixtureVersions $state)
+    Assert-True (($versions -join ',') -ceq '1.0.7,2.0.0-preview.1') 'Retry changed the version result.'
+    Assert-True ($state.Calls -eq 3 -and ($state.Delays -join ',') -eq '1,2') 'Unexpected GET retry budget.'
+}
+
+Invoke-Test 'registration stops after three failed GETs and preserves the last error' {
+    $state = @{ Calls = 0; Delays = @(); Steps = @(
+        [Net.Http.HttpRequestException]::new('connection lost')
+        429
+        [TimeoutException]::new('final timeout')
+    ) }
+    Assert-ThrowsContaining { Get-FixtureVersions $state } 'final timeout'
+    Assert-True ($state.Calls -eq 3 -and ($state.Delays -join ',') -eq '1,2') 'Exhausted GET slept or retried again.'
+}
+
+Invoke-Test 'registration does not retry a missing ID or an empty index' {
+    $state = @{ Calls = 0; Delays = @(); Steps = @(404) }
+    Assert-ThrowsContaining { Get-FixtureVersions $state } 'HTTP 404'
+    Assert-True ($state.Calls -eq 1 -and $state.Delays.Count -eq 0) 'A 404 triggered another GET.'
+    $state = @{ Calls = 0; Delays = @(); Steps = @('{"versions":[]}') }
+    Assert-True (@(Get-FixtureVersions $state).Count -eq 0 -and $state.Calls -eq 1) 'An empty index changed registration status.'
+}
+
 Invoke-Test 'artifact action accepts a complete unregistered fixture without feed or credentials' {
     $fixture = New-TestFixture
     try {

@@ -431,7 +431,8 @@ jobs:
       - name: Install Native AOT prerequisites
         if: startsWith(matrix.rid, 'linux-')
         shell: bash
-        run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
+        timeout-minutes: 5
+        run: bash ./scripts/install-native-aot-prerequisites.sh
 
       # Two-stage build: an assembly cannot embed itself while it is being
       # compiled. Keep this payload AnyCPU so a compiled output can move between
@@ -728,6 +729,7 @@ jobs:
         with:
           global-json-file: global.json
       - name: Restore pinned NuGet availability tool
+        timeout-minutes: 5
         run: dotnet tool restore
       - name: Download package artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -807,18 +809,18 @@ jobs:
             asset_prefix: sharpts
           - package_id: SharpTS.SharpTS.NativeAOT
             asset_prefix: sharpts-native
-    env:
-      WINGET_CREATE_GITHUB_TOKEN: ${{ secrets.WINGET_CREATE_GITHUB_TOKEN }}
-
     steps:
       - name: Download pinned WinGetCreate
         shell: pwsh
+        timeout-minutes: 3
         run: |
           $toolPath = Join-Path $env:RUNNER_TEMP 'wingetcreate.exe'
           $toolUrl = 'https://github.com/microsoft/winget-create/releases/download/v1.12.13.0/wingetcreate.exe'
           $expectedHash = '24042bd37915805615e6cf969ac57c6439124c3fe85823327f5f3fb24bd9ffea'
 
-          curl.exe --fail --location --silent --show-error --output $toolPath $toolUrl
+          curl.exe --disable --fail --location --proto '=https' --no-progress-meter `
+            --connect-timeout 10 --max-time 40 --retry 2 --retry-max-time 100 `
+            --remove-on-error --output $toolPath $toolUrl
           if ($LASTEXITCODE -ne 0) {
             throw "Failed to download WinGetCreate (curl exit code $LASTEXITCODE)."
           }
@@ -832,6 +834,8 @@ jobs:
 
       - name: Submit WinGet update
         shell: pwsh
+        env:
+          WINGET_CREATE_GITHUB_TOKEN: ${{ secrets.WINGET_CREATE_GITHUB_TOKEN }}
         run: |
           if ([string]::IsNullOrWhiteSpace($env:WINGET_CREATE_GITHUB_TOKEN)) {
             throw 'The winget-release environment must provide WINGET_CREATE_GITHUB_TOKEN.'

@@ -39,25 +39,36 @@ jobs:
           }
           "version=$($env:RELEASE_TAG.Substring(1))" >> $env:GITHUB_OUTPUT
       - name: Download published Apple Silicon archives
-        shell: bash
+        shell: pwsh
+        timeout-minutes: 12
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          set -euo pipefail
-          # Publication can precede the release action's final asset uploads.
-          for attempt in $(seq 1 20); do
-            if gh release download "$RELEASE_TAG" --repo nickna/SharpTS --dir archives --clobber \
-                --pattern "sharpts-$VERSION-osx-arm64.tar.gz" \
-                --pattern "sharpts-native-$VERSION-osx-arm64.tar.gz"; then
-              exit 0
-            fi
-            echo "Waiting for Apple Silicon release archives (attempt $attempt/20)." >&2
-            sleep 15
-          done
-          echo 'Both published Apple Silicon archives must be available.' >&2
-          exit 1
+          Import-Module ./scripts/SmokeProcess.psm1
+          $archives = (New-Item -ItemType Directory -Path archives).FullName
+          # Assets can appear at different times. Retry only the missing archive.
+          foreach ($sku in 'sharpts', 'sharpts-native') {
+            $name = "$sku-$env:VERSION-osx-arm64.tar.gz"
+            $path = Join-Path $archives $name
+            for ($attempt = 1; $attempt -le 20; $attempt++) {
+              try {
+                $null = Invoke-SmokeProcess -Name "download-$sku" -FileName gh -WorkingDirectory $archives `
+                  -LogDirectory $env:RUNNER_TEMP -TimeoutMilliseconds 120000 -Arguments @(
+                    'release', 'download', $env:RELEASE_TAG, '--repo', 'nickna/SharpTS', '--pattern', $name)
+                if ((Get-Item -LiteralPath $path -ErrorAction Stop).Length -eq 0) {
+                  throw "Empty release archive: $name"
+                }
+                break
+              } catch {
+                if (Test-Path -LiteralPath $path -PathType Leaf) { Remove-Item -LiteralPath $path }
+                if ($attempt -eq 20) { throw }
+                Write-Warning "Retrying $name after attempt $attempt/20. $($_.Exception.Message)"
+                Start-Sleep -Seconds 15
+              }
+            }
+          }
       - name: Execute and assess the published signed archives
         shell: pwsh
         env:

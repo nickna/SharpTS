@@ -58,7 +58,25 @@ function Get-NuGetPackageVersions {
 
     $baseUri = $FlatContainerBaseUri.TrimEnd('/')
     $uri = "$baseUri/$($PackageId.ToLowerInvariant())/index.json"
-    $response = Invoke-RestMethod -Uri $uri -Method Get
+    # Retry only the registration GET. Missing IDs and empty indexes still fail preflight.
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+        try {
+            $response = Invoke-RestMethod -Uri $uri -Method Get -ErrorAction Stop `
+                -ConnectionTimeoutSeconds 10 -OperationTimeoutSeconds 15
+            break
+        }
+        catch [Net.Http.HttpRequestException], [OperationCanceledException], [TimeoutException] {
+            if ($attempt -eq 3) { throw }
+            $failure = $_.Exception
+            if ($failure -is [Net.Http.HttpRequestException]) {
+                $status = if ($failure -is [Microsoft.PowerShell.Commands.HttpResponseException]) {
+                    $failure.Response.StatusCode
+                } else { $failure.StatusCode }
+                if ($null -ne $status -and [int]$status -notin 408, 429, 500, 502, 503, 504) { throw }
+            }
+            Start-Sleep -Seconds $attempt
+        }
+    }
     return @($response.versions)
 }
 
