@@ -101,27 +101,24 @@ $coreJob = Get-WorkflowJob $ci 'core-tests' 'ci.yml'
 $guiJob = Get-WorkflowJob $ci 'gui-tests' 'ci.yml'
 $processJob = Get-WorkflowJob $ci 'process-tests' 'ci.yml'
 $standaloneJob = Get-WorkflowJob $ci 'standalone' 'ci.yml'
-foreach ($requiredText in @('name: Acquire pinned independent Authenticode verifier', 'id: signature-verifier',
-    "if: runner.os == 'Windows'", './scripts/get-osslsigncode.ps1',
-    '"executable=$verifier" >> $env:GITHUB_OUTPUT',
-    'SHARPTS_TEST_OSSLSIGNCODE: ${{ steps.signature-verifier.outputs.executable }}')) {
-    if (-not $coreJob.Contains($requiredText, [StringComparison]::Ordinal)) {
-        $errors.Add("ci.yml Windows core tests are missing independent signature verification: $requiredText")
-    }
-}
-if ($coreJob.IndexOf('name: Acquire pinned independent Authenticode verifier', [StringComparison]::Ordinal) -gt
-    $coreJob.IndexOf('name: Test core', [StringComparison]::Ordinal)) {
-    $errors.Add('ci.yml must acquire the independent signature verifier before running core tests.')
+if ($coreJob -match 'osslsigncode|signature-verifier' -or
+    [regex]::Matches($ci, 'get-osslsigncode\.ps1').Count -ne 1) {
+    $errors.Add('Only the Windows process partition should acquire the signature verifier, once per run.')
 }
 $signatureTool = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'get-osslsigncode.ps1') -Raw
 foreach ($requiredText in @("`$version = '2.14'",
     'https://github.com/mtrojnar/osslsigncode/releases/download/2.14/osslsigncode-2.14-windows-x64-mingw.zip',
     '9a1722aaf62a27852c4eb9c35749a0248065052d0ae0a93d4ed6bb49def027f2',
+    "curl.exe --disable --fail --location --proto '=https'", '--connect-timeout 10 --max-time 40 --retry 2 --retry-max-time 100',
+    '--remove-on-error --output $archivePath $uri',
     'Get-FileHash -LiteralPath $archivePath -Algorithm SHA256', 'archive checksum mismatch',
-    'Expand-Archive -LiteralPath $archivePath', '& $executable --version', '$LASTEXITCODE -ne 0')) {
+    'Expand-Archive -LiteralPath $archivePath', '& $executable --version', '$LASTEXITCODE -ne 0 -or $versionOutput')) {
     if (-not $signatureTool.Contains($requiredText, [StringComparison]::Ordinal)) {
         $errors.Add("Independent signature verifier acquisition is missing its pinned/fail-closed contract: $requiredText")
     }
+}
+if ($signatureTool -notmatch '--output \$archivePath \$uri\s+if \(\$LASTEXITCODE -ne 0\) \{\s+throw\b') {
+    $errors.Add('A failed verifier download must stop acquisition before the archive is used.')
 }
 if ($signatureTool.IndexOf('Get-FileHash', [StringComparison]::Ordinal) -gt
     $signatureTool.IndexOf('Expand-Archive', [StringComparison]::Ordinal)) {
@@ -161,6 +158,7 @@ foreach ($partition in @($buildJob, $processJob)) {
 }
 foreach ($requiredText in @('name: Acquire pinned independent Authenticode verifier', 'id: signature-verifier',
     "if: runner.os == 'Windows'", './scripts/get-osslsigncode.ps1',
+    'if (-not $verifier) { throw', '"executable=$verifier" >> $env:GITHUB_OUTPUT',
     'SHARPTS_TEST_OSSLSIGNCODE: ${{ steps.signature-verifier.outputs.executable }}',
     'trx;LogFileName=process-tests.trx', 'name: process-tests-${{ matrix.os }}')) {
     if (-not $processJob.Contains($requiredText, [StringComparison]::Ordinal)) {

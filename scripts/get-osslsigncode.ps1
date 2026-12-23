@@ -26,7 +26,14 @@ if ($ArchivePath) {
 else {
     $archivePath = Join-Path $installRoot 'osslsigncode.zip'
     Write-Host "Downloading independent signature verifier osslsigncode $version."
-    Invoke-WebRequest -Uri $uri -OutFile $archivePath -TimeoutSec 120
+    # Retry transient failures only. Bound each transfer and leave time in the
+    # three-minute CI step for the final transfer, checksum and extraction.
+    curl.exe --disable --fail --location --proto '=https' --no-progress-meter `
+        --connect-timeout 10 --max-time 40 --retry 2 --retry-max-time 100 `
+        --remove-on-error --output $archivePath $uri
+    if ($LASTEXITCODE -ne 0) {
+        throw "Failed to download osslsigncode $version (curl exit code $LASTEXITCODE)."
+    }
 }
 
 $actualHash = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()

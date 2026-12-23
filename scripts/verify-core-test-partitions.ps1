@@ -49,6 +49,9 @@ foreach ($partition in $filters.Keys) {
     }
 }
 $proof = New-CoreTestPartitionProof -BaseEntries $inventories.Base -InProcessEntries $inventories.InProcess -ProcessEntries $inventories.Process
+if ($inventories.Process -cnotcontains 'SharpTS.Tests.IntegrationTests.CliSigningTests.WindowsFinalBundleIsSignedWithTheSelectedFileCertificateAndStillRuns') {
+    throw 'The independent signature verification test must run in the process partition that provides osslsigncode.'
+}
 $results = [IO.Path]::GetFullPath($ResultsDirectory, $repository)
 [void][IO.Directory]::CreateDirectory($results)
 $proof | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $results 'core-partitions.json')
