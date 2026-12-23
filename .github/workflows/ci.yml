@@ -226,20 +226,8 @@ jobs:
           global-json-file: global.json
       - name: Build core test assembly
         run: dotnet build tests/SharpTS.Tests/SharpTS.Tests.csproj --configuration Release
-      - name: Acquire pinned independent Authenticode verifier
-        id: signature-verifier
-        if: runner.os == 'Windows'
-        shell: pwsh
-        timeout-minutes: 3
-        run: |
-          $verifier = ./scripts/get-osslsigncode.ps1
-          if (-not $verifier) { throw 'The independent signature verifier path is missing.' }
-          "executable=$verifier" >> $env:GITHUB_OUTPUT
-
       - name: Test core shard
         shell: pwsh
-        env:
-          SHARPTS_TEST_OSSLSIGNCODE: ${{ steps.signature-verifier.outputs.executable }}
         run: ./scripts/test-core-shard.ps1 -ShardIndex ${{ matrix.shard }} -ShardCount 4 -ResultsDirectory artifacts/core-shards/${{ matrix.os }}-${{ matrix.shard }}
         # Keep the existing safety bound until hosted timings confirm the target.
         timeout-minutes: 30
@@ -360,6 +348,7 @@ jobs:
           node-version-file: .node-version
       - name: Build process test assembly
         run: dotnet build tests/SharpTS.Tests/SharpTS.Tests.csproj --configuration Release
+      # Only the process partition runs CliSigningTests.
       - name: Acquire pinned independent Authenticode verifier
         id: signature-verifier
         if: runner.os == 'Windows'
