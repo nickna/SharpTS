@@ -7,7 +7,7 @@ public partial class ILEmitter
 {
     protected override void EmitFunctionValueCall(Expr.Call call)
     {
-        if (!TryEmitTypedNumericIndirectCall(call, numericConsumer: false))
+        if (!TryEmitUnaryAsyncExportCall(call) && !TryEmitTypedNumericIndirectCall(call, numericConsumer: false))
             base.EmitFunctionValueCall(call);
     }
 

@@ -15,7 +15,7 @@ public partial class RuntimeEmitter
     );
 
 
-    private readonly record struct StackGuardInputs(MethodBuilder? CheckCancellationMethod, EmittedErrorRuntime Errors);
+    internal readonly record struct StackGuardInputs(MethodBuilder? CheckCancellationMethod, EmittedErrorRuntime Errors);
 
     private readonly record struct ThrowNotAFunctionInputs(EmittedErrorRuntime Errors, EmittedOperatorRuntime Operators);
 
@@ -85,7 +85,7 @@ public partial class RuntimeEmitter
     /// imminent (uncatchable, process-killing) CLR StackOverflowException
     /// into a catchable guest RangeError. Issue #180.
     /// </summary>
-    private void EmitStackGuard(ILGenerator il, StackGuardInputs inputs)
+    internal static void EmitStackGuard(ILGenerator il, StackGuardInputs inputs)
     {
         if (inputs.CheckCancellationMethod != null)
             il.Emit(OpCodes.Call, inputs.CheckCancellationMethod);

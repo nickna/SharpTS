@@ -10,6 +10,8 @@ public abstract partial class AsyncFunctionMoveNextEmitter
     // Only one await can be active per state machine. Task settlement and
     // the subsequent FIFO job share its state number and awaiter field.
     private FieldBuilder? _needsPromiseJob;
+    private FieldBuilder? _numericAwaiter;
+    private FieldBuilder? _awaitingNumber;
 
     // ---- The await suspension IL dance, shared by both async-function emitters (#1122) ----------
     //
@@ -66,15 +68,38 @@ public abstract partial class AsyncFunctionMoveNextEmitter
 
     protected override void EmitAwait(Expr.Await a)
     {
-        // Even an immediately available native Promise result needs an Await
-        // job. Keep every syntactic await in the ordinary suspension path.
+        // Read only an ordinary parameter slot. On a miss the normal call
+        // may read it again, so never probe getters, cells or shadow bindings.
+        Label? prepared = null;
+        if (Ctx.PrivateNumericAwait is { } loop && Ctx.StablePromiseIntrinsics &&
+            Ctx.Runtime?.EventLoop.Hosted is null &&
+            AsyncBuilder is AsyncStateMachineBuilder machine &&
+            a.Expression is Expr.Call { Optional: false, Arguments.Count: 0,
+                PreparedEvalStatements: null, IsCapturedIntrinsicEval: false, Callee: Expr.Variable variable } &&
+            Ctx.TypeMap is { } types && types.GetValueBinding(variable.Name) is { } binding &&
+            Ctx.ClosureAnalyzer?.IsUncapturedFunctionBinding(variable, binding, types, requireParameter: true) == true &&
+            !BlockScopeRenames.ContainsKey(variable) && !LexicalEnvironmentCellAccess.HasOwnAccess(Ctx, variable.Name.Lexeme) &&
+            machine.HoistedParameters.TryGetValue(variable.Name.Lexeme, out var parameter) &&
+            parameter.FieldType == Types.Object && machine.GetVariableField(variable.Name.Lexeme) == parameter &&
+            Ctx.CapturedFunctionLocals?.Contains(variable.Name.Lexeme) != true)
+        {
+            _numericAwaiter ??= DefineStateMachineField("<>numericAwaiter", loop.Type);
+            _awaitingNumber ??= DefineStateMachineField("<>awaitingNumber", Types.Boolean);
+            prepared = IL.DefineLabel();
+            IL.Emit(OpCodes.Ldarg_0);
+            IL.Emit(OpCodes.Ldfld, parameter);
+            IL.Emit(OpCodes.Ldarg_0);
+            IL.Emit(OpCodes.Ldflda, _numericAwaiter);
+            IL.Emit(OpCodes.Call, loop.TryStart);
+            IL.Emit(OpCodes.Brtrue, prepared.Value);
+        }
 
         // 1. Emit the awaited expression (should produce Task<object> or $Promise or any value)
         EmitExpression(a.Expression);
         EnsureBoxed();
 
         // 2+. Coerce to Task<object>, suspend/resume, and leave the awaited result on the stack.
-        EmitAwaitFromValueOnStack(NextAwaitState());
+        EmitAwaitFromValueOnStack(NextAwaitState(), prepared);
     }
 
     /// <summary>
@@ -84,7 +109,7 @@ public abstract partial class AsyncFunctionMoveNextEmitter
     /// <see cref="EmitAwait"/> and the <c>for await…of</c> loop's implicit next()/return() awaits (#631);
     /// <paramref name="stateNumber"/> is the reserved suspension state for this await.
     /// </summary>
-    internal void EmitAwaitFromValueOnStack(int stateNumber)
+    internal void EmitAwaitFromValueOnStack(int stateNumber, Label? prepared = null)
     {
         var promise = Ctx.Runtime!.RequirePromise();
         if (Ctx.Runtime.EventLoop.Hosted is not null)
@@ -96,7 +121,7 @@ public abstract partial class AsyncFunctionMoveNextEmitter
         var enqueue = IL.DeclareLocal(Types.Boolean);
         IL.Emit(OpCodes.Ldloca, enqueue);
         IL.Emit(OpCodes.Call, promise.PrepareAwait);
-        EmitAwaitTaskOnStack(stateNumber, enqueue: enqueue);
+        EmitAwaitTaskOnStack(stateNumber, enqueue: enqueue, prepared: prepared);
     }
 
     /// <summary>
@@ -160,7 +185,8 @@ public abstract partial class AsyncFunctionMoveNextEmitter
 
     // Hosted awaits and async return adoption already own their scheduling.
     // Ordinary explicit awaits must queue a job before consuming the result.
-    private void EmitAwaitTaskOnStack(int stateNumber, LocalBuilder? publicRoot = null, LocalBuilder? enqueue = null)
+    private void EmitAwaitTaskOnStack(int stateNumber, LocalBuilder? publicRoot = null, LocalBuilder? enqueue = null,
+        Label? prepared = null)
     {
         var continueLabel = IL.DefineLabel();
         var awaiterField = AwaiterFieldForState(stateNumber);
@@ -185,9 +211,36 @@ public abstract partial class AsyncFunctionMoveNextEmitter
             IL.Emit(OpCodes.Call, AsyncBuilder.GetAwaiterIsCompletedGetter());
             IL.Emit(OpCodes.Brtrue, continueLabel);
         }
-        EmitAwaitSuspension(stateNumber, awaiterField, enqueue, publicRoot);
+        if (prepared is { } numeric)
+        {
+            var suspend = IL.DefineLabel();
+            IL.Emit(OpCodes.Br, suspend);
+            IL.MarkLabel(numeric);
+            IL.Emit(OpCodes.Ldarg_0);
+            IL.Emit(OpCodes.Ldc_I4_1);
+            IL.Emit(OpCodes.Stfld, _awaitingNumber!);
+            IL.MarkLabel(suspend);
+        }
+        EmitAwaitSuspension(stateNumber, awaiterField, enqueue, publicRoot, prepared.HasValue);
 
         IL.MarkLabel(continueLabel);
+        var done = IL.DefineLabel();
+        if (prepared.HasValue)
+        {
+            var ordinary = IL.DefineLabel();
+            IL.Emit(OpCodes.Ldarg_0);
+            IL.Emit(OpCodes.Ldfld, _awaitingNumber!);
+            IL.Emit(OpCodes.Brfalse, ordinary);
+            IL.Emit(OpCodes.Ldarg_0);
+            IL.Emit(OpCodes.Ldc_I4_0);
+            IL.Emit(OpCodes.Stfld, _awaitingNumber!);
+            IL.Emit(OpCodes.Ldarg_0);
+            IL.Emit(OpCodes.Ldfld, _numericAwaiter!);
+            IL.Emit(OpCodes.Ldfld, Ctx.PrivateNumericAwait!.Fields.Value);
+            IL.Emit(OpCodes.Box, Types.Double);
+            IL.Emit(OpCodes.Br, done);
+            IL.MarkLabel(ordinary);
+        }
         // The source can outlive this await by many iterations. Release it
         // before GetResult, including when the result throws.
         IL.Emit(OpCodes.Ldarg_0);
@@ -202,6 +255,7 @@ public abstract partial class AsyncFunctionMoveNextEmitter
             IL.Emit(OpCodes.Call, AsyncBuilder.GetAwaiterGetResultMethod());
         });
 
+        IL.MarkLabel(done);
         SetStackUnknown();
     }
 
@@ -209,7 +263,7 @@ public abstract partial class AsyncFunctionMoveNextEmitter
     protected void EmitFulfilledAwait() => EmitAwaitSuspension(NextAwaitState());
 
     private void EmitAwaitSuspension(int stateNumber, FieldBuilder? awaiter = null,
-        LocalBuilder? enqueue = null, LocalBuilder? publicRoot = null)
+        LocalBuilder? enqueue = null, LocalBuilder? publicRoot = null, bool allowNumeric = false)
     {
         IL.Emit(OpCodes.Ldarg_0);
         IL.Emit(OpCodes.Ldc_I4, stateNumber);
@@ -221,6 +275,21 @@ public abstract partial class AsyncFunctionMoveNextEmitter
         _helpers.PersistLiveSpillsBeforeSuspend();
 
         int yieldOffset = IL.ILOffset;
+        if (allowNumeric)
+        {
+            var ordinary = IL.DefineLabel();
+            IL.Emit(OpCodes.Ldarg_0);
+            IL.Emit(OpCodes.Ldfld, _awaitingNumber!);
+            IL.Emit(OpCodes.Brfalse, ordinary);
+            IL.Emit(OpCodes.Ldarg_0);
+            IL.Emit(OpCodes.Ldflda, AsyncBuilderField);
+            IL.Emit(OpCodes.Ldarg_0);
+            IL.Emit(OpCodes.Ldflda, _numericAwaiter!);
+            IL.Emit(OpCodes.Ldarg_0);
+            IL.Emit(OpCodes.Call, AsyncBuilder.GetBuilderAwaitUnsafeOnCompletedMethod(_numericAwaiter!.FieldType));
+            IL.Emit(OpCodes.Leave, AwaitExitLabel);
+            IL.MarkLabel(ordinary);
+        }
         var queueJob = IL.DefineLabel();
         if (enqueue is not null)
         {

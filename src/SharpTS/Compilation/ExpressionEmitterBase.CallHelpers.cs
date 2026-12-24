@@ -1835,8 +1835,28 @@ public abstract partial class ExpressionEmitterBase
             IL.Emit(OpCodes.Brtrue, optChainNullishLabel.Value);
         }
 
-        // Evaluate the arguments and leave a (spread-expanded) object[] on the stack.
-        EmitArgsArrayWithSpread(c.Arguments);
+        // A detached callback such as await fn() needs no per-call argument
+        // array. $TSFunction materializes guest arguments and rest separately.
+        // A host callable can retain the actual object[], so keep fresh storage
+        // for other targets and leave receiver-aware dispatch unchanged.
+        if (receiverLocal is null && c.Arguments.Count == 0)
+        {
+            var fresh = IL.DefineLabel();
+            var ready = IL.DefineLabel();
+            IL.Emit(OpCodes.Ldloc, calleeLocal);
+            IL.Emit(OpCodes.Isinst, Ctx.Runtime!.FunctionValues.Type);
+            IL.Emit(OpCodes.Brfalse, fresh);
+            IL.Emit(OpCodes.Call, EmitGenerics.MakeGenericMethod(Types.GetMethod(typeof(Array), "Empty"), Types.Object));
+            IL.Emit(OpCodes.Br, ready);
+            IL.MarkLabel(fresh);
+            IL.Emit(OpCodes.Ldc_I4_0);
+            IL.Emit(OpCodes.Newarr, Types.Object);
+            IL.MarkLabel(ready);
+        }
+        else
+        {
+            EmitArgsArrayWithSpread(c.Arguments);
+        }
 
         // Call InvokeMethodValue(receiver, function, args). The receiver is the spilled `o` for a
         // threaded `o.m()` (#923, above), else the JS undefined sentinel for a detached call.
