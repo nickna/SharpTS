@@ -2531,7 +2531,7 @@ public abstract partial class ExpressionEmitterBase : IEmitterContext
         {
             Ctx.EmitTopLevelLexicalTdzCheck(IL, name);
             IL.Emit(OpCodes.Ldsfld, Ctx.EntryPointDisplayClassStaticField);
-            IL.Emit(OpCodes.Ldfld, capturedEntryField);
+            Ctx.EmitCapturedTopLevelLoad(IL, capturedEntryField);
             SetStackUnknown();
             return true;
         }

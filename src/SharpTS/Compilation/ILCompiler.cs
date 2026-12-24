@@ -2252,6 +2252,7 @@ public partial class ILCompiler
             RegisterCapturedStmt(head, key, modulePath, ref moduleVars, ref moduleFields);
 
         RegisterLiftableBlockScopedVars(statements, key, modulePath, declaredNameCounts, ref moduleVars, ref moduleFields);
+        RegisterPromiseArrayBindings(statements, moduleFields);
 
         static TValue GetOrCreate<TValue>(Dictionary<string, TValue> dict, string k)
             where TValue : new()

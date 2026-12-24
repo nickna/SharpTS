@@ -7,12 +7,13 @@ namespace SharpTS.Compilation;
 
 public partial class ILEmitter
 {
-    private Dictionary<Expr.Binary, LocalBuilder>? _promiseIdentityComparisons;
+    private Dictionary<Expr.Binary, (LocalBuilder List, LocalBuilder? Publication, LocalBuilder Count)>? _promiseIdentityComparisons;
 
     // A sequential fill immediately after [] can reserve once and append.
     // Only a proven, effect-free producer may bypass the ordinary indexed write.
-    private bool TryEmitPromiseArrayFill(List<Stmt> statements, int index, Stmt.For loop)
+    private bool TryEmitPromiseArrayFill(List<Stmt> statements, int index, Stmt.For loop, out bool published)
     {
+        published = false;
         if (statements[index - 1] is not Stmt.Const { Initializer: Expr.ArrayLiteral { Elements.Count: 0 } } declaration ||
             loop.Initializer is not Stmt.Var { IsVar: false, IsSourceConst: false, IsDeclare: false,
                 TypeAnnotation: null or "number" } counter ||
@@ -32,6 +33,18 @@ public partial class ILEmitter
         var uses = new PromiseArrayUses(types, binding);
         uses.Tokens.Add(declaration.Name);
         uses.Tokens.Add(fill.Array.Name);
+        FieldBuilder? target = null;
+        if (_ctx.PublishedPromiseArray != null && _ctx.EntryPointDisplayClassStaticField != null &&
+            index + 1 < statements.Count &&
+            statements[index + 1] is Stmt.Expression { Expr: Expr.Assign { Value: Expr.Variable source } store } &&
+            types.GetValueBinding(source.Name) == binding &&
+            _ctx.EntryPointDisplayClassFields?.TryGetValue(store.Name.Lexeme, out var field) == true &&
+            _ctx.PromiseArrayBindings?.TryGetValue(field, out var destination) == true &&
+            types.GetValueBinding(store.Name) == destination)
+        {
+            uses.Tokens.Add(source.Name);
+            target = field;
+        }
         for (int i = index + 1; i < statements.Count; i++) uses.Visit(statements[i]);
         var candidates = new Dictionary<BindingSymbol, HashSet<Token>>(ReferenceEqualityComparer.Instance)
         {
@@ -39,6 +52,8 @@ public partial class ILEmitter
         };
         types.RemoveBindingsWithUntrackedUses(candidates, tracked => tracked);
         bool privateIdentities = candidates.Count != 0;
+        published = privateIdentities && target != null;
+        var publication = published ? IL.DeclareLocal(_ctx.PublishedPromiseArray!.Constructor.DeclaringType!) : null;
 
         var fallback = IL.DefineLabel();
         var next = IL.DefineLabel();
@@ -51,7 +66,7 @@ public partial class ILEmitter
         {
             _promiseIdentityComparisons ??= new(ReferenceEqualityComparer.Instance);
             foreach (var comparison in uses.Comparisons)
-                _promiseIdentityComparisons[comparison] = list;
+                _promiseIdentityComparisons[comparison] = (list, publication, count);
         }
 
         IL.Emit(OpCodes.Ldloc, local);
@@ -67,14 +82,17 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Ldarg, bound);
         IL.Emit(OpCodes.Ldc_R8, 1_000_000d);
         IL.Emit(OpCodes.Bgt, fallback);
-        IL.Emit(OpCodes.Ldloc, list);
         IL.Emit(OpCodes.Ldarg, bound);
         IL.Emit(OpCodes.Call, _ctx.Types.GetMethod(_ctx.Types.Math, "Ceiling", _ctx.Types.Double));
         IL.Emit(OpCodes.Conv_I4);
-        IL.Emit(OpCodes.Dup);
         IL.Emit(OpCodes.Stloc, count);
-        IL.Emit(OpCodes.Callvirt, _ctx.Types.GetMethod(listType, "EnsureCapacity", _ctx.Types.Int32));
-        IL.Emit(OpCodes.Pop);
+        if (!published)
+        {
+            IL.Emit(OpCodes.Ldloc, list);
+            IL.Emit(OpCodes.Ldloc, count);
+            IL.Emit(OpCodes.Callvirt, _ctx.Types.GetMethod(listType, "EnsureCapacity", _ctx.Types.Int32));
+            IL.Emit(OpCodes.Pop);
+        }
         IL.Emit(OpCodes.Ldc_I4_0);
         IL.Emit(OpCodes.Stloc, position);
         IL.MarkLabel(next);
@@ -82,20 +100,21 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Ldloc, position);
         IL.Emit(OpCodes.Ldloc, count);
         IL.Emit(OpCodes.Bge, done);
-        IL.Emit(OpCodes.Ldloc, list);
-        if (privateIdentities)
+        if (!published)
         {
-            // Each $Promise has its own reference. Its immutable completion can
-            // be shared only when neither the array nor any element can escape.
-            IL.Emit(OpCodes.Ldnull);
-            IL.Emit(OpCodes.Call, _ctx.Runtime!.RequirePromise().TypeResolve);
+            IL.Emit(OpCodes.Ldloc, list);
+            if (privateIdentities)
+            {
+                IL.Emit(OpCodes.Ldnull);
+                IL.Emit(OpCodes.Call, _ctx.Runtime!.RequirePromise().TypeResolve);
+            }
+            else
+            {
+                EmitExpression(fill.Value);
+                EnsureBoxed();
+            }
+            IL.Emit(OpCodes.Callvirt, _ctx.Types.GetMethod(listType, "Add", _ctx.Types.Object));
         }
-        else
-        {
-            EmitExpression(fill.Value);
-            EnsureBoxed();
-        }
-        IL.Emit(OpCodes.Callvirt, _ctx.Types.GetMethod(listType, "Add", _ctx.Types.Object));
         IL.Emit(OpCodes.Ldloc, position);
         IL.Emit(OpCodes.Ldc_I4_1);
         IL.Emit(OpCodes.Add);
@@ -104,6 +123,25 @@ public partial class ILEmitter
         IL.MarkLabel(fallback);
         SetStackUnknown();
         EmitStatement(loop);
+        if (published)
+        {
+            IL.Emit(OpCodes.Ldnull);
+            IL.Emit(OpCodes.Stloc, publication!);
+            EmitStatement(statements[index + 1]);
+            var end = IL.DefineLabel();
+            IL.Emit(OpCodes.Br, end);
+            IL.MarkLabel(done);
+            var assignment = (Expr.Assign)((Stmt.Expression)statements[index + 1]).Expr;
+            _ctx.EmitTopLevelLexicalTdzCheck(IL, assignment.Name.Lexeme);
+            IL.Emit(OpCodes.Ldsfld, _ctx.EntryPointDisplayClassStaticField!);
+            IL.Emit(OpCodes.Ldloc, list);
+            IL.Emit(OpCodes.Ldloc, count);
+            IL.Emit(OpCodes.Newobj, _ctx.PublishedPromiseArray!.Constructor);
+            IL.Emit(OpCodes.Dup);
+            IL.Emit(OpCodes.Stloc, publication!);
+            IL.Emit(OpCodes.Stfld, target!);
+            done = end;
+        }
         IL.MarkLabel(done);
         SetStackUnknown();
         return true;
@@ -131,33 +169,67 @@ public partial class ILEmitter
         }
     }
 
-    // Read actual references, including repeated reads of the same slot.
+    // Before the first observation each dense slot denotes a distinct Promise.
     // A non-integral or out-of-bounds property must use normal JS lookup.
     private Label? EmitPromiseIdentityComparison(Expr.Binary comparison)
     {
-        if (_promiseIdentityComparisons == null || !_promiseIdentityComparisons.TryGetValue(comparison, out var list) ||
-            comparison.Left is not Expr.GetIndex left || comparison.Right is not Expr.GetIndex right ||
-            !PureNumber(left.Index) || !PureNumber(right.Index))
+        if (_promiseIdentityComparisons == null || !_promiseIdentityComparisons.TryGetValue(comparison, out var storage) ||
+            comparison.Left is not Expr.GetIndex left || comparison.Right is not Expr.GetIndex right)
             return null;
 
+        var (list, publication, count) = storage;
+        if (!PureNumber(left.Index) || !PureNumber(right.Index))
+        {
+            Materialize();
+            return null;
+        }
         var fallback = IL.DefineLabel();
         var done = IL.DefineLabel();
+        if (publication != null)
+        {
+            // A reader may have changed the contents, including holes or aliases.
+            IL.Emit(OpCodes.Ldloc, publication);
+            IL.Emit(OpCodes.Brfalse, fallback);
+            IL.Emit(OpCodes.Ldloc, publication);
+            IL.Emit(OpCodes.Volatile);
+            IL.Emit(OpCodes.Ldfld, _ctx.PublishedPromiseArray!.Observed);
+            IL.Emit(OpCodes.Brtrue, fallback);
+        }
         IL.Emit(OpCodes.Ldloc, list);
         IL.Emit(OpCodes.Brfalse, fallback);
         var first = Index(left.Index);
         var second = Index(right.Index);
-        var get = _ctx.Types.GetMethod(list.LocalType, "get_Item", _ctx.Types.Int32);
-        IL.Emit(OpCodes.Ldloc, list);
-        IL.Emit(OpCodes.Ldloc, first);
-        IL.Emit(OpCodes.Callvirt, get);
-        IL.Emit(OpCodes.Ldloc, list);
-        IL.Emit(OpCodes.Ldloc, second);
-        IL.Emit(OpCodes.Callvirt, get);
+        if (publication != null)
+        {
+            IL.Emit(OpCodes.Ldloc, first);
+            IL.Emit(OpCodes.Ldloc, second);
+        }
+        else
+        {
+            var get = _ctx.Types.GetMethod(list.LocalType, "get_Item", _ctx.Types.Int32);
+            IL.Emit(OpCodes.Ldloc, list);
+            IL.Emit(OpCodes.Ldloc, first);
+            IL.Emit(OpCodes.Callvirt, get);
+            IL.Emit(OpCodes.Ldloc, list);
+            IL.Emit(OpCodes.Ldloc, second);
+            IL.Emit(OpCodes.Callvirt, get);
+        }
         IL.Emit(OpCodes.Ceq);
         IL.Emit(OpCodes.Br, done);
         IL.MarkLabel(fallback);
+        Materialize();
         SetStackUnknown();
         return done;
+
+        // Generic property/index operations may run user code and observe
+        // the published binding in the middle of the comparison.
+        void Materialize()
+        {
+            if (publication == null) return;
+            IL.Emit(OpCodes.Ldloc, publication);
+            IL.Emit(OpCodes.Call, _ctx.PublishedPromiseArray!.Read);
+            IL.Emit(OpCodes.Pop);
+        }
 
         bool PureNumber(Expr value) => value switch
         {
@@ -171,6 +243,16 @@ public partial class ILEmitter
             _ => false
         };
 
+        void LoadCount()
+        {
+            if (publication != null) IL.Emit(OpCodes.Ldloc, count);
+            else
+            {
+                IL.Emit(OpCodes.Ldloc, list);
+                IL.Emit(OpCodes.Callvirt, _ctx.Types.GetProperty(list.LocalType, "Count").GetGetMethod()!);
+            }
+        }
+
         LocalBuilder Index(Expr index)
         {
             var slot = IL.DeclareLocal(_ctx.Types.Int32);
@@ -181,8 +263,7 @@ public partial class ILEmitter
                 IL.Emit(OpCodes.Dup);
                 IL.Emit(OpCodes.Conv_I4);
                 IL.Emit(OpCodes.Stloc, slot);
-                IL.Emit(OpCodes.Ldloc, list);
-                IL.Emit(OpCodes.Callvirt, _ctx.Types.GetProperty(list.LocalType, "Count").GetGetMethod()!);
+                LoadCount();
                 IL.Emit(OpCodes.Conv_I8);
                 IL.Emit(OpCodes.Bge_Un, fallback);
                 return slot;
@@ -198,8 +279,7 @@ public partial class ILEmitter
             IL.Emit(OpCodes.Ldloc, number);
             IL.Emit(OpCodes.Bne_Un, fallback);
             IL.Emit(OpCodes.Ldloc, slot);
-            IL.Emit(OpCodes.Ldloc, list);
-            IL.Emit(OpCodes.Callvirt, _ctx.Types.GetProperty(list.LocalType, "Count").GetGetMethod()!);
+            LoadCount();
             IL.Emit(OpCodes.Bge_Un, fallback);
             return slot;
         }

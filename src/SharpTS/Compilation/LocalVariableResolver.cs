@@ -235,26 +235,24 @@ public class LocalVariableResolver : IVariableResolver
             {
                 // Direct access from entry point - use the local
                 _il.Emit(OpCodes.Ldloc, _ctx.EntryPointDisplayClassLocal);
-                _il.Emit(OpCodes.Ldfld, entryPointField);
             }
             else if (_ctx.CurrentArrowEntryPointDCField != null)
             {
                 // Access from arrow body - go through $entryPointDC field
                 _il.Emit(OpCodes.Ldarg_0); // Load display class instance
                 _il.Emit(OpCodes.Ldfld, _ctx.CurrentArrowEntryPointDCField); // Load entry-point display class
-                _il.Emit(OpCodes.Ldfld, entryPointField); // Load the variable field
             }
             else if (_ctx.EntryPointDisplayClassStaticField != null)
             {
                 // Access from module init method - use static field
                 _il.Emit(OpCodes.Ldsfld, _ctx.EntryPointDisplayClassStaticField);
-                _il.Emit(OpCodes.Ldfld, entryPointField);
             }
             else
             {
                 // Fallback - shouldn't happen
                 return null;
             }
+            _ctx.EmitCapturedTopLevelLoad(_il, entryPointField);
             return StackType.Unknown;
         }
 
