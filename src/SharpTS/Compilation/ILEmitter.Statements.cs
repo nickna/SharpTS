@@ -1080,6 +1080,7 @@ public partial class ILEmitter
                 _loopMinMaxSuffix = EmitLoopMinMaxPreamble(f, numericLoop);
             var packedLoopComplete = EmitGuardedNumericRestReduction(f, activeIntCounter)
                 ?? EmitGuardedJsonRecordSum(f, ascending)
+                ?? EmitExposedPromiseScan(f, ascending)
                 ?? EmitGuardedModularSum(f, ascending)
                 ?? EmitGuardedAtomicIncrementLoop(f, ascending)
                 ?? EmitGuardedRemainderReduction(f, ascending?.TripCount)
