@@ -27,7 +27,7 @@ public partial class RuntimeEmitter
         // Emit display classes for closures
         var display1 = EmitDnsDisplayClass1(typeBuilder.Module as ModuleBuilder ?? throw new Exception("need ModuleBuilder"));
         var display2 = EmitDnsDisplayClass2(typeBuilder.Module as ModuleBuilder ?? throw new Exception("need ModuleBuilder"));
-        var runAsync = EmitDnsAsyncRunner(typeBuilder, runtime.EventLoop);
+        var runAsync = EmitEventLoopWorker(typeBuilder, runtime.EventLoop, "Dns");
 
         // Single-arg record type resolvers: hostname → DnsResolveRecord(hostname, rrtype)
         var rrtypes = new (string MethodName, string Rrtype)[]
@@ -249,16 +249,16 @@ public partial class RuntimeEmitter
     }
 
     /// <summary>
-    /// Emits the shared DNS promise runner. Each worker owns one event-loop ref.
+    /// Emits the DNS or fetch promise runner. Each worker owns one event-loop ref.
     /// Its facade task is settled on the loop thread before that ref is released,
     /// ensuring guest await continuations become visible while the loop is live.
     /// </summary>
-    private MethodBuilder EmitDnsAsyncRunner(TypeBuilder typeBuilder, EmittedEventLoopRuntime eventLoop)
+    private MethodBuilder EmitEventLoopWorker(TypeBuilder typeBuilder, EmittedEventLoopRuntime eventLoop, string name)
     {
         var moduleBuilder = typeBuilder.Module as ModuleBuilder ?? throw new Exception("need ModuleBuilder");
         var completionType = EmitTypeDefinitions.DefineType(
             moduleBuilder,
-            "$DnsAsyncCompletion",
+            $"${name}AsyncCompletion",
             TypeAttributes.Public | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit,
             _types.Object);
         var taskField = completionType.DefineField("_task", _types.TaskOfObject, FieldAttributes.Private);
@@ -365,7 +365,7 @@ public partial class RuntimeEmitter
         var continuationType = _types.MakeGenericType(typeof(Action<>), _types.TaskOfObject);
 
         var runAsync = typeBuilder.DefineMethod(
-            "DnsRunAsync",
+            $"{name}RunAsync",
             MethodAttributes.Public | MethodAttributes.Static,
             _types.TaskOfObject,
             [funcType]);

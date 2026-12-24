@@ -1332,14 +1332,6 @@ public partial class RuntimeEmitter
         {
             var il = client.DisplayInvoke.GetILGenerator();
             var resultLocal = il.DeclareLocal(_types.ObjectArray);
-            var retLocal = il.DeclareLocal(_types.Object);
-            var endLabel = il.DefineLabel();
-
-            // try { ... } finally { $EventLoop.GetInstance().Unref(); }
-            // Fetch() Ref'd the loop before dispatching this work to the thread
-            // pool; the Unref must run on success AND on the throw path, or an
-            // errored fetch would pin the event loop open forever.
-            il.BeginExceptionBlock();
 
             // object[] result = (object[]) _fetchHelper.Invoke(null, new object[] { _url, _options })
             il.Emit(OpCodes.Ldarg_0);
@@ -1410,11 +1402,9 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Castclass, _types.ByteArray);
 
             il.Emit(OpCodes.Newobj, fetch.FetchResponseCtor);
-            il.Emit(OpCodes.Stloc, retLocal);
-            il.Emit(OpCodes.Leave, endLabel);
+            il.Emit(OpCodes.Ret);
 
-            // Error path: throw exception with error message (unwinds through
-            // the finally so the event loop still gets Unref'd)
+            // The event-loop worker publishes this exception on the guest loop.
             il.MarkLabel(errorLabel);
             il.Emit(OpCodes.Ldloc, resultLocal);
             il.Emit(OpCodes.Ldc_I4_7);
@@ -1422,15 +1412,6 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Castclass, _types.String);
             il.Emit(OpCodes.Newobj, _types.GetConstructor(_types.Exception, [_types.String])!);
             il.Emit(OpCodes.Throw);
-
-            il.BeginFinallyBlock();
-            il.Emit(OpCodes.Call, runtime.EventLoop.GetInstance);
-            il.Emit(OpCodes.Callvirt, runtime.EventLoop.Unref);
-            il.EndExceptionBlock();
-
-            il.MarkLabel(endLabel);
-            il.Emit(OpCodes.Ldloc, retLocal);
-            il.Emit(OpCodes.Ret);
         }
 
         client.DisplayClass.CreateType();
@@ -1512,19 +1493,14 @@ public partial class RuntimeEmitter
         fetchIL.Emit(OpCodes.Castclass, typeof(System.Reflection.MethodInfo));
         fetchIL.Emit(OpCodes.Stfld, client.DisplayHelperField);
 
-        // Ref the event loop BEFORE dispatching to the thread pool — an
-        // in-flight fetch must keep the process alive (Node: an active request
-        // is a libuv handle). Without this, the entry point's WaitForTask sees
-        // a quiescent loop while the request is on the wire and exits early.
-        // The display class's Invoke Unrefs in its finally.
-        fetchIL.Emit(OpCodes.Call, runtime.EventLoop.GetInstance);
-        fetchIL.Emit(OpCodes.Callvirt, runtime.EventLoop.Ref);
-
-        // Task.Run<object?>(new Func<object?>(dc.Invoke))
+        // Keep the request alive through publication on the guest loop. Releasing
+        // its handle inside Invoke lets the loop exit before Task.Run has even
+        // settled and posted the awaiting continuation (#4298).
+        var runAsync = EmitEventLoopWorker(typeBuilder, runtime.EventLoop, "Fetch");
         fetchIL.Emit(OpCodes.Ldloc, dcLocal);
         fetchIL.Emit(OpCodes.Ldftn, client.DisplayInvoke);
         fetchIL.Emit(OpCodes.Newobj, typeof(Func<object?>).GetConstructors()[0]);
-        fetchIL.Emit(OpCodes.Call, EmitGenerics.MakeGenericMethod(typeof(Task).GetMethod("Run", 1, [_types.MakeGenericType(typeof(Func<>), Type.MakeGenericMethodParameter(0))])!, typeof(object)));
+        fetchIL.Emit(OpCodes.Call, runAsync);
 
         // WrapTaskAsPromise(task) — returns pending $Promise
         fetchIL.Emit(OpCodes.Call, runtime.RequirePromise().WrapTaskAsPromise);

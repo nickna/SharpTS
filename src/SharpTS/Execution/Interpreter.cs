@@ -191,15 +191,14 @@ public partial class Interpreter : IDisposable
     // Flag to indicate interpreter has been disposed - timer callbacks should not execute
     private volatile bool _isDisposed;
 
-    // Console execution waits for promise-valued top-level expression statements.
-    // Hosted scripts/CommonJS disable that legacy convention; hosted ESM uses the
-    // resumable async statement path in Interpreter.Hosting.cs instead.
+    // Hosted scripts/CommonJS opt out of console promise handling. Hosted ESM
+    // uses the resumable async statement path in Interpreter.Hosting.cs.
     private bool _waitForTopLevelPromises = true;
 
     /// <summary>
-    /// Controls the legacy console convention that awaits promise-valued
-    /// expression statements. Script hosts such as Test262 disable this for
-    /// ordinary scripts because ECMAScript does not implicitly await them.
+    /// Enables console handling of top-level promises. Discarded results are
+    /// observed for rejection at the job checkpoint. Script hosts such as
+    /// Test262 can disable this for ordinary scripts.
     /// </summary>
     public bool WaitForTopLevelPromises
     {
@@ -804,6 +803,22 @@ public partial class Interpreter : IDisposable
         }
     }
 
+    // A discarded async call cannot pump the guest loop between statements,
+    // even across a synchronous import or require. Native reactions retain
+    // their existing observer when the host disables console handling.
+    private void EvaluateTopLevelExpression(Stmt.Expression statement)
+    {
+        if (Evaluate(statement.Expr) is not SharpTSPromise promise) return;
+        if (statement.Expr is Expr.Await)
+        {
+            if (_waitForTopLevelPromises && !promise.SuppressImplicitTopLevelWait)
+                WaitForPromise(promise);
+            return;
+        }
+        if (promise.IsNativeReactionResult || (_waitForTopLevelPromises && !promise.SuppressImplicitTopLevelWait))
+            ObserveNativeReactionSettlement(promise);
+    }
+
     /// <summary>
     /// Waits for a promise to complete while processing timers and callbacks.
     /// Avoids a deadlock where GetResult() blocks the main thread but timers
@@ -815,7 +830,7 @@ public partial class Interpreter : IDisposable
     /// (matches Node). Also honors the VM timeout token so a runaway wait is
     /// cancellable mid-loop, not just between statements.
     /// </summary>
-    private void WaitForPromise(SharpTSPromise promise, bool reportDiscardedRejection = false)
+    private void WaitForPromise(SharpTSPromise promise)
     {
         // Continuous quiescent time before concluding the promise can never
         // settle. Time-based, not iteration-based: a loaded thread pool can
@@ -845,15 +860,6 @@ public partial class Interpreter : IDisposable
             }
 
             Thread.Sleep(1);
-        }
-        // A discarded result with an installed process listener is a rejection
-        // event, not a synchronous throw from SharpTS's implicit top-level wait.
-        // Keep the wait/pump and no-listener/explicit-await behavior unchanged.
-        if (reportDiscardedRejection && promise.Task.IsFaulted &&
-            SharpTSProcess.Instance.HasListenersInternal("unhandledRejection"))
-        {
-            QueueDiscardedRejectionReport(promise);
-            return;
         }
         // Rethrow if the promise was rejected
         promise.Task.GetAwaiter().GetResult();
@@ -919,6 +925,9 @@ public partial class Interpreter : IDisposable
         {
             var shutdownToken = _shutdownCts.Token;
 
+            // Finish the script job before dispatching even an I/O callback
+            // that was already queued when the last statement ran.
+            ProcessMicrotasks();
             RunEventLoopCore(shutdownToken);
 
             // Node lifecycle at natural drain: 'beforeExit' (re-entering the
@@ -1514,22 +1523,12 @@ public partial class Interpreter : IDisposable
 
             foreach (Stmt statement in statements)
             {
-                // For expression statements, we may get a Promise that needs to be awaited
-                // This provides "top-level await" behavior for the interpreter
                 if (statement is Stmt.Expression exprStmt)
                 {
                     try
                     {
                         DebugController?.OnSafePoint(this, statement, _environment, _currentModule);
-                        object? result = Evaluate(exprStmt.Expr);
-                        if (exprStmt.Expr is not Expr.Await) ObserveDiscardedReactionResult(result);
-                        // Wait for top-level Promises to complete before continuing
-                        if (_waitForTopLevelPromises
-                            && result is SharpTSPromise promise
-                            && !promise.SuppressImplicitTopLevelWait)
-                        {
-                            WaitForPromise(promise, reportDiscardedRejection: exprStmt.Expr is not Expr.Await);
-                        }
+                        EvaluateTopLevelExpression(exprStmt);
                     }
                     catch (ThrowException tex)
                     {
@@ -1893,13 +1892,7 @@ public partial class Interpreter : IDisposable
                 if (stmt is Stmt.Expression exprStmt)
                 {
                     DebugController?.OnSafePoint(this, stmt, _environment, _currentModule);
-                    object? result = Evaluate(exprStmt.Expr);
-                    if (exprStmt.Expr is not Expr.Await) ObserveDiscardedReactionResult(result);
-                    if (_waitForTopLevelPromises && result is SharpTSPromise promise
-                        && !promise.SuppressImplicitTopLevelWait)
-                    {
-                        WaitForPromise(promise, reportDiscardedRejection: exprStmt.Expr is not Expr.Await);
-                    }
+                    EvaluateTopLevelExpression(exprStmt);
                 }
                 else
                 {
@@ -2097,19 +2090,10 @@ public partial class Interpreter : IDisposable
             // Second pass: execute all statements
             foreach (var stmt in module.Statements)
             {
-                // For expression statements, we may get a Promise that needs to be awaited
-                // This provides "top-level await" behavior for modules
                 if (stmt is Stmt.Expression exprStmt)
                 {
                     DebugController?.OnSafePoint(this, stmt, _environment, _currentModule);
-                    object? result = Evaluate(exprStmt.Expr);
-                    if (exprStmt.Expr is not Expr.Await) ObserveDiscardedReactionResult(result);
-                    // Wait for top-level Promises to complete before continuing
-                    if (_waitForTopLevelPromises && result is SharpTSPromise promise
-                        && !promise.SuppressImplicitTopLevelWait)
-                    {
-                        WaitForPromise(promise, reportDiscardedRejection: exprStmt.Expr is not Expr.Await);
-                    }
+                    EvaluateTopLevelExpression(exprStmt);
                 }
                 else
                 {
