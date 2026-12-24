@@ -1213,6 +1213,14 @@ public partial class ILCompiler
             // Emit MoveNext body
             var moveNextEmitter = new AsyncMoveNextEmitter(smBuilder, analysis, _types);
             moveNextEmitter.EmitMoveNext(func.Body, ctx, _types.Object, func.Parameters);
+            if (!isHostedModuleRunner && moveNextEmitter.PrivateAwaitSum is { } sum &&
+                _numericForwarders.TryGetValue(stubMethod, out var forwarders))
+            {
+                foreach (var forwarder in forwarders)
+                    EmitNumericForwarder(forwarder, sum.Seed,
+                        sum.Addend is Expr.Literal { Value: double value } ? value : 0,
+                        sum.Addend is Expr.Variable, NumericForwarderKind.AwaitSum);
+            }
 
             // Emit async arrow MoveNext bodies
             foreach (var arrowInfo in analysis.AsyncArrows)

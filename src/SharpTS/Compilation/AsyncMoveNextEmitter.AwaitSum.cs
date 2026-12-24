@@ -8,6 +8,7 @@ public partial class AsyncMoveNextEmitter
     private List<Stmt>? _functionBody;
     private AwaitSum? _preparedSum;
     private AwaitSum? _awaitSum;
+    internal (double Seed, Expr Addend)? PrivateAwaitSum { get; private set; }
 
     private sealed record AwaitSum(Stmt.For Loop, double Seed, Expr.Assign Update, Expr.Await Operand,
         FieldBuilder Boxed, FieldBuilder Number, FieldBuilder? UseBoxed, Expr? FulfilledNumber,
@@ -34,10 +35,23 @@ public partial class AsyncMoveNextEmitter
 
     protected override void EmitFor(Stmt.For loop)
     {
+        if (TryEmitAwaitCounter(loop)) return;
+
         // The ordinary loop still owns cancellation, conditions, increments and resume labels.
         var sum = ReferenceEquals(loop, _preparedSum?.Loop) ? _preparedSum : TryPlanAwaitSum(loop);
         if (sum != null)
         {
+            // The native counter proof establishes a private i = 0; i < parameter; i++.
+            // The sum proof below establishes the exact addend and any private
+            // initializer. Only forward the whole call if nothing else can run.
+            if (_builder.NativeLocalTypes != null && sum.FulfilledNumber is { } addend &&
+                _functionBody is [.., Stmt.Var, Stmt.For, Stmt.Return { Value: Expr.Variable result }] body &&
+                (sum.PrivateSource == null ? body.Count == 3 :
+                    body.Count == 4 && ReferenceEquals(body[0], sum.PrivateSource)) &&
+                ReferenceEquals(body[^2], loop) &&
+                Ctx.TypeMap!.GetValueBinding(result.Name) == Ctx.TypeMap.GetValueBinding(sum.Update.Name))
+                PrivateAwaitSum = (sum.Seed, addend);
+
             IL.Emit(OpCodes.Ldarg_0);
             IL.Emit(OpCodes.Ldc_R8, sum.Seed);
             IL.Emit(OpCodes.Stfld, sum.Number);

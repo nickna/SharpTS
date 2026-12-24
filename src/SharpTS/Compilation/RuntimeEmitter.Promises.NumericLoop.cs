@@ -17,13 +17,23 @@ internal sealed class NumericReactionFields(TypeBuilder type)
     public void EmitStep(ILGenerator il, EmittedRuntime runtime)
     {
         var publish = il.DefineLabel();
-        var loadLiteral = il.DefineLabel();
-        var add = il.DefineLabel();
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldfld, Index);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldfld, Count);
         il.Emit(OpCodes.Bge, publish);
+        EmitAddition(il);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, Run);
+        il.Emit(OpCodes.Call, runtime.Microtasks.QueuePromiseJob);
+        il.Emit(OpCodes.Ret);
+        il.MarkLabel(publish);
+    }
+
+    public void EmitAddition(ILGenerator il)
+    {
+        var loadLiteral = il.DefineLabel();
+        var add = il.DefineLabel();
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Dup);
         il.Emit(OpCodes.Ldfld, Value);
@@ -46,11 +56,6 @@ internal sealed class NumericReactionFields(TypeBuilder type)
         il.Emit(OpCodes.Ldc_I4_1);
         il.Emit(OpCodes.Add);
         il.Emit(OpCodes.Stfld, Index);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldfld, Run);
-        il.Emit(OpCodes.Call, runtime.Microtasks.QueuePromiseJob);
-        il.Emit(OpCodes.Ret);
-        il.MarkLabel(publish);
     }
 }
 
