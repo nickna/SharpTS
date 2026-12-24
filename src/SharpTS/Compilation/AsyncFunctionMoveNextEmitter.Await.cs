@@ -167,9 +167,10 @@ public abstract partial class AsyncFunctionMoveNextEmitter
         }
 
         var completed = IL.DefineLabel();
+        var nullResult = IL.DefineLabel();
         var objectValue = IL.DefineLabel();
         IL.Emit(OpCodes.Ldloc, value);
-        IL.Emit(OpCodes.Brfalse, completed);
+        IL.Emit(OpCodes.Brfalse, nullResult);
         var kind = IL.DeclareLocal(Types.String);
         IL.Emit(OpCodes.Ldloc, value);
         IL.Emit(OpCodes.Call, Ctx.Runtime!.Operators.TypeOf);
@@ -182,6 +183,17 @@ public abstract partial class AsyncFunctionMoveNextEmitter
             IL.Emit(OpCodes.Brtrue, objectValue);
         }
         IL.Emit(OpCodes.Br, completed);
+
+        // SetResult(null) can reuse a cached Task if this invocation never
+        // suspended. Materialize its own Promise first (#4294). If an await
+        // already published the task, the getter simply returns that same task.
+        IL.MarkLabel(nullResult);
+        IL.Emit(OpCodes.Ldarg_0);
+        IL.Emit(OpCodes.Ldflda, AsyncBuilderField);
+        IL.Emit(OpCodes.Call, AsyncBuilder.GetBuilderTaskGetter());
+        IL.Emit(OpCodes.Pop);
+        IL.Emit(OpCodes.Br, completed);
+
         IL.MarkLabel(objectValue);
 
         // Check the public promise before an intermediate resolving task can hide its identity.
