@@ -9,6 +9,43 @@ namespace SharpTS.Tests.SharedTests;
 /// </summary>
 public sealed class PromiseJobSchedulingTests
 {
+    [Theory, ModeData]
+    public void MultiplePendingReactionsKeepTheirOrderAtSynchronousSettlement(ExecutionMode mode)
+    {
+        const string source = """
+            let settle!: (value: number) => void;
+            const p = new Promise<number>(resolve => { settle = resolve; });
+            p.then(() => console.log("A"));
+            p.then(() => console.log("B"));
+            p.then(() => console.log("C"));
+            p.then(() => console.log("D"));
+            settle(5);
+            console.log("sync");
+            queueMicrotask(() => console.log("tick"));
+            """;
+        Assert.Equal("sync\nA\nB\nC\nD\ntick\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void PendingChain_ThenAndAwaitResumeInRegistrationOrder(ExecutionMode mode)
+    {
+        const string source = """
+            async function pause(p: Promise<any>) {
+                console.log("await", await p);
+            }
+            const p = Promise.resolve(0).then(() => 1);
+            p.then(x => console.log("first", x));
+            const waiter = pause(p);
+            p.then(x => console.log("last", x));
+            queueMicrotask(() => {
+                console.log("tick one");
+                queueMicrotask(() => console.log("tick two"));
+            });
+            console.log("sync");
+            """;
+        Assert.Equal("sync\ntick one\nfirst 1\nawait 1\nlast 1\ntick two\n", TestHarness.Run(source, mode));
+    }
+
     private const string SettledOrderingSource = """
         const order: string[] = ["start"];
         Promise.resolve(1).then((): void => { order.push("then"); });
