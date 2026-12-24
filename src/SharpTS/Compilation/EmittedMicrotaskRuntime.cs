@@ -35,6 +35,13 @@ public sealed class EmittedMicrotaskRuntime
         internal set => Set(ref _queuePromiseJob, value);
     }
 
+    private MethodBuilder? _queueCapturedRejection;
+    public MethodBuilder QueueCapturedRejection
+    {
+        get => Require(_queueCapturedRejection);
+        internal set => Set(ref _queueCapturedRejection, value);
+    }
+
     private MethodBuilder? _processMicrotasks;
     public MethodBuilder ProcessMicrotasks
     {
@@ -70,6 +77,7 @@ public sealed class EmittedMicrotaskRuntime
         EnsureMutable();
         _ = QueueMicrotask;
         _ = QueuePromiseJob;
+        _ = QueueCapturedRejection;
         _ = ProcessMicrotasks;
         _ = HasMicrotasks;
         IsComplete = true;

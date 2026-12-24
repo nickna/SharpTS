@@ -65,13 +65,15 @@ public class EventsRejectionMonitorTests
     [Theory, ModeData]
     public void PendingListenerRejectionIsCaptured(ExecutionMode mode)
     {
+        // #4289. Both timers can be due together. The first timer's
+        // rejection must reach both observers before the next timer.
         var source = """
             import { EventEmitter } from 'events';
             const events = new EventEmitter({ captureRejections: true });
             let captured = false;
             let observed = false;
             async function failLater() {
-                await new Promise((resolve) => setTimeout(resolve, 10));
+                await new Promise((resolve) => setTimeout(resolve, 0));
                 throw 'late';
             }
             const pending = failLater();
@@ -79,9 +81,86 @@ public class EventsRejectionMonitorTests
             events.on('error', () => { captured = true; });
             events.on('task', () => pending);
             events.emit('task');
-            setTimeout(() => { console.log(observed); console.log(captured); }, 50);
+            setTimeout(() => { console.log(observed); console.log(captured); }, 0);
             """;
         Assert.Equal("true\ntrue\n", TestHarness.RunModules(
+            new Dictionary<string, string> { ["main.ts"] = source }, "main.ts", mode));
+    }
+
+    [Theory, ModeData]
+    public void PendingRejectionWaitsForNestedReactionsAndPrecedesNextTimer(ExecutionMode mode)
+    {
+        // Register capture first. Even reactions attached later must finish
+        // before dispatch, and the error handler can enqueue more jobs.
+        var source = """
+            import { EventEmitter } from 'events';
+            const events = new EventEmitter({ captureRejections: true });
+            const pending = new Promise((_, reject) => setTimeout(() => reject('captured'), 0));
+            events.on('task', () => pending);
+            events.on('error', error => {
+                console.log(error);
+                Promise.resolve().then(() => console.log('after error'));
+            });
+            events.emit('task');
+            pending.catch(() => console.log('reaction')).then(() => console.log('nested'));
+            setTimeout(() => console.log('timer'), 0);
+            """;
+        Assert.Equal("reaction\nnested\ncaptured\nafter error\ntimer\n", TestHarness.RunModules(
+            new Dictionary<string, string> { ["main.ts"] = source }, "main.ts", mode));
+    }
+
+    [Theory, ModeData]
+    public void ClockReadCannotDispatchAnErrorInsideAReaction(ExecutionMode mode)
+    {
+        var source = """
+            import { EventEmitter } from 'events';
+            const events = new EventEmitter({ captureRejections: true });
+            events.on('task', async () => { throw 'captured'; });
+            events.on('error', error => console.log(error));
+            events.emit('task');
+            Promise.resolve().then(() => {
+                console.log('before');
+                Date.now();
+                console.log('after');
+            }).then(() => console.log('nested'));
+            """;
+        Assert.Equal("before\nafter\nnested\ncaptured\n", TestHarness.RunModules(
+            new Dictionary<string, string> { ["main.ts"] = source }, "main.ts", mode));
+    }
+
+    [Theory, ModeData]
+    public void FulfilledListenerStillPublishesLaterObservers(ExecutionMode mode)
+    {
+        var source = """
+            import { EventEmitter } from 'events';
+            const events = new EventEmitter({ captureRejections: true });
+            const pending = new Promise(resolve => setTimeout(() => resolve('ok'), 0));
+            events.on('task', () => pending);
+            events.on('error', () => console.log('unexpected'));
+            events.emit('task');
+            pending.then(value => console.log(value));
+            setTimeout(() => console.log('timer'), 0);
+            """;
+        Assert.Equal("ok\ntimer\n", TestHarness.RunModules(
+            new Dictionary<string, string> { ["main.ts"] = source }, "main.ts", mode));
+    }
+
+    [Theory, ModeData]
+    public void CapturedErrorsRunInOrderBeforeJobsQueuedByHandlers(ExecutionMode mode)
+    {
+        var source = """
+            import { EventEmitter } from 'events';
+            const events = new EventEmitter({ captureRejections: true });
+            events.on('task', async () => { throw 'first'; });
+            events.on('task', async () => { throw 'second'; });
+            events.on('error', error => {
+                console.log(error);
+                Promise.resolve().then(() => console.log('after ' + error));
+            });
+            events.emit('task');
+            setTimeout(() => console.log('timer'), 0);
+            """;
+        Assert.Equal("first\nsecond\nafter first\nafter second\ntimer\n", TestHarness.RunModules(
             new Dictionary<string, string> { ["main.ts"] = source }, "main.ts", mode));
     }
 

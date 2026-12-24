@@ -7,6 +7,21 @@ namespace SharpTS.Tests.CompilerTests;
 public sealed class MicrotaskQueueTests
 {
     [Fact]
+    public void ClockReadDoesNotReenterTheCurrentPromiseDrain()
+    {
+        // #4291. Date.now() normally pumps timers, which also drain Promise jobs.
+        const string source = """
+            Promise.resolve().then(() => {
+                console.log("before");
+                Date.now();
+                console.log("after");
+            });
+            Promise.resolve().then(() => console.log("other"));
+            """;
+        Assert.Equal("before\nafter\nother\n", TestHarness.RunCompiledStandalone(source));
+    }
+
+    [Fact]
     public void JobsAddedDuringADrainFollowTheEntireBacklog()
     {
         const string source = """

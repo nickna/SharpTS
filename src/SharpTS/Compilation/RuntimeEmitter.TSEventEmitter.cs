@@ -83,7 +83,7 @@ public partial class RuntimeEmitter
         EmitTSEventEmitterOnce(typeBuilder, events, listType);
         EmitTSEventEmitterOff(methods, typeBuilder, events, listType, dictType);
         EmitTSEventEmitterEmit(methods, typeBuilder, runtime, listType);
-        FillTSEventEmitterRouteCaptureRejection(runtime);
+        FillTSEventEmitterRouteCaptureRejection(moduleBuilder, runtime);
         EmitTSEventEmitterRemoveAllListeners(methods, typeBuilder, events, dictType);
         EmitTSEventEmitterListeners(methods, typeBuilder, runtime, listType);
         EmitTSEventEmitterListenerCount(methods, typeBuilder, events, listType);
@@ -397,17 +397,11 @@ public partial class RuntimeEmitter
     /// listener returned a promise, queues its rejection as an 'error' event
     /// after the Promise checkpoint. Pending listeners are observed on settlement.
     /// </summary>
-    private void FillTSEventEmitterRouteCaptureRejection(EmittedRuntime runtime)
+    private void FillTSEventEmitterRouteCaptureRejection(ModuleBuilder moduleBuilder, EmittedRuntime runtime)
     {
         var events = runtime.EventEmitter;
         var il = events.RouteCaptureRejection.GetILGenerator();
         var ret = il.DefineLabel();
-
-        var taskType = typeof(System.Threading.Tasks.Task);
-        var isCompletedGetter = taskType.GetProperty("IsCompleted")!.GetGetMethod()!;
-        var isFaultedGetter = taskType.GetProperty("IsFaulted")!.GetGetMethod()!;
-        var exceptionGetter = taskType.GetProperty("Exception")!.GetGetMethod()!;
-        var innerExceptionGetter = typeof(Exception).GetProperty("InnerException")!.GetGetMethod()!;
 
         // Extract the underlying Task<object> — a compiled async listener returns
         // a raw Task<object>, while other paths may hand back a $Promise wrapper.
@@ -433,6 +427,9 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Castclass, _types.TaskOfObject);
         il.Emit(OpCodes.Stloc, taskLocal);
         il.MarkLabel(haveTask);
+        il.Emit(OpCodes.Ldloc, taskLocal);
+        il.Emit(OpCodes.Callvirt, _types.GetPropertyGetter(_types.TaskOfObject, "IsCompletedSuccessfully"));
+        il.Emit(OpCodes.Brtrue, ret);
 
         // This closure belongs only to this emission. Its dispatch runs after a
         // Promise reaction checkpoint, including for already-settled listeners.
@@ -442,63 +439,96 @@ public partial class RuntimeEmitter
         var source = closure.DefineField("Source", _types.TaskOfObject, FieldAttributes.Public);
         var ctor = closure.DefineDefaultConstructor(MethodAttributes.Public);
         var run = closure.DefineMethod("Run", MethodAttributes.Public, _types.Void, Type.EmptyTypes);
-        var post = closure.DefineMethod("Post", MethodAttributes.Public, _types.Void, Type.EmptyTypes);
-        var enqueue = closure.DefineMethod("Enqueue", MethodAttributes.Public, _types.Void, Type.EmptyTypes);
+        var settled = closure.DefineMethod("OnSettled", MethodAttributes.Public, _types.Void, Type.EmptyTypes);
         var actionCtor = typeof(Action).GetConstructor([typeof(object), typeof(IntPtr)])!;
-        var postIl = post.GetILGenerator();
-        postIl.Emit(OpCodes.Call, runtime.EventLoop.GetInstance);
-        postIl.Emit(OpCodes.Ldarg_0);
-        postIl.Emit(OpCodes.Ldftn, run);
-        postIl.Emit(OpCodes.Newobj, actionCtor);
-        postIl.Emit(OpCodes.Callvirt, runtime.EventLoop.Schedule);
-        postIl.Emit(OpCodes.Ret);
-        var enqueueIl = enqueue.GetILGenerator();
+        var enqueueIl = settled.GetILGenerator();
         var enqueueDone = enqueueIl.DefineLabel();
         enqueueIl.Emit(OpCodes.Ldarg_0);
         enqueueIl.Emit(OpCodes.Ldfld, source);
-        enqueueIl.Emit(OpCodes.Callvirt, isFaultedGetter);
+        enqueueIl.Emit(OpCodes.Callvirt, _types.GetPropertyGetter(_types.TaskOfObject, "IsFaulted"));
         enqueueIl.Emit(OpCodes.Brfalse, enqueueDone);
         enqueueIl.Emit(OpCodes.Ldarg_0);
-        enqueueIl.Emit(OpCodes.Ldftn, post);
+        enqueueIl.Emit(OpCodes.Ldftn, run);
         enqueueIl.Emit(OpCodes.Newobj, actionCtor);
-        enqueueIl.Emit(OpCodes.Call, runtime.Microtasks.QueuePromiseJob);
+        enqueueIl.Emit(OpCodes.Call, runtime.Microtasks.QueueCapturedRejection);
         enqueueIl.MarkLabel(enqueueDone);
         enqueueIl.Emit(OpCodes.Ret);
 
-        var state = il.DeclareLocal(closure);
-        il.Emit(OpCodes.Newobj, ctor);
-        il.Emit(OpCodes.Stloc, state);
-        il.Emit(OpCodes.Ldloc, state);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Stfld, target);
-        il.Emit(OpCodes.Ldloc, state);
+        var create = events.Type.DefineMethod("CreateCaptureReaction", MethodAttributes.Assembly,
+            typeof(Action), [_types.TaskOfObject]);
+        var factory = create.GetILGenerator();
+        EmitCaptureCallback(factory, settled, task: null);
+        factory.Emit(OpCodes.Ret);
+
+        var immediate = il.DefineLabel();
         il.Emit(OpCodes.Ldloc, taskLocal);
-        il.Emit(OpCodes.Stfld, source);
-        var pending = il.DefineLabel();
-        il.Emit(OpCodes.Ldloc, taskLocal);
-        il.Emit(OpCodes.Callvirt, isCompletedGetter);
-        il.Emit(OpCodes.Brfalse, pending);
-        il.Emit(OpCodes.Ldloc, state);
-        il.Emit(OpCodes.Call, enqueue);
+        if (_features.UsesPromise)
+        {
+            // Join the same settlement batch as .catch(), including when a
+            // worker has settled the task but the loop has yet to publish it.
+            var register = DefinePendingPromiseRegistration(moduleBuilder, runtime, create);
+            il.Emit(OpCodes.Call, runtime.RequirePromise().CanEnqueueReaction);
+            il.Emit(OpCodes.Brtrue, immediate);
+            il.Emit(OpCodes.Ldloc, taskLocal);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Call, register);
+        }
+        else
+        {
+            // Minimal builds can still receive raw tasks from CLR listeners.
+            var enqueue = closure.DefineMethod("Enqueue", MethodAttributes.Public, _types.Void, Type.EmptyTypes);
+            var body = enqueue.GetILGenerator();
+            body.Emit(OpCodes.Ldarg_0);
+            body.Emit(OpCodes.Ldftn, settled);
+            body.Emit(OpCodes.Newobj, actionCtor);
+            body.Emit(OpCodes.Call, runtime.Microtasks.QueuePromiseJob);
+            body.Emit(OpCodes.Ret);
+
+            il.Emit(OpCodes.Callvirt, _types.GetPropertyGetter(_types.TaskOfObject, "IsCompleted"));
+            il.Emit(OpCodes.Brtrue, immediate);
+            var awaiterType = typeof(System.Runtime.CompilerServices.TaskAwaiter<object>);
+            var awaiter = il.DeclareLocal(awaiterType);
+            il.Emit(OpCodes.Ldloc, taskLocal);
+            il.Emit(OpCodes.Callvirt, _types.TaskOfObjectGetAwaiter);
+            il.Emit(OpCodes.Stloc, awaiter);
+            il.Emit(OpCodes.Ldloca, awaiter);
+            EmitCaptureCallback(il, enqueue, taskLocal);
+            il.Emit(OpCodes.Call, awaiterType.GetMethod("OnCompleted")!);
+        }
         il.Emit(OpCodes.Br, ret);
-        il.MarkLabel(pending);
-        // Capture the caller's synchronization/execution context, as an await
-        // does, before posting the reaction to the shared Promise job queue.
-        var awaiterType = typeof(System.Runtime.CompilerServices.TaskAwaiter<object>);
-        var awaiter = il.DeclareLocal(awaiterType);
+        il.MarkLabel(immediate);
+        il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldloc, taskLocal);
-        il.Emit(OpCodes.Callvirt, typeof(Task<object>).GetMethod("GetAwaiter")!);
-        il.Emit(OpCodes.Stloc, awaiter);
-        il.Emit(OpCodes.Ldloca, awaiter);
-        il.Emit(OpCodes.Ldloc, state);
-        il.Emit(OpCodes.Ldftn, enqueue);
-        il.Emit(OpCodes.Newobj, actionCtor);
-        il.Emit(OpCodes.Call, awaiterType.GetMethod("OnCompleted")!);
+        il.Emit(OpCodes.Call, create);
+        il.Emit(OpCodes.Call, runtime.Microtasks.QueuePromiseJob);
         il.MarkLabel(ret);
         il.Emit(OpCodes.Ret);
 
-        il = run.GetILGenerator();
-        taskLocal = il.DeclareLocal(_types.TaskOfObject);
+        EmitCapturedErrorDispatch(run, runtime, target, source);
+        closure.CreateType();
+
+        void EmitCaptureCallback(ILGenerator body, MethodBuilder callback, LocalBuilder? task)
+        {
+            body.Emit(OpCodes.Newobj, ctor);
+            body.Emit(OpCodes.Dup);
+            body.Emit(OpCodes.Ldarg_0);
+            body.Emit(OpCodes.Stfld, target);
+            body.Emit(OpCodes.Dup);
+            if (task is null) body.Emit(OpCodes.Ldarg_1);
+            else body.Emit(OpCodes.Ldloc, task);
+            body.Emit(OpCodes.Stfld, source);
+            body.Emit(OpCodes.Ldftn, callback);
+            body.Emit(OpCodes.Newobj, actionCtor);
+        }
+    }
+
+    private void EmitCapturedErrorDispatch(MethodBuilder run, EmittedRuntime runtime, FieldBuilder target, FieldBuilder source)
+    {
+        var events = runtime.EventEmitter;
+        var exceptionGetter = typeof(Task).GetProperty("Exception")!.GetGetMethod()!;
+        var innerExceptionGetter = typeof(Exception).GetProperty("InnerException")!.GetGetMethod()!;
+        var il = run.GetILGenerator();
+        var taskLocal = il.DeclareLocal(_types.TaskOfObject);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldfld, source);
         il.Emit(OpCodes.Stloc, taskLocal);
@@ -592,7 +622,6 @@ public partial class RuntimeEmitter
 
         il.EndExceptionBlock();
         il.Emit(OpCodes.Ret);
-        closure.CreateType();
     }
 
     private void EmitTSEventEmitterEmit(EventEmitterGenericMethods methods, TypeBuilder typeBuilder, EmittedRuntime runtime, Type listType)
