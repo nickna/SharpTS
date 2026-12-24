@@ -1,3 +1,5 @@
+using System.Reflection;
+using System.Reflection.Emit;
 using SharpTS.Tests.Infrastructure;
 using Xunit;
 using static SharpTS.Tests.CompilerTests.StableNumericHotPathTests;
@@ -52,10 +54,10 @@ public sealed class ExposedPromiseScanTests
             }
             """;
         var program = Compile(source).GetType("$Program")!;
-        var numeric = Assert.Single(program.GetMethods(System.Reflection.BindingFlags.Static |
-                System.Reflection.BindingFlags.NonPublic),
-            method => method.Name.StartsWith("<>numberBounds_", StringComparison.Ordinal) &&
-                method.Name.EndsWith("snapshot", StringComparison.Ordinal));
+        var methods = program.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+        var entry = Assert.Single(methods, method => method.Name == "snapshot");
+        var numeric = Assert.Single(methods, method => method.Name == "<>numberBounds_snapshot");
+        Assert.Contains(ReadInstructions(entry), i => i.OpCode == OpCodes.Call && i.Operand == numeric);
         Assert.Contains(ReadInstructions(numeric), i => i.Operand?.Name == "AsSpan");
     }
 
