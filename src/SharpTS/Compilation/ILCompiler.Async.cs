@@ -32,7 +32,17 @@ public partial class ILCompiler
         string qualifiedFunctionName = ctx.GetQualifiedFunctionName(funcStmt.Name.Lexeme);
 
         // A fulfilled Promise still suspends an explicit await into a job.
-        // Only functions with no await points may use the primitive core.
+        // A literal null return needs no state machine, even for an escaping
+        // result. The public stub still allocates a fresh completed task.
+        if (!EmitDebugSymbols && !_hosted && !_nativeAotProjectOutput &&
+            PureAsyncLiteral(funcStmt) is { Value: null })
+        {
+            var stub = DefinePrimitiveAsyncStub(funcStmt, qualifiedFunctionName);
+            _async.Functions[qualifiedFunctionName] = funcStmt;
+            _async.Analyses[qualifiedFunctionName] = analysis;
+            EmitFreshNullTask(stub.GetILGenerator());
+            return;
+        }
 
         if (CanEmitSuspensionFreePrimitiveAsyncFunction(
                 funcStmt, qualifiedFunctionName, analysis))
@@ -183,18 +193,26 @@ public partial class ILCompiler
         or TypeSystem.TypeInfo.String
         or TypeSystem.TypeInfo.StringLiteral;
 
-    private void DefineSuspensionFreePrimitiveAsyncFunction(
+    private void EmitFreshNullTask(ILGenerator il)
+    {
+        // Materialize the task *before* SetResult. Otherwise .NET can return
+        // the same cached null task for unrelated invocations (#4294).
+        var type = _types.AsyncTaskMethodBuilderOfObject;
+        var builder = il.DeclareLocal(type);
+        il.Emit(OpCodes.Call, _types.GetMethod(type, "Create", BindingFlags.Public | BindingFlags.Static));
+        il.Emit(OpCodes.Stloc, builder);
+        il.Emit(OpCodes.Ldloca, builder);
+        il.Emit(OpCodes.Call, _types.GetProperty(type, "Task").GetGetMethod()!);
+        il.Emit(OpCodes.Ldloca, builder);
+        il.Emit(OpCodes.Ldnull);
+        il.Emit(OpCodes.Call, _types.GetMethod(type, "SetResult", _types.Object));
+        il.Emit(OpCodes.Ret);
+    }
+
+    private MethodBuilder DefinePrimitiveAsyncStub(
         Stmt.Function function,
         string qualifiedFunctionName)
     {
-        var functionType = _typeMap?.GetFunctionType(qualifiedFunctionName)
-            ?? _typeMap?.GetFunctionType(function.Name.Lexeme)
-            ?? throw new CompileException(
-                $"Missing type information for async function '{function.Name.Lexeme}'.");
-        var promisedType = ((TypeSystem.TypeInfo.Promise)functionType.ReturnType).ValueType;
-        Type coreReturnType = ParameterTypeResolver.ResolveReturnType(
-            promisedType, isAsync: false, _typeMapper);
-
         var stubMethod = _programType.DefineMethod(
             qualifiedFunctionName,
             MethodAttributes.Public | MethodAttributes.Static,
@@ -208,6 +226,21 @@ public partial class ILCompiler
         MarkFunctionLength(stubMethod, function.Parameters);
         MarkFunctionName(stubMethod, function.RuntimeName ?? function.Name.Lexeme);
         MarkNonConstructible(stubMethod);
+        return stubMethod;
+    }
+
+    private void DefineSuspensionFreePrimitiveAsyncFunction(
+        Stmt.Function function,
+        string qualifiedFunctionName)
+    {
+        var functionType = _typeMap?.GetFunctionType(qualifiedFunctionName)
+            ?? _typeMap?.GetFunctionType(function.Name.Lexeme)
+            ?? throw new CompileException(
+                $"Missing type information for async function '{function.Name.Lexeme}'.");
+        var promisedType = ((TypeSystem.TypeInfo.Promise)functionType.ReturnType).ValueType;
+        Type coreReturnType = ParameterTypeResolver.ResolveReturnType(
+            promisedType, isAsync: false, _typeMapper);
+        var stubMethod = DefinePrimitiveAsyncStub(function, qualifiedFunctionName);
 
         // A bare parameter return can reuse the incoming box. A type assertion
         // may still supply an object, so retain normal thenable resolution.
@@ -1209,10 +1242,7 @@ public partial class ILCompiler
                     foreach (var callback in callbacks)
                         EmitNumericForwarder(callback, straight: straight);
                 if (CanUsePrivateAwait(ctx))
-                {
                     ctx.ResolveDirectAwait = callee => ResolveDirectAwait(ctx, callee);
-                    ctx.CanAwaitLiteralNull = callee => CanAwaitLiteralNull(ctx, callee);
-                }
             }
             EmitAsyncStubMethod(
                 stubMethod,

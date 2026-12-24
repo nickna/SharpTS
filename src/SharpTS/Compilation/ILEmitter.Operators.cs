@@ -383,6 +383,26 @@ public partial class ILEmitter
             return;
         }
 
+        // A private, freshly created Promise cannot alias the other operand.
+        // Strict equality never coerces either value. Still evaluate any operand
+        // we haven't proved effect-free, including calls that can throw.
+        if (isStrict && _ctx.ResolvePureAsyncLiteral != null)
+        {
+            bool freshLeft = ResolvePureAsyncCall(b.Left) != null;
+            bool freshRight = ResolvePureAsyncCall(b.Right) != null;
+            if (freshLeft || freshRight)
+            {
+                if (!freshLeft || !freshRight)
+                {
+                    EmitExpression(freshLeft ? b.Right : b.Left);
+                    IL.Emit(OpCodes.Pop);
+                }
+                IL.Emit(isNegated ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0);
+                SetStackType(StackType.Boolean);
+                return;
+            }
+        }
+
         // An actual Number literal cannot equal a missing element (undefined).
         // The numeric guard's NaN arm preserves that result without boxing each
         // valid element. Other value comparisons keep the undefined sentinel.
@@ -3758,23 +3778,32 @@ public partial class ILEmitter
     /// <para>Strict <c>===</c> distinguishes null from undefined (reference identity);
     /// loose <c>==</c> against either is the nullish test (null OR undefined). NaN is
     /// never null/undefined, so a NaN value operand correctly compares unequal with no
-    /// special handling. When both sides are nullish-typed (e.g. <c>null === undefined</c>)
+    /// special handling. When both operands are literals (e.g. <c>null === undefined</c>)
     /// this returns false and the caller falls through to the existing boxed path.</para>
     /// </summary>
     private bool TryEmitNullishEqualityFastPath(Expr.Binary b, bool isStrict, bool isNegated)
     {
         if (_ctx.TypeMap == null) return false;
 
-        var leftType = _ctx.TypeMap.Get(b.Left);
-        var rightType = _ctx.TypeMap.Get(b.Right);
-        bool leftNullish = leftType is TypeSystem.TypeInfo.Null or TypeSystem.TypeInfo.Undefined;
-        bool rightNullish = rightType is TypeSystem.TypeInfo.Null or TypeSystem.TypeInfo.Undefined;
+        // A nullish type alone doesn't make an expression safe to skip. It
+        // may call user code, throw, or read a different value through any.
+        bool IsLiteral(Expr operand) => operand switch
+        {
+            Expr.Literal { Value: null or SharpTS.Runtime.Types.SharpTSUndefined } => true,
+            Expr.Variable { Name.Lexeme: "undefined" } variable =>
+                _ctx.TypeMap.GetValueBinding(variable.Name) == null &&
+                !_resolver.HasVariable("undefined") && !_ctx.HasVisibleValueBinding("undefined") &&
+                _ctx.RuntimeFeatures?.UsesWithEnvironment != true,
+            _ => false
+        };
+        bool leftNullish = IsLiteral(b.Left);
+        bool rightNullish = IsLiteral(b.Right);
 
         // Need exactly one side to be the literal; the other is the value being tested.
         if (leftNullish == rightNullish) return false;
 
         Expr valueExpr = leftNullish ? b.Right : b.Left;
-        var literalType = leftNullish ? leftType : rightType;
+        var literal = leftNullish ? b.Left : b.Right;
 
         // Emit the value operand boxed (matches the boxed path's operand handling).
         EmitExpression(valueExpr);
@@ -3784,7 +3813,7 @@ public partial class ILEmitter
         {
             // x === null      -> reference-equal to CLR null
             // x === undefined -> reference-equal to the $Undefined singleton
-            if (literalType is TypeSystem.TypeInfo.Null)
+            if (literal is Expr.Literal { Value: null })
             {
                 IL.Emit(OpCodes.Ldnull);
             }

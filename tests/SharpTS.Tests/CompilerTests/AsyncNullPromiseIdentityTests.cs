@@ -7,6 +7,82 @@ namespace SharpTS.Tests.CompilerTests;
 public sealed class AsyncNullPromiseIdentityTests
 {
     [Fact]
+    public void StrictComparisonCanDiscardOnlyUnobservableFreshIdentities()
+    {
+        const string source = """
+            function compare(saved: any) {
+                console.log(empty() !== empty(), empty() === saved, saved !== empty());
+                console.log(side() === empty(), empty() !== side());
+                try { console.log(empty() === fail()); } catch { console.log("caught"); }
+            }
+            async function empty() { return null; }
+            async function side() { console.log("called"); return null; }
+            function fail(): any { throw new Error("stop"); }
+            const first = empty();
+            const saved = [first, empty(), first];
+            compare(first);
+            console.log(saved[0] === saved[1], saved[0] === saved[2]);
+            """;
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        var assembly = Compile(source);
+        var empty = FindFunction(assembly, "empty");
+        var compare = FindFunction(assembly, "compare");
+        Assert.DoesNotContain(ReadInstructions(compare), i => i.Operand?.Name == empty.Name);
+        Assert.Equal("true false true\ncalled\ncalled\nfalse true\ncaught\nfalse true\n",
+            TestHarness.RunCompiledStandalone(source));
+    }
+
+    [Theory, ModeData]
+    public void ReassignedFunctionCanReturnTheSamePromise(ExecutionMode mode)
+    {
+        const string source = """
+            async function empty() { return null; }
+            const original = empty();
+            function check() { console.log(empty() === empty(), empty() === original); }
+            check();
+            empty = () => original;
+            check();
+            """;
+        Assert.Equal("false false\ntrue true\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void ComparisonsRespectAliasesDefaultsAndShadowedFunctions(ExecutionMode mode)
+    {
+        const string source = """
+            async function empty() { return null; }
+            const saved = empty();
+            function check(empty: () => Promise<any>) {
+                console.log(empty() === saved, empty() !== empty());
+            }
+            function mark() { console.log("default"); return 1; }
+            async function other(value = mark()) { return null; }
+            check(() => saved);
+            console.log(other() === other(), other(mark()) !== empty());
+            """;
+        Assert.Equal("true false\ndefault\ndefault\ndefault\nfalse true\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void ConditionalNullAwaitsInterleaveWithAlreadyQueuedReactions(ExecutionMode mode)
+    {
+        const string source = """
+            async function empty() { return null; }
+            async function count(n: number): Promise<number> {
+                let hits = 0;
+                for (let i = 0; i < n; i++) {
+                    if (null === (await empty())) hits++;
+                }
+                return hits;
+            }
+            count(2).then(n => console.log("hits", n));
+            empty().then(() => console.log("one")).then(() => console.log("two")).then(() => console.log("three"));
+            console.log("sync");
+            """;
+        Assert.Equal("sync\none\ntwo\nhits 2\nthree\n", TestHarness.Run(source, mode));
+    }
+
+    [Fact]
     public void DirectNullAwaitsKeepEachFifoTurnAndOnlyElidePrivateCalls()
     {
         const string source = """
@@ -74,6 +150,7 @@ public sealed class AsyncNullPromiseIdentityTests
     public async Task NullCompletionKeepsSynchronousAndSuspendedTaskSemantics()
     {
         const string source = """
+            async function empty() { return null; }
             async function read(value: any, delay: boolean) {
                 if (delay) await 0;
                 return value;
@@ -81,6 +158,11 @@ public sealed class AsyncNullPromiseIdentityTests
             """;
         Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
         var assembly = Compile(source);
+        var empty = FindFunction(assembly, "empty").CreateDelegate<Func<Task<object?>>>();
+        var fresh = empty();
+        Assert.NotSame(fresh, empty());
+        Assert.True(fresh.IsCompletedSuccessfully);
+        Assert.Null(await fresh);
         var read = FindFunction(assembly, "read").CreateDelegate<Func<object?, object, Task<object?>>>();
         var drain = assembly.GetType("$Runtime")!.GetMethod("ProcessMicrotasks")!.CreateDelegate<Action>();
         var first = read(null, false);

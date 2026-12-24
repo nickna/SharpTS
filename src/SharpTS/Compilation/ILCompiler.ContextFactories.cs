@@ -137,6 +137,8 @@ public partial class ILCompiler
             DebugScope = CurrentDebugScope,
         };
         ApplyInnerFunctionSupport(ctx);
+        if (CanUsePrivateAwait(ctx))
+            ctx.ResolvePureAsyncLiteral = ResolvePureAsyncLiteral;
         return ctx;
     }
 

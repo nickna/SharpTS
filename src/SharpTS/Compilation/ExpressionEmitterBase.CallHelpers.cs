@@ -23,6 +23,19 @@ public abstract partial class ExpressionEmitterBase
 
     #region Shared Call Dispatch
 
+    protected Expr.Literal? ResolvePureAsyncCall(Expr expression)
+    {
+        if (Ctx.ResolvePureAsyncLiteral == null ||
+            expression is not Expr.Call { Optional: false, PreparedEvalStatements: null,
+                IsCapturedIntrinsicEval: false, Callee: Expr.Variable callee, Arguments.Count: 0 })
+            return null;
+        var name = callee.Name.Lexeme;
+        if (Resolver.HasVariable(name) || Ctx.HasLoopBodyBindingAccess(name) ||
+            TryGetClassDefinitionCaptureSlot(name, out _))
+            return null;
+        return Ctx.ResolvePureAsyncLiteral(Ctx, callee);
+    }
+
     /// <summary>
     /// Shared EmitCall implementation used by all emitter types.
     /// Uses the handler chain for pattern-based dispatch, then falls through
