@@ -1479,13 +1479,16 @@ public partial class ILCompiler
         {
             var hostedInitialize = EmitHostedInitializationMethod(
                 (hostedIl, hostedMethod) =>
-                    EmitSingleFileInitialization(hostedIl, hostedMethod, statements, waitForPromises: false));
+                    EmitSingleFileInitialization(hostedIl, hostedMethod, statements));
             EmitHostedAbi(hostedInitialize);
             il.Emit(OpCodes.Call, hostedInitialize);
         }
         else
         {
-            EmitSingleFileInitialization(il, mainMethod, statements, waitForPromises: true);
+            EmitSingleFileInitialization(il, mainMethod, statements);
+            // A native callback may have been posted before the first Promise
+            // job. Finish the script checkpoint before dispatching either.
+            il.Emit(OpCodes.Call, _runtime.Microtasks.ProcessMicrotasks);
         }
 
         // Run the event loop — no-op if no handles are active
@@ -1506,8 +1509,7 @@ public partial class ILCompiler
     private void EmitSingleFileInitialization(
         ILGenerator il,
         MethodBuilder owningMethod,
-        List<Stmt> statements,
-        bool waitForPromises)
+        List<Stmt> statements)
     {
         var ctx = CreateEntryPointTopLevelContext(il, owningMethod);
         ctx.PropertyTypes = _typedInterop.PropertyTypes;
@@ -1576,17 +1578,8 @@ public partial class ILCompiler
                 return;
             }
 
-            // Special handling for expression statements to wait for top-level async
-            // calls — "top-level await" behavior. Shared with the module/script init
-            // bodies so every entry point pumps the loop the same way (see the remarks
-            // on EmitExpressionWithAsyncWait for why this must pump, not block).
             if (stmt is Stmt.Expression exprStmt)
-            {
-                if (waitForPromises)
-                    EmitExpressionWithAsyncWait(il, emitter, exprStmt);
-                else
-                    EmitHostedExpression(il, emitter, exprStmt);
-            }
+                EmitTopLevelExpression(il, emitter, exprStmt);
             else
             {
                 emitter.EmitStatement(stmt);
@@ -1733,54 +1726,8 @@ public partial class ILCompiler
                 return;
             }
 
-            // Run top-level code (imports, variable initialization, etc.)
             if (stmt is Stmt.Expression exprStmt)
-            {
-                emitter.EmitExpression(exprStmt.Expr);
-
-                // Check for async calls and wait for them
-                // Box value types first (e.g., delete returns boolean)
-                emitter.Helpers.EnsureBoxed();
-                var exprResult = il.DeclareLocal(_types.Object);
-                il.Emit(OpCodes.Stloc, exprResult);
-
-                var notTaskLabel = il.DefineLabel();
-                var doneLabel = il.DefineLabel();
-
-                il.Emit(OpCodes.Ldloc, exprResult);
-                il.Emit(OpCodes.Isinst, _types.TaskOfObject);
-                il.Emit(OpCodes.Brfalse, notTaskLabel);
-
-                // Wait via $EventLoop.WaitForTask (see single-file entry point):
-                // blocks while timers/handles/callbacks could settle the task,
-                // checks cancellation, and bails out (false) on a never-settling
-                // task instead of hanging the process.
-                il.Emit(OpCodes.Ldloc, exprResult);
-                il.Emit(OpCodes.Castclass, _types.TaskOfObject);
-                var taskLocal2 = il.DeclareLocal(_types.TaskOfObject);
-                il.Emit(OpCodes.Stloc, taskLocal2);
-
-                il.Emit(OpCodes.Call, _runtime.EventLoop.GetInstance);
-                il.Emit(OpCodes.Ldloc, taskLocal2);
-                il.Emit(OpCodes.Callvirt, _runtime.EventLoop.WaitForTask);
-                il.Emit(OpCodes.Brfalse, notTaskLabel);
-
-                // Task is complete — GetResult() to rethrow if faulted
-                il.Emit(OpCodes.Ldloc, taskLocal2);
-                var getAwaiter = _types.GetMethodNoParams(_types.TaskOfObject, "GetAwaiter");
-                il.Emit(OpCodes.Call, getAwaiter);
-                var awaiterLocal = il.DeclareLocal(_types.TaskAwaiterOfObject);
-                il.Emit(OpCodes.Stloc, awaiterLocal);
-                il.Emit(OpCodes.Ldloca, awaiterLocal);
-                var getResult = _types.GetMethodNoParams(_types.TaskAwaiterOfObject, "GetResult");
-                il.Emit(OpCodes.Call, getResult);
-                il.Emit(OpCodes.Pop);
-
-                il.MarkLabel(notTaskLabel);
-                // No pop needed - value is in local
-
-                il.MarkLabel(doneLabel);
-            }
+                EmitTopLevelExpression(il, emitter, exprStmt);
             else
             {
                 emitter.EmitStatement(stmt);
@@ -1795,6 +1742,9 @@ public partial class ILCompiler
         // Call the user's main function
         var userMainMethod = _functions.Builders[mainFunc.Name.Lexeme];
         il.Emit(OpCodes.Call, userMainMethod);
+        // User main is part of the initial job. Checkpoint before either
+        // WaitForTask or Run can dispatch an already queued I/O callback.
+        il.Emit(OpCodes.Call, _runtime.Microtasks.ProcessMicrotasks);
 
         if (isAsync)
         {

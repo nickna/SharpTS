@@ -225,10 +225,7 @@ public partial class ILCompiler
 
             if (stmt is Stmt.Expression exprStmt)
             {
-                if (_hosted)
-                    EmitHostedExpression(il, emitter, exprStmt);
-                else
-                    EmitExpressionWithAsyncWait(il, emitter, exprStmt);
+                EmitTopLevelExpression(il, emitter, exprStmt);
             }
             else
             {

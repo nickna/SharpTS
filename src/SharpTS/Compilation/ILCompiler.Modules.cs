@@ -464,84 +464,19 @@ public partial class ILCompiler
         _modules.ImportFields[module.Path] = importFields;
     }
 
-    /// <summary>
-    /// Emits a top-level expression statement plus "top-level await" handling: if the
-    /// value is a <c>Task&lt;object&gt;</c> or <c>$Promise</c>, pump the event loop until
-    /// it settles via <see cref="EmittedRuntime.EventLoop.WaitForTask"/>, then GetResult to
-    /// rethrow faults. Shared by the single-file entry point (<c>EmitDefaultEntryPoint</c>)
-    /// and every module/script init body so both wait the same way.
-    /// </summary>
-    /// <remarks>
-    /// The wait MUST pump (drain the loop queue + fire timers), not block on
-    /// <c>GetResult()</c>: once <c>$EventLoopSyncContext</c> is installed (issues
-    /// #319/#320/#381), await continuations are Posted to the loop queue, so a thread
-    /// blocked in <c>GetResult()</c> would never drain them — the awaited promise could
-    /// never settle and the program would deadlock. <c>WaitForTask</c> runs the queue and
-    /// the timer processor on this thread until the task completes (or the loop proves
-    /// quiescent, matching Node's "a forever-pending top-level promise doesn't block exit").
-    /// </remarks>
-    private static bool IsStandaloneReactionResult(Expr expression)
+    // Discarded expressions run in the current script job. Observe rejections
+    // now, but let the entry point drain jobs after synchronous initialization
+    // of the entire module graph. Hosted initialization owns its own checkpoint.
+    private void EmitTopLevelExpression(ILGenerator il, ILEmitter emitter, Stmt.Expression exprStmt)
     {
-        while (true)
+        emitter.MarkStatementStart(exprStmt);
+        emitter.EmitExpression(exprStmt.Expr);
+        if (_hosted || exprStmt.Expr is not Expr.Await)
         {
-            expression = ExpressionUnwrapper.Unwrap(expression);
-            if (expression is Expr.Assign assignment) expression = assignment.Value;
-            else if (expression is Expr.Comma comma) expression = comma.Right;
-            else return expression is Expr.Call
-                { Callee: Expr.Get { Name.Lexeme: "then" or "catch" or "finally" } };
-        }
-    }
-
-    private void EmitExpressionWithAsyncWait(ILGenerator il, ILEmitter emitter, Stmt.Expression exprStmt)
-    {
-        // SharpTS historically pumps promise-valued expression statements as a
-        // convenience for discarded top-level async-function calls. A direct
-        // Promise reaction is different: pumping its returned promise here
-        // executes the reaction before the next statement in the same script
-        // job. Leave then/catch/finally results to the normal microtask
-        // checkpoint (#1440). Explicit `await` remains on the path below.
-        if (_features?.UsesPromise == true && IsStandaloneReactionResult(exprStmt.Expr))
-        {
-            emitter.MarkStatementStart(exprStmt);
-            emitter.EmitExpression(exprStmt.Expr);
-            emitter.Helpers.EnsureBoxed();
-            var reactionResult = il.DeclareLocal(_types.Object);
-            il.Emit(OpCodes.Stloc, reactionResult);
-
-            var done = il.DefineLabel();
-            var task = il.DeclareLocal(_types.TaskOfObject);
-            il.Emit(OpCodes.Ldloc, reactionResult);
-            il.Emit(OpCodes.Call, _runtime.RequirePromise().ShouldAutoAwaitPromiseMethod);
-            il.Emit(OpCodes.Brfalse, done);
-
-            il.Emit(OpCodes.Ldloc, reactionResult);
-            il.Emit(OpCodes.Isinst, _types.TaskOfObject);
-            il.Emit(OpCodes.Stloc, task);
-            il.Emit(OpCodes.Ldloc, task);
-            var haveTask = il.DefineLabel();
-            il.Emit(OpCodes.Brtrue, haveTask);
-
-            il.Emit(OpCodes.Ldloc, reactionResult);
-            il.Emit(OpCodes.Isinst, _runtime.RequirePromise().Type);
-            il.Emit(OpCodes.Brfalse, done);
-            il.Emit(OpCodes.Ldloc, reactionResult);
-            il.Emit(OpCodes.Castclass, _runtime.RequirePromise().Type);
-            il.Emit(OpCodes.Callvirt, _runtime.RequirePromise().TaskGetter);
-            il.Emit(OpCodes.Stloc, task);
-
-            il.MarkLabel(haveTask);
-            il.Emit(OpCodes.Ldloc, task);
-            il.Emit(OpCodes.Call, _runtime.RequirePromise().TrackTopLevelPromiseReaction);
-            il.Emit(OpCodes.Call, _runtime.RequirePromise().ObserveDiscardedPromiseResult);
-            il.MarkLabel(done);
+            if (!_hosted) emitter.EmitObservePublishedPromiseValue();
+            il.Emit(OpCodes.Pop);
             return;
         }
-
-        // This path drives expression emission itself instead of going through EmitStatement, so it
-        // has to mark the statement or every top-level expression would be unsteppable.
-        emitter.MarkStatementStart(exprStmt);
-
-        emitter.EmitExpression(exprStmt.Expr);
 
         // Box value types first (e.g., delete returns boolean)
         emitter.Helpers.EnsureBoxed();
@@ -558,13 +493,6 @@ public partial class ILCompiler
             il.Emit(OpCodes.Ldloc, exprResult);
             il.Emit(OpCodes.Call, _runtime.RequirePromise().ShouldAutoAwaitPromiseMethod);
             il.Emit(OpCodes.Brfalse, notTaskLabel);
-            if (exprStmt.Expr is not Expr.Await)
-            {
-                // This owner emits expressions directly rather than through EmitStatement.
-                // Retain the existing discarded-promise rejection observation here too.
-                il.Emit(OpCodes.Ldloc, exprResult);
-                il.Emit(OpCodes.Call, _runtime.RequirePromise().ObserveDiscardedPromiseResult);
-            }
         }
 
         // Check for Task<object> first
@@ -607,15 +535,6 @@ public partial class ILCompiler
         il.Emit(OpCodes.Callvirt, _runtime.EventLoop.WaitForTask);
         il.Emit(OpCodes.Brfalse, notTaskLabel);
 
-        // An ordinary JavaScript expression statement discards an async
-        // function's returned Promise. Pump it so queued side effects still
-        // run, but do not turn an ignored rejection into a synchronous host
-        // exception. Only explicit top-level `await` observes/rethrows it.
-        if (exprStmt.Expr is not Expr.Await)
-        {
-            il.Emit(OpCodes.Br, notTaskLabel);
-        }
-
         // Explicit top-level await: observe the completed task and rethrow a
         // rejection through GetResult().
         il.Emit(OpCodes.Ldloc, taskLocal);
@@ -630,19 +549,6 @@ public partial class ILCompiler
 
         il.MarkLabel(notTaskLabel);
         // No pop needed - value is in local
-    }
-
-    /// <summary>
-    /// Emits and discards a top-level expression for hosted initialization. An
-    /// async call is allowed to start, but its returned task/promise is never
-    /// synchronously observed or pumped from initialization.
-    /// </summary>
-    private void EmitHostedExpression(ILGenerator il, ILEmitter emitter, Stmt.Expression exprStmt)
-    {
-        emitter.MarkStatementStart(exprStmt);
-        emitter.EmitExpression(exprStmt.Expr);
-        emitter.Helpers.EnsureBoxed();
-        il.Emit(OpCodes.Pop);
     }
 
     /// <summary>
@@ -771,15 +677,11 @@ public partial class ILCompiler
                 return;
             }
 
-            // Special handling for expression statements to wait for top-level async calls
             if (stmt is Stmt.Expression exprStmt)
             {
                 if (hasHostedTopLevelAwait && exprStmt.Expr is Expr.Await)
                     return;
-                if (_hosted)
-                    EmitHostedExpression(il, emitter, exprStmt);
-                else
-                    EmitExpressionWithAsyncWait(il, emitter, exprStmt);
+                EmitTopLevelExpression(il, emitter, exprStmt);
             }
             else
             {
@@ -853,13 +755,9 @@ public partial class ILCompiler
                 return;
             }
 
-            // Special handling for expression statements to wait for top-level async calls
             if (stmt is Stmt.Expression exprStmt)
             {
-                if (_hosted)
-                    EmitHostedExpression(il, emitter, exprStmt);
-                else
-                    EmitExpressionWithAsyncWait(il, emitter, exprStmt);
+                EmitTopLevelExpression(il, emitter, exprStmt);
             }
             else
             {
@@ -914,6 +812,9 @@ public partial class ILCompiler
         if (hostedInitialize == null)
         {
             EmitModulesInitialization(il, modules);
+            // The module graph shares one synchronous job. Complete its
+            // checkpoint before dispatching any queued I/O callbacks.
+            il.Emit(OpCodes.Call, _runtime.Microtasks.ProcessMicrotasks);
         }
 
         // Run the event loop — no-op if no handles are active

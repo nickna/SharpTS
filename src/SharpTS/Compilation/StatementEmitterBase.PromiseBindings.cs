@@ -6,7 +6,7 @@ public abstract partial class StatementEmitterBase
 {
     // Observe actual boxed promise values without awaiting or consuming the value.
     // Primitive locals retain their original stack representation and hot path.
-    protected void EmitObservePublishedPromiseValue()
+    protected internal void EmitObservePublishedPromiseValue()
     {
         if (Ctx.Runtime?.Promise is not { } promise || StackType != StackType.Unknown)
             return;
