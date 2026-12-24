@@ -13,6 +13,7 @@ public partial class ILCompiler
     private readonly Dictionary<object, HashSet<string>> _liveModuleCaptureNames = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<(string Module, string Name), (string Module, string Name)> _liveModuleExportAliases = [];
     private readonly Dictionary<(string Module, string Name), (string Module, string Name)> _liveModuleImportAliases = [];
+    private readonly Dictionary<FieldBuilder, (MethodBuilder Method, FieldBuilder Original)> _unaryAsyncExports = [];
 
     private void PrepareLiveModuleBindings(List<ParsedModule> modules)
     {
@@ -147,6 +148,37 @@ public partial class ILCompiler
 
     private ModuleSourceBinding? GetLiveModuleSourceBinding(FieldBuilder field) => _liveModuleBindings.Values
         .SelectMany(bindings => bindings.Values).FirstOrDefault(binding => ReferenceEquals(binding.Field, field));
+
+    // Canonical export fields are shared by local bindings, imports and re-exports.
+    // Keep the declaration's wrapper separately so later writes to the live field
+    // invalidate direct calls without invalidating a callee already evaluated.
+    private void PrepareUnaryAsyncExports()
+    {
+        if (EmitDebugSymbols || _hosted || _nativeAotProjectOutput || _runtime?.Vm is not null)
+            return;
+
+        foreach (var (key, function) in _async.Functions)
+        {
+            if (!_functionDefinitionModule.TryGetValue(key, out var path) ||
+                !_liveModuleBindings.TryGetValue(path, out var bindings) ||
+                !bindings.TryGetValue(function.Name.Lexeme, out var binding) ||
+                binding.Declarations is not [var source] || !ReferenceEquals(source, function) ||
+                function.Parameters is not [{ IsRest: false, IsOptional: false, DefaultValue: null,
+                    DestructuredProperties: null, HasBindingExpressions: false }] ||
+                function.TypeParams is { Count: > 0 } || function.Decorators is { Count: > 0 } ||
+                _async.Analyses[key].UsesThis || _functions.CapturingArguments.Contains(key))
+                continue;
+
+            var method = _functions.Builders[key];
+            if (method.ReturnType != _types.TaskOfObject ||
+                method.GetParameters() is not [var parameter] || parameter.ParameterType != _types.Object)
+                continue;
+
+            var original = _programType.DefineField($"$original_{key}", _types.Object,
+                FieldAttributes.Assembly | FieldAttributes.Static);
+            _unaryAsyncExports.Add(binding.Field, (method, original));
+        }
+    }
 
     private void EmitLiveModuleFunctionInitialization(ParsedModule module, ILEmitter emitter)
     {

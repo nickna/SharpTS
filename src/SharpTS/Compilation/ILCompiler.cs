@@ -1733,6 +1733,7 @@ public partial class ILCompiler
         }
         _modules.CurrentPath = null;
 
+        PrepareUnaryAsyncExports();
         EmitArrowFunctionBodies();
         EmitInnerFunctionBodies();
         EmitAsyncStateMachineBodies();

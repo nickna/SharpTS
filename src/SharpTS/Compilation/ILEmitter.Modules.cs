@@ -662,7 +662,49 @@ public partial class ILEmitter
         if (!_ctx.Functions.TryGetValue(_ctx.GetQualifiedFunctionName(declaration.Name.Lexeme), out var method))
             throw new InvalidOperationException("An exported function has no declared module method.");
         EmitFunctionReference(declaration.Name.Lexeme, method);
+        if (_ctx.UnaryAsyncExports?.TryGetValue(field, out var entry) == true && ReferenceEquals(entry.Method, method))
+        {
+            IL.Emit(OpCodes.Dup);
+            IL.Emit(OpCodes.Stsfld, entry.Original);
+        }
         IL.Emit(OpCodes.Stsfld, field);
+    }
+
+    private bool TryEmitUnaryAsyncExportCall(Expr.Call call)
+    {
+        if (call.Optional || call.Callee is not Expr.Variable variable ||
+            call.Arguments is not [var argument] || argument is Expr.Spread ||
+            _ctx.TopLevelStaticVars?.GetValueOrDefault(variable.Name.Lexeme) is not { } field ||
+            _ctx.UnaryAsyncExports?.TryGetValue(field, out var entry) != true ||
+            AnyContainsSuspension(call.Arguments))
+            return false;
+
+        // Resolve the actual binding (including shadows) before evaluating the
+        // argument. A side effect in the argument may replace the live export.
+        var runtime = _ctx.Runtime!;
+        var callee = SpillBoxed(variable);
+        var value = SpillBoxed(argument);
+
+        var fallback = IL.DefineLabel();
+        var done = IL.DefineLabel();
+        IL.Emit(OpCodes.Ldloc, callee);
+        IL.Emit(OpCodes.Brfalse, fallback); // Both fields may be null in a module cycle.
+        IL.Emit(OpCodes.Ldloc, callee);
+        IL.Emit(OpCodes.Ldsfld, entry.Original);
+        IL.Emit(OpCodes.Bne_Un, fallback);
+        RuntimeEmitter.EmitStackGuard(IL, new(runtime.Cancellation.Check, runtime.Errors));
+        IL.Emit(OpCodes.Ldloc, value);
+        IL.Emit(OpCodes.Call, entry.Method);
+        IL.Emit(OpCodes.Br, done);
+
+        IL.MarkLabel(fallback);
+        IL.Emit(OpCodes.Ldsfld, runtime.Sentinels.UndefinedInstance);
+        IL.Emit(OpCodes.Ldloc, callee);
+        EmitArgsArray(call.Arguments, [value]);
+        IL.Emit(OpCodes.Call, runtime.Invocation.Method);
+        IL.MarkLabel(done);
+        SetStackUnknown();
+        return true;
     }
 
     private void EmitFunctionReference(string name, MethodBuilder method)

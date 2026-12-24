@@ -2064,6 +2064,9 @@ public partial class ILCompiler
 
         var emitter = new ILEmitter(ctx);
 
+        if (displayClass != null)
+            RegisterNumericForwarder(ctx, arrow, method, displayClass);
+
         int environmentArgOffset = (displayClass != null ? 1 : 0) + (arrow.HasOwnThis ? 1 : 0);
         _closures.ArrowParameterTypes.TryGetValue(arrow, out var environmentResolvedParamTypes);
         var environmentParamTypes = new Type[arrow.Parameters.Count];

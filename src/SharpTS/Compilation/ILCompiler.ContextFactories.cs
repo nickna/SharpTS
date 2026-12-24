@@ -59,6 +59,7 @@ public partial class ILCompiler
             DisplayClassConstructors = _closures.DisplayClassConstructors,
             // Function metadata
             FunctionRestParams = _functions.RestParams,
+            UnaryAsyncExports = _unaryAsyncExports,
             NumericRestCallMethods = _functions.NumericRestCallMethods,
             NumericRestOffsetMethods = _functions.NumericRestOffsetMethods,
             NumericRest4Companions = _functions.NumericRest4Companions,
@@ -322,6 +323,7 @@ public partial class ILCompiler
             TopLevelStaticVars = parentCtx.TopLevelStaticVars,
             TopLevelNumericConstantValues = parentCtx.TopLevelNumericConstantValues,
             FunctionRestParams = parentCtx.FunctionRestParams,
+            UnaryAsyncExports = parentCtx.UnaryAsyncExports,
             NumericRestCallMethods = parentCtx.NumericRestCallMethods,
             NumericRestOffsetMethods = parentCtx.NumericRestOffsetMethods,
             NumericRest4Companions = parentCtx.NumericRest4Companions,

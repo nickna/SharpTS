@@ -65,18 +65,32 @@ public partial class ILCompiler
         else if (operand is not Expr.Variable capture || types.GetValueBinding(capture.Name) != counterBinding)
             return;
 
-        EmitCountedNumericChain(stub.GetILGenerator(), ctx.Runtime, seed, literal, useIndex);
+        var il = stub.GetILGenerator();
+        var fallback = il.DefineLabel();
+        il.Emit(OpCodes.Ldarg_0);
+        EmitNumericLinkCount(il, ctx.Runtime, fallback);
+        il.Emit(OpCodes.Ldc_R8, seed);
+        il.Emit(OpCodes.Ldc_R8, literal);
+        il.Emit(useIndex ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Call, ctx.Runtime.RequirePromise().StartNumericChain);
+        il.Emit(OpCodes.Ret);
+        il.MarkLabel(fallback);
+
+        if (_numericForwarders.TryGetValue(stub, out var forwarders))
+            foreach (var forwarder in forwarders)
+                EmitNumericForwarder(forwarder, seed, literal, useIndex);
     }
 
-    private void EmitCountedNumericChain(ILGenerator il, EmittedRuntime runtime,
-        double seed, double literal, bool useIndex)
+    // Consume a boxed bound. On success leave the exact link count on the stack.
+    private void EmitNumericLinkCount(ILGenerator il, EmittedRuntime runtime, Label fallback)
     {
-        var fallback = il.DefineLabel();
         var limit = il.DeclareLocal(_types.Double);
-        il.Emit(OpCodes.Ldarg_0);
+        var boxed = il.DeclareLocal(_types.Object);
+        il.Emit(OpCodes.Stloc, boxed);
+        il.Emit(OpCodes.Ldloc, boxed);
         il.Emit(OpCodes.Isinst, _types.Double);
         il.Emit(OpCodes.Brfalse, fallback);
-        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldloc, boxed);
         il.Emit(OpCodes.Unbox_Any, _types.Double);
         il.Emit(OpCodes.Stloc, limit);
         il.Emit(OpCodes.Ldloc, limit);
@@ -106,11 +120,5 @@ public partial class ILCompiler
         il.Emit(OpCodes.Br, check);
         il.MarkLabel(start);
         il.Emit(OpCodes.Ldloc, count);
-        il.Emit(OpCodes.Ldc_R8, seed);
-        il.Emit(OpCodes.Ldc_R8, literal);
-        il.Emit(useIndex ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Call, runtime.RequirePromise().StartNumericChain);
-        il.Emit(OpCodes.Ret);
-        il.MarkLabel(fallback);
     }
 }

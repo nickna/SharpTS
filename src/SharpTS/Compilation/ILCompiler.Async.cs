@@ -1200,6 +1200,7 @@ public partial class ILCompiler
             ctx.OuterFunctionDCField = smBuilder.FunctionDCField;
 
             // Use the same module and binding context for both entry paths.
+            ctx.PrivateNumericAwait = _privateNumericAwait;
             if (!isHostedModuleRunner)
                 EmitNumericPromiseLoopEntry(stubMethod, func, ctx);
             EmitAsyncStubMethod(

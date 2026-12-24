@@ -21,6 +21,7 @@ public partial class CompilationContext
     public Dictionary<string, MethodBuilder> Functions { get; }
 
     internal bool StablePromiseIntrinsics { get; set; }
+    internal PrivateNumericAwait? PrivateNumericAwait { get; set; }
     internal IReadOnlyDictionary<BindingSymbol, MethodBuilder>? StableNumericAsyncIdentities { get; set; }
 
     /// <summary>

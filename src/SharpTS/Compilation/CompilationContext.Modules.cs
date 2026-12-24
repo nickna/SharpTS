@@ -28,6 +28,8 @@ public partial class CompilationContext
     // Used to store imported values so they're accessible from module functions
     public Dictionary<string, Dictionary<string, FieldBuilder>>? ModuleImportFields { get; set; }
 
+    internal IReadOnlyDictionary<FieldBuilder, (MethodBuilder Method, FieldBuilder Original)>? UnaryAsyncExports { get; set; }
+
     // Module resolver for import path resolution
     public ModuleResolver? ModuleResolver { get; set; }
 
