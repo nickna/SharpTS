@@ -42,6 +42,24 @@ public sealed class ExposedPromiseScanTests
         """;
 
     [Fact]
+    public void NumericDispatchForALoopBoundAlsoUsesTheGuardedScan()
+    {
+        const string source = Scans + """
+            for (const n of [4, 6]) {
+                publish(n);
+                expose();
+                console.log(snapshot(n));
+            }
+            """;
+        var program = Compile(source).GetType("$Program")!;
+        var numeric = Assert.Single(program.GetMethods(System.Reflection.BindingFlags.Static |
+                System.Reflection.BindingFlags.NonPublic),
+            method => method.Name.StartsWith("<>numberBounds_", StringComparison.Ordinal) &&
+                method.Name.EndsWith("snapshot", StringComparison.Ordinal));
+        Assert.Contains(ReadInstructions(numeric), i => i.Operand?.Name == "AsSpan");
+    }
+
+    [Fact]
     public void OnlyReadOnlyPairsUseTheGuardedScan()
     {
         const string source = Scans + """
@@ -77,6 +95,33 @@ public sealed class ExposedPromiseScanTests
             console.log(snapshot(8), parameter(current, 8), parameter(old, 8));
             """;
         Assert.Equal("7 7\n5 5\n7 7 4\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void BoxedLimitsKeepObservableConversionsOnEveryTest(ExecutionMode mode)
+    {
+        const string source = Scans + """
+            function dynamicCount(n: any) {
+                const batch = published;
+                let count = 0;
+                for (let i = 1; i < n; i++) {
+                    if (batch[i] !== batch[i - 1]) count++;
+                }
+                return count;
+            }
+            let calls = 0;
+            for (const n of [4, 6]) {
+                publish(n);
+                const a = expose();
+                const limit = { valueOf() {
+                    calls++;
+                    a[2] = a[1];
+                    return n;
+                } };
+                console.log(snapshot(n), dynamicCount(n), dynamicCount(limit), calls);
+            }
+            """;
+        Assert.Equal("3 3 2 4\n5 5 4 10\n", TestHarness.Run(source, mode));
     }
 
     [Theory, ModeData]

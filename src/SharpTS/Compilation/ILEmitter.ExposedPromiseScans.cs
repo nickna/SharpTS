@@ -48,11 +48,19 @@ public partial class ILEmitter
         }
 
         int argument = 0;
+        bool boxed = false;
         bool useLength = range.Bound is Expr.Get { Name.Lexeme: "length", Optional: false, Defaulted: false,
             Object: Expr.Variable receiver } && types.GetValueBinding(receiver.Name) == binding;
-        if (!useLength && range.FixedLimit == null && (range.Bound is not Expr.Variable bound ||
-            !IsPlainLoopNumberParameter(bound, out argument) || HasRawNumericValue(bound)))
-            return null;
+        if (!useLength && range.FixedLimit == null)
+        {
+            if (range.Bound is not Expr.Variable bound) return null;
+            boxed = IsPlainLoopParameter(bound, _ctx.Types.Object, out argument);
+            // The guarded numeric entry has already tested the argument,
+            // even when the shared type map records a raw value at the call.
+            if (!boxed && (!IsPlainLoopNumberParameter(bound, out argument) ||
+                HasRawNumericValue(bound) && _ctx.NumericLoopBounds?.IsNumeric(bound) != true))
+                return null;
+        }
 
         var cache = _ctx.TryGetHoistedArray(array.Name.Lexeme, binding) ?? _ctx.TryGetHoistedArray(array.Name.Lexeme);
         if (cache is not { Descriptor.Kind: ArrayElementsKind.Object } entry) return null;
@@ -65,16 +73,20 @@ public partial class ILEmitter
             // not obtain the public list until another reader has exposed it.
             var publication = _ctx.PublishedPromiseArray!;
             var holder = IL.DeclareLocal(publication.Constructor.DeclaringType!);
-            IL.Emit(OpCodes.Ldloc, _ctx.Locals.GetLocal(array.Name.Lexeme)!);
+            var raw = _ctx.Locals.GetLocal(array.Name.Lexeme)!;
+            var exposed = IL.DefineLabel();
+            IL.Emit(OpCodes.Ldloc, raw);
             IL.Emit(OpCodes.Isinst, holder.LocalType);
             IL.Emit(OpCodes.Stloc, holder);
             IL.Emit(OpCodes.Ldloc, holder);
-            IL.Emit(OpCodes.Brfalse, fallback);
+            IL.Emit(OpCodes.Brfalse, exposed);
             IL.Emit(OpCodes.Ldloc, holder);
             IL.Emit(OpCodes.Volatile);
             IL.Emit(OpCodes.Ldfld, publication.Observed);
             IL.Emit(OpCodes.Brfalse, fallback);
-            IL.Emit(OpCodes.Ldloc, holder);
+            // An ordinary producer may have stored the actual list directly.
+            IL.MarkLabel(exposed);
+            IL.Emit(OpCodes.Ldloc, raw);
             IL.Emit(OpCodes.Call, publication.Read);
             EmitEnsureBoxedArray();
             IL.Emit(OpCodes.Isinst, list.LocalType);
@@ -119,13 +131,27 @@ public partial class ILEmitter
                 IL.Emit(OpCodes.Ldc_I4, fixedLimit);
             else
             {
+                // A boxed Number is stable. A user conversion must still run
+                // on every test of the original loop condition.
+                var number = IL.DeclareLocal(_ctx.Types.Double);
                 IL.Emit(OpCodes.Ldarg, argument);
+                if (boxed)
+                {
+                    IL.Emit(OpCodes.Isinst, _ctx.Types.Double);
+                    IL.Emit(OpCodes.Brfalse, fallback);
+                    IL.Emit(OpCodes.Ldarg, argument);
+                    IL.Emit(OpCodes.Unbox_Any, _ctx.Types.Double);
+                }
+                IL.Emit(OpCodes.Stloc, number);
+                IL.Emit(OpCodes.Ldloc, number);
                 IL.Emit(OpCodes.Ldc_R8, 1d);
                 IL.Emit(OpCodes.Ble_Un, fallback);
-                IL.Emit(OpCodes.Ldarg, argument);
-                IL.Emit(OpCodes.Ldc_R8, (double)int.MaxValue);
+                IL.Emit(OpCodes.Ldloc, number);
+                IL.Emit(OpCodes.Ldloca, span);
+                IL.Emit(OpCodes.Call, length);
+                IL.Emit(OpCodes.Conv_R8);
                 IL.Emit(OpCodes.Bgt, fallback);
-                IL.Emit(OpCodes.Ldarg, argument);
+                IL.Emit(OpCodes.Ldloc, number);
                 IL.Emit(OpCodes.Call, _ctx.Types.GetMethod(_ctx.Types.Math, "Ceiling", _ctx.Types.Double));
                 IL.Emit(OpCodes.Conv_I4);
             }
