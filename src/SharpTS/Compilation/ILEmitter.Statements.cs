@@ -4808,6 +4808,8 @@ public partial class ILEmitter
             // No using declarations - emit normally
             for (int index = 0; index < statements.Count; index++)
             {
+                if (statements[index] is Stmt.Const alias && TryEmitPromiseArraySnapshot(statements, index, alias))
+                    continue;
                 if (statements[index] is Stmt.For fill && index > 0 &&
                     TryEmitPromiseArrayFill(statements, index, fill, out bool published))
                 {

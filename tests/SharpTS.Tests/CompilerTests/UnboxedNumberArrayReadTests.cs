@@ -289,6 +289,30 @@ public sealed class UnboxedNumberArrayReadTests
     }
 
     [Fact]
+    public void NegativeKeys_UseNamedPropertiesAndPreserveNegativeZero()
+    {
+        const string source = """
+            const values = [42, 43];
+            const raw: any = values;
+            raw[-1] = 7;
+            console.log(values[-1], values[-1] * 2, values[-0], values.length);
+            """;
+        Assert.Equal("7 14 42 2\n", TestHarness.RunCompiled(source));
+    }
+
+    [Fact]
+    public void NegativeKeys_RespectInheritedProperties()
+    {
+        const string source = """
+            Array.prototype[-1] = 8;
+            const values = [1, 2, 3];
+            console.log(values[-1], values[-1] * 2, values[-0]);
+            delete Array.prototype[-1];
+            """;
+        Assert.Equal("8 16 1\n", TestHarness.RunCompiled(source));
+    }
+
+    [Fact]
     public void OutOfRangeAndNegativeReads_RetainOrdinarySemantics()
     {
         const string source = """
