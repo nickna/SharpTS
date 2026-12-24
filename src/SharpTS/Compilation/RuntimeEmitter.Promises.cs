@@ -190,8 +190,7 @@ public partial class RuntimeEmitter
     {
         var taskType = _types.TaskOfObject;
         var moduleBuilder = (ModuleBuilder)typeBuilder.Module;
-        var promiseJobAwaiterType = DefinePromiseJobAwaiter(moduleBuilder, runtime);
-        runtime.RequirePromise().JobAwaiterType = promiseJobAwaiterType;
+        runtime.RequirePromise().JobAwaiterType = DefinePromiseJobAwaiter(moduleBuilder, runtime);
         EmitTrackTopLevelPromiseReaction(typeBuilder, runtime);
         var fulfillmentOnly = typeBuilder.DefineMethod(
             "IsFulfillmentOnly", MethodAttributes.Private | MethodAttributes.Static, _types.Boolean, [taskType]);
@@ -549,7 +548,7 @@ public partial class RuntimeEmitter
         );
         runtime.RequirePromise().Then = then;
         EmitPromiseThenWrapper(then.GetILGenerator(), promiseThenSM, runtime);
-        EmitPromiseThenMoveNext(promiseThenSM, runtime, promiseJobAwaiterType);
+        EmitPromiseThenMoveNext(promiseThenSM, runtime);
         promiseThenSM.Type.CreateType();
 
         // A direct intrinsic Promise.all followed by a fulfillment-only arrow
@@ -571,7 +570,7 @@ public partial class RuntimeEmitter
             objectPrimitiveThen.GetILGenerator(), objectPrimitivePromiseThenSM);
         EmitPrimitivePromiseThenMoveNext(
             objectPrimitivePromiseThenSM,
-            promiseJobAwaiterType,
+            runtime,
             typeof(Func<object, object>).GetMethod(nameof(Func<object, object>.Invoke))!,
             unboxInput: false,
             boxResult: false);
@@ -597,8 +596,7 @@ public partial class RuntimeEmitter
             primitiveWithRejection.GetILGenerator(), primitiveWithRejectionSM, runtime);
         EmitPrimitivePromiseThenWithRejectionMoveNext(
             primitiveWithRejectionSM,
-            runtime,
-            promiseJobAwaiterType);
+            runtime);
 
         // Retain the small state machine as a defensive fallback for an input
         // that violates the completed intrinsic seed invariant. Proven-linear
@@ -617,7 +615,7 @@ public partial class RuntimeEmitter
             primitiveThenFallback.GetILGenerator(), primitivePromiseThenSM);
         EmitPrimitivePromiseThenMoveNext(
             primitivePromiseThenSM,
-            promiseJobAwaiterType,
+            runtime,
             typeof(Func<double, double>).GetMethod(nameof(Func<double, double>.Invoke))!,
             unboxInput: true,
             boxResult: true);
@@ -688,7 +686,7 @@ public partial class RuntimeEmitter
         runtime.RequirePromise().Finally = finallyMethod;
         EmitPromiseFinallyWrapper(finallyMethod.GetILGenerator(), promiseFinallySM);
         EmitPromiseFinallyMoveNext(
-            promiseFinallySM, runtime, promiseJobAwaiterType);
+            promiseFinallySM, runtime);
         promiseFinallySM.Type.CreateType();
 
         // PromiseFromExecutor - emitted in RuntimeEmitter.Promises.Executor.cs

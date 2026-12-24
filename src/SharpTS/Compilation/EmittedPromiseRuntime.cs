@@ -450,6 +450,27 @@ public sealed class EmittedPromiseRuntime
         internal set => Set(ref _prepareAwait, value);
     }
 
+    private FieldBuilder? _mayHaveTaskMetadata;
+    public FieldBuilder MayHaveTaskMetadata
+    {
+        get => Require(_mayHaveTaskMetadata);
+        internal set => Set(ref _mayHaveTaskMetadata, value);
+    }
+
+    private MethodBuilder? _canEnqueueReaction;
+    public MethodBuilder CanEnqueueReaction
+    {
+        get => Require(_canEnqueueReaction);
+        internal set => Set(ref _canEnqueueReaction, value);
+    }
+
+    private MethodBuilder? _registerReaction;
+    public MethodBuilder RegisterReaction
+    {
+        get => Require(_registerReaction);
+        internal set => Set(ref _registerReaction, value);
+    }
+
     private Type? _jobAwaiterType;
     public Type JobAwaiterType
     {
@@ -743,6 +764,9 @@ public sealed class EmittedPromiseRuntime
         _ = CoerceAwaitableToTaskMethod;
         _ = AwaitValueToTaskMethod;
         _ = PrepareAwait;
+        _ = MayHaveTaskMetadata;
+        _ = CanEnqueueReaction;
+        _ = RegisterReaction;
         _ = JobAwaiterType;
         _ = CapabilityType;
         _ = CapabilityCtor;

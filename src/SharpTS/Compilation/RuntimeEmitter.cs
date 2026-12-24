@@ -429,7 +429,8 @@ public partial class RuntimeEmitter
             EmitSourceDataDefinitionContract(moduleBuilder);
         var guestOwnProperties = EmitPropertyDescriptorTypes(moduleBuilder, runtime.DescriptorStorage,
             new DescriptorKeyInputs(runtime.FunctionValues.Type, runtime.FunctionValues.GetMethodInfo,
-                runtime.FunctionValues.PropertyIdentityField, runtime.ObjectKeys.ForgetConstructorKey),
+                runtime.FunctionValues.PropertyIdentityField, runtime.ObjectKeys.ForgetConstructorKey,
+                runtime.Promise?.MayHaveTaskMetadata),
             runtime.Sentinels.UndefinedType, _emitNativeOwnProperties ? runtime.Symbols.Type : null);
         if (guestOwnProperties != null) runtime.BeginGuestOwnPropertiesEmission(guestOwnProperties);
 

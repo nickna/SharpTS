@@ -124,8 +124,7 @@ public partial class RuntimeEmitter
     /// </summary>
     private void EmitPromiseFinallyMoveNext(
         PromiseFinallyStateMachine sm,
-        EmittedRuntime runtime,
-        Type promiseJobAwaiterType)
+        EmittedRuntime runtime)
     {
         var il = sm.MoveNextMethod.GetILGenerator();
         var awaiterType = typeof(TaskAwaiter<object?>);
@@ -155,7 +154,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Beq, state2Label);  // state == 2
 
         EmitReactionSuspension(il, sm.Type, sm.BuilderField, sm.StateField, sm.PromiseField,
-            promiseJobAwaiterType, 2, returnLabel);
+            runtime.RequirePromise(), 2, returnLabel);
         var awaitMethod = EmitGenerics.MakeGenericMethod(_types.GetMethods(sm.BuilderType, BindingFlags.Public | BindingFlags.Instance)
             .First(m => m.Name == "AwaitUnsafeOnCompleted" && m.IsGenericMethod), awaiterType, sm.Type);
 
