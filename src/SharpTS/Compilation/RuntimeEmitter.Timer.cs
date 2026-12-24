@@ -778,10 +778,20 @@ public partial class RuntimeEmitter
         queueIl.Emit(OpCodes.Callvirt, enqueueMethod);
         if (!_emitHosted)
         {
+            // Publishing a batch of reactions needs just one drain marker.
+            // Keep marker creation and event-loop scheduling out of the hot
+            // enqueue path used by every subsequent job in the checkpoint.
+            var scheduleDrain = runtimeType.DefineMethod("ScheduleMicrotaskDrain",
+                MethodAttributes.Private | MethodAttributes.Static, _types.Void, Type.EmptyTypes);
             var drainAlreadyScheduled = queueIl.DefineLabel();
-            var drainActionReady = queueIl.DefineLabel();
             queueIl.Emit(OpCodes.Ldsfld, microtaskDrainScheduledField);
-            queueIl.Emit(OpCodes.Brtrue, drainAlreadyScheduled);
+            queueIl.Emit(OpCodes.Brtrue_S, drainAlreadyScheduled);
+            queueIl.Emit(OpCodes.Call, scheduleDrain);
+            queueIl.MarkLabel(drainAlreadyScheduled);
+            queueIl.Emit(OpCodes.Ret);
+
+            queueIl = scheduleDrain.GetILGenerator();
+            var drainActionReady = queueIl.DefineLabel();
             queueIl.Emit(OpCodes.Ldc_I4_1);
             queueIl.Emit(OpCodes.Stsfld, microtaskDrainScheduledField);
             queueIl.Emit(OpCodes.Ldsfld, microtaskDrainActionField);
@@ -795,7 +805,6 @@ public partial class RuntimeEmitter
             queueIl.Emit(OpCodes.Call, runtime.EventLoop.GetInstance);
             queueIl.Emit(OpCodes.Ldsfld, microtaskDrainActionField);
             queueIl.Emit(OpCodes.Callvirt, runtime.EventLoop.Schedule);
-            queueIl.MarkLabel(drainAlreadyScheduled);
         }
         queueIl.Emit(OpCodes.Ret);
 

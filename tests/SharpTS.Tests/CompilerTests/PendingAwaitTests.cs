@@ -124,8 +124,10 @@ public sealed class PendingAwaitTests
         }
     }
 
-    [Fact]
-    public async Task WorkerSettlementPostsBackToGuestLoop()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(8)]
+    public async Task WorkerSettlementPostsBackToGuestLoop(int observerCount)
     {
         var assembly = Compile(Source);
         var consume = FindFunction(assembly, "consume").CreateDelegate<Func<object, Task<object>>>();
@@ -138,17 +140,20 @@ public sealed class PendingAwaitTests
             SynchronizationContext.SetSynchronizationContext(
                 (SynchronizationContext)Activator.CreateInstance(assembly.GetType("$EventLoopSyncContext")!)!);
             var source = new TaskCompletionSource<object>();
-            var result = consume(source.Task);
+            var results = Enumerable.Range(0, observerCount).Select(_ => consume(source.Task)).ToArray();
             var worker = new Thread(() => source.SetResult(2d));
             worker.Start();
             Assert.True(worker.Join(TimeSpan.FromSeconds(10)));
-            Assert.False(result.IsCompleted);
+            Assert.All(results, result => Assert.False(result.IsCompleted));
             Assert.False((bool)runtime.GetMethod("HasMicrotasks")!.Invoke(null, null)!);
             Assert.True((bool)loop.GetMethod("HasPendingWork")!.Invoke(instance, null)!);
             loop.GetMethod("PumpOnce")!.Invoke(instance, null);
             runtime.GetMethod("ProcessMicrotasks")!.Invoke(null, null);
-            Assert.True(result.IsCompletedSuccessfully);
-            Assert.Equal(3d, await result);
+            foreach (var result in results)
+            {
+                Assert.True(result.IsCompletedSuccessfully);
+                Assert.Equal(3d, await result);
+            }
         }
         finally
         {

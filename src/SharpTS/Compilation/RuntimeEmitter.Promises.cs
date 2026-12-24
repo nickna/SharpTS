@@ -51,8 +51,6 @@ internal class PromiseThenStateMachine
     public required FieldBuilder PromiseField { get; init; }        // Task<object?> input promise
     public required FieldBuilder OnFulfilledField { get; init; }    // callback
     public required FieldBuilder OnRejectedField { get; init; }     // error callback
-    public required FieldBuilder PromiseAwaiterField { get; init; } // TaskAwaiter<object?> for input
-    public required FieldBuilder JobAwaiterField { get; init; }     // forced Promise-job boundary
     public required FieldBuilder FlattenAwaiterField { get; init; } // TaskAwaiter<object?> for flattening
     public required FieldBuilder ValueField { get; init; }          // intermediate value
     public required FieldBuilder ExceptionField { get; init; }      // stored exception
@@ -72,8 +70,6 @@ internal class PrimitivePromiseThenStateMachine
     public required FieldBuilder PromiseField { get; init; }
     public required FieldBuilder OnFulfilledField { get; init; }
     public FieldBuilder? OnRejectedField { get; init; }
-    public required FieldBuilder PromiseAwaiterField { get; init; }
-    public required FieldBuilder JobAwaiterField { get; init; }
     public required MethodBuilder MoveNextMethod { get; init; }
     public required Type BuilderType { get; init; }
 }
@@ -101,8 +97,6 @@ internal class PromiseFinallyStateMachine
     public required FieldBuilder BuilderField { get; init; }
     public required FieldBuilder PromiseField { get; init; }        // Task<object?> input promise
     public required FieldBuilder OnFinallyField { get; init; }      // callback (no args)
-    public required FieldBuilder PromiseAwaiterField { get; init; } // TaskAwaiter<object?> for input
-    public required FieldBuilder JobAwaiterField { get; init; }     // forced Promise-job boundary
     public required FieldBuilder CallbackAwaiterField { get; init; } // TaskAwaiter<object?> for callback result
     public required FieldBuilder ValueField { get; init; }          // preserved value
     public required FieldBuilder ExceptionField { get; init; }      // preserved exception
@@ -546,8 +540,7 @@ public partial class RuntimeEmitter
         EmitCallbackHelpers(typeBuilder, runtime);
 
         // Promise.prototype.then - async state machine with callback invocation
-        var promiseThenSM = DefinePromiseThenStateMachine(
-            moduleBuilder, runtime, promiseJobAwaiterType);
+        var promiseThenSM = DefinePromiseThenStateMachine(moduleBuilder);
         var then = typeBuilder.DefineMethod(
             "PromiseThen",
             MethodAttributes.Public | MethodAttributes.Static,
@@ -566,7 +559,6 @@ public partial class RuntimeEmitter
         var objectPrimitiveHandlerType = typeof(Func<object, object>);
         var objectPrimitivePromiseThenSM = DefinePrimitivePromiseThenStateMachine(
             moduleBuilder,
-            promiseJobAwaiterType,
             "$PromiseThenObjectPrimitive_SM",
             objectPrimitiveHandlerType);
         var objectPrimitiveThen = typeBuilder.DefineMethod(
@@ -592,7 +584,6 @@ public partial class RuntimeEmitter
         var primitiveRejectHandlerType = typeof(Func<object, double>);
         var primitiveWithRejectionSM = DefinePrimitivePromiseThenStateMachine(
             moduleBuilder,
-            promiseJobAwaiterType,
             "$PromiseThenPrimitiveWithRejection_SM",
             primitiveHandlerType,
             primitiveRejectHandlerType);
@@ -614,7 +605,6 @@ public partial class RuntimeEmitter
         // chains use one fused carrier and one final Task instead.
         var primitivePromiseThenSM = DefinePrimitivePromiseThenStateMachine(
             moduleBuilder,
-            promiseJobAwaiterType,
             "$PromiseThenPrimitive_SM",
             primitiveHandlerType);
         var primitiveThenFallback = typeBuilder.DefineMethod(
@@ -688,8 +678,7 @@ public partial class RuntimeEmitter
         }
 
         // Promise.prototype.finally - async state machine with callback invocation
-        var promiseFinallySM = DefinePromiseFinallyStateMachine(
-            moduleBuilder, runtime, promiseJobAwaiterType);
+        var promiseFinallySM = DefinePromiseFinallyStateMachine(moduleBuilder);
         var finallyMethod = typeBuilder.DefineMethod(
             "PromiseFinally",
             MethodAttributes.Public | MethodAttributes.Static,

@@ -7,60 +7,84 @@ namespace SharpTS.Compilation;
 public partial class RuntimeEmitter
 {
     /// <summary>
-    /// Emits a zero-allocation awaiter whose continuation is always appended to
-    /// the shared FIFO microtask queue. Promise state machines use it after the
-    /// source task settles so even completed Tasks cannot invoke reactions
-    /// inline in the caller's JavaScript job (#1440).
+    /// The default awaiter queues a job immediately. For a pending source the
+    /// continuation only publishes that job, never running guest code inline.
     /// </summary>
-    private Type DefinePromiseJobAwaiter(
-        ModuleBuilder moduleBuilder,
-        EmittedRuntime runtime)
+    private Type DefinePromiseJobAwaiter(ModuleBuilder moduleBuilder, EmittedRuntime runtime)
     {
-        var awaiter = EmitTypeDefinitions.DefineType(moduleBuilder,
-            "$PromiseJobAwaiter",
+        var awaiter = EmitTypeDefinitions.DefineType(moduleBuilder, "$PromiseJobAwaiter",
             TypeAttributes.Public | TypeAttributes.Sealed |
                 TypeAttributes.SequentialLayout | TypeAttributes.BeforeFieldInit,
-            typeof(ValueType),
-            [typeof(ICriticalNotifyCompletion)]);
-
+            typeof(ValueType), [typeof(ICriticalNotifyCompletion)]);
+        var source = awaiter.DefineField("Source", _types.TaskOfObject, FieldAttributes.Public);
         var getResult = awaiter.DefineMethod(
             "GetResult", MethodAttributes.Public, typeof(void), Type.EmptyTypes);
         getResult.GetILGenerator().Emit(OpCodes.Ret);
 
-        var onCompleted = awaiter.DefineMethod(
-            "OnCompleted",
-            MethodAttributes.Public | MethodAttributes.Virtual |
-                MethodAttributes.Final | MethodAttributes.HideBySig |
-                MethodAttributes.NewSlot,
-            typeof(void),
-            [typeof(Action)]);
-        {
-            var il = onCompleted.GetILGenerator();
-            il.Emit(OpCodes.Ldarg_1);
-            il.Emit(OpCodes.Call, runtime.Microtasks.QueuePromiseJob);
-            il.Emit(OpCodes.Ret);
-        }
-        awaiter.DefineMethodOverride(
-            onCompleted, typeof(INotifyCompletion).GetMethod("OnCompleted")!);
-
-        var unsafeOnCompleted = awaiter.DefineMethod(
-            "UnsafeOnCompleted",
-            MethodAttributes.Public | MethodAttributes.Virtual |
-                MethodAttributes.Final | MethodAttributes.HideBySig |
-                MethodAttributes.NewSlot,
-            typeof(void),
-            [typeof(Action)]);
-        {
-            var il = unsafeOnCompleted.GetILGenerator();
-            il.Emit(OpCodes.Ldarg_1);
-            il.Emit(OpCodes.Call, runtime.Microtasks.QueuePromiseJob);
-            il.Emit(OpCodes.Ret);
-        }
-        awaiter.DefineMethodOverride(
-            unsafeOnCompleted,
-            typeof(ICriticalNotifyCompletion).GetMethod("UnsafeOnCompleted")!);
-
+        var register = DefinePendingPromiseRegistration(moduleBuilder, runtime);
+        var schedule = awaiter.DefineMethod("UnsafeOnCompleted",
+            MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.Final |
+                MethodAttributes.HideBySig | MethodAttributes.NewSlot,
+            typeof(void), [typeof(Action)]);
+        awaiter.DefineMethodOverride(schedule, typeof(INotifyCompletion).GetMethod("OnCompleted")!);
+        awaiter.DefineMethodOverride(schedule, typeof(ICriticalNotifyCompletion).GetMethod("UnsafeOnCompleted")!);
+        var il = schedule.GetILGenerator();
+        var immediate = il.DefineLabel();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, source);
+        il.Emit(OpCodes.Brfalse, immediate);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, source);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Call, register);
+        il.Emit(OpCodes.Ret);
+        il.MarkLabel(immediate);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Call, runtime.Microtasks.QueuePromiseJob);
+        il.Emit(OpCodes.Ret);
         return awaiter.CreateType()!;
+    }
+
+    // All reaction machines keep the source task until GetResult. A local
+    // awaiter suffices for registration, including a race with completion.
+    private void EmitReactionSuspension(ILGenerator il, Type machine, FieldBuilder builder,
+        FieldBuilder state, FieldBuilder promise, Type jobType, int resumeState, Label exit)
+    {
+        var job = il.DeclareLocal(jobType);
+        var schedule = il.DefineLabel();
+        il.Emit(OpCodes.Ldloca, job);
+        il.Emit(OpCodes.Initobj, jobType);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, promise);
+        il.Emit(OpCodes.Callvirt, _types.GetPropertyGetter(_types.TaskOfObject, "IsCompleted"));
+        il.Emit(OpCodes.Brtrue, schedule);
+        il.Emit(OpCodes.Ldloca, job);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, promise);
+        il.Emit(OpCodes.Stfld, _types.GetField(jobType, "Source"));
+        il.MarkLabel(schedule);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldc_I4, resumeState);
+        il.Emit(OpCodes.Stfld, state);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldflda, builder);
+        il.Emit(OpCodes.Ldloca, job);
+        il.Emit(OpCodes.Ldarg_0);
+        var suspend = EmitGenerics.MakeGenericMethod(_types.GetMethods(builder.FieldType, BindingFlags.Public | BindingFlags.Instance)
+            .First(m => m.Name == "AwaitUnsafeOnCompleted" && m.IsGenericMethod), jobType, machine);
+        il.Emit(OpCodes.Call, suspend);
+        il.Emit(OpCodes.Leave, exit);
+    }
+
+    private void EmitReactionResult(ILGenerator il, FieldBuilder promise)
+    {
+        var source = il.DeclareLocal(typeof(TaskAwaiter<object?>));
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, promise);
+        il.Emit(OpCodes.Callvirt, _types.TaskOfObjectGetAwaiter);
+        il.Emit(OpCodes.Stloc, source);
+        il.Emit(OpCodes.Ldloca, source);
+        il.Emit(OpCodes.Call, typeof(TaskAwaiter<object?>).GetMethod("GetResult")!);
     }
 
     #region PromiseThen State Machine
@@ -69,9 +93,7 @@ public partial class RuntimeEmitter
     /// Defines the PromiseThen state machine type structure.
     /// </summary>
     private PromiseThenStateMachine DefinePromiseThenStateMachine(
-        ModuleBuilder moduleBuilder,
-        EmittedRuntime runtime,
-        Type promiseJobAwaiterType)
+        ModuleBuilder moduleBuilder)
     {
         var builderType = typeof(AsyncTaskMethodBuilder<object>);
         var awaiterType = typeof(TaskAwaiter<object?>);
@@ -90,10 +112,7 @@ public partial class RuntimeEmitter
         var promiseField = smType.DefineField("promise", typeof(Task<object?>), FieldAttributes.Public);
         var onFulfilledField = smType.DefineField("onFulfilled", typeof(object), FieldAttributes.Public);
         var onRejectedField = smType.DefineField("onRejected", typeof(object), FieldAttributes.Public);
-        var promiseAwaiterField = smType.DefineField("<>u__1", awaiterType, FieldAttributes.Private);
         var flattenAwaiterField = smType.DefineField("<>u__2", awaiterType, FieldAttributes.Private);
-        var jobAwaiterField = smType.DefineField(
-            "<>u__3", promiseJobAwaiterType, FieldAttributes.Private);
         var valueField = smType.DefineField("<value>5__1", typeof(object), FieldAttributes.Private);
         var exceptionField = smType.DefineField("<exception>5__2", typeof(Exception), FieldAttributes.Private);
 
@@ -125,9 +144,7 @@ public partial class RuntimeEmitter
             PromiseField = promiseField,
             OnFulfilledField = onFulfilledField,
             OnRejectedField = onRejectedField,
-            PromiseAwaiterField = promiseAwaiterField,
             FlattenAwaiterField = flattenAwaiterField,
-            JobAwaiterField = jobAwaiterField,
             ValueField = valueField,
             ExceptionField = exceptionField,
             MoveNextMethod = moveNext,
@@ -224,11 +241,8 @@ public partial class RuntimeEmitter
         var callbackResultLocal = il.DeclareLocal(typeof(object));
 
         // Labels
-        var state0Label = il.DefineLabel();  // Resume after promise await
         var state1Label = il.DefineLabel();  // Resume after flatten await (inside handler try)
         var state3Label = il.DefineLabel();  // Resume in the queued Promise job
-        var queueJobLabel = il.DefineLabel();
-        var continue0Label = il.DefineLabel();
         var continue1Label = il.DefineLabel();
         var setResultLabel = il.DefineLabel();
         var returnLabel = il.DefineLabel();
@@ -242,9 +256,6 @@ public partial class RuntimeEmitter
         // try — IL only permits entering a protected region at its first
         // instruction, so branch there and let the nested dispatch take over
         // (same shape Roslyn emits for await-inside-try).
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldfld, sm.StateField);
-        il.Emit(OpCodes.Brfalse, state0Label);  // state == 0
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldfld, sm.StateField);
         il.Emit(OpCodes.Ldc_I4_1);
@@ -261,79 +272,19 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Leave, rejectionFlattenLabel); // state == 2
         il.MarkLabel(notRejectionFlattenResumeLabel);
 
-        // ========== STATE -1: Initial - await input promise ==========
-
-        // Get awaiter for input promise
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldfld, sm.PromiseField);
-        il.Emit(OpCodes.Callvirt, _types.TaskOfObjectGetAwaiter);
-        var awaiterLocal = il.DeclareLocal(awaiterType);
-        il.Emit(OpCodes.Stloc, awaiterLocal);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldloc, awaiterLocal);
-        il.Emit(OpCodes.Stfld, sm.PromiseAwaiterField);
-
-        // Check IsCompleted
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldflda, sm.PromiseAwaiterField);
-        il.Emit(OpCodes.Call, awaiterType.GetProperty("IsCompleted")!.GetGetMethod()!);
-        il.Emit(OpCodes.Brtrue, queueJobLabel);
-
-        // Not completed - suspend at state 0
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Stfld, sm.StateField);
-
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldflda, sm.BuilderField);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldflda, sm.PromiseAwaiterField);
-        il.Emit(OpCodes.Ldarg_0);
+        EmitReactionSuspension(il, sm.Type, sm.BuilderField, sm.StateField, sm.PromiseField,
+            promiseJobAwaiterType, 3, returnLabel);
         var awaitMethod = EmitGenerics.MakeGenericMethod(_types.GetMethods(sm.BuilderType, BindingFlags.Public | BindingFlags.Instance)
             .First(m => m.Name == "AwaitUnsafeOnCompleted" && m.IsGenericMethod), awaiterType, sm.Type);
-        il.Emit(OpCodes.Call, awaitMethod);
-        il.Emit(OpCodes.Leave, returnLabel);
 
-        // ========== STATE 0: Resume after promise await ==========
-        il.MarkLabel(state0Label);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldc_I4_M1);
-        il.Emit(OpCodes.Stfld, sm.StateField);
-
-        // A settled source only makes the reaction eligible. Always suspend
-        // once more into the shared Promise-job queue before observing the
-        // result or invoking either handler.
-        il.MarkLabel(queueJobLabel);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldc_I4_3);
-        il.Emit(OpCodes.Stfld, sm.StateField);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldflda, sm.BuilderField);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldflda, sm.JobAwaiterField);
-        il.Emit(OpCodes.Ldarg_0);
-        var jobAwaitMethod = EmitGenerics.MakeGenericMethod(
-            _types.GetMethods(sm.BuilderType, BindingFlags.Public | BindingFlags.Instance)
-                .First(m => m.Name == "AwaitUnsafeOnCompleted" && m.IsGenericMethod),
-            promiseJobAwaiterType,
-            sm.Type);
-        il.Emit(OpCodes.Call, jobAwaitMethod);
-        il.Emit(OpCodes.Leave, returnLabel);
-
-        // ========== STATE 3: Execute the queued Promise job ==========
         il.MarkLabel(state3Label);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldc_I4_M1);
         il.Emit(OpCodes.Stfld, sm.StateField);
 
-        // ========== Continue inside Promise job ==========
-        il.MarkLabel(continue0Label);
-
         // GetResult from promise - store in value field
         il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldflda, sm.PromiseAwaiterField);
-        il.Emit(OpCodes.Call, awaiterType.GetMethod("GetResult")!);
+        EmitReactionResult(il, sm.PromiseField);
         il.Emit(OpCodes.Stfld, sm.ValueField);
 
         // Check if onFulfilled is callable (ECMA-262 §27.2.5.4 step 3):
@@ -709,13 +660,11 @@ public partial class RuntimeEmitter
     /// </summary>
     private PrimitivePromiseThenStateMachine DefinePrimitivePromiseThenStateMachine(
         ModuleBuilder moduleBuilder,
-        Type promiseJobAwaiterType,
         string typeName,
         Type handlerType,
         Type? rejectedHandlerType = null)
     {
         var builderType = typeof(AsyncTaskMethodBuilder<object>);
-        var awaiterType = typeof(TaskAwaiter<object?>);
         var smType = EmitTypeDefinitions.DefineType(moduleBuilder,
             typeName,
             TypeAttributes.Public | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit,
@@ -734,10 +683,6 @@ public partial class RuntimeEmitter
             ? null
             : smType.DefineField(
                 "onRejected", rejectedHandlerType, FieldAttributes.Public);
-        var promiseAwaiterField = smType.DefineField(
-            "<>u__1", awaiterType, FieldAttributes.Private);
-        var jobAwaiterField = smType.DefineField(
-            "<>u__2", promiseJobAwaiterType, FieldAttributes.Private);
 
         var moveNext = smType.DefineMethod(
             "MoveNext",
@@ -764,8 +709,6 @@ public partial class RuntimeEmitter
             PromiseField = promiseField,
             OnFulfilledField = onFulfilledField,
             OnRejectedField = onRejectedField,
-            PromiseAwaiterField = promiseAwaiterField,
-            JobAwaiterField = jobAwaiterField,
             MoveNextMethod = moveNext,
             BuilderType = builderType
         };
@@ -838,87 +781,28 @@ public partial class RuntimeEmitter
         bool boxResult)
     {
         var il = sm.MoveNextMethod.GetILGenerator();
-        var awaiterType = typeof(TaskAwaiter<object?>);
-        var awaiterLocal = il.DeclareLocal(awaiterType);
         var valueLocal = il.DeclareLocal(typeof(object));
         var resultLocal = il.DeclareLocal(typeof(object));
         var exceptionLocal = il.DeclareLocal(typeof(Exception));
-        var resumeLabel = il.DefineLabel();
         var jobResumeLabel = il.DefineLabel();
-        var queueJobLabel = il.DefineLabel();
-        var continueLabel = il.DefineLabel();
         var returnLabel = il.DefineLabel();
 
         il.BeginExceptionBlock();
 
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldfld, sm.StateField);
-        il.Emit(OpCodes.Brfalse, resumeLabel);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldfld, sm.StateField);
         il.Emit(OpCodes.Ldc_I4_1);
         il.Emit(OpCodes.Beq, jobResumeLabel);
 
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldfld, sm.PromiseField);
-        il.Emit(OpCodes.Callvirt, _types.TaskOfObjectGetAwaiter);
-        il.Emit(OpCodes.Stloc, awaiterLocal);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldloc, awaiterLocal);
-        il.Emit(OpCodes.Stfld, sm.PromiseAwaiterField);
-
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldflda, sm.PromiseAwaiterField);
-        il.Emit(OpCodes.Call, awaiterType.GetProperty("IsCompleted")!.GetGetMethod()!);
-        il.Emit(OpCodes.Brtrue, queueJobLabel);
-
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Stfld, sm.StateField);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldflda, sm.BuilderField);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldflda, sm.PromiseAwaiterField);
-        il.Emit(OpCodes.Ldarg_0);
-        var awaitMethod = EmitGenerics.MakeGenericMethod(
-            _types.GetMethods(sm.BuilderType, BindingFlags.Public | BindingFlags.Instance)
-                .First(method => method.Name == "AwaitUnsafeOnCompleted" && method.IsGenericMethod),
-            awaiterType,
-            sm.Type);
-        il.Emit(OpCodes.Call, awaitMethod);
-        il.Emit(OpCodes.Leave, returnLabel);
-
-        il.MarkLabel(resumeLabel);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldc_I4_M1);
-        il.Emit(OpCodes.Stfld, sm.StateField);
-
-        il.MarkLabel(queueJobLabel);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldc_I4_1);
-        il.Emit(OpCodes.Stfld, sm.StateField);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldflda, sm.BuilderField);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldflda, sm.JobAwaiterField);
-        il.Emit(OpCodes.Ldarg_0);
-        var jobAwaitMethod = EmitGenerics.MakeGenericMethod(
-            _types.GetMethods(sm.BuilderType, BindingFlags.Public | BindingFlags.Instance)
-                .First(method => method.Name == "AwaitUnsafeOnCompleted" && method.IsGenericMethod),
-            promiseJobAwaiterType,
-            sm.Type);
-        il.Emit(OpCodes.Call, jobAwaitMethod);
-        il.Emit(OpCodes.Leave, returnLabel);
+        EmitReactionSuspension(il, sm.Type, sm.BuilderField, sm.StateField, sm.PromiseField,
+            promiseJobAwaiterType, 1, returnLabel);
 
         il.MarkLabel(jobResumeLabel);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldc_I4_M1);
         il.Emit(OpCodes.Stfld, sm.StateField);
 
-        il.MarkLabel(continueLabel);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldflda, sm.PromiseAwaiterField);
-        il.Emit(OpCodes.Call, awaiterType.GetMethod("GetResult")!);
+        EmitReactionResult(il, sm.PromiseField);
         il.Emit(OpCodes.Stloc, valueLocal);
 
         il.Emit(OpCodes.Ldarg_0);
@@ -967,14 +851,10 @@ public partial class RuntimeEmitter
         Type promiseJobAwaiterType)
     {
         var il = sm.MoveNextMethod.GetILGenerator();
-        var awaiterType = typeof(TaskAwaiter<object?>);
-        var awaiterLocal = il.DeclareLocal(awaiterType);
         var valueLocal = il.DeclareLocal(typeof(object));
         var sourceExceptionLocal = il.DeclareLocal(typeof(Exception));
         var exceptionLocal = il.DeclareLocal(typeof(Exception));
-        var resumeLabel = il.DefineLabel();
         var jobResumeLabel = il.DefineLabel();
-        var queueJobLabel = il.DefineLabel();
         var sourceObservedLabel = il.DefineLabel();
         var rejectedLabel = il.DefineLabel();
         var haveResultLabel = il.DefineLabel();
@@ -984,62 +864,11 @@ public partial class RuntimeEmitter
 
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldfld, sm.StateField);
-        il.Emit(OpCodes.Brfalse, resumeLabel);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldfld, sm.StateField);
         il.Emit(OpCodes.Ldc_I4_1);
         il.Emit(OpCodes.Beq, jobResumeLabel);
 
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldfld, sm.PromiseField);
-        il.Emit(OpCodes.Callvirt, _types.TaskOfObjectGetAwaiter);
-        il.Emit(OpCodes.Stloc, awaiterLocal);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldloc, awaiterLocal);
-        il.Emit(OpCodes.Stfld, sm.PromiseAwaiterField);
-
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldflda, sm.PromiseAwaiterField);
-        il.Emit(OpCodes.Call, awaiterType.GetProperty("IsCompleted")!.GetGetMethod()!);
-        il.Emit(OpCodes.Brtrue, queueJobLabel);
-
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Stfld, sm.StateField);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldflda, sm.BuilderField);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldflda, sm.PromiseAwaiterField);
-        il.Emit(OpCodes.Ldarg_0);
-        var awaitMethod = EmitGenerics.MakeGenericMethod(
-            _types.GetMethods(sm.BuilderType, BindingFlags.Public | BindingFlags.Instance)
-                .First(method => method.Name == "AwaitUnsafeOnCompleted" && method.IsGenericMethod),
-            awaiterType,
-            sm.Type);
-        il.Emit(OpCodes.Call, awaitMethod);
-        il.Emit(OpCodes.Leave, returnLabel);
-
-        il.MarkLabel(resumeLabel);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldc_I4_M1);
-        il.Emit(OpCodes.Stfld, sm.StateField);
-
-        il.MarkLabel(queueJobLabel);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldc_I4_1);
-        il.Emit(OpCodes.Stfld, sm.StateField);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldflda, sm.BuilderField);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldflda, sm.JobAwaiterField);
-        il.Emit(OpCodes.Ldarg_0);
-        var jobAwaitMethod = EmitGenerics.MakeGenericMethod(
-            _types.GetMethods(sm.BuilderType, BindingFlags.Public | BindingFlags.Instance)
-                .First(method => method.Name == "AwaitUnsafeOnCompleted" && method.IsGenericMethod),
-            promiseJobAwaiterType,
-            sm.Type);
-        il.Emit(OpCodes.Call, jobAwaitMethod);
-        il.Emit(OpCodes.Leave, returnLabel);
+        EmitReactionSuspension(il, sm.Type, sm.BuilderField, sm.StateField, sm.PromiseField,
+            promiseJobAwaiterType, 1, returnLabel);
 
         il.MarkLabel(jobResumeLabel);
         il.Emit(OpCodes.Ldarg_0);
@@ -1052,9 +881,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldnull);
         il.Emit(OpCodes.Stloc, sourceExceptionLocal);
         il.BeginExceptionBlock();
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldflda, sm.PromiseAwaiterField);
-        il.Emit(OpCodes.Call, awaiterType.GetMethod("GetResult")!);
+        EmitReactionResult(il, sm.PromiseField);
         il.Emit(OpCodes.Stloc, valueLocal);
         il.Emit(OpCodes.Leave, sourceObservedLabel);
         il.BeginCatchBlock(typeof(Exception));

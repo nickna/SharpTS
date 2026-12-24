@@ -85,7 +85,7 @@ public partial class RuntimeEmitter
         il.MarkLabel(normalizedLabel);
         // The async caller owns the reaction job, including for rejection.
         // Register handling before returning the source task. If settlement
-        // races registration, TaskAwaiter will still resume the caller once.
+        // races registration, the pending batch will still queue the job once.
         var alreadyFulfilled = il.DefineLabel();
         il.Emit(OpCodes.Dup);
         il.Emit(OpCodes.Callvirt, _types.GetPropertyGetter(_types.TaskOfObject, "IsCompletedSuccessfully"));
