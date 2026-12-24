@@ -67,6 +67,32 @@ public abstract partial class AsyncFunctionMoveNextEmitter
 
     protected override void EmitAwait(Expr.Await a)
     {
+        if (a.Expression is Expr.Call { Optional: false, PreparedEvalStatements: null,
+                IsCapturedIntrinsicEval: false, Callee: Expr.Variable target, Arguments: [var argument] } &&
+            argument is not Expr.Spread && Ctx.ResolveDirectAwait != null &&
+            !Resolver.HasVariable(target.Name.Lexeme) && !BlockScopeRenames.ContainsKey(target) &&
+            Ctx.ResolveDirectAwait(target) is { } direct)
+        {
+            // The exact stable stub accepts one raw argument. Evaluate it
+            // once, including any side effects, even on the ordinary path.
+            EmitExpression(argument);
+            EnsureBoxed();
+            var input = IL.DeclareLocal(Types.Object);
+            IL.Emit(OpCodes.Stloc, input);
+            _numericAwaiter ??= DefineStateMachineField("<>numericAwaiter", Ctx.PrivateNumericAwait!.Type);
+            _awaitingNumber ??= DefineStateMachineField("<>awaitingNumber", Types.Boolean);
+            var ready = IL.DefineLabel();
+            IL.Emit(OpCodes.Ldloc, input);
+            IL.Emit(OpCodes.Ldarg_0);
+            IL.Emit(OpCodes.Ldflda, _numericAwaiter);
+            IL.Emit(OpCodes.Call, direct.Prepare);
+            IL.Emit(OpCodes.Brtrue, ready);
+            IL.Emit(OpCodes.Ldloc, input);
+            IL.Emit(OpCodes.Call, direct.Stub);
+            EmitAwaitFromValueOnStack(NextAwaitState(), ready);
+            return;
+        }
+
         // Read only an ordinary parameter slot. On a miss the normal call
         // may read it again, so never probe getters, cells or shadow bindings.
         Label? prepared = null;

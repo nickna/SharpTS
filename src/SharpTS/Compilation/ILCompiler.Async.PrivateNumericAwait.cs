@@ -7,7 +7,8 @@ namespace SharpTS.Compilation;
 
 internal sealed record PrivateNumericAwait(
     TypeBuilder Type, TypeBuilder Source, MethodBuilder Prepare, MethodBuilder TryStart, MethodBuilder GetResult,
-    NumericReactionFields Fields, FieldBuilder IsAwait, FieldBuilder Limit);
+    NumericReactionFields Fields, FieldBuilder IsAwait, FieldBuilder Limit, FieldBuilder ExtraTurns,
+    ConstructorBuilder Constructor);
 
 public partial class ILCompiler
 {
@@ -19,14 +20,18 @@ public partial class ILCompiler
     private readonly Dictionary<MethodBuilder, List<NumericForwarder>> _numericForwarders = [];
     private PrivateNumericAwait? _privateNumericAwait;
 
+    private bool CanUsePrivateAwait(CompilationContext ctx) =>
+        !EmitDebugSymbols && !_hosted && !_nativeAotProjectOutput && ctx.StablePromiseIntrinsics &&
+        ctx.Runtime is { Promise: not null, Vm: null, EventLoop.Hosted: null } &&
+        ctx.RuntimeFeatures?.UsesWithEnvironment != true;
+
     // A synchronous forwarding arrow cannot observe the returned task. Record
     // candidates here, but only implement the interface once the callee's
     // module and body have passed the ordinary emitter's proof.
     private void RegisterNumericForwarder(CompilationContext ctx, Expr.ArrowFunction arrow,
         MethodBuilder invoke, TypeBuilder display)
     {
-        if (EmitDebugSymbols || _hosted || _nativeAotProjectOutput || !ctx.StablePromiseIntrinsics ||
-            ctx.Runtime?.Promise is null || ctx.Runtime.Vm != null || ctx.RuntimeFeatures?.UsesWithEnvironment == true ||
+        if (!CanUsePrivateAwait(ctx) ||
             arrow is not { Parameters.Count: 0, HasOwnThis: false, IsAsync: false, IsGenerator: false, Name: null,
                 ExpressionBody: Expr.Call { Optional: false, Callee: Expr.Variable callee,
                     PreparedEvalStatements: null, IsCapturedIntrinsicEval: false, Arguments: [Expr.Variable argument] } } ||
@@ -94,8 +99,9 @@ public partial class ILCompiler
             function.Decorators is { Count: > 0 } ||
             function.Parameters is not [{ IsRest: false, IsOptional: false, DefaultValue: null,
                 HasBindingExpressions: false, DestructuredProperties: null }] ||
-            function.Body is not ([Stmt.Var, Stmt.For, Stmt.Return { Value: Expr.Await or Expr.Variable }] or
-                [Stmt.Const, Stmt.Var, Stmt.For, Stmt.Return { Value: Expr.Variable }]))
+            function.Body is not [.., Stmt.Return { Value: not null }] ||
+            // The final state is reserved for async return adoption.
+            _async.Analyses[stub.Name].AwaitPointCount <= 1)
             return;
 
         _privateNumericAwait ??= DefinePrivateNumericAwait();
@@ -110,8 +116,8 @@ public partial class ILCompiler
             ctx.ExtraArrowScopeBindings?.ContainsKey(variable) != true;
     }
 
-    private void EmitNumericForwarder(NumericForwarder arrow, double seed, double literal, bool useIndex,
-        NumericForwarderKind kind = NumericForwarderKind.ThenChain)
+    private void EmitNumericForwarder(NumericForwarder arrow, double seed = 0, double literal = 0, bool useIndex = false,
+        NumericForwarderKind kind = NumericForwarderKind.ThenChain, MethodBuilder? straight = null)
     {
         var loop = _privateNumericAwait!;
         var display = arrow.Display;
@@ -154,6 +160,15 @@ public partial class ILCompiler
         if (arrow.Owner != null)
             il.Emit(OpCodes.Ldfld, arrow.Owner);
         il.Emit(OpCodes.Ldfld, arrow.Bound);
+        if (straight != null)
+        {
+            // TryStart has already initialized the caller's private slot.
+            il.Emit(OpCodes.Ldarga_S, (byte)2);
+            il.Emit(OpCodes.Call, straight);
+            il.Emit(OpCodes.Ret);
+            EmitFallback();
+            return;
+        }
         if (kind == NumericForwarderKind.ThenChain)
         {
             EmitNumericLinkCount(il, _runtime, fallback);
@@ -210,9 +225,14 @@ public partial class ILCompiler
         il.Emit(OpCodes.Stfld, loop.IsAwait);
         il.Emit(OpCodes.Ldc_I4_1);
         il.Emit(OpCodes.Ret);
-        il.MarkLabel(fallback);
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Ret);
+        EmitFallback();
+
+        void EmitFallback()
+        {
+            il.MarkLabel(fallback);
+            il.Emit(OpCodes.Ldc_I4_0);
+            il.Emit(OpCodes.Ret);
+        }
     }
 
     // Owned by one awaiting state machine, never a public Promise. One await
@@ -229,12 +249,13 @@ public partial class ILCompiler
         var fields = new NumericReactionFields(type);
         var isAwait = type.DefineField("_isAwait", _types.Boolean, FieldAttributes.Assembly);
         var limit = type.DefineField("_limit", _types.Double, FieldAttributes.Assembly);
+        var extraTurns = type.DefineField("_extraTurns", _types.Int32, FieldAttributes.Assembly);
         var cancelled = type.DefineField("_cancelled", _types.Boolean, FieldAttributes.Private);
         var readyJob = type.DefineField("_readyJob", typeof(Action), FieldAttributes.Private);
         var resume = type.DefineField("_resume", typeof(Action), FieldAttributes.Private);
         var run = type.DefineMethod("RunOne", MethodAttributes.Private, typeof(void), Type.EmptyTypes);
         var add = type.DefineMethod("ResumeAddition", MethodAttributes.Private, typeof(void), Type.EmptyTypes);
-        var ctor = type.DefineDefaultConstructor(MethodAttributes.Private);
+        var ctor = type.DefineDefaultConstructor(MethodAttributes.Assembly);
 
         var start = type.DefineMethod("TryStart", MethodAttributes.Assembly | MethodAttributes.Static,
             _types.Boolean, [_types.Object, type.MakeByRefType()]);
@@ -299,6 +320,21 @@ public partial class ILCompiler
 
         il = run.GetILGenerator();
         fields.EmitStep(il, _runtime);
+        var terminal = il.DefineLabel();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, extraTurns);
+        il.Emit(OpCodes.Brfalse, terminal);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Dup);
+        il.Emit(OpCodes.Ldfld, extraTurns);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Sub);
+        il.Emit(OpCodes.Stfld, extraTurns);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, fields.Run);
+        il.Emit(OpCodes.Call, _runtime.Microtasks.QueuePromiseJob);
+        il.Emit(OpCodes.Ret);
+        il.MarkLabel(terminal);
         // The callee's return await job publishes by queuing the caller's
         // await job. Neither job can run synchronously, even with zero links.
         Publish(il);
@@ -348,7 +384,7 @@ public partial class ILCompiler
         il.Emit(OpCodes.Ret);
         source.CreateType();
         type.CreateType();
-        return new(type, source, prepare, start, result, fields, isAwait, limit);
+        return new(type, source, prepare, start, result, fields, isAwait, limit, extraTurns, ctor);
 
         // Only allocate the delegates this caller actually uses. The first
         // job and every subsequent iteration reuse the same Action.
