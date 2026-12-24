@@ -8,6 +8,7 @@ public partial class AsyncMoveNextEmitter
     private List<Stmt>? _functionBody;
     private AwaitSum? _preparedSum;
     private AwaitSum? _awaitSum;
+    internal (double Seed, Expr Addend)? PrivateAwaitSum { get; private set; }
 
     private sealed record AwaitSum(Stmt.For Loop, double Seed, Expr.Assign Update, Expr.Await Operand,
         FieldBuilder Boxed, FieldBuilder Number, FieldBuilder? UseBoxed, Expr? FulfilledNumber,
@@ -34,10 +35,23 @@ public partial class AsyncMoveNextEmitter
 
     protected override void EmitFor(Stmt.For loop)
     {
+        if (TryEmitAwaitCounter(loop)) return;
+
         // The ordinary loop still owns cancellation, conditions, increments and resume labels.
         var sum = ReferenceEquals(loop, _preparedSum?.Loop) ? _preparedSum : TryPlanAwaitSum(loop);
         if (sum != null)
         {
+            // The native counter proof establishes a private i = 0; i < parameter; i++.
+            // The sum proof below establishes the exact addend and any private
+            // initializer. Only forward the whole call if nothing else can run.
+            if (_builder.NativeLocalTypes != null && sum.FulfilledNumber is { } addend &&
+                _functionBody is [.., Stmt.Var, Stmt.For, Stmt.Return { Value: Expr.Variable result }] body &&
+                (sum.PrivateSource == null ? body.Count == 3 :
+                    body.Count == 4 && ReferenceEquals(body[0], sum.PrivateSource)) &&
+                ReferenceEquals(body[^2], loop) &&
+                Ctx.TypeMap!.GetValueBinding(result.Name) == Ctx.TypeMap.GetValueBinding(sum.Update.Name))
+                PrivateAwaitSum = (sum.Seed, addend);
+
             IL.Emit(OpCodes.Ldarg_0);
             IL.Emit(OpCodes.Ldc_R8, sum.Seed);
             IL.Emit(OpCodes.Stfld, sum.Number);
@@ -164,13 +178,13 @@ public partial class AsyncMoveNextEmitter
     private Expr? GetFulfilledNumber(Expr? producer, Stmt.Var counter)
     {
         if (!Ctx.StablePromiseIntrinsics || Ctx.Runtime!.EventLoop.Hosted is not null ||
-            Ctx.TypeMap is not { } types || producer is not Expr.Call
-            {
-                Optional: false, PreparedEvalStatements: null, IsCapturedIntrinsicEval: false,
-                Arguments: [var argument]
-            } call)
+            Ctx.TypeMap is not { } types)
             return null;
 
+        // Await also accepts a bare number. The same literal or private index
+        // can be reloaded after its job without materializing an intermediate task.
+        var argument = producer is Expr.Call { Optional: false, PreparedEvalStatements: null,
+            IsCapturedIntrinsicEval: false, Arguments: [var input] } ? input : producer;
         if (argument is not Expr.Literal { Value: double } &&
             (argument is not Expr.Variable variable || variable.Name.Lexeme != counter.Name.Lexeme ||
              types.GetValueBinding(counter.Name) is not { } binding || types.GetValueBinding(variable.Name) != binding ||
@@ -178,6 +192,7 @@ public partial class AsyncMoveNextEmitter
              field.FieldType != Types.Double || _builder.GetVariableField(variable.Name.Lexeme) != field))
             return null;
 
+        if (producer is not Expr.Call call) return argument;
         return call.Callee switch
         {
             Expr.Get { Optional: false, Object: Expr.Variable promise, Name.Lexeme: "resolve" }

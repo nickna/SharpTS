@@ -63,7 +63,9 @@ public partial class ILCompiler
             { Operator.Type: TokenType.PLUS, Left: Expr.Variable left } sum && left.Name.Lexeme == update.Name.Lexeme
             ? sum.Right : update.Value;
         if (value is not Expr.Await { Expression: var operand } ||
-            !(Independent(operand) || operand is Expr.Call { Arguments: [Expr.Variable argument] } call &&
+            !(Independent(operand) ||
+                operand is Expr.Variable read && types.GetValueBinding(read.Name) == binding ||
+                operand is Expr.Call { Arguments: [Expr.Variable argument] } call &&
                 SafeCall(call) && types.GetValueBinding(argument.Name) == binding))
             return null;
 

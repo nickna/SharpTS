@@ -1202,7 +1202,18 @@ public partial class ILCompiler
             // Use the same module and binding context for both entry paths.
             ctx.PrivateNumericAwait = _privateNumericAwait;
             if (!isHostedModuleRunner)
+            {
                 EmitNumericPromiseLoopEntry(stubMethod, func, ctx);
+                if (_numericForwarders.TryGetValue(stubMethod, out var callbacks) &&
+                    GetStraightAwaitMethod(stubMethod, func, ctx) is { } straight)
+                    foreach (var callback in callbacks)
+                        EmitNumericForwarder(callback, straight: straight);
+                if (CanUsePrivateAwait(ctx))
+                {
+                    ctx.ResolveDirectAwait = callee => ResolveDirectAwait(ctx, callee);
+                    ctx.CanAwaitLiteralNull = callee => CanAwaitLiteralNull(ctx, callee);
+                }
+            }
             EmitAsyncStubMethod(
                 stubMethod,
                 smBuilder,
@@ -1213,6 +1224,14 @@ public partial class ILCompiler
             // Emit MoveNext body
             var moveNextEmitter = new AsyncMoveNextEmitter(smBuilder, analysis, _types);
             moveNextEmitter.EmitMoveNext(func.Body, ctx, _types.Object, func.Parameters);
+            if (!isHostedModuleRunner && moveNextEmitter.PrivateAwaitSum is { } sum &&
+                _numericForwarders.TryGetValue(stubMethod, out var forwarders))
+            {
+                foreach (var forwarder in forwarders)
+                    EmitNumericForwarder(forwarder, sum.Seed,
+                        sum.Addend is Expr.Literal { Value: double value } ? value : 0,
+                        sum.Addend is Expr.Variable, NumericForwarderKind.AwaitSum);
+            }
 
             // Emit async arrow MoveNext bodies
             foreach (var arrowInfo in analysis.AsyncArrows)

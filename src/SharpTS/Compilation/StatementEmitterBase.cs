@@ -295,7 +295,7 @@ public abstract partial class StatementEmitterBase : ExpressionEmitterBase
     /// </summary>
     /// <remarks>
     /// <see cref="EmitStatement"/> calls this for everything it dispatches. It is public because a
-    /// few top-level paths wrap a statement in extra IL — awaiting a top-level async call — and
+    /// few top-level paths wrap a statement in extra IL for Promise handling and
     /// drive expression emission themselves instead of going through the dispatcher; they mark the
     /// statement here so those lines stay steppable.
     /// </remarks>

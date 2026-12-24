@@ -79,6 +79,72 @@ public class EmittedEventEmitterRuntimeTests
     }
 
     [Fact]
+    public void CapturesOnBothSidesOfWorkerSettlementWaitForTheSameLoopPost()
+    {
+        using var stream = Save(EmitRuntime("Promise.resolve(1);"));
+        var assembly = Assembly.Load(stream.ToArray());
+        var emitterType = assembly.GetType("$EventEmitter")!;
+        var emitter = Activator.CreateInstance(emitterType)!;
+        var seen = new List<object>();
+        var listener = Activator.CreateInstance(assembly.GetType("$TSFunction")!,
+            [seen, typeof(List<object>).GetMethod(nameof(List<object>.Add))!]);
+        emitterType.GetMethod("On")!.Invoke(emitter, ["error", listener]);
+        var route = emitterType.GetMethod("RouteCaptureRejection", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .CreateDelegate<Action<object>>(emitter);
+        var drain = assembly.GetType("$Runtime")!.GetMethod("ProcessMicrotasks")!.CreateDelegate<Action>();
+        var loop = assembly.GetType("$EventLoop")!;
+        var instance = loop.GetMethod("GetInstance")!.Invoke(null, null);
+        var context = SynchronizationContext.Current;
+        try
+        {
+            SynchronizationContext.SetSynchronizationContext(
+                (SynchronizationContext)Activator.CreateInstance(assembly.GetType("$EventLoopSyncContext")!)!);
+            var source = new TaskCompletionSource<object>();
+            var error = new Exception("worker");
+            route(source.Task);
+            var worker = new Thread(() => source.SetException(error));
+            worker.Start();
+            Assert.True(worker.Join(TimeSpan.FromSeconds(10)));
+
+            // The CLR task has faulted, but its earlier observer is still unpublished.
+            route(source.Task);
+            drain();
+            Assert.Empty(seen);
+            loop.GetMethod("PumpOnce")!.Invoke(instance, null);
+            drain();
+            Assert.Equal(new object[] { error, error }, seen);
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(context);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void UnhandledCapturedErrorEscapesThePromiseCheckpoint(bool nestedPump)
+    {
+        using var stream = Save(EmitRuntime("Promise.resolve(1);"));
+        var assembly = Assembly.Load(stream.ToArray());
+        var emitterType = assembly.GetType("$EventEmitter")!;
+        var emitter = Activator.CreateInstance(emitterType)!;
+        var route = emitterType.GetMethod("RouteCaptureRejection", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .CreateDelegate<Action<object>>(emitter);
+        var drain = assembly.GetType("$Runtime")!.GetMethod("ProcessMicrotasks")!.CreateDelegate<Action>();
+
+        route(Task.FromException<object>(new Exception("unhandled")));
+        if (nestedPump)
+        {
+            // An explicit pump inside a job must not dispatch into the job's catch.
+            var enqueue = assembly.GetType("$Runtime")!.GetMethod("QueuePromiseJob")!.CreateDelegate<Action<Action>>();
+            enqueue(drain);
+        }
+        Assert.Contains("unhandled", Assert.ThrowsAny<Exception>(drain).Message);
+        drain(); // The failed dispatch was removed before the handler ran.
+    }
+
+    [Fact]
     public void RejectionRoutingAndEmitSupportMutualForwardCalls()
     {
         var events = new EmittedEventEmitterRuntime();

@@ -13855,7 +13855,7 @@ public partial class StandaloneDllTests
             async function run(){await Promise.resolve(0);const c=new AbortController();c.abort('async');console.log(c.signal.reason);}run();
             function* items():Generator<any,void,any>{yield AbortSignal.abort('generator').reason;}console.log(items().next().value);
             """,
-            "async\ngenerator\n", "main.ts", true
+            "generator\nasync\n", "main.ts", true
         },
         new object[]
         {
@@ -13953,7 +13953,7 @@ public partial class StandaloneDllTests
             function* items():Generator<any,void,any> {yield JSON.parse(runSourceJson('console.log(28);','compile',1024)).Output.trim();}
             console.log(items().next().value);
             """,
-            "14\n28\n", "main.ts", false
+            "28\n14\n", "main.ts", false
         },
         new object[]
         {
@@ -14068,7 +14068,7 @@ public partial class StandaloneDllTests
             function* items():Generator<any,void,any> {yield runInNewContext('6*7');}
             console.log(items().next().value);
             """,
-            "21\n42\n", "main.ts", false
+            "42\n21\n", "main.ts", false
         },
         new object[]
         {
@@ -14356,7 +14356,7 @@ public partial class StandaloneDllTests
             }
             const it = items(); console.log(it.next().value); it.next('generator');
             """,
-            "async\n1\ngenerator\n"
+            "1\ngenerator\nasync\n"
         },
     ];
 
@@ -14408,7 +14408,7 @@ public partial class StandaloneDllTests
             function* items(): Generator<number, void, any> { console.dir(yield 1); }
             const it = items(); console.log(it.next().value); it.next({label:'generator'});
             """,
-            "{ label: 'async', values: [ 1, 2 ] }\n1\n{ label: 'generator' }\n"
+            "1\n{ label: 'generator' }\n{ label: 'async', values: [ 1, 2 ] }\n"
         },
     ];
 

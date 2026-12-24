@@ -21,6 +21,8 @@ public partial class RuntimeEmitter
             _types.Object
         );
         promise.Type = typeBuilder;
+        promise.MayHaveTaskMetadata = typeBuilder.DefineField("_mayHaveTaskMetadata",
+            _types.Boolean, FieldAttributes.Assembly | FieldAttributes.Static);
 
         // Field: private readonly Task<object?> _task
         var taskField = typeBuilder.DefineField(

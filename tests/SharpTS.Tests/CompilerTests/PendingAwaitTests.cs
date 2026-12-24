@@ -124,8 +124,10 @@ public sealed class PendingAwaitTests
         }
     }
 
-    [Fact]
-    public async Task WorkerSettlementPostsBackToGuestLoop()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(8)]
+    public async Task WorkerSettlementPostsBackToGuestLoop(int observerCount)
     {
         var assembly = Compile(Source);
         var consume = FindFunction(assembly, "consume").CreateDelegate<Func<object, Task<object>>>();
@@ -138,17 +140,68 @@ public sealed class PendingAwaitTests
             SynchronizationContext.SetSynchronizationContext(
                 (SynchronizationContext)Activator.CreateInstance(assembly.GetType("$EventLoopSyncContext")!)!);
             var source = new TaskCompletionSource<object>();
-            var result = consume(source.Task);
+            var results = Enumerable.Range(0, observerCount).Select(_ => consume(source.Task)).ToArray();
             var worker = new Thread(() => source.SetResult(2d));
             worker.Start();
             Assert.True(worker.Join(TimeSpan.FromSeconds(10)));
-            Assert.False(result.IsCompleted);
+            Assert.All(results, result => Assert.False(result.IsCompleted));
             Assert.False((bool)runtime.GetMethod("HasMicrotasks")!.Invoke(null, null)!);
             Assert.True((bool)loop.GetMethod("HasPendingWork")!.Invoke(instance, null)!);
             loop.GetMethod("PumpOnce")!.Invoke(instance, null);
             runtime.GetMethod("ProcessMicrotasks")!.Invoke(null, null);
-            Assert.True(result.IsCompletedSuccessfully);
-            Assert.Equal(3d, await result);
+            foreach (var result in results)
+            {
+                Assert.True(result.IsCompletedSuccessfully);
+                Assert.Equal(3d, await result);
+            }
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(context);
+        }
+    }
+
+    [Fact]
+    public async Task ForwardedAwaitWaitsForWorkerPublicationEvenAfterSettlement()
+    {
+        var assembly = Compile("""
+            async function read(p: Promise<number>): Promise<number> { return await p; }
+            async function consume(fn: () => Promise<number>): Promise<number> { return await fn(); }
+            function start(p: Promise<number>) { return consume(() => read(p)); }
+            """);
+        var types = assembly.GetTypes();
+        Assert.Contains(types, type => type.GetInterface("$INumericAwaitSource") != null);
+        var consumer = types.Single(type => type.Name.StartsWith("<consume>d__", StringComparison.Ordinal));
+        Assert.Contains(ReadInstructions(consumer.GetMethod("MoveNext")!), instruction => instruction.Operand is
+            { Name: "TryStart", DeclaringType.Name: "$PrivateNumericAwaiter" });
+
+        var start = FindFunction(assembly, "start");
+        var drain = assembly.GetType("$Runtime")!.GetMethod("ProcessMicrotasks")!.CreateDelegate<Action>();
+        var loop = assembly.GetType("$EventLoop")!;
+        var instance = loop.GetMethod("GetInstance")!.Invoke(null, null);
+        var context = SynchronizationContext.Current;
+        try
+        {
+            SynchronizationContext.SetSynchronizationContext(
+                (SynchronizationContext)Activator.CreateInstance(assembly.GetType("$EventLoopSyncContext")!)!);
+            var source = new TaskCompletionSource<object>();
+            var early = (Task<object>)start.Invoke(null, [source.Task])!;
+            var worker = new Thread(() => source.SetResult(7d));
+            worker.Start();
+            Assert.True(worker.Join(TimeSpan.FromSeconds(10)));
+
+            // #4286. The completed input still has an unpublished batch on the guest loop.
+            var late = (Task<object>)start.Invoke(null, [source.Task])!;
+            drain();
+            Assert.False(early.IsCompleted);
+            Assert.False(late.IsCompleted);
+
+            loop.GetMethod("PumpOnce")!.Invoke(instance, null);
+            drain();
+            Assert.True(early.IsCompletedSuccessfully);
+            Assert.True(late.IsCompletedSuccessfully);
+            Assert.Equal(7d, await early);
+            Assert.Equal(7d, await late);
         }
         finally
         {

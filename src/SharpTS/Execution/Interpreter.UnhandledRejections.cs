@@ -118,21 +118,29 @@ public partial class Interpreter
 
     private void ObserveNativeReactionSettlement(SharpTSPromise promise)
     {
-        var task = promise.Task;
-        void ObserveSettlement()
+        if (promise.Task.IsCompleted)
         {
-            if (task.IsFaulted) QueueDiscardedRejectionReport(promise);
+            if (promise.Task.IsFaulted) QueueDiscardedRejectionReport(promise);
+            return;
         }
+        ObservePendingSettlement(promise);
+    }
+
+    private void ObservePendingSettlement(SharpTSPromise promise)
+    {
         // Observation does not consume the guest result or keep a pending promise alive.
         // Existing actual consumers decide handled state at the owner checkpoint.
-        if (task.IsCompleted) ObserveSettlement();
-        else RegisterNativeTaskContinuation(task, ObserveSettlement);
+        RegisterNativeTaskContinuation(promise.Task, () =>
+        {
+            if (promise.Task.IsFaulted) QueueDiscardedRejectionReport(promise);
+        });
     }
 
     private void QueueDiscardedRejectionReport(SharpTSPromise promise)
     {
         var exception = promise.Task.Exception!.InnerException ?? promise.Task.Exception!;
-        EnqueueCallback(() =>
+        // A handler installed by another Promise job in this turn still counts.
+        EnqueueAfterPromiseCheckpoint(() =>
         {
             // The whole script job can attach a consumer before this checkpoint.
             // Repeated discarded references must not deliver the same rejection twice.

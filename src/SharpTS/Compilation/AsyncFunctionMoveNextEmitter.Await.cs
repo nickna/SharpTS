@@ -7,9 +7,8 @@ namespace SharpTS.Compilation;
 
 public abstract partial class AsyncFunctionMoveNextEmitter
 {
-    // Only one await can be active per state machine. Task settlement and
-    // the subsequent FIFO job share its state number and awaiter field.
-    private FieldBuilder? _needsPromiseJob;
+    // Only one await can be active per state machine. Each caller can reuse
+    // its private numeric awaiter across suspensions.
     private FieldBuilder? _numericAwaiter;
     private FieldBuilder? _awaitingNumber;
 
@@ -68,9 +67,50 @@ public abstract partial class AsyncFunctionMoveNextEmitter
 
     protected override void EmitAwait(Expr.Await a)
     {
+        if (a.Expression is Expr.Call { Optional: false, PreparedEvalStatements: null,
+                IsCapturedIntrinsicEval: false, Callee: Expr.Variable empty, Arguments.Count: 0 } &&
+            Ctx.CanAwaitLiteralNull != null && !Resolver.HasVariable(empty.Name.Lexeme) &&
+            !BlockScopeRenames.ContainsKey(empty) && Ctx.CanAwaitLiteralNull(empty))
+        {
+            // Only the caller's await can observe this fully resolved call.
+            // Keep its FIFO turn. An escaping call still creates its own task.
+            EmitFulfilledAwait();
+            IL.Emit(OpCodes.Ldnull);
+            SetStackUnknown();
+            return;
+        }
+
+        if (a.Expression is Expr.Call { Optional: false, PreparedEvalStatements: null,
+                IsCapturedIntrinsicEval: false, Callee: Expr.Variable target, Arguments: [var argument] } &&
+            argument is not Expr.Spread && Ctx.ResolveDirectAwait != null &&
+            !Resolver.HasVariable(target.Name.Lexeme) && !BlockScopeRenames.ContainsKey(target) &&
+            Ctx.ResolveDirectAwait(target) is { } direct)
+        {
+            // The exact stable stub accepts one raw argument. Evaluate it
+            // once, including any side effects, even on the ordinary path.
+            EmitExpression(argument);
+            EnsureBoxed();
+            var input = IL.DeclareLocal(Types.Object);
+            IL.Emit(OpCodes.Stloc, input);
+            _numericAwaiter ??= DefineStateMachineField("<>numericAwaiter", Ctx.PrivateNumericAwait!.Type);
+            _awaitingNumber ??= DefineStateMachineField("<>awaitingNumber", Types.Boolean);
+            var ready = IL.DefineLabel();
+            IL.Emit(OpCodes.Ldloc, input);
+            IL.Emit(OpCodes.Ldarg_0);
+            IL.Emit(OpCodes.Ldflda, _numericAwaiter);
+            IL.Emit(OpCodes.Call, direct.Prepare);
+            IL.Emit(OpCodes.Brtrue, ready);
+            IL.Emit(OpCodes.Ldloc, input);
+            IL.Emit(OpCodes.Call, direct.Stub);
+            // A changing argument (e.g. the loop index) usually produces a
+            // different result each time. Avoid updating a box on every miss.
+            EmitAwaitFromValueOnStack(NextAwaitState(), (ready, argument is Expr.Literal { Value: double }));
+            return;
+        }
+
         // Read only an ordinary parameter slot. On a miss the normal call
         // may read it again, so never probe getters, cells or shadow bindings.
-        Label? prepared = null;
+        (Label Entry, bool ReuseBox)? prepared = null;
         if (Ctx.PrivateNumericAwait is { } loop && Ctx.StablePromiseIntrinsics &&
             Ctx.Runtime?.EventLoop.Hosted is null &&
             AsyncBuilder is AsyncStateMachineBuilder machine &&
@@ -85,13 +125,13 @@ public abstract partial class AsyncFunctionMoveNextEmitter
         {
             _numericAwaiter ??= DefineStateMachineField("<>numericAwaiter", loop.Type);
             _awaitingNumber ??= DefineStateMachineField("<>awaitingNumber", Types.Boolean);
-            prepared = IL.DefineLabel();
+            prepared = (IL.DefineLabel(), true);
             IL.Emit(OpCodes.Ldarg_0);
             IL.Emit(OpCodes.Ldfld, parameter);
             IL.Emit(OpCodes.Ldarg_0);
             IL.Emit(OpCodes.Ldflda, _numericAwaiter);
             IL.Emit(OpCodes.Call, loop.TryStart);
-            IL.Emit(OpCodes.Brtrue, prepared.Value);
+            IL.Emit(OpCodes.Brtrue, prepared.Value.Entry);
         }
 
         // 1. Emit the awaited expression (should produce Task<object> or $Promise or any value)
@@ -109,7 +149,7 @@ public abstract partial class AsyncFunctionMoveNextEmitter
     /// <see cref="EmitAwait"/> and the <c>for await…of</c> loop's implicit next()/return() awaits (#631);
     /// <paramref name="stateNumber"/> is the reserved suspension state for this await.
     /// </summary>
-    internal void EmitAwaitFromValueOnStack(int stateNumber, Label? prepared = null)
+    internal void EmitAwaitFromValueOnStack(int stateNumber, (Label Entry, bool ReuseBox)? prepared = null)
     {
         var promise = Ctx.Runtime!.RequirePromise();
         if (Ctx.Runtime.EventLoop.Hosted is not null)
@@ -142,9 +182,10 @@ public abstract partial class AsyncFunctionMoveNextEmitter
         }
 
         var completed = IL.DefineLabel();
+        var nullResult = IL.DefineLabel();
         var objectValue = IL.DefineLabel();
         IL.Emit(OpCodes.Ldloc, value);
-        IL.Emit(OpCodes.Brfalse, completed);
+        IL.Emit(OpCodes.Brfalse, nullResult);
         var kind = IL.DeclareLocal(Types.String);
         IL.Emit(OpCodes.Ldloc, value);
         IL.Emit(OpCodes.Call, Ctx.Runtime!.Operators.TypeOf);
@@ -157,6 +198,17 @@ public abstract partial class AsyncFunctionMoveNextEmitter
             IL.Emit(OpCodes.Brtrue, objectValue);
         }
         IL.Emit(OpCodes.Br, completed);
+
+        // SetResult(null) can reuse a cached Task if this invocation never
+        // suspended. Materialize its own Promise first (#4294). If an await
+        // already published the task, the getter simply returns that same task.
+        IL.MarkLabel(nullResult);
+        IL.Emit(OpCodes.Ldarg_0);
+        IL.Emit(OpCodes.Ldflda, AsyncBuilderField);
+        IL.Emit(OpCodes.Call, AsyncBuilder.GetBuilderTaskGetter());
+        IL.Emit(OpCodes.Pop);
+        IL.Emit(OpCodes.Br, completed);
+
         IL.MarkLabel(objectValue);
 
         // Check the public promise before an intermediate resolving task can hide its identity.
@@ -186,13 +238,33 @@ public abstract partial class AsyncFunctionMoveNextEmitter
     // Hosted awaits and async return adoption already own their scheduling.
     // Ordinary explicit awaits must queue a job before consuming the result.
     private void EmitAwaitTaskOnStack(int stateNumber, LocalBuilder? publicRoot = null, LocalBuilder? enqueue = null,
-        Label? prepared = null)
+        (Label Entry, bool ReuseBox)? prepared = null)
     {
         var continueLabel = IL.DefineLabel();
         var awaiterField = AwaiterFieldForState(stateNumber);
 
         if (Ctx.Runtime!.EventLoop.Hosted is { } hostedEventLoop)
             IL.Emit(OpCodes.Call, hostedEventLoop.PrepareAwait);
+
+        // Only an ordinary pending await needs a source for job registration.
+        // Keep the task awaiter field for GetResult on the single resumption.
+        LocalBuilder? job = null;
+        if (enqueue is not null)
+        {
+            job = IL.DeclareLocal(Ctx.Runtime.RequirePromise().JobAwaiterType);
+            var ready = IL.DefineLabel();
+            IL.Emit(OpCodes.Ldloca, job);
+            IL.Emit(OpCodes.Initobj, job.LocalType);
+            IL.Emit(OpCodes.Ldloc, enqueue);
+            IL.Emit(OpCodes.Brtrue, ready);
+            var source = IL.DeclareLocal(Types.TaskOfObject);
+            IL.Emit(OpCodes.Dup);
+            IL.Emit(OpCodes.Stloc, source);
+            IL.Emit(OpCodes.Ldloca, job);
+            IL.Emit(OpCodes.Ldloc, source);
+            IL.Emit(OpCodes.Stfld, Types.GetField(job.LocalType, "Source"));
+            IL.MarkLabel(ready);
+        }
 
         // 3. Get awaiter: task.GetAwaiter()
         IL.Emit(OpCodes.Call, AsyncBuilder.GetTaskGetAwaiterMethod());
@@ -215,17 +287,17 @@ public abstract partial class AsyncFunctionMoveNextEmitter
         {
             var suspend = IL.DefineLabel();
             IL.Emit(OpCodes.Br, suspend);
-            IL.MarkLabel(numeric);
+            IL.MarkLabel(numeric.Entry);
             IL.Emit(OpCodes.Ldarg_0);
             IL.Emit(OpCodes.Ldc_I4_1);
             IL.Emit(OpCodes.Stfld, _awaitingNumber!);
             IL.MarkLabel(suspend);
         }
-        EmitAwaitSuspension(stateNumber, awaiterField, enqueue, publicRoot, prepared.HasValue);
+        EmitAwaitSuspension(stateNumber, awaiterField, job, publicRoot, prepared.HasValue);
 
         IL.MarkLabel(continueLabel);
         var done = IL.DefineLabel();
-        if (prepared.HasValue)
+        if (prepared is { } numericResult)
         {
             var ordinary = IL.DefineLabel();
             IL.Emit(OpCodes.Ldarg_0);
@@ -234,10 +306,14 @@ public abstract partial class AsyncFunctionMoveNextEmitter
             IL.Emit(OpCodes.Ldarg_0);
             IL.Emit(OpCodes.Ldc_I4_0);
             IL.Emit(OpCodes.Stfld, _awaitingNumber!);
-            IL.Emit(OpCodes.Ldarg_0);
-            IL.Emit(OpCodes.Ldfld, _numericAwaiter!);
-            IL.Emit(OpCodes.Ldfld, Ctx.PrivateNumericAwait!.Fields.Value);
-            IL.Emit(OpCodes.Box, Types.Double);
+            EmitAwaitGetResult(() =>
+            {
+                IL.Emit(OpCodes.Ldarg_0);
+                IL.Emit(OpCodes.Ldfld, _numericAwaiter!);
+                var loop = Ctx.PrivateNumericAwait!;
+                IL.Emit(OpCodes.Call, numericResult.ReuseBox ? loop.GetBoxedResult : loop.GetResult);
+                if (!numericResult.ReuseBox) IL.Emit(OpCodes.Box, Types.Double);
+            });
             IL.Emit(OpCodes.Br, done);
             IL.MarkLabel(ordinary);
         }
@@ -263,7 +339,7 @@ public abstract partial class AsyncFunctionMoveNextEmitter
     protected void EmitFulfilledAwait() => EmitAwaitSuspension(NextAwaitState());
 
     private void EmitAwaitSuspension(int stateNumber, FieldBuilder? awaiter = null,
-        LocalBuilder? enqueue = null, LocalBuilder? publicRoot = null, bool allowNumeric = false)
+        LocalBuilder? job = null, LocalBuilder? publicRoot = null, bool allowNumeric = false)
     {
         IL.Emit(OpCodes.Ldarg_0);
         IL.Emit(OpCodes.Ldc_I4, stateNumber);
@@ -290,43 +366,13 @@ public abstract partial class AsyncFunctionMoveNextEmitter
             IL.Emit(OpCodes.Leave, AwaitExitLabel);
             IL.MarkLabel(ordinary);
         }
-        var queueJob = IL.DefineLabel();
-        if (enqueue is not null)
-        {
-            _needsPromiseJob ??= DefineStateMachineField("<>needsPromiseJob", Types.Boolean);
-            IL.Emit(OpCodes.Ldloc, enqueue);
-            IL.Emit(OpCodes.Brtrue, queueJob);
-            IL.Emit(OpCodes.Ldarg_0);
-            IL.Emit(OpCodes.Ldc_I4_1);
-            IL.Emit(OpCodes.Stfld, _needsPromiseJob);
-        }
-        if (awaiter is not null)
-        {
+        if (awaiter is not null && job is null)
             EmitTaskContinuation(awaiter, publicRoot);
-            IL.Emit(OpCodes.Leave, AwaitExitLabel);
-        }
-        if (awaiter is null || enqueue is not null)
-        {
-            IL.MarkLabel(queueJob);
-            EmitPromiseJob();
-            IL.Emit(OpCodes.Leave, AwaitExitLabel);
-        }
+        else
+            EmitPromiseJob(job);
+        IL.Emit(OpCodes.Leave, AwaitExitLabel);
 
         MarkAwaitResumeLabel(stateNumber);
-        if (enqueue is not null)
-        {
-            // Settlement may reenter MoveNext inline in then(resolve). Only
-            // enqueue here. The job restores the spills and observes GetResult.
-            var resumed = IL.DefineLabel();
-            IL.Emit(OpCodes.Ldarg_0);
-            IL.Emit(OpCodes.Ldfld, _needsPromiseJob!);
-            IL.Emit(OpCodes.Brfalse, resumed);
-            IL.Emit(OpCodes.Ldarg_0);
-            IL.Emit(OpCodes.Ldc_I4_0);
-            IL.Emit(OpCodes.Stfld, _needsPromiseJob!);
-            IL.Emit(OpCodes.Br, queueJob);
-            IL.MarkLabel(resumed);
-        }
         if (Ctx.DebugScope is { } debugScope && Ctx.CurrentMethod is { } currentMethod)
             debugScope.RecordAsyncStep(currentMethod, yieldOffset, IL.ILOffset);
         IL.Emit(OpCodes.Ldarg_0);
@@ -335,11 +381,14 @@ public abstract partial class AsyncFunctionMoveNextEmitter
         _helpers.RehydrateLiveSpillsAfterResume();
     }
 
-    private void EmitPromiseJob()
+    private void EmitPromiseJob(LocalBuilder? job)
     {
-        var job = IL.DeclareLocal(Ctx.Runtime!.RequirePromise().JobAwaiterType);
-        IL.Emit(OpCodes.Ldloca, job);
-        IL.Emit(OpCodes.Initobj, job.LocalType);
+        if (job is null)
+        {
+            job = IL.DeclareLocal(Ctx.Runtime!.RequirePromise().JobAwaiterType);
+            IL.Emit(OpCodes.Ldloca, job);
+            IL.Emit(OpCodes.Initobj, job.LocalType);
+        }
         IL.Emit(OpCodes.Ldarg_0);
         IL.Emit(OpCodes.Ldflda, AsyncBuilderField);
         IL.Emit(OpCodes.Ldloca, job);

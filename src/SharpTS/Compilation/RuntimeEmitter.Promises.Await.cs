@@ -23,17 +23,22 @@ public partial class RuntimeEmitter
         {
             // GetProperty's raw Task arm returns the intrinsic constructor
             // unless there is an own descriptor or an explicit prototype.
-            // Check both stores on every await, even for the same task.
+            // Once either store has seen a task, recheck both on every await.
+            var intrinsicTask = il.DefineLabel();
             var notTask = il.DefineLabel();
             il.Emit(OpCodes.Stloc, source);
             il.Emit(OpCodes.Ldloc, source);
             il.Emit(OpCodes.Brfalse, notTask);
+            il.Emit(OpCodes.Volatile);
+            il.Emit(OpCodes.Ldsfld, promise.MayHaveTaskMetadata);
+            il.Emit(OpCodes.Brfalse, intrinsicTask);
             il.Emit(OpCodes.Ldloc, source);
             il.Emit(OpCodes.Call, runtime.DescriptorStorage.HasPropertyDescriptors);
             il.Emit(OpCodes.Brtrue, nativePromiseLabel);
             il.Emit(OpCodes.Ldloc, source);
             il.Emit(OpCodes.Call, runtime.DescriptorStorage.HasPrototypeEntry);
             il.Emit(OpCodes.Brtrue, nativePromiseLabel);
+            il.MarkLabel(intrinsicTask);
             il.Emit(OpCodes.Ldloc, source);
             il.Emit(OpCodes.Br, normalizedLabel);
             il.MarkLabel(notTask);
@@ -55,7 +60,11 @@ public partial class RuntimeEmitter
         il.MarkLabel(primitive);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Call, EmitGenerics.MakeGenericMethod(typeof(Task).GetMethod("FromResult")!, _types.Object));
-        il.Emit(OpCodes.Br, normalizedLabel);
+        // A freshly resolved primitive has never had pending observers.
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Stind_I1);
+        il.Emit(OpCodes.Ret);
 
         il.MarkLabel(nativePromiseLabel);
         // Get constructor once, before choosing a fast path. A subclass may
@@ -85,24 +94,20 @@ public partial class RuntimeEmitter
         il.MarkLabel(normalizedLabel);
         // The async caller owns the reaction job, including for rejection.
         // Register handling before returning the source task. If settlement
-        // races registration, TaskAwaiter will still resume the caller once.
+        // races registration, the pending batch will still queue the job once.
         var alreadyFulfilled = il.DefineLabel();
         il.Emit(OpCodes.Dup);
         il.Emit(OpCodes.Callvirt, _types.GetPropertyGetter(_types.TaskOfObject, "IsCompletedSuccessfully"));
         il.Emit(OpCodes.Brtrue, alreadyFulfilled);
         il.Emit(OpCodes.Dup);
         il.Emit(OpCodes.Call, promise.NotifyPromiseRejectionHandler);
+        il.MarkLabel(alreadyFulfilled);
         il.Emit(OpCodes.Stloc, source);
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Ldloc, source);
-        il.Emit(OpCodes.Callvirt, _types.GetPropertyGetter(_types.TaskOfObject, "IsCompleted"));
+        il.Emit(OpCodes.Call, promise.CanEnqueueReaction);
         il.Emit(OpCodes.Stind_I1);
         il.Emit(OpCodes.Ldloc, source);
-        il.Emit(OpCodes.Ret);
-        il.MarkLabel(alreadyFulfilled);
-        il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Ldc_I4_1);
-        il.Emit(OpCodes.Stind_I1);
         il.Emit(OpCodes.Ret);
 
         // Generators, hosted awaits and iterator helpers consume a task which

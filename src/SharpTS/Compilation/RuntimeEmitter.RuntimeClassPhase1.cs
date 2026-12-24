@@ -72,13 +72,15 @@ public partial class RuntimeEmitter
         DefineCancellationCheck(typeBuilder, runtime.Cancellation);
 
         // EventEmitter capture and Promise reactions are emitted before the microtask
-        // infrastructure. Reserve the shared FIFO job-enqueue token now; its
-        // body is filled by EmitQueueMicrotaskMethod later in EmitRuntimeClass.
+        // infrastructure. Reserve both enqueue methods before emitting callers.
         runtime.Microtasks.QueuePromiseJob = typeBuilder.DefineMethod(
             "QueuePromiseJob",
             MethodAttributes.Public | MethodAttributes.Static,
             _types.Void,
             [typeof(Action)]);
+        runtime.Microtasks.QueueCapturedRejection = typeBuilder.DefineMethod(
+            "QueueCapturedRejection", MethodAttributes.Assembly | MethodAttributes.Static,
+            _types.Void, [typeof(Action)]);
         // Rejection reports are filled before the shared FIFO queue body.
         // Reserve the existing required queue-state query for that earlier caller.
         runtime.Microtasks.HasMicrotasks = typeBuilder.DefineMethod(

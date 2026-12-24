@@ -66,8 +66,8 @@ public sealed class PrivateNumericAwaitTests
 
         long shortRun = await Measure(10d);
         long longRun = await Measure(110d);
-        // Allow boxed results and loop updates, but no Task per iteration.
-        Assert.True(longRun - shortRun <= 100 * 96, $"Allocated {longRun - shortRun} B for 100 more awaits.");
+        // A fresh double box per repeated result would cost 24 bytes on x64/ARM64.
+        Assert.True(longRun - shortRun <= 100 * 16, $"Allocated {longRun - shortRun} B for 100 more awaits.");
     }
 
     [Fact]

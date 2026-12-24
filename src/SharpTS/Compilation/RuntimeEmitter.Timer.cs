@@ -699,7 +699,7 @@ public partial class RuntimeEmitter
     /// Queues a microtask to be executed at the end of the current task,
     /// before any macrotasks (setTimeout/setInterval callbacks).
     /// </summary>
-    private void EmitQueueMicrotaskMethod(TypeBuilder runtimeType, EmittedRuntime runtime)
+    private FieldBuilder EmitQueueMicrotaskMethod(TypeBuilder runtimeType, EmittedRuntime runtime)
     {
         var microtasks = runtime.Microtasks;
         // queueMicrotask callbacks and Promise reactions are the same FIFO class
@@ -707,14 +707,24 @@ public partial class RuntimeEmitter
         // continuations and guest $TSFunction callbacks cannot overtake one
         // another (#1440).
         var queueType = _types.MakeGenericType(_types.QueueOpen, typeof(Action));
+        // Serial Promise chains usually have just one runnable job. Keep
+        // the head of the FIFO directly and allocate a queue only for its tail.
+        // The ready flag indicates a pending job. The delegate can stay
+        // cached while the callback executes, even when the FIFO is empty.
+        var head = runtimeType.DefineField("_microtaskHead", typeof(Action),
+            FieldAttributes.Private | FieldAttributes.Static);
+        var occupied = runtimeType.DefineField("_microtaskHeadReady", _types.Boolean,
+            FieldAttributes.Private | FieldAttributes.Static);
         var microtaskQueueField = runtimeType.DefineField(
             "_microtaskQueue",
             queueType,
             FieldAttributes.Private | FieldAttributes.Static
         );
-        var microtaskDrainScheduledField = runtimeType.DefineField(
-            "_microtaskDrainScheduled",
-            _types.Boolean,
+        // Idle (0), scheduled (1), or running (2). Both nonzero states
+        // already have a drain and need no further event-loop marker.
+        var drainState = runtimeType.DefineField(
+            "_microtaskDrainState",
+            _types.Int32,
             FieldAttributes.Private | FieldAttributes.Static);
         var microtaskDrainActionField = runtimeType.DefineField(
             "_microtaskDrainAction",
@@ -760,30 +770,68 @@ public partial class RuntimeEmitter
         }
         closure.CreateType();
 
-        // Fill the predeclared raw Promise-job enqueue helper.
-        var enqueueMethod = EmitterTypeHelpers.ResolveMethod(
-            queueType, _types.GetMethod(_types.QueueOpen, "Enqueue")!);
+        // If a backlog exists, new jobs must join it even after the head
+        // has been consumed. Never move a queued job ahead of another one.
+        if (!_emitHosted)
+            microtasks.QueuePromiseJob.SetImplementationFlags(MethodImplAttributes.AggressiveInlining);
         var queueIl = microtasks.QueuePromiseJob.GetILGenerator();
         if (_emitHosted) EmitQueueHostedPromiseJob(queueIl, runtime.EventLoop.RequireHosted());
-        var queueReady = queueIl.DefineLabel();
+        var single = queueIl.DefineLabel();
+        var append = queueIl.DefineLabel();
+        var backlog = queueIl.DefineLabel();
         queueIl.Emit(OpCodes.Ldsfld, microtaskQueueField);
-        queueIl.Emit(OpCodes.Brtrue_S, queueReady);
-        var queueCtor = EmitterTypeHelpers.ResolveConstructor(
-            queueType, _types.GetConstructor(_types.QueueOpen, Type.EmptyTypes)!);
-        queueIl.Emit(OpCodes.Newobj, queueCtor);
+        queueIl.Emit(OpCodes.Brtrue_S, backlog);
+        queueIl.Emit(OpCodes.Ldsfld, occupied);
+        queueIl.Emit(OpCodes.Brfalse_S, single);
+        queueIl.Emit(OpCodes.Newobj, EmitterTypeHelpers.ResolveConstructor(
+            queueType, _types.GetConstructor(_types.QueueOpen, Type.EmptyTypes)!));
         queueIl.Emit(OpCodes.Stsfld, microtaskQueueField);
-        queueIl.MarkLabel(queueReady);
+        queueIl.Emit(OpCodes.Br_S, append);
+
+        queueIl.MarkLabel(backlog);
+        queueIl.Emit(OpCodes.Ldsfld, microtaskQueueField);
+        queueIl.Emit(OpCodes.Callvirt, EmitterTypeHelpers.ResolveMethod(
+            queueType, _types.GetProperty(_types.QueueOpen, "Count")!.GetGetMethod()!));
+        queueIl.Emit(OpCodes.Brtrue_S, append);
+        queueIl.Emit(OpCodes.Ldsfld, occupied);
+        queueIl.Emit(OpCodes.Brfalse_S, single);
+        queueIl.MarkLabel(append);
         queueIl.Emit(OpCodes.Ldsfld, microtaskQueueField);
         queueIl.Emit(OpCodes.Ldarg_0);
-        queueIl.Emit(OpCodes.Callvirt, enqueueMethod);
+        queueIl.Emit(OpCodes.Callvirt, EmitterTypeHelpers.ResolveMethod(
+            queueType, _types.GetMethod(_types.QueueOpen, "Enqueue")!));
+        queueIl.Emit(OpCodes.Ret);
+
+        // A serial reaction often requeues exactly the same delegate. Skip
+        // its reference write barrier but always schedule another FIFO turn.
+        queueIl.MarkLabel(single);
+        var same = queueIl.DefineLabel();
+        queueIl.Emit(OpCodes.Ldsfld, head);
+        queueIl.Emit(OpCodes.Ldarg_0);
+        queueIl.Emit(OpCodes.Beq_S, same);
+        queueIl.Emit(OpCodes.Ldarg_0);
+        queueIl.Emit(OpCodes.Stsfld, head);
+        queueIl.MarkLabel(same);
+        queueIl.Emit(OpCodes.Ldc_I4_1);
+        queueIl.Emit(OpCodes.Stsfld, occupied);
         if (!_emitHosted)
         {
+            // Publishing a batch of reactions needs just one drain marker.
+            // Keep marker creation and event-loop scheduling out of the hot
+            // enqueue path used by every subsequent job in the checkpoint.
+            var scheduleDrain = runtimeType.DefineMethod("ScheduleMicrotaskDrain",
+                MethodAttributes.Private | MethodAttributes.Static, _types.Void, Type.EmptyTypes);
             var drainAlreadyScheduled = queueIl.DefineLabel();
+            queueIl.Emit(OpCodes.Ldsfld, drainState);
+            queueIl.Emit(OpCodes.Brtrue_S, drainAlreadyScheduled);
+            queueIl.Emit(OpCodes.Call, scheduleDrain);
+            queueIl.MarkLabel(drainAlreadyScheduled);
+            queueIl.Emit(OpCodes.Ret);
+
+            queueIl = scheduleDrain.GetILGenerator();
             var drainActionReady = queueIl.DefineLabel();
-            queueIl.Emit(OpCodes.Ldsfld, microtaskDrainScheduledField);
-            queueIl.Emit(OpCodes.Brtrue, drainAlreadyScheduled);
             queueIl.Emit(OpCodes.Ldc_I4_1);
-            queueIl.Emit(OpCodes.Stsfld, microtaskDrainScheduledField);
+            queueIl.Emit(OpCodes.Stsfld, drainState);
             queueIl.Emit(OpCodes.Ldsfld, microtaskDrainActionField);
             queueIl.Emit(OpCodes.Brtrue, drainActionReady);
             queueIl.Emit(OpCodes.Ldnull);
@@ -795,7 +843,6 @@ public partial class RuntimeEmitter
             queueIl.Emit(OpCodes.Call, runtime.EventLoop.GetInstance);
             queueIl.Emit(OpCodes.Ldsfld, microtaskDrainActionField);
             queueIl.Emit(OpCodes.Callvirt, runtime.EventLoop.Schedule);
-            queueIl.MarkLabel(drainAlreadyScheduled);
         }
         queueIl.Emit(OpCodes.Ret);
 
@@ -825,26 +872,72 @@ public partial class RuntimeEmitter
         if (_features.UsesMicrotaskFunctionValues)
             EmitQueueMicrotaskValueAdapter(runtimeType, runtime);
 
-        // Emit ProcessMicrotasks method
+        var capturedRejections = EmitQueueCapturedRejection(runtimeType, runtime, queueType);
         EmitProcessMicrotasksMethod(
-            runtimeType,
             microtasks,
+            head,
+            occupied,
             microtaskQueueField,
-            microtaskDrainScheduledField,
+            drainState,
+            capturedRejections,
             queueType, runtime.Vm);
         if (runtime.Vm is not null)
             EmitVmAfterCheckpointQueue(runtimeType, runtime.RequireVm(), microtasks, queueType);
-        EmitHasMicrotasksMethod(microtasks, microtaskQueueField, queueType);
+        EmitHasMicrotasksMethod(microtasks, occupied, microtaskQueueField, queueType);
+        return drainState;
+    }
+
+    private FieldBuilder EmitQueueCapturedRejection(TypeBuilder runtimeType, EmittedRuntime runtime, Type queueType)
+    {
+        var queue = runtimeType.DefineField("_capturedRejections", queueType,
+            FieldAttributes.Private | FieldAttributes.Static);
+        var il = runtime.Microtasks.QueueCapturedRejection.GetILGenerator();
+        if (_emitHosted)
+        {
+            // A running host owns the checkpoint and drains its own Promise queue.
+            var standalone = il.DefineLabel();
+            il.Emit(OpCodes.Call, runtime.EventLoop.RequireHosted().GetRuntime);
+            il.Emit(OpCodes.Brfalse, standalone);
+            il.Emit(OpCodes.Call, runtime.EventLoop.GetInstance);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Callvirt, runtime.EventLoop.Schedule);
+            il.Emit(OpCodes.Ret);
+            il.MarkLabel(standalone);
+        }
+
+        // Called only from a Promise job. The active drain will visit this
+        // queue after all nested reactions, without posting another loop turn.
+        var ready = il.DefineLabel();
+        il.Emit(OpCodes.Ldsfld, queue);
+        il.Emit(OpCodes.Brtrue_S, ready);
+        il.Emit(OpCodes.Newobj, EmitterTypeHelpers.ResolveConstructor(
+            queueType, _types.GetConstructor(_types.QueueOpen, Type.EmptyTypes)!));
+        il.Emit(OpCodes.Stsfld, queue);
+        il.MarkLabel(ready);
+        il.Emit(OpCodes.Ldsfld, queue);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Callvirt, EmitterTypeHelpers.ResolveMethod(
+            queueType, _types.GetMethod(_types.QueueOpen, "Enqueue")!));
+        il.Emit(OpCodes.Ret);
+        return queue;
     }
 
     private void EmitHasMicrotasksMethod(
         EmittedMicrotaskRuntime microtasks,
+        FieldBuilder occupied,
         FieldBuilder microtaskQueueField,
         Type queueType)
     {
         var method = microtasks.HasMicrotasks;
 
         var il = method.GetILGenerator();
+        var checkQueue = il.DefineLabel();
+        il.Emit(OpCodes.Ldsfld, occupied);
+        il.Emit(OpCodes.Brfalse_S, checkQueue);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Ret);
+
+        il.MarkLabel(checkQueue);
         var none = il.DefineLabel();
         il.Emit(OpCodes.Ldsfld, microtaskQueueField);
         il.Emit(OpCodes.Brfalse, none);
@@ -865,10 +958,12 @@ public partial class RuntimeEmitter
     /// Processes all pending microtasks until the queue is empty.
     /// </summary>
     private void EmitProcessMicrotasksMethod(
-        TypeBuilder runtimeType,
         EmittedMicrotaskRuntime microtasks,
+        FieldBuilder head,
+        FieldBuilder occupied,
         FieldBuilder microtaskQueueField,
-        FieldBuilder microtaskDrainScheduledField,
+        FieldBuilder drainState,
+        FieldBuilder capturedRejections,
         Type queueType, EmittedVmRuntime? vm)
     {
         var method = microtasks.ProcessMicrotasks;
@@ -878,29 +973,47 @@ public partial class RuntimeEmitter
         var loopStartLabel = il.DefineLabel();
         var doneLabel = il.DefineLabel();
 
-        // Get generic methods for Queue<Action>
-        var queueOpenCountGetter = _types.GetProperty(_types.QueueOpen, "Count")!.GetGetMethod()!;
-        var countGetter = EmitterTypeHelpers.ResolveMethod(queueType, queueOpenCountGetter);
-        var queueOpenDequeue = _types.GetMethod(_types.QueueOpen, "Dequeue")!;
-        var dequeueMethod = EmitterTypeHelpers.ResolveMethod(queueType, queueOpenDequeue);
-
+        // A cooperative wait can explicitly pump the loop. Preserve an outer
+        // running drain (2), consuming any pending marker (1) on this entry.
+        var outerDrain = il.DeclareLocal(_types.Int32);
+        il.Emit(OpCodes.Ldsfld, drainState);
+        il.Emit(OpCodes.Ldc_I4_2);
+        il.Emit(OpCodes.And);
+        il.Emit(OpCodes.Stloc, outerDrain);
+        il.Emit(OpCodes.Ldc_I4_2);
+        il.Emit(OpCodes.Stsfld, drainState);
+        il.BeginExceptionBlock();
         var callbackLocal = il.DeclareLocal(typeof(Action));
-
+        var tail = il.DefineLabel();
+        var invoke = il.DefineLabel();
         il.MarkLabel(loopStartLabel);
+        il.Emit(OpCodes.Ldsfld, occupied);
+        il.Emit(OpCodes.Brfalse_S, tail);
+        il.Emit(OpCodes.Ldsfld, head);
+        il.Emit(OpCodes.Stloc, callbackLocal);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Stsfld, occupied);
+        il.Emit(OpCodes.Br_S, invoke);
 
-        // if (_microtaskQueue == null || _microtaskQueue.Count == 0) return;
+        il.MarkLabel(tail);
+        // Release the cached delegate on exit or transition to the backlog.
+        il.Emit(OpCodes.Ldnull);
+        il.Emit(OpCodes.Stsfld, head);
         il.Emit(OpCodes.Ldsfld, microtaskQueueField);
         il.Emit(OpCodes.Brfalse_S, doneLabel);
-
         il.Emit(OpCodes.Ldsfld, microtaskQueueField);
-        il.Emit(OpCodes.Callvirt, countGetter);
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Ble_S, doneLabel);
-
-        // callback = _microtaskQueue.Dequeue();
-        il.Emit(OpCodes.Ldsfld, microtaskQueueField);
-        il.Emit(OpCodes.Callvirt, dequeueMethod);
+        // Keep the common callback local out of the byref dequeue path.
+        var other = il.DeclareLocal(typeof(Action));
+        il.Emit(OpCodes.Ldloca, other);
+        il.Emit(OpCodes.Callvirt, EmitterTypeHelpers.ResolveMethod(
+            queueType, _types.GetMethod(_types.QueueOpen, "TryDequeue")!));
+        il.Emit(OpCodes.Brfalse_S, doneLabel);
+        il.Emit(OpCodes.Ldloc, other);
         il.Emit(OpCodes.Stloc, callbackLocal);
+        // A long serial chain can run before the next dequeue.
+        il.Emit(OpCodes.Ldnull);
+        il.Emit(OpCodes.Stloc, other);
+        il.MarkLabel(invoke);
 
         // try { callback.Invoke(); } catch { }
         il.BeginExceptionBlock();
@@ -917,8 +1030,37 @@ public partial class RuntimeEmitter
         il.MarkLabel(doneLabel);
         if (vm is not null)
             EmitVmAfterCheckpointBatch(il, vm, queueType, loopStartLabel);
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Stsfld, microtaskDrainScheduledField);
+
+        // Node delivers the whole capture batch before jobs queued by error
+        // handlers. Run outside the Promise job catch so unhandled errors
+        // escape, then revisit the microtask queue before the next due timer.
+        var finish = il.DefineLabel();
+        var dispatch = il.DefineLabel();
+        var count = EmitterTypeHelpers.ResolveMethod(
+            queueType, _types.GetProperty(_types.QueueOpen, "Count")!.GetGetMethod()!);
+        il.Emit(OpCodes.Ldsfld, capturedRejections);
+        il.Emit(OpCodes.Brfalse_S, finish);
+        // An explicit nested pump is still inside an outer Promise job.
+        // Leave errors to that checkpoint, outside its job exception handler.
+        il.Emit(OpCodes.Ldloc, outerDrain);
+        il.Emit(OpCodes.Brtrue_S, finish);
+        il.Emit(OpCodes.Ldsfld, capturedRejections);
+        il.Emit(OpCodes.Callvirt, count);
+        il.Emit(OpCodes.Brfalse_S, finish);
+        il.MarkLabel(dispatch);
+        il.Emit(OpCodes.Ldsfld, capturedRejections);
+        il.Emit(OpCodes.Callvirt, EmitterTypeHelpers.ResolveMethod(
+            queueType, _types.GetMethod(_types.QueueOpen, "Dequeue")!));
+        il.Emit(OpCodes.Callvirt, typeof(Action).GetMethod("Invoke")!);
+        il.Emit(OpCodes.Ldsfld, capturedRejections);
+        il.Emit(OpCodes.Callvirt, count);
+        il.Emit(OpCodes.Brtrue_S, dispatch);
+        il.Emit(OpCodes.Br, loopStartLabel);
+        il.MarkLabel(finish);
+        il.BeginFinallyBlock();
+        il.Emit(OpCodes.Ldloc, outerDrain);
+        il.Emit(OpCodes.Stsfld, drainState);
+        il.EndExceptionBlock();
         il.Emit(OpCodes.Ret);
     }
 
