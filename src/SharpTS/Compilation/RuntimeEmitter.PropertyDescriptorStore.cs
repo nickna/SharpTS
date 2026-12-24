@@ -11,7 +11,8 @@ namespace SharpTS.Compilation;
 public partial class RuntimeEmitter
 {
     private readonly record struct DescriptorKeyInputs(
-        Type FunctionType, MethodInfo GetMethodInfo, FieldInfo PropertyIdentityField, MethodInfo ForgetConstructorKey);
+        Type FunctionType, MethodInfo GetMethodInfo, FieldInfo PropertyIdentityField, MethodInfo ForgetConstructorKey,
+        FieldInfo? TaskMetadataFlag);
 
     /// <summary>
     /// Emits all property descriptor types: $FrozenSealedState, $PrototypeInfo,
@@ -339,7 +340,7 @@ public partial class RuntimeEmitter
         EmitPDSTryGetGetter(typeBuilder, storage, descriptorsField, descriptorsTryGet, descriptorsDictType, descriptorsDictTryGetValue, keys, undefinedType);
         EmitPDSTryGetSetter(typeBuilder, storage, descriptorsField, descriptorsTryGet, descriptorsDictType, descriptorsDictTryGetValue, keys, undefinedType);
         EmitPDSIsWritable(typeBuilder, storage, frozenSealedField, frozenSealedTryGet, descriptorsField, descriptorsTryGet, descriptorsDictType, descriptorsDictTryGetValue, keys);
-        EmitPDSSetPrototype(typeBuilder, storage, prototypeStoreField, prototypeGetOrCreate);
+        EmitPDSSetPrototype(typeBuilder, storage, prototypeStoreField, prototypeGetOrCreate, keys.TaskMetadataFlag);
         EmitPDSGetPrototype(typeBuilder, storage, prototypeStoreField, prototypeTryGet);
         EmitPDSHasPrototypeEntry(typeBuilder, storage, prototypeStoreField, prototypeTryGet);
         EmitPDSDefineProperty(typeBuilder, storage, descriptorsField, descriptorsGetOrCreate, descriptorsDictType, descriptorsDictSetItem, keys, own);
@@ -948,11 +949,28 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ret);
     }
 
+    // Await can skip both weak-table probes until the first write to a
+    // Task. Never reset this flag, even when a property is later deleted.
+    private void EmitMarkTaskMetadata(ILGenerator il, FieldInfo? flag)
+    {
+        if (flag is null || _emitHosted || _features.UsesPromisePrototypeMutation)
+            return;
+
+        var done = il.DefineLabel();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Isinst, _types.TaskOfObject);
+        il.Emit(OpCodes.Brfalse, done);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Volatile);
+        il.Emit(OpCodes.Stsfld, flag);
+        il.MarkLabel(done);
+    }
+
     /// <summary>
     /// Emits: public static void SetPrototype(object obj, object? proto)
     /// </summary>
     private void EmitPDSSetPrototype(TypeBuilder typeBuilder, EmittedDescriptorStorageRuntime storage,
-        FieldBuilder prototypeStoreField, MethodInfo getOrCreateValue)
+        FieldBuilder prototypeStoreField, MethodInfo getOrCreateValue, FieldInfo? taskMetadataFlag)
     {
         var method = typeBuilder.DefineMethod(
             "SetPrototype",
@@ -965,6 +983,7 @@ public partial class RuntimeEmitter
         var il = method.GetILGenerator();
         var infoLocal = il.DeclareLocal(storage.PrototypeInfoType);
 
+        EmitMarkTaskMetadata(il, taskMetadataFlag);
         // var info = _prototypeStore.GetOrCreateValue(obj);
         il.Emit(OpCodes.Ldsfld, prototypeStoreField);
         il.Emit(OpCodes.Ldarg_0);
@@ -1093,6 +1112,7 @@ public partial class RuntimeEmitter
         keyLocal = il.DeclareLocal(_types.Object);
         EmitNormalizePDSKey(il, keys, keyLocal);
 
+        EmitMarkTaskMetadata(il, keys.TaskMetadataFlag);
         // var descriptors = _descriptors.GetOrCreateValue(key);
         il.Emit(OpCodes.Ldsfld, descriptorsField);
         il.Emit(OpCodes.Ldloc, keyLocal);

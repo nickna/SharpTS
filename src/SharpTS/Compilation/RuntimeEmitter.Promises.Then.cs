@@ -21,7 +21,7 @@ public partial class RuntimeEmitter
             "GetResult", MethodAttributes.Public, typeof(void), Type.EmptyTypes);
         getResult.GetILGenerator().Emit(OpCodes.Ret);
 
-        var register = DefinePendingPromiseRegistration(moduleBuilder, runtime);
+        DefinePendingPromiseRegistration(moduleBuilder, runtime);
         var schedule = awaiter.DefineMethod("UnsafeOnCompleted",
             MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.Final |
                 MethodAttributes.HideBySig | MethodAttributes.NewSlot,
@@ -36,7 +36,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldfld, source);
         il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Call, register);
+        il.Emit(OpCodes.Call, runtime.RequirePromise().RegisterReaction);
         il.Emit(OpCodes.Ret);
         il.MarkLabel(immediate);
         il.Emit(OpCodes.Ldarg_1);
@@ -48,15 +48,16 @@ public partial class RuntimeEmitter
     // All reaction machines keep the source task until GetResult. A local
     // awaiter suffices for registration, including a race with completion.
     private void EmitReactionSuspension(ILGenerator il, Type machine, FieldBuilder builder,
-        FieldBuilder state, FieldBuilder promise, Type jobType, int resumeState, Label exit)
+        FieldBuilder state, FieldBuilder promise, EmittedPromiseRuntime reactions, int resumeState, Label exit)
     {
+        var jobType = reactions.JobAwaiterType;
         var job = il.DeclareLocal(jobType);
         var schedule = il.DefineLabel();
         il.Emit(OpCodes.Ldloca, job);
         il.Emit(OpCodes.Initobj, jobType);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldfld, promise);
-        il.Emit(OpCodes.Callvirt, _types.GetPropertyGetter(_types.TaskOfObject, "IsCompleted"));
+        il.Emit(OpCodes.Call, reactions.CanEnqueueReaction);
         il.Emit(OpCodes.Brtrue, schedule);
         il.Emit(OpCodes.Ldloca, job);
         il.Emit(OpCodes.Ldarg_0);
@@ -229,8 +230,7 @@ public partial class RuntimeEmitter
     /// </summary>
     private void EmitPromiseThenMoveNext(
         PromiseThenStateMachine sm,
-        EmittedRuntime runtime,
-        Type promiseJobAwaiterType)
+        EmittedRuntime runtime)
     {
         var il = sm.MoveNextMethod.GetILGenerator();
         var awaiterType = typeof(TaskAwaiter<object?>);
@@ -273,7 +273,7 @@ public partial class RuntimeEmitter
         il.MarkLabel(notRejectionFlattenResumeLabel);
 
         EmitReactionSuspension(il, sm.Type, sm.BuilderField, sm.StateField, sm.PromiseField,
-            promiseJobAwaiterType, 3, returnLabel);
+            runtime.RequirePromise(), 3, returnLabel);
         var awaitMethod = EmitGenerics.MakeGenericMethod(_types.GetMethods(sm.BuilderType, BindingFlags.Public | BindingFlags.Instance)
             .First(m => m.Name == "AwaitUnsafeOnCompleted" && m.IsGenericMethod), awaiterType, sm.Type);
 
@@ -775,7 +775,7 @@ public partial class RuntimeEmitter
 
     private void EmitPrimitivePromiseThenMoveNext(
         PrimitivePromiseThenStateMachine sm,
-        Type promiseJobAwaiterType,
+        EmittedRuntime runtime,
         MethodInfo handlerInvoke,
         bool unboxInput,
         bool boxResult)
@@ -795,7 +795,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Beq, jobResumeLabel);
 
         EmitReactionSuspension(il, sm.Type, sm.BuilderField, sm.StateField, sm.PromiseField,
-            promiseJobAwaiterType, 1, returnLabel);
+            runtime.RequirePromise(), 1, returnLabel);
 
         il.MarkLabel(jobResumeLabel);
         il.Emit(OpCodes.Ldarg_0);
@@ -847,8 +847,7 @@ public partial class RuntimeEmitter
     /// </summary>
     private void EmitPrimitivePromiseThenWithRejectionMoveNext(
         PrimitivePromiseThenStateMachine sm,
-        EmittedRuntime runtime,
-        Type promiseJobAwaiterType)
+        EmittedRuntime runtime)
     {
         var il = sm.MoveNextMethod.GetILGenerator();
         var valueLocal = il.DeclareLocal(typeof(object));
@@ -868,7 +867,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Beq, jobResumeLabel);
 
         EmitReactionSuspension(il, sm.Type, sm.BuilderField, sm.StateField, sm.PromiseField,
-            promiseJobAwaiterType, 1, returnLabel);
+            runtime.RequirePromise(), 1, returnLabel);
 
         il.MarkLabel(jobResumeLabel);
         il.Emit(OpCodes.Ldarg_0);

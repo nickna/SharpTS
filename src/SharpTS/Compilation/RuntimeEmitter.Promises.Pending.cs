@@ -9,7 +9,7 @@ public partial class RuntimeEmitter
     // TaskAwaiter can inline just the first of several continuations and post
     // the rest to later event-loop turns (#4284). Attach one completion per
     // source and publish its observers together, in registration order.
-    private MethodBuilder DefinePendingPromiseRegistration(ModuleBuilder module, EmittedRuntime runtime)
+    private void DefinePendingPromiseRegistration(ModuleBuilder module, EmittedRuntime runtime)
     {
         var batch = EmitTypeDefinitions.DefineType(module, "$PendingPromiseReactions",
             TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit, _types.Object);
@@ -18,22 +18,13 @@ public partial class RuntimeEmitter
         var jobs = batch.DefineField("_others", typeof(Queue<Action>), FieldAttributes.Private);
         var publish = batch.DefineField("_publish", typeof(Action), FieldAttributes.Private | FieldAttributes.InitOnly);
         var table = batch.DefineField("s_overflow", typeof(ConditionalWeakTable<object, object>), FieldAttributes.Static | FieldAttributes.Private);
-        var slots = batch.DefineField("s_slots", typeof(WeakReference[]),
+        var slots = batch.DefineField("s_slots", _types.MakeArrayType(_types.WeakReferenceObject),
             FieldAttributes.Static | FieldAttributes.Private | FieldAttributes.InitOnly);
         var il = batch.DefineTypeInitializer().GetILGenerator();
         // Most loops have only a few outstanding sources. Reuse their batches
         // without a dependent handle allocation on every serial await.
-        const int slotCount = 4;
-        il.Emit(OpCodes.Ldc_I4, slotCount);
-        il.Emit(OpCodes.Newarr, typeof(WeakReference));
-        for (int i = 0; i < slotCount; i++)
-        {
-            il.Emit(OpCodes.Dup);
-            il.Emit(OpCodes.Ldc_I4, i);
-            il.Emit(OpCodes.Ldnull);
-            il.Emit(OpCodes.Newobj, typeof(WeakReference).GetConstructor([_types.Object])!);
-            il.Emit(OpCodes.Stelem_Ref);
-        }
+        il.Emit(OpCodes.Ldc_I4_4);
+        il.Emit(OpCodes.Newarr, _types.WeakReferenceObject);
         il.Emit(OpCodes.Stsfld, slots);
         var external = DefineExternalPromiseRegistration(batch, runtime, il);
         il.Emit(OpCodes.Ret);
@@ -110,6 +101,7 @@ public partial class RuntimeEmitter
         var append = il.DefineLabel();
         var find = DefineReactionLookup(batch, ctor, source, slots, table);
         il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldc_I4_1);
         il.Emit(OpCodes.Call, find);
         il.Emit(OpCodes.Stloc, current);
         il.Emit(OpCodes.Ldloc, current);
@@ -148,20 +140,52 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Callvirt, typeof(Queue<Action>).GetMethod("Enqueue")!);
         il.Emit(OpCodes.Ret);
+        runtime.RequirePromise().RegisterReaction = register;
+        runtime.RequirePromise().CanEnqueueReaction = DefineCanEnqueueReaction(batch, runtime, find);
         batch.CreateType();
-        return register;
+    }
+
+    // A worker can settle the task before the loop receives its Publish
+    // callback (#4286). Until then even a completed task must join its batch.
+    private MethodBuilder DefineCanEnqueueReaction(TypeBuilder batch, EmittedRuntime runtime, MethodBuilder find)
+    {
+        var canEnqueue = batch.DefineMethod("CanEnqueueReaction", MethodAttributes.Assembly | MethodAttributes.Static,
+            _types.Boolean, [_types.TaskOfObject]);
+        canEnqueue.SetImplementationFlags(MethodImplAttributes.AggressiveInlining);
+        var il = canEnqueue.GetILGenerator();
+        var completed = il.DefineLabel();
+        var immediate = il.DefineLabel();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Callvirt, _types.GetPropertyGetter(_types.TaskOfObject, "IsCompleted"));
+        il.Emit(OpCodes.Brtrue, completed);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Ret);
+        il.MarkLabel(completed);
+        il.Emit(OpCodes.Call, typeof(SynchronizationContext).GetProperty("Current")!.GetGetMethod()!);
+        il.Emit(OpCodes.Isinst, runtime.EventLoop.SyncContextCtor.DeclaringType!);
+        il.Emit(OpCodes.Brfalse, immediate);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Call, find);
+        il.Emit(OpCodes.Ldnull);
+        il.Emit(OpCodes.Ceq);
+        il.Emit(OpCodes.Ret);
+        il.MarkLabel(immediate);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Ret);
+        return canEnqueue;
     }
 
     private MethodBuilder DefineReactionLookup(TypeBuilder batch, ConstructorBuilder ctor,
         FieldBuilder source, FieldBuilder slots, FieldBuilder table)
     {
         var find = batch.DefineMethod("Find", MethodAttributes.Private | MethodAttributes.Static,
-            batch, [_types.TaskOfObject]);
+            batch, [_types.TaskOfObject, _types.Boolean]);
         var il = find.GetILGenerator();
         var index = il.DeclareLocal(typeof(int));
-        var free = il.DeclareLocal(typeof(WeakReference));
+        var free = il.DeclareLocal(_types.WeakReferenceObject);
         var idle = il.DeclareLocal(batch);
-        var slot = il.DeclareLocal(typeof(WeakReference));
+        var slot = il.DeclareLocal(_types.WeakReferenceObject);
         var candidate = il.DeclareLocal(batch);
         var existing = il.DeclareLocal(_types.Object);
         var scan = il.DefineLabel();
@@ -169,6 +193,7 @@ public partial class RuntimeEmitter
         var next = il.DefineLabel();
         var reserve = il.DefineLabel();
         var overflow = il.DefineLabel();
+        var checkTable = il.DefineLabel();
         var found = il.DefineLabel();
 
         // Prefer a drained batch over allocating in a vacant weak slot.
@@ -178,11 +203,15 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldelem_Ref);
         il.Emit(OpCodes.Stloc, slot);
         il.Emit(OpCodes.Ldloc, slot);
-        il.Emit(OpCodes.Callvirt, typeof(WeakReference).GetProperty("Target")!.GetGetMethod()!);
+        // Slots are allocated consecutively. A null slot ends the search.
+        il.Emit(OpCodes.Brfalse, checkTable);
+        il.Emit(OpCodes.Ldloc, slot);
+        il.Emit(OpCodes.Ldloca, existing);
+        il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.WeakReferenceObject, "TryGetTarget", [_types.Object.MakeByRefType()]));
+        il.Emit(OpCodes.Brfalse, vacant);
+        il.Emit(OpCodes.Ldloc, existing);
         il.Emit(OpCodes.Castclass, batch);
         il.Emit(OpCodes.Stloc, candidate);
-        il.Emit(OpCodes.Ldloc, candidate);
-        il.Emit(OpCodes.Brfalse, vacant);
         il.Emit(OpCodes.Ldloc, candidate);
         il.Emit(OpCodes.Ldfld, source);
         il.Emit(OpCodes.Ldarg_0);
@@ -207,6 +236,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Conv_I4);
         il.Emit(OpCodes.Blt, scan);
 
+        il.MarkLabel(checkTable);
         // A slot may have become free since this source's first observer.
         // Check the overflow table before claiming it.
         il.Emit(OpCodes.Ldsfld, table);
@@ -221,6 +251,13 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ret);
 
         il.MarkLabel(reserve);
+        // Completed sources only probe. A miss must not create a batch.
+        var create = il.DefineLabel();
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Brtrue, create);
+        il.Emit(OpCodes.Ldnull);
+        il.Emit(OpCodes.Ret);
+        il.MarkLabel(create);
         il.Emit(OpCodes.Ldloc, idle);
         il.Emit(OpCodes.Stloc, candidate);
         il.Emit(OpCodes.Ldloc, candidate);
@@ -228,10 +265,21 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Newobj, ctor);
         il.Emit(OpCodes.Stloc, candidate);
         il.Emit(OpCodes.Ldloc, free);
-        il.Emit(OpCodes.Brfalse, overflow);
+        var allocateSlot = il.DefineLabel();
+        il.Emit(OpCodes.Brfalse, allocateSlot);
         il.Emit(OpCodes.Ldloc, free);
         il.Emit(OpCodes.Ldloc, candidate);
-        il.Emit(OpCodes.Callvirt, typeof(WeakReference).GetProperty("Target")!.GetSetMethod()!);
+        il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.WeakReferenceObject, "SetTarget", [_types.Object]));
+        il.Emit(OpCodes.Br, found);
+
+        il.MarkLabel(allocateSlot);
+        il.Emit(OpCodes.Ldloc, slot);
+        il.Emit(OpCodes.Brtrue, overflow);
+        il.Emit(OpCodes.Ldsfld, slots);
+        il.Emit(OpCodes.Ldloc, index);
+        il.Emit(OpCodes.Ldloc, candidate);
+        il.Emit(OpCodes.Newobj, _types.GetConstructor(_types.WeakReferenceObject, [_types.Object]));
+        il.Emit(OpCodes.Stelem_Ref);
         il.Emit(OpCodes.Br, found);
 
         il.MarkLabel(overflow);

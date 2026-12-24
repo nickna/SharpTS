@@ -116,7 +116,6 @@ public partial class RuntimeEmitter
 
         il = suspend.GetILGenerator();
         var completed = il.DeclareLocal(_types.Boolean);
-        var awaiter = il.DeclareLocal(awaiterType);
         var wait = il.DefineLabel();
         Set(state, () => il.Emit(OpCodes.Ldarg_2));
         Set(pending, () =>
@@ -132,13 +131,8 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ret);
         il.MarkLabel(wait);
         Load(pending);
-        il.Emit(OpCodes.Callvirt, getAwaiter);
-        il.Emit(OpCodes.Stloc, awaiter);
-        il.Emit(OpCodes.Ldloca, awaiter);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldftn, enqueue);
-        il.Emit(OpCodes.Newobj, actionCtor);
-        il.Emit(OpCodes.Call, _types.GetMethod(awaiterType, "OnCompleted", typeof(Action)));
+        Load(resume);
+        il.Emit(OpCodes.Call, promise.RegisterReaction);
         il.Emit(OpCodes.Ret);
 
         il = run.GetILGenerator();
