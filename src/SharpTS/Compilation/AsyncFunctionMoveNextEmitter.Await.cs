@@ -67,10 +67,8 @@ public abstract partial class AsyncFunctionMoveNextEmitter
 
     protected override void EmitAwait(Expr.Await a)
     {
-        if (a.Expression is Expr.Call { Optional: false, PreparedEvalStatements: null,
-                IsCapturedIntrinsicEval: false, Callee: Expr.Variable empty, Arguments.Count: 0 } &&
-            Ctx.CanAwaitLiteralNull != null && !Resolver.HasVariable(empty.Name.Lexeme) &&
-            !BlockScopeRenames.ContainsKey(empty) && Ctx.CanAwaitLiteralNull(empty))
+        if (a.Expression is Expr.Call { Callee: Expr.Variable empty } &&
+            !BlockScopeRenames.ContainsKey(empty) && ResolvePureAsyncCall(a.Expression) is { Value: null })
         {
             // Only the caller's await can observe this fully resolved call.
             // Keep its FIFO turn. An escaping call still creates its own task.

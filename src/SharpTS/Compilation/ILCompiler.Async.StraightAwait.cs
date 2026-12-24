@@ -33,13 +33,17 @@ public partial class ILCompiler
         return (stub, function);
     }
 
-    // A literal body and empty parameter list exclude observable work before
-    // fulfillment. Only a direct await can discard the identity of this call.
-    private bool CanAwaitLiteralNull(CompilationContext ctx, Expr.Variable callee) =>
+    // No parameters, effects, thenable assimilation or jobs. Each invocation
+    // still produces a fresh identity whenever the result can escape.
+    private Expr.Literal? ResolvePureAsyncLiteral(CompilationContext ctx, Expr.Variable callee) =>
         ResolveStableAwaitTarget(ctx, callee) is { } target &&
-        target.Function.Parameters.Count == 0 && target.Stub.GetParameters().Length == 0 &&
-        target.Function.Decorators is not { Count: > 0 } &&
-        target.Function.Body is [Stmt.Return { Value: Expr.Literal { Value: null } }];
+        target.Stub.GetParameters().Length == 0 ? PureAsyncLiteral(target.Function) : null;
+
+    private static Expr.Literal? PureAsyncLiteral(Stmt.Function function) =>
+        function.Parameters.Count == 0 && function.Decorators is not { Count: > 0 } &&
+        function.TypeParams is not { Count: > 0 } &&
+        function.Body is [Stmt.Return { Value: Expr.Literal { Value: null or bool or double or string } literal }]
+            ? literal : null;
 
     private (MethodBuilder Stub, MethodBuilder Prepare)? ResolveDirectAwait(
         CompilationContext ctx, Expr.Variable callee)

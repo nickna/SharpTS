@@ -640,63 +640,35 @@ public static class PromiseBuiltIns
         object? value;
         try
         {
-            value = await promise.GetValueAsync();
+            // Register the input reaction exactly like await. The handler and
+            // settlement of its result share that FIFO job. Posting settlement
+            // separately would let later awaits overtake the next chain link.
+            value = await interpreter.QueueNativeAwait(promise.GetValueAsync());
         }
         catch (SharpTSPromiseRejectedException ex)
         {
-            if (onRejected != null)
-            {
-                return await interpreter.QueuePromiseReaction(
-                    () => InvokeHandler(onRejected, ex.Reason, interpreter));
-            }
-
-            // No onRejected callback - re-throw to propagate rejection
-            return await interpreter.QueuePromiseReaction(
-                () => Task.FromException<object?>(ex));
+            if (onRejected == null) throw;
+            return await InvokeHandler(onRejected, ex.Reason, interpreter);
         }
         catch (Exceptions.ThrowException ex)
         {
-            if (onRejected != null)
-            {
-                return await interpreter.QueuePromiseReaction(
-                    () => InvokeHandler(onRejected, ex.Value, interpreter));
-            }
-            return await interpreter.QueuePromiseReaction(
-                () => Task.FromException<object?>(
-                    new SharpTSPromiseRejectedException(ex.Value)));
+            if (onRejected == null) throw new SharpTSPromiseRejectedException(ex.Value);
+            return await InvokeHandler(onRejected, ex.Value, interpreter);
         }
         catch (AggregateException aggEx) when (aggEx.InnerException is SharpTSPromiseRejectedException rejEx)
         {
-            if (onRejected != null)
-            {
-                return await interpreter.QueuePromiseReaction(
-                    () => InvokeHandler(onRejected, rejEx.Reason, interpreter));
-            }
-            return await interpreter.QueuePromiseReaction(
-                () => Task.FromException<object?>(rejEx));
+            if (onRejected == null) throw rejEx;
+            return await InvokeHandler(onRejected, rejEx.Reason, interpreter);
         }
         catch (Exception ex)
         {
             object? reason = ExtractRejectionReason(ex);
-            if (onRejected != null)
-            {
-                return await interpreter.QueuePromiseReaction(
-                    () => InvokeHandler(onRejected, reason, interpreter));
-            }
-            return await interpreter.QueuePromiseReaction(
-                () => Task.FromException<object?>(
-                    new SharpTSPromiseRejectedException(reason)));
+            if (onRejected == null) throw new SharpTSPromiseRejectedException(reason);
+            return await InvokeHandler(onRejected, reason, interpreter);
         }
 
         // Fulfilled: call onFulfilled (its throw rejects the output promise)
-        if (onFulfilled != null)
-        {
-            return await interpreter.QueuePromiseReaction(
-                () => InvokeHandler(onFulfilled, value, interpreter));
-        }
-
-        // No onFulfilled callback - pass through value
-        return await interpreter.QueuePromiseReaction(() => Task.FromResult(value));
+        return onFulfilled == null ? value : await InvokeHandler(onFulfilled, value, interpreter);
     }
 
     /// <summary>

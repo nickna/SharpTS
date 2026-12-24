@@ -62,6 +62,19 @@ public partial class AsyncMoveNextEmitter
 
     protected override void EmitConditionCheck(Expr condition)
     {
+        // A literal null has no effects and can be loaded after a suspension.
+        // Compare the actual result by reference, keeping undefined distinct.
+        if (condition is Expr.Binary { Operator.Type: TokenType.EQUAL_EQUAL_EQUAL or TokenType.BANG_EQUAL_EQUAL } test &&
+            (test.Left is Expr.Literal { Value: null } || test.Right is Expr.Literal { Value: null }))
+        {
+            EmitExpression(test.Left is Expr.Literal { Value: null } ? test.Right : test.Left);
+            EnsureBoxed();
+            IL.Emit(OpCodes.Ldnull);
+            IL.Emit(test.Operator.Type == TokenType.EQUAL_EQUAL_EQUAL ? OpCodes.Ceq : OpCodes.Cgt_Un);
+            SetStackType(StackType.Boolean);
+            return;
+        }
+
         if (condition is not Expr.Binary { Operator.Type: TokenType.LESS,
                 Left: Expr.Variable index, Right: Expr.Variable bound } ||
             !IsNativeCounter(index))

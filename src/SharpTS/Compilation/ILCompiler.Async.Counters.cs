@@ -40,6 +40,7 @@ public partial class ILCompiler
 
         // Fields are keyed by storage name. Sibling blocks, another loop or an
         // out-of-scope read of a same-named outer binding could share that key.
+        string? counter = null;
         foreach (var statement in body)
         {
             if (ReferenceEquals(statement, loop)) continue;
@@ -54,14 +55,44 @@ public partial class ILCompiler
 
         // Only a value may cross the call boundary. No assignment, closure,
         // eval or second update can change the binding during suspension.
-        var single = loop.Body is Stmt.Block { Statements: [var only] } ? only : loop.Body;
-        if (single is not Stmt.Expression { Expr: Expr.Assign
-            { IsVarRedeclaration: false, IsLexicalInitialization: false } update } ||
-            update.Name.Lexeme == name || update.Name.Lexeme == bound.Name.Lexeme)
-            return null;
-        var value = update.Value is Expr.Binary
-            { Operator.Type: TokenType.PLUS, Left: Expr.Variable left } sum && left.Name.Lexeme == update.Name.Lexeme
-            ? sum.Right : update.Value;
+        var single = SingleStatement(loop.Body);
+        Expr value;
+        if (single is Stmt.If { ElseBranch: null } test)
+        {
+            // A conditional tally stays numeric when its only write after
+            // initialization is ++. Keep the test and await in the normal emitter.
+            if (body is not [Stmt.Var { IsVar: false, IsSourceConst: false, IsDeclare: false,
+                    TypeAnnotation: null or "number", Initializer: Expr.Literal { Value: double } } local,
+                    Stmt.For, Stmt.Return { Value: Expr.Variable result }] ||
+                SingleStatement(test.ThenBranch) is not Stmt.Expression { Expr: Expr.PostfixIncrement
+                    { Operator.Type: TokenType.PLUS_PLUS, Operand: Expr.Variable target } } ||
+                types.GetValueBinding(local.Name) is not { } tally ||
+                types.GetValueBinding(target.Name) != tally || types.GetValueBinding(result.Name) != tally ||
+                !closures.IsUncapturedFunctionBinding(target, tally, types))
+                return null;
+            counter = local.Name.Lexeme;
+            if (counter == "arguments" || counter == name || !analysis.HoistedLocals.Contains(counter) ||
+                analysis.HoistedParameters.Contains(counter))
+                return null;
+
+            value = test.Condition switch
+            {
+                Expr.Binary { Right: Expr.Literal } comparison => comparison.Left,
+                Expr.Binary { Left: Expr.Literal } comparison => comparison.Right,
+                _ => test.Condition
+            };
+            while (value is Expr.Grouping group) value = group.Expression;
+        }
+        else
+        {
+            if (single is not Stmt.Expression { Expr: Expr.Assign
+                { IsVarRedeclaration: false, IsLexicalInitialization: false } update } ||
+                update.Name.Lexeme == name || update.Name.Lexeme == bound.Name.Lexeme)
+                return null;
+            value = update.Value is Expr.Binary
+                { Operator.Type: TokenType.PLUS, Left: Expr.Variable left } sum && left.Name.Lexeme == update.Name.Lexeme
+                ? sum.Right : update.Value;
+        }
         if (value is not Expr.Await { Expression: var operand } ||
             !(Independent(operand) ||
                 operand is Expr.Variable read && types.GetValueBinding(read.Name) == binding ||
@@ -69,12 +100,16 @@ public partial class ILCompiler
                 SafeCall(call) && types.GetValueBinding(argument.Name) == binding))
             return null;
 
-        return new Dictionary<string, Type> { [name] = _types.Double };
+        var fields = new Dictionary<string, Type> { [name] = _types.Double };
+        if (counter != null) fields.Add(counter, _types.Double);
+        return fields;
+
+        static Stmt SingleStatement(Stmt body) => body is Stmt.Block { Statements: [var only] } ? only : body;
 
         bool Independent(Expr? expression) => expression switch
         {
             null or Expr.Literal => true,
-            Expr.Variable variable => variable.Name.Lexeme != name,
+            Expr.Variable variable => variable.Name.Lexeme != name && variable.Name.Lexeme != counter,
             Expr.Call call => SafeCall(call) && call.Arguments.TrueForAll(arg => arg is Expr.Literal),
             _ => false
         };
@@ -82,8 +117,8 @@ public partial class ILCompiler
         bool SafeCall(Expr.Call call) => !call.Optional && call.PreparedEvalStatements == null &&
             !call.IsCapturedIntrinsicEval && call.Callee switch
             {
-                Expr.Variable callee => callee.Name.Lexeme != name && callee.Name.Lexeme != "eval",
-                Expr.Get { Optional: false, Object: Expr.Variable receiver } => receiver.Name.Lexeme != name,
+                Expr.Variable callee => callee.Name.Lexeme != "eval" && Independent(callee),
+                Expr.Get { Optional: false, Object: Expr.Variable receiver } => Independent(receiver),
                 _ => false
             };
     }

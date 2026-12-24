@@ -19,6 +19,21 @@ namespace SharpTS.Tests.SharedTests;
 public class NullishEqualityFastPathTests
 {
     [Theory, ModeData]
+    public void NullishReturnTypesStillEvaluateBothOperands(ExecutionMode mode)
+    {
+        const string source = """
+            function nil(): null { console.log("null"); return null; }
+            function missing(): undefined { console.log("undefined"); return undefined; }
+            function value(): any { console.log("value"); return 1; }
+            console.log(nil() === value());
+            console.log(value() != missing());
+            console.log(missing() == null, undefined !== nil());
+            """;
+        Assert.Equal("null\nvalue\nfalse\nvalue\nundefined\ntrue\nundefined\nnull\ntrue true\n",
+            TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
     public void StrictNull_DistinguishesUndefined(ExecutionMode mode)
     {
         var source = """

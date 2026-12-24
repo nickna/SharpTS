@@ -318,9 +318,9 @@ public partial class Interpreter
         return RuntimeValue.FromBoxed(await AwaitPreservingEnvironment(completion.Task));
     }
 
-    private InterpreterSynchronizationContext? _nativeAwaitRegistrationContext;
+    private TaskScheduler? _nativeReactionScheduler;
 
-    private Task<object?> QueueNativeAwait(Task<object?> task)
+    internal Task<object?> QueueNativeAwait(Task<object?> task)
     {
         // A native Await reaction becomes eligible only when its input settles.
         // Queue it behind existing jobs even when settlement happens inside a
@@ -337,23 +337,18 @@ public partial class Interpreter
 
     private void RegisterNativeTaskContinuation(Task<object?> task, Action continuation)
     {
-        // A task with RunContinuationsAsynchronously can delay a default-
-        // scheduler continuation until after the loop observes quiescence.
-        // A separate registration context targets the same owner queue but
-        // is never current while jobs run. This also forces Post when an
-        // ordinary task settles inside an owner job, preserving one queued
-        // Await reaction instead of resuming inside its producer.
-        var previousContext = InstallEventLoopSyncContext();
-        try
+        // Task can defer the first awaiter until after posting the others.
+        // Register each reaction as an asynchronous continuation on the same
+        // owner scheduler. This posts even for same-thread settlement, without
+        // a thread-pool hop that could outlive the microtask checkpoint.
+        if (_nativeReactionScheduler == null)
         {
-            _nativeAwaitRegistrationContext ??= new InterpreterSynchronizationContext(EnqueuePromiseJob);
-            SynchronizationContext.SetSynchronizationContext(_nativeAwaitRegistrationContext);
-            task.GetAwaiter().OnCompleted(continuation);
+            var previousContext = InstallEventLoopSyncContext();
+            try { _nativeReactionScheduler = TaskScheduler.FromCurrentSynchronizationContext(); }
+            finally { SynchronizationContext.SetSynchronizationContext(previousContext); }
         }
-        finally
-        {
-            SynchronizationContext.SetSynchronizationContext(previousContext);
-        }
+        _ = task.ContinueWith(static (_, state) => ((Action)state!)(), continuation,
+            CancellationToken.None, TaskContinuationOptions.HideScheduler, _nativeReactionScheduler);
     }
 
     /// <summary>
