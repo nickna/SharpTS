@@ -1,5 +1,6 @@
 using System.Reflection.Emit;
 using SharpTS.Parsing;
+using SharpTS.TypeSystem;
 using static SharpTS.Parsing.Expr;
 
 namespace SharpTS.Compilation;
@@ -12,6 +13,16 @@ public partial class CompilationContext
 
     // Closure analyzer for detecting captured variables
     public ClosureAnalyzer? ClosureAnalyzer { get; set; }
+
+    internal IReadOnlyDictionary<FieldBuilder, BindingSymbol>? PromiseArrayBindings { get; init; }
+    internal PublishedPromiseArray? PublishedPromiseArray { get; init; }
+
+    internal void EmitCapturedTopLevelLoad(ILGenerator il, FieldBuilder field)
+    {
+        il.Emit(OpCodes.Ldfld, field);
+        if (PublishedPromiseArray is { } publication && PromiseArrayBindings?.ContainsKey(field) == true)
+            il.Emit(OpCodes.Call, publication.Read);
+    }
 
     // Valid only in the arithmetic expression of a proven numeric Promise handler.
     internal bool NumericPromiseArithmetic { get; set; }

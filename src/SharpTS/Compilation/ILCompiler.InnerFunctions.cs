@@ -1264,7 +1264,7 @@ public partial class ILCompiler
                     il.Emit(OpCodes.Ldsfld, ctx.EntryPointDisplayClassStaticField);
                 else
                     il.Emit(OpCodes.Ldnull);
-                il.Emit(OpCodes.Ldfld, epField);
+                ctx.EmitCapturedTopLevelLoad(il, epField);
             }
             else if (ctx.CapturedFunctionLocals?.Contains(capturedVar) == true &&
                      ctx.FunctionDisplayClassFields?.TryGetValue(capturedVar, out var funcField) == true)

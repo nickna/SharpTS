@@ -129,7 +129,7 @@ public partial class AsyncArrowMoveNextEmitter
         {
             _ctx.EmitTopLevelLexicalTdzCheck(_il, name);
             _il.Emit(OpCodes.Ldsfld, _ctx.EntryPointDisplayClassStaticField);
-            _il.Emit(OpCodes.Ldfld, entryPointField);
+            _ctx.EmitCapturedTopLevelLoad(_il, entryPointField);
             SetStackUnknown();
             return;
         }

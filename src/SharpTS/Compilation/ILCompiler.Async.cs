@@ -40,7 +40,9 @@ public partial class ILCompiler
             var stub = DefinePrimitiveAsyncStub(funcStmt, qualifiedFunctionName);
             _async.Functions[qualifiedFunctionName] = funcStmt;
             _async.Analyses[qualifiedFunctionName] = analysis;
-            EmitFreshNullTask(stub.GetILGenerator());
+            var il = stub.GetILGenerator();
+            EmitFreshNullTask(il);
+            il.Emit(OpCodes.Ret);
             return;
         }
 
@@ -206,7 +208,6 @@ public partial class ILCompiler
         il.Emit(OpCodes.Ldloca, builder);
         il.Emit(OpCodes.Ldnull);
         il.Emit(OpCodes.Call, _types.GetMethod(type, "SetResult", _types.Object));
-        il.Emit(OpCodes.Ret);
     }
 
     private MethodBuilder DefinePrimitiveAsyncStub(

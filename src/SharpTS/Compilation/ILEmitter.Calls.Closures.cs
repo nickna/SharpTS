@@ -506,7 +506,7 @@ public partial class ILEmitter
                 {
                     IL.Emit(OpCodes.Ldnull);
                 }
-                IL.Emit(OpCodes.Ldfld, entryPointField);
+                _ctx.EmitCapturedTopLevelLoad(IL, entryPointField);
             }
             else if (_ctx.TopLevelStaticVars != null && _ctx.TopLevelStaticVars.TryGetValue(capturedVar, out var topLevelField))
             {

@@ -4809,8 +4809,11 @@ public partial class ILEmitter
             for (int index = 0; index < statements.Count; index++)
             {
                 if (statements[index] is Stmt.For fill && index > 0 &&
-                    TryEmitPromiseArrayFill(statements, index, fill))
+                    TryEmitPromiseArrayFill(statements, index, fill, out bool published))
+                {
+                    if (published) index++;
                     continue;
+                }
                 if (TryEmitScalarizedFixedPairDestructureLoop(statements, index, out int consumed) ||
                     TryEmitGlobalMatchCount(statements, index, out consumed) ||
                     TryEmitGlobalReplacementLength(statements, index, out consumed) ||
