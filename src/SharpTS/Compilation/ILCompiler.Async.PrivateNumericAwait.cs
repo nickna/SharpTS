@@ -95,7 +95,7 @@ public partial class ILCompiler
     {
         var loop = _privateNumericAwait!;
         var display = arrow.Display;
-        display.AddInterfaceImplementation(loop.Source);
+        EmitTypeDefinitions.AddInterfaceImplementation(display, loop.Source);
         // A managed caller can wrap another method with this same target.
         var expected = display.DefineField("$numericInvoke", _types.MethodInfo,
             FieldAttributes.Private | FieldAttributes.Static | FieldAttributes.InitOnly);
