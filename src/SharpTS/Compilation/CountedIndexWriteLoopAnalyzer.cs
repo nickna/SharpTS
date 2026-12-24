@@ -15,7 +15,11 @@ internal static class CountedIndexWriteLoopAnalyzer
         Expr.Variable Bound,
         Expr Value);
 
-    internal static bool TryAnalyze(Stmt.For loop, out Reservation reservation)
+    internal static bool TryAnalyze(Stmt.For loop, out Reservation reservation) =>
+        TryMatch(loop, out reservation) && IsPure(reservation.Value);
+
+    // Structural match only. Callers must prove the RHS independently.
+    internal static bool TryMatch(Stmt.For loop, out Reservation reservation)
     {
         reservation = default;
         if (loop.Initializer is not Stmt.Var
@@ -53,8 +57,7 @@ internal static class CountedIndexWriteLoopAnalyzer
                     Value: var value
                 }
             }
-            || indexCounter != counter
-            || !IsPure(value))
+            || indexCounter != counter)
         {
             return false;
         }
