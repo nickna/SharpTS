@@ -149,7 +149,9 @@ public partial class ILCompiler
             il.Emit(OpCodes.Ldsfld, arrow.Original!);
             il.Emit(OpCodes.Bne_Un, fallback);
         }
-        RuntimeEmitter.EmitStackGuard(il, new(_runtime.Cancellation.Check, _runtime.Errors));
+        // This proven helper can only prepare numbers. It cannot recurse into
+        // guest code. The ordinary invocation on a miss retains its stack guard.
+        il.Emit(OpCodes.Call, _runtime.Cancellation.Check);
         if (arrow.Owner != null)
         {
             il.Emit(OpCodes.Ldarg_0);
@@ -367,7 +369,7 @@ public partial class ILCompiler
         Publish(il);
 
         // Throw at the caller's await site, never in the scheduler callback.
-        var result = type.DefineMethod("GetResult", MethodAttributes.Assembly, _types.Double, Type.EmptyTypes);
+        var result = type.DefineMethod("GetResult", MethodAttributes.Assembly, _types.Object, Type.EmptyTypes);
         il = result.GetILGenerator();
         var success = il.DefineLabel();
         il.Emit(OpCodes.Ldarg_0);
@@ -379,8 +381,33 @@ public partial class ILCompiler
         il.Emit(OpCodes.Call, _runtime.Cancellation.BuildException);
         il.Emit(OpCodes.Throw);
         il.MarkLabel(success);
+        // The ordinary await path returns an object. Reuse the last immutable
+        // number box in this caller, never the task or its identity. Compare
+        // bits so that a change of sign at zero cannot return a stale result.
+        var boxed = type.DefineField("_boxedValue", _types.Object, FieldAttributes.Private);
+        var bits = typeof(BitConverter).GetMethod(nameof(BitConverter.DoubleToInt64Bits))!;
+        var refresh = il.DefineLabel();
+        var done = il.DefineLabel();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, boxed);
+        il.Emit(OpCodes.Brfalse_S, refresh);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, boxed);
+        il.Emit(OpCodes.Unbox_Any, _types.Double);
+        il.Emit(OpCodes.Call, bits);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldfld, fields.Value);
+        il.Emit(OpCodes.Call, bits);
+        il.Emit(OpCodes.Beq_S, done);
+        il.MarkLabel(refresh);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, fields.Value);
+        il.Emit(OpCodes.Box, _types.Double);
+        il.Emit(OpCodes.Stfld, boxed);
+        il.MarkLabel(done);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, boxed);
         il.Emit(OpCodes.Ret);
         source.CreateType();
         type.CreateType();

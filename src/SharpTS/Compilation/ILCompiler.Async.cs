@@ -1209,7 +1209,10 @@ public partial class ILCompiler
                     foreach (var callback in callbacks)
                         EmitNumericForwarder(callback, straight: straight);
                 if (CanUsePrivateAwait(ctx))
+                {
                     ctx.ResolveDirectAwait = callee => ResolveDirectAwait(ctx, callee);
+                    ctx.CanAwaitLiteralNull = callee => CanAwaitLiteralNull(ctx, callee);
+                }
             }
             EmitAsyncStubMethod(
                 stubMethod,

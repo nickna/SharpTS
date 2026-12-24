@@ -17,7 +17,7 @@ public partial class ILCompiler
     // helper. Resolve direct calls lazily so declaration order is immaterial.
     private readonly Dictionary<MethodBuilder, MethodBuilder?> _straightAwaitMethods = [];
 
-    private (MethodBuilder Stub, MethodBuilder Prepare)? ResolveDirectAwait(
+    private (MethodBuilder Stub, Stmt.Function Function)? ResolveStableAwaitTarget(
         CompilationContext ctx, Expr.Variable callee)
     {
         var name = callee.Name.Lexeme;
@@ -26,14 +26,30 @@ public partial class ILCompiler
             ctx.BuiltInModuleMethodBindings?.ContainsKey(name) == true ||
             !ctx.Functions.TryGetValue(ctx.GetQualifiedFunctionName(name), out var stub) ||
             ctx.ResolveFunctionName(name) != stub.Name ||
-            stub.ReturnType != _types.TaskOfObject || stub.GetParameters() is not [var argument] ||
-            argument.ParameterType != _types.Object ||
+            stub.ReturnType != _types.TaskOfObject ||
             !_async.Functions.TryGetValue(stub.Name, out var function) ||
-            !_stableSelfCallFunctions.Contains(function) || types.GetValueBinding(function.Name) != binding ||
-            GetStraightAwaitMethod(stub, function, ctx) is not { } prepare)
+            !_stableSelfCallFunctions.Contains(function) || types.GetValueBinding(function.Name) != binding)
+            return null;
+        return (stub, function);
+    }
+
+    // A literal body and empty parameter list exclude observable work before
+    // fulfillment. Only a direct await can discard the identity of this call.
+    private bool CanAwaitLiteralNull(CompilationContext ctx, Expr.Variable callee) =>
+        ResolveStableAwaitTarget(ctx, callee) is { } target &&
+        target.Function.Parameters.Count == 0 && target.Stub.GetParameters().Length == 0 &&
+        target.Function.Decorators is not { Count: > 0 } &&
+        target.Function.Body is [Stmt.Return { Value: Expr.Literal { Value: null } }];
+
+    private (MethodBuilder Stub, MethodBuilder Prepare)? ResolveDirectAwait(
+        CompilationContext ctx, Expr.Variable callee)
+    {
+        if (ResolveStableAwaitTarget(ctx, callee) is not { } target ||
+            target.Stub.GetParameters() is not [var argument] || argument.ParameterType != _types.Object ||
+            GetStraightAwaitMethod(target.Stub, target.Function, ctx) is not { } prepare)
             return null;
         ctx.PrivateNumericAwait = _privateNumericAwait;
-        return (stub, prepare);
+        return (target.Stub, prepare);
     }
 
     private MethodBuilder? GetStraightAwaitMethod(MethodBuilder stub, Stmt.Function function, CompilationContext ctx)

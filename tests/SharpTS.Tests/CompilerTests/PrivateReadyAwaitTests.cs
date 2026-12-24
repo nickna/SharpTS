@@ -81,6 +81,26 @@ public sealed class PrivateReadyAwaitTests
     }
 
     [Fact]
+    public void RepeatedNumericResultsRespectSignedZeroNaNAndChangingValues()
+    {
+        const string source = """
+            async function read(value: number): Promise<number> { return await value; }
+            async function run() {
+                console.log(1 / (await read(0)));
+                console.log(1 / (await read(-0)));
+                console.log(1 / (await read(-0)));
+                console.log(1 / (await read(0)));
+                console.log(await read(NaN));
+                console.log(await read(13), await read(13), await read(17));
+            }
+            const task = run();
+            """;
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("Infinity\n-Infinity\n-Infinity\nInfinity\nNaN\n13 13 17\n",
+            TestHarness.RunCompiledStandalone(source));
+    }
+
+    [Fact]
     public void IdentityStillAdoptsThenablesPassedThroughAny()
     {
         const string source = Consumer + """
@@ -228,7 +248,7 @@ public sealed class PrivateReadyAwaitTests
 
         long shortRun = await Measure(10d);
         long longRun = await Measure(110d);
-        // Allow boxed results and counter updates, but no fresh Task per call.
-        Assert.True(longRun - shortRun <= 100 * 96, $"Allocated {longRun - shortRun} B for 100 more awaits.");
+        // A fresh double box per repeated result would cost 24 bytes on x64/ARM64.
+        Assert.True(longRun - shortRun <= 100 * 16, $"Allocated {longRun - shortRun} B for 100 more awaits.");
     }
 }

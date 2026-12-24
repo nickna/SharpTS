@@ -23,6 +23,7 @@ public partial class CompilationContext
     internal bool StablePromiseIntrinsics { get; set; }
     internal PrivateNumericAwait? PrivateNumericAwait { get; set; }
     internal Func<Expr.Variable, (MethodBuilder Stub, MethodBuilder Prepare)?>? ResolveDirectAwait { get; set; }
+    internal Func<Expr.Variable, bool>? CanAwaitLiteralNull { get; set; }
     internal IReadOnlyDictionary<BindingSymbol, MethodBuilder>? StableNumericAsyncIdentities { get; set; }
 
     /// <summary>

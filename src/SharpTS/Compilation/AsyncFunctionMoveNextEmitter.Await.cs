@@ -68,6 +68,19 @@ public abstract partial class AsyncFunctionMoveNextEmitter
     protected override void EmitAwait(Expr.Await a)
     {
         if (a.Expression is Expr.Call { Optional: false, PreparedEvalStatements: null,
+                IsCapturedIntrinsicEval: false, Callee: Expr.Variable empty, Arguments.Count: 0 } &&
+            Ctx.CanAwaitLiteralNull != null && !Resolver.HasVariable(empty.Name.Lexeme) &&
+            !BlockScopeRenames.ContainsKey(empty) && Ctx.CanAwaitLiteralNull(empty))
+        {
+            // Only the caller's await can observe this fully resolved call.
+            // Keep its FIFO turn. An escaping call still creates its own task.
+            EmitFulfilledAwait();
+            IL.Emit(OpCodes.Ldnull);
+            SetStackUnknown();
+            return;
+        }
+
+        if (a.Expression is Expr.Call { Optional: false, PreparedEvalStatements: null,
                 IsCapturedIntrinsicEval: false, Callee: Expr.Variable target, Arguments: [var argument] } &&
             argument is not Expr.Spread && Ctx.ResolveDirectAwait != null &&
             !Resolver.HasVariable(target.Name.Lexeme) && !BlockScopeRenames.ContainsKey(target) &&
@@ -296,7 +309,6 @@ public abstract partial class AsyncFunctionMoveNextEmitter
                 IL.Emit(OpCodes.Ldarg_0);
                 IL.Emit(OpCodes.Ldfld, _numericAwaiter!);
                 IL.Emit(OpCodes.Call, Ctx.PrivateNumericAwait!.GetResult);
-                IL.Emit(OpCodes.Box, Types.Double);
             });
             IL.Emit(OpCodes.Br, done);
             IL.MarkLabel(ordinary);

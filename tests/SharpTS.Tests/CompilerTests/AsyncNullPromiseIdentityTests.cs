@@ -6,6 +6,46 @@ namespace SharpTS.Tests.CompilerTests;
 
 public sealed class AsyncNullPromiseIdentityTests
 {
+    [Fact]
+    public void DirectNullAwaitsKeepEachFifoTurnAndOnlyElidePrivateCalls()
+    {
+        const string source = """
+            async function read() {
+                console.log("first", (await empty()) === null);
+                console.log("second", (await empty()) === null);
+            }
+            async function empty() { return null; }
+            const a = empty();
+            const b = empty();
+            const task = read();
+            queueMicrotask(() => console.log("marker"));
+            console.log("sync", a === b);
+            """;
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        var assembly = Compile(source);
+        var empty = FindFunction(assembly, "empty");
+        var machine = assembly.GetTypes().Single(t => t.Name.StartsWith("<read>d__", StringComparison.Ordinal));
+        Assert.DoesNotContain(ReadInstructions(machine.GetMethod("MoveNext")!), i => i.Operand?.Name == empty.Name);
+        Assert.Equal("sync false\nfirst true\nmarker\nsecond true\n", TestHarness.RunCompiledStandalone(source));
+    }
+
+    [Fact]
+    public void NullAwaitHonorsShadowingArgumentEffectsAndParameterDefaults()
+    {
+        const string source = """
+            async function empty() { return null; }
+            function mark() { console.log("effect"); return 1; }
+            async function withDefault(n: number = mark()) { return null; }
+            async function read(empty: () => Promise<number>) {
+                console.log(await empty());
+                console.log((await withDefault()) === null);
+                console.log((await withDefault(mark())) === null);
+            }
+            const task = read(async () => 7);
+            """;
+        Assert.Equal("7\neffect\ntrue\neffect\ntrue\n", TestHarness.RunCompiledStandalone(source));
+    }
+
     [Theory, ModeData]
     public void NullResultsHaveIndependentPromisesAndOwnProperties(ExecutionMode mode)
     {
