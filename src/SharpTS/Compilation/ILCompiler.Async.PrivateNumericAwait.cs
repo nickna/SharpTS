@@ -7,7 +7,7 @@ namespace SharpTS.Compilation;
 
 internal sealed record PrivateNumericAwait(
     TypeBuilder Type, TypeBuilder Source, MethodBuilder Prepare, MethodBuilder TryStart, MethodBuilder GetResult,
-    NumericReactionFields Fields, FieldBuilder IsAwait, FieldBuilder Limit, FieldBuilder ExtraTurns,
+    MethodBuilder GetBoxedResult, NumericReactionFields Fields, FieldBuilder IsAwait, FieldBuilder Limit, FieldBuilder ExtraTurns,
     ConstructorBuilder Constructor);
 
 public partial class ILCompiler
@@ -369,7 +369,7 @@ public partial class ILCompiler
         Publish(il);
 
         // Throw at the caller's await site, never in the scheduler callback.
-        var result = type.DefineMethod("GetResult", MethodAttributes.Assembly, _types.Object, Type.EmptyTypes);
+        var result = type.DefineMethod("GetResult", MethodAttributes.Assembly, _types.Double, Type.EmptyTypes);
         il = result.GetILGenerator();
         var success = il.DefineLabel();
         il.Emit(OpCodes.Ldarg_0);
@@ -381,11 +381,21 @@ public partial class ILCompiler
         il.Emit(OpCodes.Call, _runtime.Cancellation.BuildException);
         il.Emit(OpCodes.Throw);
         il.MarkLabel(success);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, fields.Value);
+        il.Emit(OpCodes.Ret);
+
         // The ordinary await path returns an object. Reuse the last immutable
         // number box in this caller, never the task or its identity. Compare
         // bits so that a change of sign at zero cannot return a stale result.
         var boxed = type.DefineField("_boxedValue", _types.Object, FieldAttributes.Private);
         var bits = typeof(BitConverter).GetMethod(nameof(BitConverter.DoubleToInt64Bits))!;
+        var boxedResult = type.DefineMethod("GetBoxedResult", MethodAttributes.Assembly, _types.Object, Type.EmptyTypes);
+        il = boxedResult.GetILGenerator();
+        var value = il.DeclareLocal(_types.Double);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Call, result);
+        il.Emit(OpCodes.Stloc, value);
         var refresh = il.DefineLabel();
         var done = il.DefineLabel();
         il.Emit(OpCodes.Ldarg_0);
@@ -395,14 +405,12 @@ public partial class ILCompiler
         il.Emit(OpCodes.Ldfld, boxed);
         il.Emit(OpCodes.Unbox_Any, _types.Double);
         il.Emit(OpCodes.Call, bits);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldfld, fields.Value);
+        il.Emit(OpCodes.Ldloc, value);
         il.Emit(OpCodes.Call, bits);
         il.Emit(OpCodes.Beq_S, done);
         il.MarkLabel(refresh);
         il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldfld, fields.Value);
+        il.Emit(OpCodes.Ldloc, value);
         il.Emit(OpCodes.Box, _types.Double);
         il.Emit(OpCodes.Stfld, boxed);
         il.MarkLabel(done);
@@ -411,7 +419,7 @@ public partial class ILCompiler
         il.Emit(OpCodes.Ret);
         source.CreateType();
         type.CreateType();
-        return new(type, source, prepare, start, result, fields, isAwait, limit, extraTurns, ctor);
+        return new(type, source, prepare, start, result, boxedResult, fields, isAwait, limit, extraTurns, ctor);
 
         // Only allocate the delegates this caller actually uses. The first
         // job and every subsequent iteration reuse the same Action.

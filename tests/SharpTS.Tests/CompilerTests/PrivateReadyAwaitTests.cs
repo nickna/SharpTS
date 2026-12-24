@@ -85,17 +85,22 @@ public sealed class PrivateReadyAwaitTests
     {
         const string source = """
             async function read(value: number): Promise<number> { return await value; }
+            async function zero(value: number): Promise<number> { return await (0 * (value - 1)); }
             async function run() {
-                console.log(1 / (await read(0)));
-                console.log(1 / (await read(-0)));
-                console.log(1 / (await read(-0)));
-                console.log(1 / (await read(0)));
+                console.log(1 / (await zero(2)));
+                console.log(1 / (await zero(0)));
+                console.log(1 / (await zero(0)));
+                console.log(1 / (await zero(2)));
                 console.log(await read(NaN));
                 console.log(await read(13), await read(13), await read(17));
             }
             const task = run();
             """;
         Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        var machine = Compile(source).GetTypes().Single(t => t.Name.StartsWith("<run>d__", StringComparison.Ordinal));
+        var instructions = ReadInstructions(machine.GetMethod("MoveNext")!);
+        Assert.Contains(instructions, i => i.Operand is { Name: "GetBoxedResult", DeclaringType.Name: "$PrivateNumericAwaiter" });
+        Assert.Contains(instructions, i => i.Operand is { Name: "GetResult", DeclaringType.Name: "$PrivateNumericAwaiter" });
         Assert.Equal("Infinity\n-Infinity\n-Infinity\nInfinity\nNaN\n13 13 17\n",
             TestHarness.RunCompiledStandalone(source));
     }

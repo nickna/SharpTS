@@ -102,13 +102,15 @@ public abstract partial class AsyncFunctionMoveNextEmitter
             IL.Emit(OpCodes.Brtrue, ready);
             IL.Emit(OpCodes.Ldloc, input);
             IL.Emit(OpCodes.Call, direct.Stub);
-            EmitAwaitFromValueOnStack(NextAwaitState(), ready);
+            // A changing argument (e.g. the loop index) usually produces a
+            // different result each time. Avoid updating a box on every miss.
+            EmitAwaitFromValueOnStack(NextAwaitState(), (ready, argument is Expr.Literal { Value: double }));
             return;
         }
 
         // Read only an ordinary parameter slot. On a miss the normal call
         // may read it again, so never probe getters, cells or shadow bindings.
-        Label? prepared = null;
+        (Label Entry, bool ReuseBox)? prepared = null;
         if (Ctx.PrivateNumericAwait is { } loop && Ctx.StablePromiseIntrinsics &&
             Ctx.Runtime?.EventLoop.Hosted is null &&
             AsyncBuilder is AsyncStateMachineBuilder machine &&
@@ -123,13 +125,13 @@ public abstract partial class AsyncFunctionMoveNextEmitter
         {
             _numericAwaiter ??= DefineStateMachineField("<>numericAwaiter", loop.Type);
             _awaitingNumber ??= DefineStateMachineField("<>awaitingNumber", Types.Boolean);
-            prepared = IL.DefineLabel();
+            prepared = (IL.DefineLabel(), true);
             IL.Emit(OpCodes.Ldarg_0);
             IL.Emit(OpCodes.Ldfld, parameter);
             IL.Emit(OpCodes.Ldarg_0);
             IL.Emit(OpCodes.Ldflda, _numericAwaiter);
             IL.Emit(OpCodes.Call, loop.TryStart);
-            IL.Emit(OpCodes.Brtrue, prepared.Value);
+            IL.Emit(OpCodes.Brtrue, prepared.Value.Entry);
         }
 
         // 1. Emit the awaited expression (should produce Task<object> or $Promise or any value)
@@ -147,7 +149,7 @@ public abstract partial class AsyncFunctionMoveNextEmitter
     /// <see cref="EmitAwait"/> and the <c>for await…of</c> loop's implicit next()/return() awaits (#631);
     /// <paramref name="stateNumber"/> is the reserved suspension state for this await.
     /// </summary>
-    internal void EmitAwaitFromValueOnStack(int stateNumber, Label? prepared = null)
+    internal void EmitAwaitFromValueOnStack(int stateNumber, (Label Entry, bool ReuseBox)? prepared = null)
     {
         var promise = Ctx.Runtime!.RequirePromise();
         if (Ctx.Runtime.EventLoop.Hosted is not null)
@@ -236,7 +238,7 @@ public abstract partial class AsyncFunctionMoveNextEmitter
     // Hosted awaits and async return adoption already own their scheduling.
     // Ordinary explicit awaits must queue a job before consuming the result.
     private void EmitAwaitTaskOnStack(int stateNumber, LocalBuilder? publicRoot = null, LocalBuilder? enqueue = null,
-        Label? prepared = null)
+        (Label Entry, bool ReuseBox)? prepared = null)
     {
         var continueLabel = IL.DefineLabel();
         var awaiterField = AwaiterFieldForState(stateNumber);
@@ -285,7 +287,7 @@ public abstract partial class AsyncFunctionMoveNextEmitter
         {
             var suspend = IL.DefineLabel();
             IL.Emit(OpCodes.Br, suspend);
-            IL.MarkLabel(numeric);
+            IL.MarkLabel(numeric.Entry);
             IL.Emit(OpCodes.Ldarg_0);
             IL.Emit(OpCodes.Ldc_I4_1);
             IL.Emit(OpCodes.Stfld, _awaitingNumber!);
@@ -295,7 +297,7 @@ public abstract partial class AsyncFunctionMoveNextEmitter
 
         IL.MarkLabel(continueLabel);
         var done = IL.DefineLabel();
-        if (prepared.HasValue)
+        if (prepared is { } numericResult)
         {
             var ordinary = IL.DefineLabel();
             IL.Emit(OpCodes.Ldarg_0);
@@ -308,7 +310,9 @@ public abstract partial class AsyncFunctionMoveNextEmitter
             {
                 IL.Emit(OpCodes.Ldarg_0);
                 IL.Emit(OpCodes.Ldfld, _numericAwaiter!);
-                IL.Emit(OpCodes.Call, Ctx.PrivateNumericAwait!.GetResult);
+                var loop = Ctx.PrivateNumericAwait!;
+                IL.Emit(OpCodes.Call, numericResult.ReuseBox ? loop.GetBoxedResult : loop.GetResult);
+                if (!numericResult.ReuseBox) IL.Emit(OpCodes.Box, Types.Double);
             });
             IL.Emit(OpCodes.Br, done);
             IL.MarkLabel(ordinary);
