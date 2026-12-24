@@ -48,6 +48,9 @@ public static class ArrayHoistAnalyzer
 
     internal static bool IsSimpleListIndex(Expr index) =>
         index is Expr.Variable or Expr.Binary { Operator.Type: TokenType.PERCENT, Left: Expr.Variable }
+        || index is Expr.Binary { Operator.Type: TokenType.PLUS or TokenType.MINUS,
+            Left: Expr.Variable, Right: Expr.Literal { Value: double offset } }
+            && offset is >= int.MinValue and <= int.MaxValue && offset == Math.Truncate(offset)
         || index is Expr.Literal { Value: double n } && n is >= 0 and <= int.MaxValue && n == Math.Truncate(n);
 
     private sealed class ArrayAccessVisitor : VariableWriteVisitor

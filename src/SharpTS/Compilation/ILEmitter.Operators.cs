@@ -448,6 +448,7 @@ public partial class ILEmitter
             IL.Emit(OpCodes.Stloc, local);
             return local;
         }
+        var identityDone = isStrict ? EmitPromiseIdentityComparison(b) : null;
         var left = Capture(b.Left);
         var right = Capture(b.Right);
         bool leftNumber = left.LocalType == _ctx.Types.Double;
@@ -480,6 +481,8 @@ public partial class ILEmitter
                 IL.Emit(OpCodes.Call, _ctx.Runtime!.Operators.LooseEquals);
         }
 
+        if (identityDone is { } done)
+            IL.MarkLabel(done);
         if (isNegated)
         {
             // Negate the result
@@ -487,7 +490,7 @@ public partial class ILEmitter
             IL.Emit(OpCodes.Ceq);
         }
 
-        if (nativeComparison)
+        if (nativeComparison || identityDone != null)
             SetStackType(StackType.Boolean);
         else
         {
