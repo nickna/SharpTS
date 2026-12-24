@@ -187,9 +187,14 @@ public class NodeBreadthPhaseOneTests
                     const value = await consumer(stream);
                     console.log(value.length, value.toString());
                 }
-                consumeText(first, text);
-                consumeJson(second, json);
-                consumeBytes(third, bytes);
+                // Specify the output order explicitly. Independent consumers
+                // can take different numbers of Promise jobs to finish.
+                async function run() {
+                    await consumeText(first, text);
+                    await consumeJson(second, json);
+                    await consumeBytes(third, bytes);
+                }
+                run();
                 """
         };
 
