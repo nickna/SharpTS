@@ -34,13 +34,11 @@ public partial class ILEmitter
         uses.Tokens.Add(declaration.Name);
         uses.Tokens.Add(fill.Array.Name);
         FieldBuilder? target = null;
-        if (_ctx.PublishedPromiseArray != null && _ctx.EntryPointDisplayClassStaticField != null &&
+        if (_ctx.PublishedPromiseArray != null &&
             index + 1 < statements.Count &&
             statements[index + 1] is Stmt.Expression { Expr: Expr.Assign { Value: Expr.Variable source } store } &&
             types.GetValueBinding(source.Name) == binding &&
-            _ctx.EntryPointDisplayClassFields?.TryGetValue(store.Name.Lexeme, out var field) == true &&
-            _ctx.PromiseArrayBindings?.TryGetValue(field, out var destination) == true &&
-            types.GetValueBinding(store.Name) == destination)
+            TryGetPublishedField(store.Name, out var field))
         {
             uses.Tokens.Add(source.Name);
             target = field;
@@ -169,6 +167,18 @@ public partial class ILEmitter
         }
     }
 
+    private bool IsPurePromiseIndex(Expr value) => value switch
+    {
+        Expr.Literal { Value: double } => true,
+        Expr.Variable variable => IsPlainLoopNumberParameter(variable, out _) && !HasRawNumericValue(variable) ||
+            _integerCounterLoop?.Initializer is Stmt.Var counter && IsIntegerCounterLocal(variable.Name.Lexeme) &&
+            _ctx.TypeMap?.GetValueBinding(counter.Name) is { } symbol &&
+            _ctx.TypeMap.GetValueBinding(variable.Name) == symbol,
+        Expr.Binary { Operator.Type: TokenType.MINUS or TokenType.PLUS } offset =>
+            IsPurePromiseIndex(offset.Left) && IsPurePromiseIndex(offset.Right),
+        _ => false
+    };
+
     // Before the first observation each dense slot denotes a distinct Promise.
     // A non-integral or out-of-bounds property must use normal JS lookup.
     private Label? EmitPromiseIdentityComparison(Expr.Binary comparison)
@@ -178,7 +188,7 @@ public partial class ILEmitter
             return null;
 
         var (list, publication, count) = storage;
-        if (!PureNumber(left.Index) || !PureNumber(right.Index))
+        if (!IsPurePromiseIndex(left.Index) || !IsPurePromiseIndex(right.Index))
         {
             Materialize();
             return null;
@@ -230,18 +240,6 @@ public partial class ILEmitter
             IL.Emit(OpCodes.Call, _ctx.PublishedPromiseArray!.Read);
             IL.Emit(OpCodes.Pop);
         }
-
-        bool PureNumber(Expr value) => value switch
-        {
-            Expr.Literal { Value: double } => true,
-            Expr.Variable variable => IsPlainLoopNumberParameter(variable, out _) && !HasRawNumericValue(variable) ||
-                _integerCounterLoop?.Initializer is Stmt.Var counter && IsIntegerCounterLocal(variable.Name.Lexeme) &&
-                _ctx.TypeMap?.GetValueBinding(counter.Name) is { } symbol &&
-                _ctx.TypeMap.GetValueBinding(variable.Name) == symbol,
-            Expr.Binary { Operator.Type: TokenType.MINUS or TokenType.PLUS } offset =>
-                PureNumber(offset.Left) && PureNumber(offset.Right),
-            _ => false
-        };
 
         void LoadCount()
         {

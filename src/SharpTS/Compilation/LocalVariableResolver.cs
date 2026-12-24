@@ -182,6 +182,11 @@ public class LocalVariableResolver : IVariableResolver
         {
             var localType = _ctx.Locals.GetLocalType(name);
             _il.Emit(OpCodes.Ldloc, local);
+            // Ordinary loads must expose only the actual array, including
+            // loads for loop preambles or methods called through an index.
+            if (_ctx.PublishedPromiseArray is { } publication &&
+                _ctx.Locals.TryGetTag(name, out var tag) && tag is PromiseArraySnapshot)
+                _il.Emit(OpCodes.Call, publication.Read);
             // Integer loop-counter prototype (#928): a counter backed by a native Int64 slot reads
             // back as a double everywhere it is observed as a value (condition compares, arithmetic,
             // boxing, calls) — exact for any terminating loop (≤ 2^53). The increment and recognized

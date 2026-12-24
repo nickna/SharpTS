@@ -7,7 +7,8 @@ using SharpTS.TypeSystem;
 namespace SharpTS.Compilation;
 
 internal sealed record PublishedPromiseArray(
-    ConstructorBuilder Constructor, FieldBuilder Observed, MethodBuilder Read);
+    ConstructorBuilder Constructor, FieldBuilder Observed, FieldBuilder Length, MethodBuilder Read,
+    MethodBuilder TryReadSlot);
 
 public partial class ILCompiler
 {
@@ -92,8 +93,8 @@ public partial class ILCompiler
         protected override void VisitClassExpr(Expr.ClassExpr expr) { }
     }
 
-    // Each publication owns the original array. Convert in place on the first
-    // observable read, once per publication, before returning any references.
+    // Each publication owns the original array. Individual reads can populate
+    // slots while it is private. Fill the rest before exposing the array itself.
     private PublishedPromiseArray DefinePublishedPromiseArray()
     {
         var list = _types.ListOfObject;
@@ -102,7 +103,7 @@ public partial class ILCompiler
         MarkCompilerGenerated(holder);
         var items = holder.DefineField("items", list, FieldAttributes.Private | FieldAttributes.InitOnly);
         var observed = holder.DefineField("observed", _types.Boolean, FieldAttributes.Assembly);
-        var length = holder.DefineField("length", _types.Int32, FieldAttributes.Private | FieldAttributes.InitOnly);
+        var length = holder.DefineField("length", _types.Int32, FieldAttributes.Assembly | FieldAttributes.InitOnly);
         var ctor = holder.DefineConstructor(MethodAttributes.Assembly, CallingConventions.Standard, [list, _types.Int32]);
         var il = ctor.GetILGenerator();
         il.Emit(OpCodes.Ldarg_0);
@@ -115,7 +116,7 @@ public partial class ILCompiler
         il.Emit(OpCodes.Stfld, length);
         il.Emit(OpCodes.Ret);
 
-        // Only the first read needs a lock. Readers of the initial [] or the
+        // Only the first whole-array read needs a lock. Readers of the initial [] or the
         // ordinary loop fallback already have an actual array.
         var read = holder.DefineMethod("Read", MethodAttributes.Assembly | MethodAttributes.Static,
             _types.Object, [_types.Object]);
@@ -144,30 +145,99 @@ public partial class ILCompiler
         il.Emit(OpCodes.Ldfld, items);
         il.Emit(OpCodes.Ret);
 
+        // Before exposure the original list is private. Unfilled slots in
+        // its fresh backing array contain null. A Task fulfilled with null is
+        // itself non-null. Both callers hold the same per-publication lock.
+        void EnsureSlots(ILGenerator body)
+        {
+            var allocated = body.DefineLabel();
+            body.Emit(OpCodes.Ldarg_0);
+            body.Emit(OpCodes.Ldfld, items);
+            body.Emit(OpCodes.Callvirt, _types.GetProperty(list, "Count").GetGetMethod()!);
+            body.Emit(OpCodes.Brtrue, allocated);
+            body.Emit(OpCodes.Ldarg_0);
+            body.Emit(OpCodes.Ldfld, items);
+            body.Emit(OpCodes.Ldarg_0);
+            body.Emit(OpCodes.Ldfld, length);
+            body.Emit(OpCodes.Call, EmitGenerics.MakeGenericMethod(
+                typeof(System.Runtime.InteropServices.CollectionsMarshal)
+                    .GetMethod(nameof(System.Runtime.InteropServices.CollectionsMarshal.SetCount))!, _types.Object));
+            body.MarkLabel(allocated);
+        }
+
+        void EmitReadSlot(ILGenerator body, LocalBuilder index)
+        {
+            var found = body.DefineLabel();
+            var task = body.DeclareLocal(_types.Object);
+            body.Emit(OpCodes.Ldarg_0);
+            body.Emit(OpCodes.Ldfld, items);
+            body.Emit(OpCodes.Ldloc, index);
+            body.Emit(OpCodes.Callvirt, _types.GetMethod(list, "get_Item", _types.Int32));
+            body.Emit(OpCodes.Stloc, task);
+            body.Emit(OpCodes.Ldloc, task);
+            body.Emit(OpCodes.Brtrue, found);
+            EmitFreshNullTask(body);
+            body.Emit(OpCodes.Stloc, task);
+            body.Emit(OpCodes.Ldarg_0);
+            body.Emit(OpCodes.Ldfld, items);
+            body.Emit(OpCodes.Ldloc, index);
+            body.Emit(OpCodes.Ldloc, task);
+            body.Emit(OpCodes.Callvirt, _types.GetMethod(list, "set_Item", _types.Int32, _types.Object));
+            body.MarkLabel(found);
+            body.Emit(OpCodes.Ldloc, task);
+        }
+
+        // A miss requires ordinary property lookup outside the lock. Recheck
+        // exposure here in case another reader already obtained the full array.
+        var slot = holder.DefineMethod("TryReadSlot", MethodAttributes.Assembly,
+            _types.Object, [_types.Double]);
+        slot.SetImplementationFlags(MethodImplAttributes.Synchronized);
+        il = slot.GetILGenerator();
+        var miss = il.DefineLabel();
+        var index = il.DeclareLocal(_types.Int32);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, observed);
+        il.Emit(OpCodes.Brtrue, miss);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Conv_I4);
+        il.Emit(OpCodes.Stloc, index);
+        il.Emit(OpCodes.Ldloc, index);
+        il.Emit(OpCodes.Conv_R8);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Bne_Un, miss);
+        il.Emit(OpCodes.Ldloc, index);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, length);
+        il.Emit(OpCodes.Bge_Un, miss);
+        EnsureSlots(il);
+        EmitReadSlot(il, index);
+        il.Emit(OpCodes.Ret);
+        il.MarkLabel(miss);
+        il.Emit(OpCodes.Ldnull);
+        il.Emit(OpCodes.Ret);
+
         il = materialize.GetILGenerator();
         var body = il.DefineLabel();
         var complete = il.DefineLabel();
         var done = il.DefineLabel();
+        var position = il.DeclareLocal(_types.Int32);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldfld, observed);
         il.Emit(OpCodes.Brtrue, done);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldfld, items);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldfld, length);
-        il.Emit(OpCodes.Callvirt, _types.GetMethod(list, "EnsureCapacity", _types.Int32));
-        il.Emit(OpCodes.Pop);
+        EnsureSlots(il);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Stloc, position);
         il.MarkLabel(body);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldfld, items);
-        il.Emit(OpCodes.Callvirt, _types.GetProperty(list, "Count").GetGetMethod()!);
+        il.Emit(OpCodes.Ldloc, position);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldfld, length);
         il.Emit(OpCodes.Bge, complete);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldfld, items);
-        EmitFreshNullTask(il);
-        il.Emit(OpCodes.Callvirt, _types.GetMethod(list, "Add", _types.Object));
+        EmitReadSlot(il, position);
+        il.Emit(OpCodes.Pop);
+        il.Emit(OpCodes.Ldloc, position);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Add);
+        il.Emit(OpCodes.Stloc, position);
         il.Emit(OpCodes.Br, body);
         il.MarkLabel(complete);
         il.Emit(OpCodes.Ldarg_0);
@@ -177,6 +247,6 @@ public partial class ILCompiler
         il.MarkLabel(done);
         il.Emit(OpCodes.Ret);
         holder.CreateType();
-        return new(ctor, observed, read);
+        return new(ctor, observed, length, read, slot);
     }
 }

@@ -20,6 +20,11 @@ public partial class ILEmitter
 
     private void EmitGet(Expr.Get g, bool numericConsumer)
     {
+        if (!TryEmitPublicationLength(g, numericConsumer)) EmitOrdinaryGet(g, numericConsumer);
+    }
+
+    private void EmitOrdinaryGet(Expr.Get g, bool numericConsumer)
+    {
         if (TryEmitProjectedRecordRead(g)) return;
         object? factReceiver = PrimitiveFieldReceiverIdentity(g.Object);
         if (factReceiver is null || !_nativePrimitiveFieldFacts.Any(fact =>
@@ -1154,6 +1159,11 @@ public partial class ILEmitter
     }
 
     protected override void EmitGetIndex(Expr.GetIndex gi)
+    {
+        if (!TryEmitPublicationIndex(gi)) EmitOrdinaryGetIndex(gi);
+    }
+
+    private void EmitOrdinaryGetIndex(Expr.GetIndex gi)
     {
         if (TryEmitProjectedRecordRead(gi)) return;
         if (!gi.Optional && gi.Index is Expr.Literal { Value: string enumMemberName } && TryEmitConstEnumMember(gi.Object, enumMemberName))
