@@ -21,7 +21,6 @@ public partial class RuntimeEmitter
             "GetResult", MethodAttributes.Public, typeof(void), Type.EmptyTypes);
         getResult.GetILGenerator().Emit(OpCodes.Ret);
 
-        DefinePendingPromiseRegistration(moduleBuilder, runtime);
         var schedule = awaiter.DefineMethod("UnsafeOnCompleted",
             MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.Final |
                 MethodAttributes.HideBySig | MethodAttributes.NewSlot,

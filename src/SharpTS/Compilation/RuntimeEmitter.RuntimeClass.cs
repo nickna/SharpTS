@@ -3344,7 +3344,7 @@ public partial class RuntimeEmitter
             runtime.FunctionConstruction, runtime.FunctionValues, runtime.Symbols.MethodName, _features.UsesUserClasses,
                 runtime.ClassInitialization.SourceOwners, runtime.ClassInitialization.NativeInitializer);
         // Microtask method (queueMicrotask) - must come before timer infrastructure so ProcessMicrotasks is available
-        EmitQueueMicrotaskMethod(typeBuilder, runtime);
+        var drainState = EmitQueueMicrotaskMethod(typeBuilder, runtime);
         // Virtual timer infrastructure (must come before DateMethods which calls ProcessPendingTimers)
         EmitTimerQueueInfrastructure(typeBuilder, runtime);
         // Date methods
@@ -3352,7 +3352,8 @@ public partial class RuntimeEmitter
             EmitDateMethods(
                 typeBuilder,
                 runtime.Dates.RequireImplementation(),
-                new DateMethodsInputs(runtime.FunctionAttributes.NonConstructibleCtor, runtime.Timers, runtime.Errors.CreateException, runtime.Errors.TypeErrorConstructor)
+                new DateMethodsInputs(runtime.FunctionAttributes.NonConstructibleCtor, runtime.Timers, drainState,
+                    runtime.Errors.CreateException, runtime.Errors.TypeErrorConstructor)
             );
         // Date.prototype populate — must come AFTER EmitDateMethods, which is what
         // assigns the runtime.Date* helper builders the wiring below references.

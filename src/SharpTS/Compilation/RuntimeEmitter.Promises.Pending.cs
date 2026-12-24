@@ -9,12 +9,14 @@ public partial class RuntimeEmitter
     // TaskAwaiter can inline just the first of several continuations and post
     // the rest to later event-loop turns (#4284). Attach one completion per
     // source and publish its observers together, in registration order.
-    private void DefinePendingPromiseRegistration(ModuleBuilder module, EmittedRuntime runtime)
+    private MethodBuilder DefinePendingPromiseRegistration(ModuleBuilder module, EmittedRuntime runtime,
+        MethodBuilder createCaptureReaction)
     {
         var batch = EmitTypeDefinitions.DefineType(module, "$PendingPromiseReactions",
             TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit, _types.Object);
         var source = batch.DefineField("_source", _types.TaskOfObject, FieldAttributes.Private);
         var first = batch.DefineField("_first", typeof(Action), FieldAttributes.Private);
+        var capture = batch.DefineField("_capture", runtime.EventEmitter.Type, FieldAttributes.Private);
         var jobs = batch.DefineField("_others", typeof(Queue<Action>), FieldAttributes.Private);
         var publish = batch.DefineField("_publish", typeof(Action), FieldAttributes.Private | FieldAttributes.InitOnly);
         var table = batch.DefineField("s_overflow", typeof(ConditionalWeakTable<object, object>), FieldAttributes.Static | FieldAttributes.Private);
@@ -54,15 +56,40 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Callvirt, typeof(ConditionalWeakTable<object, object>).GetMethod("Remove", [_types.Object])!);
         il.Emit(OpCodes.Pop);
         il.MarkLabel(clear);
+        // For a capture-only first observer, fulfillment needs no closure,
+        // delegate or drain. Later observers still publish in their FIFO order.
+        var publishFirst = il.DefineLabel();
+        var release = il.DefineLabel();
+        var clearCapture = il.DefineLabel();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, first);
+        il.Emit(OpCodes.Brtrue, publishFirst);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, source);
+        il.Emit(OpCodes.Callvirt, _types.GetPropertyGetter(_types.TaskOfObject, "IsFaulted"));
+        il.Emit(OpCodes.Brfalse, clearCapture);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, capture);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, source);
+        il.Emit(OpCodes.Call, createCaptureReaction);
+        il.Emit(OpCodes.Call, runtime.Microtasks.QueuePromiseJob);
+        il.MarkLabel(clearCapture);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldnull);
-        il.Emit(OpCodes.Stfld, source);
+        il.Emit(OpCodes.Stfld, capture);
+        il.Emit(OpCodes.Br, release);
+        il.MarkLabel(publishFirst);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldfld, first);
         il.Emit(OpCodes.Call, runtime.Microtasks.QueuePromiseJob);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldnull);
         il.Emit(OpCodes.Stfld, first);
+        il.MarkLabel(release);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldnull);
+        il.Emit(OpCodes.Stfld, source);
         var done = il.DefineLabel();
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldfld, jobs);
@@ -82,67 +109,86 @@ public partial class RuntimeEmitter
         il.MarkLabel(done);
         il.Emit(OpCodes.Ret);
 
-        var register = batch.DefineMethod("Register", MethodAttributes.Assembly | MethodAttributes.Static,
-            typeof(void), [_types.TaskOfObject, typeof(Action)]);
-        il = register.GetILGenerator();
-        // Only the guest loop accesses the slots and overflow table. Its
-        // captured context posts worker completions back to this same loop.
-        var guest = il.DefineLabel();
-        il.Emit(OpCodes.Call, typeof(SynchronizationContext).GetProperty("Current")!.GetGetMethod()!);
-        il.Emit(OpCodes.Isinst, runtime.EventLoop.SyncContextCtor.DeclaringType!);
-        il.Emit(OpCodes.Brtrue, guest);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Call, external);
-        il.Emit(OpCodes.Ret);
-        il.MarkLabel(guest);
-        var current = il.DeclareLocal(batch);
-        var awaiter = il.DeclareLocal(typeof(TaskAwaiter<object>));
-        var append = il.DefineLabel();
         var find = DefineReactionLookup(batch, ctor, source, slots, table);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldc_I4_1);
-        il.Emit(OpCodes.Call, find);
-        il.Emit(OpCodes.Stloc, current);
-        il.Emit(OpCodes.Ldloc, current);
-        il.Emit(OpCodes.Ldfld, source);
-        il.Emit(OpCodes.Brtrue, append);
-        il.Emit(OpCodes.Ldloc, current);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Stfld, source);
-        il.Emit(OpCodes.Ldloc, current);
-        il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Stfld, first);
-
-        // Capture the loop so worker completion posts one batch, with no
-        // worker access to the guest microtask queue.
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Callvirt, _types.TaskOfObjectGetAwaiter);
-        il.Emit(OpCodes.Stloc, awaiter);
-        il.Emit(OpCodes.Ldloca, awaiter);
-        il.Emit(OpCodes.Ldloc, current);
-        il.Emit(OpCodes.Ldfld, publish);
-        il.Emit(OpCodes.Call, typeof(TaskAwaiter<object>).GetMethod("UnsafeOnCompleted")!);
-        il.Emit(OpCodes.Ret);
-
-        // Only shared sources allocate a queue. Its capacity can be reused.
-        il.MarkLabel(append);
-        var ready = il.DefineLabel();
-        il.Emit(OpCodes.Ldloc, current);
-        il.Emit(OpCodes.Ldfld, jobs);
-        il.Emit(OpCodes.Brtrue, ready);
-        il.Emit(OpCodes.Ldloc, current);
-        il.Emit(OpCodes.Newobj, typeof(Queue<Action>).GetConstructor(Type.EmptyTypes)!);
-        il.Emit(OpCodes.Stfld, jobs);
-        il.MarkLabel(ready);
-        il.Emit(OpCodes.Ldloc, current);
-        il.Emit(OpCodes.Ldfld, jobs);
-        il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Callvirt, typeof(Queue<Action>).GetMethod("Enqueue")!);
-        il.Emit(OpCodes.Ret);
-        runtime.RequirePromise().RegisterReaction = register;
+        runtime.RequirePromise().RegisterReaction = DefineRegister(isCapture: false);
         runtime.RequirePromise().CanEnqueueReaction = DefineCanEnqueueReaction(batch, runtime, find);
+        var registerCapture = DefineRegister(isCapture: true);
         batch.CreateType();
+        return registerCapture;
+
+        // Specialize the first observer at emission time. Ordinary registrations
+        // still take an Action and do not need to check the observer kind.
+        MethodBuilder DefineRegister(bool isCapture)
+        {
+            var register = batch.DefineMethod(isCapture ? "RegisterCapture" : "Register", MethodAttributes.Assembly | MethodAttributes.Static,
+                typeof(void), [_types.TaskOfObject, isCapture ? runtime.EventEmitter.Type : typeof(Action)]);
+            var il = register.GetILGenerator();
+            // Only the guest loop accesses the slots and overflow table. Its
+            // captured context posts worker completions back to this same loop.
+            var guest = il.DefineLabel();
+            il.Emit(OpCodes.Call, typeof(SynchronizationContext).GetProperty("Current")!.GetGetMethod()!);
+            il.Emit(OpCodes.Isinst, runtime.EventLoop.SyncContextCtor.DeclaringType!);
+            il.Emit(OpCodes.Brtrue, guest);
+            il.Emit(OpCodes.Ldarg_0);
+            EmitObserver();
+            il.Emit(OpCodes.Call, external);
+            il.Emit(OpCodes.Ret);
+            il.MarkLabel(guest);
+            var current = il.DeclareLocal(batch);
+            var awaiter = il.DeclareLocal(typeof(TaskAwaiter<object>));
+            var append = il.DefineLabel();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldc_I4_1);
+            il.Emit(OpCodes.Call, find);
+            il.Emit(OpCodes.Stloc, current);
+            il.Emit(OpCodes.Ldloc, current);
+            il.Emit(OpCodes.Ldfld, source);
+            il.Emit(OpCodes.Brtrue, append);
+            il.Emit(OpCodes.Ldloc, current);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Stfld, source);
+            il.Emit(OpCodes.Ldloc, current);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Stfld, isCapture ? capture : first);
+
+            // Capture the loop so worker completion posts one batch, with no
+            // worker access to the guest microtask queue.
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Callvirt, _types.TaskOfObjectGetAwaiter);
+            il.Emit(OpCodes.Stloc, awaiter);
+            il.Emit(OpCodes.Ldloca, awaiter);
+            il.Emit(OpCodes.Ldloc, current);
+            il.Emit(OpCodes.Ldfld, publish);
+            il.Emit(OpCodes.Call, typeof(TaskAwaiter<object>).GetMethod("UnsafeOnCompleted")!);
+            il.Emit(OpCodes.Ret);
+
+            // Only shared sources allocate a queue. Its capacity can be reused.
+            il.MarkLabel(append);
+            var ready = il.DefineLabel();
+            il.Emit(OpCodes.Ldloc, current);
+            il.Emit(OpCodes.Ldfld, jobs);
+            il.Emit(OpCodes.Brtrue, ready);
+            il.Emit(OpCodes.Ldloc, current);
+            il.Emit(OpCodes.Newobj, typeof(Queue<Action>).GetConstructor(Type.EmptyTypes)!);
+            il.Emit(OpCodes.Stfld, jobs);
+            il.MarkLabel(ready);
+            il.Emit(OpCodes.Ldloc, current);
+            il.Emit(OpCodes.Ldfld, jobs);
+            EmitObserver();
+            il.Emit(OpCodes.Callvirt, typeof(Queue<Action>).GetMethod("Enqueue")!);
+            il.Emit(OpCodes.Ret);
+            return register;
+
+            void EmitObserver()
+            {
+                il.Emit(OpCodes.Ldarg_1);
+                if (isCapture)
+                {
+                    il.Emit(OpCodes.Ldarg_0);
+                    il.Emit(OpCodes.Call, createCaptureReaction);
+                }
+            }
+        }
     }
 
     // A worker can settle the task before the loop receives its Publish

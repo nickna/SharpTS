@@ -9,15 +9,16 @@ namespace SharpTS.Compilation;
 /// </summary>
 public partial class RuntimeEmitter
 {
-    private readonly record struct DateMethodsInputs(ConstructorBuilder NonConstructibleAttrCtor, EmittedTimerRuntime Timers, MethodBuilder CreateException, ConstructorBuilder TypeErrorConstructor);
+    private readonly record struct DateMethodsInputs(ConstructorBuilder NonConstructibleAttrCtor, EmittedTimerRuntime Timers,
+        FieldBuilder DrainState, MethodBuilder CreateException, ConstructorBuilder TypeErrorConstructor);
 
     private readonly record struct DateGetTimeInputs(MethodBuilder CreateException, ConstructorBuilder TypeErrorConstructor);
 
-    private readonly record struct DateNowInputs(ConstructorBuilder NonConstructibleAttrCtor, EmittedTimerRuntime Timers);
+    private readonly record struct DateNowInputs(ConstructorBuilder NonConstructibleAttrCtor, EmittedTimerRuntime Timers, FieldBuilder DrainState);
 
     private void EmitDateMethods(TypeBuilder typeBuilder, EmittedDateImplementation date, DateMethodsInputs inputs)
     {
-        EmitDateNow(typeBuilder, date, new DateNowInputs(inputs.NonConstructibleAttrCtor, inputs.Timers));
+        EmitDateNow(typeBuilder, date, new DateNowInputs(inputs.NonConstructibleAttrCtor, inputs.Timers, inputs.DrainState));
         EmitCreateDateNoArgs(typeBuilder, date);
         EmitCreateDateFromValue(typeBuilder, date);
         EmitCreateDateFromComponents(typeBuilder, date);
@@ -302,10 +303,16 @@ public partial class RuntimeEmitter
             inputs.NonConstructibleAttrCtor, CustomAttributeEncoder.EmptyBlob);
 
         var il = method.GetILGenerator();
-        // Process any pending virtual timers before returning
-        // This implements JavaScript-like single-threaded timer semantics
+        // The cooperative clock pump must not run another job inside the
+        // current reaction (#4291). Explicit stream and task pumps still
+        // need to be able to advance timers while waiting for I/O.
+        var readClock = il.DefineLabel();
+        il.Emit(OpCodes.Ldsfld, inputs.DrainState);
+        il.Emit(OpCodes.Ldc_I4_2);
+        il.Emit(OpCodes.Beq_S, readClock);
         il.Emit(OpCodes.Call, inputs.Timers.ProcessPendingTimers);
         il.Emit(OpCodes.Pop); // discard int return (next timer delay)
+        il.MarkLabel(readClock);
         // Call $TSDate.Now() static method
         il.Emit(OpCodes.Call, date.StaticNow);
         il.Emit(OpCodes.Ret);
