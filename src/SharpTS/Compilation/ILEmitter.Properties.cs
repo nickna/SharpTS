@@ -1384,9 +1384,10 @@ public partial class ILEmitter
         var desc = ArrayElements.Resolve(_ctx.TypeMap?.Get(gi.Object));
         // Object/Reflect descriptor APIs can install indexed accessors on a
         // statically typed array. In those programs, route reads through the
-        // descriptor-aware runtime instead of reading the backing list.
+        // descriptor-aware runtime. Array prototype changes need the same lookup.
         if (desc != null
             && _ctx.RuntimeFeatures?.UsesDynamicPropertyDescriptors != true
+            && _ctx.RuntimeFeatures?.UsesArrayPrototypeMutation != true
             && _ctx.TypeMap?.Get(gi.Index) is TypeInfo.Primitive { Type: TokenType.TYPE_NUMBER } or TypeInfo.NumberLiteral)
         {
             // Hoisted path: if the array's isinst was hoisted out of a loop,
@@ -1677,6 +1678,14 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Ldloc, indexInt);
         IL.Emit(OpCodes.Conv_R8);
         IL.Emit(OpCodes.Bne_Un, fallbackLabel);
+        if (boxResult)
+        {
+            // GetLong addresses elements only. The unboxed guards already
+            // reject negative keys. Both signs of zero still select element 0.
+            IL.Emit(OpCodes.Ldloc, indexInt);
+            IL.Emit(OpCodes.Ldc_I4_0);
+            IL.Emit(OpCodes.Blt, fallbackLabel);
+        }
 
         var guardedArray = hoisted?.TypedLocal ?? arrayLocal!;
         if (!usedNativeCounter)
