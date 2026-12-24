@@ -253,10 +253,13 @@ public abstract partial class AsyncFunctionMoveNextEmitter
             IL.Emit(OpCodes.Ldarg_0);
             IL.Emit(OpCodes.Ldc_I4_0);
             IL.Emit(OpCodes.Stfld, _awaitingNumber!);
-            IL.Emit(OpCodes.Ldarg_0);
-            IL.Emit(OpCodes.Ldfld, _numericAwaiter!);
-            IL.Emit(OpCodes.Ldfld, Ctx.PrivateNumericAwait!.Fields.Value);
-            IL.Emit(OpCodes.Box, Types.Double);
+            EmitAwaitGetResult(() =>
+            {
+                IL.Emit(OpCodes.Ldarg_0);
+                IL.Emit(OpCodes.Ldfld, _numericAwaiter!);
+                IL.Emit(OpCodes.Call, Ctx.PrivateNumericAwait!.GetResult);
+                IL.Emit(OpCodes.Box, Types.Double);
+            });
             IL.Emit(OpCodes.Br, done);
             IL.MarkLabel(ordinary);
         }

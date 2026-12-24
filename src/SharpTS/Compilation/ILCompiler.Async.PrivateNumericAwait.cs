@@ -6,10 +6,13 @@ using SharpTS.Parsing;
 namespace SharpTS.Compilation;
 
 internal sealed record PrivateNumericAwait(
-    TypeBuilder Type, TypeBuilder Source, MethodBuilder Prepare, MethodBuilder TryStart, NumericReactionFields Fields);
+    TypeBuilder Type, TypeBuilder Source, MethodBuilder Prepare, MethodBuilder TryStart, MethodBuilder GetResult,
+    NumericReactionFields Fields, FieldBuilder IsAwait, FieldBuilder Limit);
 
 public partial class ILCompiler
 {
+    private enum NumericForwarderKind { ThenChain, AwaitSum, Identity }
+
     private sealed record NumericForwarder(TypeBuilder Display, MethodBuilder Invoke, FieldBuilder? Owner, FieldBuilder Bound,
         FieldBuilder? Live, FieldBuilder? Original);
 
@@ -17,8 +20,8 @@ public partial class ILCompiler
     private PrivateNumericAwait? _privateNumericAwait;
 
     // A synchronous forwarding arrow cannot observe the returned task. Record
-    // candidates here, but only implement the interface once the *callee's*
-    // module and numeric loop have passed the public stub's complete proof.
+    // candidates here, but only implement the interface once the callee's
+    // module and body have passed the ordinary emitter's proof.
     private void RegisterNumericForwarder(CompilationContext ctx, Expr.ArrowFunction arrow,
         MethodBuilder invoke, TypeBuilder display)
     {
@@ -34,6 +37,7 @@ public partial class ILCompiler
             return;
 
         MethodBuilder stub;
+        bool identity = false;
         FieldBuilder? original = null;
         string name = callee.Name.Lexeme;
         if (ctx.CapturedFunctionLocals?.Contains(ctx.ResolveFunctionDCFieldName(name)) == true)
@@ -69,20 +73,35 @@ public partial class ILCompiler
         }
         else
         {
-            if (!ctx.Functions.TryGetValue(ctx.ResolveFunctionName(name), out var local) ||
-                !_async.Functions.TryGetValue(local.Name, out var declaration) ||
-                !_stableSelfCallFunctions.Contains(declaration) || types.GetValueBinding(declaration.Name) != binding)
+            if (!ctx.Functions.TryGetValue(ctx.ResolveFunctionName(name), out var local))
+                return;
+            identity = _async.StableNumericAsyncIdentities.TryGetValue(binding, out var exact) &&
+                ReferenceEquals(exact, local);
+            if (!identity && (!_async.Functions.TryGetValue(local.Name, out var declaration) ||
+                !_stableSelfCallFunctions.Contains(declaration) || types.GetValueBinding(declaration.Name) != binding))
                 return;
             stub = local;
         }
+        var forwarder = new NumericForwarder(display, invoke, owner, bound, ctx.TopLevelStaticVars?.GetValueOrDefault(name), original);
+        if (identity)
+        {
+            // These stubs have no state-machine body to visit later.
+            _privateNumericAwait ??= DefinePrivateNumericAwait();
+            EmitNumericForwarder(forwarder, 0, 0, false, NumericForwarderKind.Identity);
+            return;
+        }
         if (!_async.Functions.TryGetValue(stub.Name, out var function) ||
-            function.Body is not [Stmt.Var, Stmt.For, Stmt.Return { Value: Expr.Await }])
+            function.Decorators is { Count: > 0 } ||
+            function.Parameters is not [{ IsRest: false, IsOptional: false, DefaultValue: null,
+                HasBindingExpressions: false, DestructuredProperties: null }] ||
+            function.Body is not ([Stmt.Var, Stmt.For, Stmt.Return { Value: Expr.Await or Expr.Variable }] or
+                [Stmt.Const, Stmt.Var, Stmt.For, Stmt.Return { Value: Expr.Variable }]))
             return;
 
         _privateNumericAwait ??= DefinePrivateNumericAwait();
         if (!_numericForwarders.TryGetValue(stub, out var list))
             _numericForwarders.Add(stub, list = []);
-        list.Add(new(display, invoke, owner, bound, ctx.TopLevelStaticVars?.GetValueOrDefault(name), original));
+        list.Add(forwarder);
 
         bool UsesPlainStorage(string variable) =>
             !ctx.HasLoopBodyBindingAccess(variable) &&
@@ -91,7 +110,8 @@ public partial class ILCompiler
             ctx.ExtraArrowScopeBindings?.ContainsKey(variable) != true;
     }
 
-    private void EmitNumericForwarder(NumericForwarder arrow, double seed, double literal, bool useIndex)
+    private void EmitNumericForwarder(NumericForwarder arrow, double seed, double literal, bool useIndex,
+        NumericForwarderKind kind = NumericForwarderKind.ThenChain)
     {
         var loop = _privateNumericAwait!;
         var display = arrow.Display;
@@ -134,24 +154,60 @@ public partial class ILCompiler
         if (arrow.Owner != null)
             il.Emit(OpCodes.Ldfld, arrow.Owner);
         il.Emit(OpCodes.Ldfld, arrow.Bound);
-        EmitNumericLinkCount(il, _runtime, fallback);
-        var count = il.DeclareLocal(_types.Int32);
-        il.Emit(OpCodes.Stloc, count);
+        if (kind == NumericForwarderKind.ThenChain)
+        {
+            EmitNumericLinkCount(il, _runtime, fallback);
+            var count = il.DeclareLocal(_types.Int32);
+            il.Emit(OpCodes.Stloc, count);
+            il.Emit(OpCodes.Ldarg_2);
+            il.Emit(OpCodes.Ldloc, count);
+            il.Emit(OpCodes.Stfld, loop.Fields.Count);
+        }
+        else
+        {
+            // A ready loop tests its bound again after each suspension. Do
+            // not count trips up front or coerce a potentially effectful value.
+            var argument = il.DeclareLocal(_types.Object);
+            il.Emit(OpCodes.Stloc, argument);
+            il.Emit(OpCodes.Ldloc, argument);
+            il.Emit(OpCodes.Isinst, _types.Double);
+            il.Emit(OpCodes.Brfalse, fallback);
+            if (kind == NumericForwarderKind.AwaitSum)
+            {
+                il.Emit(OpCodes.Ldloc, argument);
+                il.Emit(OpCodes.Unbox_Any, _types.Double);
+                il.Emit(OpCodes.Ldc_R8, (double)int.MaxValue);
+                il.Emit(OpCodes.Bgt, fallback);
+            }
+            il.Emit(OpCodes.Ldarg_2);
+            il.Emit(OpCodes.Ldloc, argument);
+            il.Emit(OpCodes.Unbox_Any, _types.Double);
+            il.Emit(OpCodes.Stfld, kind == NumericForwarderKind.Identity ? loop.Fields.Value : loop.Limit);
+            if (kind == NumericForwarderKind.Identity)
+            {
+                il.Emit(OpCodes.Ldarg_2);
+                il.Emit(OpCodes.Ldc_R8, 0d);
+                il.Emit(OpCodes.Stfld, loop.Limit);
+            }
+        }
+        if (kind != NumericForwarderKind.Identity)
+        {
+            il.Emit(OpCodes.Ldarg_2);
+            il.Emit(OpCodes.Ldc_I4_0);
+            il.Emit(OpCodes.Stfld, loop.Fields.Index);
+            il.Emit(OpCodes.Ldarg_2);
+            il.Emit(OpCodes.Ldc_R8, seed);
+            il.Emit(OpCodes.Stfld, loop.Fields.Value);
+            il.Emit(OpCodes.Ldarg_2);
+            il.Emit(OpCodes.Ldc_R8, literal);
+            il.Emit(OpCodes.Stfld, loop.Fields.Literal);
+            il.Emit(OpCodes.Ldarg_2);
+            il.Emit(useIndex ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0);
+            il.Emit(OpCodes.Stfld, loop.Fields.UseIndex);
+        }
         il.Emit(OpCodes.Ldarg_2);
-        il.Emit(OpCodes.Ldloc, count);
-        il.Emit(OpCodes.Stfld, loop.Fields.Count);
-        il.Emit(OpCodes.Ldarg_2);
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Stfld, loop.Fields.Index);
-        il.Emit(OpCodes.Ldarg_2);
-        il.Emit(OpCodes.Ldc_R8, seed);
-        il.Emit(OpCodes.Stfld, loop.Fields.Value);
-        il.Emit(OpCodes.Ldarg_2);
-        il.Emit(OpCodes.Ldc_R8, literal);
-        il.Emit(OpCodes.Stfld, loop.Fields.Literal);
-        il.Emit(OpCodes.Ldarg_2);
-        il.Emit(useIndex ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Stfld, loop.Fields.UseIndex);
+        il.Emit(kind == NumericForwarderKind.ThenChain ? OpCodes.Ldc_I4_0 : OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Stfld, loop.IsAwait);
         il.Emit(OpCodes.Ldc_I4_1);
         il.Emit(OpCodes.Ret);
         il.MarkLabel(fallback);
@@ -171,22 +227,18 @@ public partial class ILCompiler
             MethodAttributes.Public | MethodAttributes.Abstract | MethodAttributes.Virtual | MethodAttributes.NewSlot,
             _types.Boolean, [_types.MethodInfo, type]);
         var fields = new NumericReactionFields(type);
+        var isAwait = type.DefineField("_isAwait", _types.Boolean, FieldAttributes.Assembly);
+        var limit = type.DefineField("_limit", _types.Double, FieldAttributes.Assembly);
+        var cancelled = type.DefineField("_cancelled", _types.Boolean, FieldAttributes.Private);
+        var readyJob = type.DefineField("_readyJob", typeof(Action), FieldAttributes.Private);
         var resume = type.DefineField("_resume", typeof(Action), FieldAttributes.Private);
         var run = type.DefineMethod("RunOne", MethodAttributes.Private, typeof(void), Type.EmptyTypes);
-        var ctor = type.DefineConstructor(MethodAttributes.Private, CallingConventions.Standard, Type.EmptyTypes);
-        var il = ctor.GetILGenerator();
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Call, _types.GetDefaultConstructor(typeof(object)));
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldftn, run);
-        il.Emit(OpCodes.Newobj, typeof(Action).GetConstructor([typeof(object), typeof(IntPtr)])!);
-        il.Emit(OpCodes.Stfld, fields.Run);
-        il.Emit(OpCodes.Ret);
+        var add = type.DefineMethod("ResumeAddition", MethodAttributes.Private, typeof(void), Type.EmptyTypes);
+        var ctor = type.DefineDefaultConstructor(MethodAttributes.Private);
 
         var start = type.DefineMethod("TryStart", MethodAttributes.Assembly | MethodAttributes.Static,
             _types.Boolean, [_types.Object, type.MakeByRefType()]);
-        il = start.GetILGenerator();
+        var il = start.GetILGenerator();
         var fail = il.DefineLabel();
         var ready = il.DefineLabel();
         var fn = il.DeclareLocal(_runtime.FunctionValues.Type);
@@ -226,27 +278,110 @@ public partial class ILCompiler
         type.DefineMethodOverride(schedule, typeof(ICriticalNotifyCompletion).GetMethod("UnsafeOnCompleted")!);
         type.DefineMethodOverride(schedule, typeof(INotifyCompletion).GetMethod("OnCompleted")!);
         il = schedule.GetILGenerator();
+        var then = il.DefineLabel();
+        var positive = il.DefineLabel();
         il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, isAwait);
+        il.Emit(OpCodes.Brfalse, then);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, limit);
+        il.Emit(OpCodes.Ldc_R8, 0d);
+        il.Emit(OpCodes.Bgt, positive);
+        // Zero trips (including NaN) and a numeric identity have no callee
+        // suspension. The caller still gets its own turn in the Promise FIFO.
         il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Stfld, resume);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldfld, fields.Run);
         il.Emit(OpCodes.Call, _runtime.Microtasks.QueuePromiseJob);
         il.Emit(OpCodes.Ret);
+        il.MarkLabel(positive);
+        StartLoop(readyJob, add);
+        il.MarkLabel(then);
+        StartLoop(fields.Run, run);
 
         il = run.GetILGenerator();
         fields.EmitStep(il, _runtime);
         // The callee's return await job publishes by queuing the caller's
         // await job. Neither job can run synchronously, even with zero links.
+        Publish(il);
+
+        // A plain return publishes from the last addition itself. Re-test
+        // cancellation and the original double bound on each loop backedge.
+        il = add.GetILGenerator();
+        fields.EmitAddition(il);
+        var check = il.DefineLabel();
+        var publish = il.DefineLabel();
+        il.Emit(OpCodes.Volatile);
+        il.Emit(OpCodes.Ldsfld, _runtime.Cancellation.Requested);
+        il.Emit(OpCodes.Brfalse, check);
         il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldfld, resume);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Stfld, cancelled);
+        il.Emit(OpCodes.Br, publish);
+        il.MarkLabel(check);
         il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldnull);
-        il.Emit(OpCodes.Stfld, resume);
+        il.Emit(OpCodes.Ldfld, fields.Index);
+        il.Emit(OpCodes.Conv_R8);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, limit);
+        il.Emit(OpCodes.Bge_Un, publish);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, readyJob);
         il.Emit(OpCodes.Call, _runtime.Microtasks.QueuePromiseJob);
+        il.Emit(OpCodes.Ret);
+        il.MarkLabel(publish);
+        Publish(il);
+
+        // Throw at the caller's await site, never in the scheduler callback.
+        var result = type.DefineMethod("GetResult", MethodAttributes.Assembly, _types.Double, Type.EmptyTypes);
+        il = result.GetILGenerator();
+        var success = il.DefineLabel();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, cancelled);
+        il.Emit(OpCodes.Brfalse, success);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Stfld, cancelled);
+        il.Emit(OpCodes.Call, _runtime.Cancellation.BuildException);
+        il.Emit(OpCodes.Throw);
+        il.MarkLabel(success);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, fields.Value);
         il.Emit(OpCodes.Ret);
         source.CreateType();
         type.CreateType();
-        return new(type, source, prepare, start, fields);
+        return new(type, source, prepare, start, result, fields, isAwait, limit);
+
+        // Only allocate the delegates this caller actually uses. The first
+        // job and every subsequent iteration reuse the same Action.
+        void StartLoop(FieldBuilder job, MethodBuilder step)
+        {
+            var cached = il.DefineLabel();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Stfld, resume);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldfld, job);
+            il.Emit(OpCodes.Brtrue_S, cached);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldftn, step);
+            il.Emit(OpCodes.Newobj, typeof(Action).GetConstructor([typeof(object), typeof(IntPtr)])!);
+            il.Emit(OpCodes.Stfld, job);
+            il.MarkLabel(cached);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldfld, job);
+            il.Emit(OpCodes.Call, _runtime.Microtasks.QueuePromiseJob);
+            il.Emit(OpCodes.Ret);
+        }
+
+        void Publish(ILGenerator body)
+        {
+            body.Emit(OpCodes.Ldarg_0);
+            body.Emit(OpCodes.Ldfld, resume);
+            body.Emit(OpCodes.Ldarg_0);
+            body.Emit(OpCodes.Ldnull);
+            body.Emit(OpCodes.Stfld, resume);
+            body.Emit(OpCodes.Call, _runtime.Microtasks.QueuePromiseJob);
+            body.Emit(OpCodes.Ret);
+        }
     }
 }
