@@ -178,13 +178,13 @@ public partial class AsyncMoveNextEmitter
     private Expr? GetFulfilledNumber(Expr? producer, Stmt.Var counter)
     {
         if (!Ctx.StablePromiseIntrinsics || Ctx.Runtime!.EventLoop.Hosted is not null ||
-            Ctx.TypeMap is not { } types || producer is not Expr.Call
-            {
-                Optional: false, PreparedEvalStatements: null, IsCapturedIntrinsicEval: false,
-                Arguments: [var argument]
-            } call)
+            Ctx.TypeMap is not { } types)
             return null;
 
+        // Await also accepts a bare number. The same literal or private index
+        // can be reloaded after its job without materializing an intermediate task.
+        var argument = producer is Expr.Call { Optional: false, PreparedEvalStatements: null,
+            IsCapturedIntrinsicEval: false, Arguments: [var input] } ? input : producer;
         if (argument is not Expr.Literal { Value: double } &&
             (argument is not Expr.Variable variable || variable.Name.Lexeme != counter.Name.Lexeme ||
              types.GetValueBinding(counter.Name) is not { } binding || types.GetValueBinding(variable.Name) != binding ||
@@ -192,6 +192,7 @@ public partial class AsyncMoveNextEmitter
              field.FieldType != Types.Double || _builder.GetVariableField(variable.Name.Lexeme) != field))
             return null;
 
+        if (producer is not Expr.Call call) return argument;
         return call.Callee switch
         {
             Expr.Get { Optional: false, Object: Expr.Variable promise, Name.Lexeme: "resolve" }

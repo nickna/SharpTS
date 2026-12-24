@@ -1202,7 +1202,15 @@ public partial class ILCompiler
             // Use the same module and binding context for both entry paths.
             ctx.PrivateNumericAwait = _privateNumericAwait;
             if (!isHostedModuleRunner)
+            {
                 EmitNumericPromiseLoopEntry(stubMethod, func, ctx);
+                if (_numericForwarders.TryGetValue(stubMethod, out var callbacks) &&
+                    GetStraightAwaitMethod(stubMethod, func, ctx) is { } straight)
+                    foreach (var callback in callbacks)
+                        EmitNumericForwarder(callback, straight: straight);
+                if (CanUsePrivateAwait(ctx))
+                    ctx.ResolveDirectAwait = callee => ResolveDirectAwait(ctx, callee);
+            }
             EmitAsyncStubMethod(
                 stubMethod,
                 smBuilder,
