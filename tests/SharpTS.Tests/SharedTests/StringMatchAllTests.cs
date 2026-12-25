@@ -244,6 +244,11 @@ public class StringMatchAllTests
             matcher = { exec(): any { calls++; return null; } };
             Object.defineProperty(matcher, "lastIndex", { value: 0 });
             console.log(`from the start: ${results("g")}`, calls);
+            matcher = Object.freeze({ exec(): any { calls++; return null; } });
+            console.log(`frozen: ${results("g")}`, calls);
+            matcher = /b/g;
+            Object.defineProperty(matcher, "lastIndex", { writable: false });
+            console.log(`native: ${results("g")}`, calls);
             calls = 0;
             matcher = {
                 lastIndex: 0,
@@ -257,7 +262,7 @@ public class StringMatchAllTests
             """;
 
         var output = TestHarness.Run(source, mode);
-        Assert.Equal("from the start: TypeError 0\nafter a match: TypeError 1\n", output);
+        Assert.Equal("from the start: TypeError 0\nfrozen: TypeError 0\nnative: TypeError 0\nafter a match: TypeError 1\n", output);
     }
 
     [Theory, ModeData]

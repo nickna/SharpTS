@@ -942,17 +942,22 @@ public partial class RuntimeEmitter
                 )
             );
             EmitRegExpSymbolMatchAllProtocol(
-                runtime.RegExps.RequireImplementation(),
+                runtime.RegExps,
                 new RegExpSymbolMatchAllProtocolInputs(
                     runtime.DynamicConstruction.Value,
                     runtime.Errors.CreateException,
+                    runtime.DescriptorStorage,
                     runtime.ObjectRead.Index,
                     runtime.ObjectRead.Property,
                     runtime.IteratorHelpers.NormalizeToEnumerator,
                     runtime.NumericCoercion,
+                    runtime.ObjectStorage,
                     runtime.ObjectWrite.Property,
+                    runtime.ObjectWrite.PropertyStrict,
                     runtime.StringCoercion,
                     runtime.Symbols,
+                    runtime.FunctionValues.GetMethodInfo,
+                    runtime.FunctionValues.Type,
                     runtime.Errors.TypeErrorConstructor,
                     runtime.Sentinels.UndefinedType
                 )

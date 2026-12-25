@@ -7,13 +7,18 @@ public partial class RuntimeEmitter
     private readonly record struct RegExpSymbolMatchAllProtocolInputs(
         MethodBuilder ConstructDynamicValue,
         MethodBuilder CreateException,
+        EmittedDescriptorStorageRuntime DescriptorStorage,
         MethodBuilder GetIndex,
         MethodBuilder GetProperty,
         MethodBuilder NormalizeToEnumerator,
         EmittedNumericCoercionRuntime NumericCoercion,
+        EmittedObjectStorageRuntime ObjectStorage,
         MethodBuilder SetProperty,
+        MethodBuilder SetPropertyStrict,
         EmittedStringCoercionRuntime StringCoercion,
         EmittedSymbolRuntime Symbols,
+        MethodBuilder TSFunctionGetMethodInfo,
+        TypeBuilder TSFunctionType,
         ConstructorBuilder TSTypeErrorCtor,
         Type UndefinedType
     );
@@ -23,14 +28,16 @@ public partial class RuntimeEmitter
     /// this body late makes dynamic SpeciesConstructor and ordinary property
     /// operations available to the public $RegExp wrapper.
     /// </summary>
-    private void EmitRegExpSymbolMatchAllProtocol(EmittedRegExpImplementation regExp, RegExpSymbolMatchAllProtocolInputs inputs)
+    private void EmitRegExpSymbolMatchAllProtocol(EmittedRegExpRuntime regExps, RegExpSymbolMatchAllProtocolInputs inputs)
     {
+        var regExp = regExps.RequireImplementation();
         var il = regExp.SymbolMatchAllProtocol.GetILGenerator();
         var s = il.DeclareLocal(_types.String);
         var constructor = il.DeclareLocal(_types.Object);
         var species = il.DeclareLocal(_types.Object);
         var flags = il.DeclareLocal(_types.String);
         var matcher = il.DeclareLocal(_types.Object);
+        var nativeMatcher = il.DeclareLocal(regExp.Type);
         var args = il.DeclareLocal(_types.ObjectArray);
         var lastIndexNumber = il.DeclareLocal(_types.Double);
         var lastIndex = il.DeclareLocal(_types.Int32);
@@ -38,6 +45,8 @@ public partial class RuntimeEmitter
         var match = il.DeclareLocal(_types.Object);
         var results = il.DeclareLocal(_types.ListOfObject);
         var contains = _types.GetMethod(_types.String, "Contains", _types.String);
+        var isNaN = _types.GetMethod(_types.Double, "IsNaN", _types.Double);
+        var floor = _types.GetMethod(typeof(Math), "Floor", _types.Double);
 
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Call, inputs.StringCoercion.ToJsString);
@@ -118,56 +127,32 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Call, inputs.ConstructDynamicValue);
         il.Emit(OpCodes.Stloc, matcher);
         il.MarkLabel(matcherReady);
+        il.Emit(OpCodes.Ldloc, matcher);
+        il.Emit(OpCodes.Isinst, regExp.Type);
+        il.Emit(OpCodes.Stloc, nativeMatcher);
 
         // ToLength(Get(rx, "lastIndex")); abrupt valueOf/toPrimitive results
         // escape before the iterator is created.
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldstr, "lastIndex");
         il.Emit(OpCodes.Call, inputs.GetProperty);
-        il.Emit(OpCodes.Call, inputs.NumericCoercion.ToNumber);
-        il.Emit(OpCodes.Stloc, lastIndexNumber);
-        var zeroLastIndex = il.DefineLabel();
-        var maxLastIndex = il.DefineLabel();
-        var lastIndexReady = il.DefineLabel();
-        il.Emit(OpCodes.Ldloc, lastIndexNumber);
-        il.Emit(OpCodes.Ldloc, lastIndexNumber);
-        il.Emit(OpCodes.Bne_Un, zeroLastIndex);
-        il.Emit(OpCodes.Ldloc, lastIndexNumber);
-        il.Emit(OpCodes.Ldc_R8, 0.0);
-        il.Emit(OpCodes.Ble, zeroLastIndex);
-        il.Emit(OpCodes.Ldloc, lastIndexNumber);
-        il.Emit(OpCodes.Ldc_R8, (double)int.MaxValue);
-        il.Emit(OpCodes.Bgt, maxLastIndex);
-        il.Emit(OpCodes.Ldloc, lastIndexNumber);
-        il.Emit(OpCodes.Call, _types.GetMethod(typeof(Math), "Truncate", _types.Double));
-        il.Emit(OpCodes.Conv_I4);
-        il.Emit(OpCodes.Stloc, lastIndex);
-        il.Emit(OpCodes.Br, lastIndexReady);
-        il.MarkLabel(maxLastIndex);
-        il.Emit(OpCodes.Ldc_I4, int.MaxValue);
-        il.Emit(OpCodes.Stloc, lastIndex);
-        il.Emit(OpCodes.Br, lastIndexReady);
-        il.MarkLabel(zeroLastIndex);
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Stloc, lastIndex);
-        il.MarkLabel(lastIndexReady);
+        EmitToLengthInt(il, inputs.NumericCoercion, lastIndexNumber, lastIndex, isNaN, floor);
+        EmitSetMatcherLastIndex();
 
-        il.Emit(OpCodes.Ldloc, matcher);
-        il.Emit(OpCodes.Ldstr, "lastIndex");
-        il.Emit(OpCodes.Ldloc, lastIndex);
-        il.Emit(OpCodes.Conv_R8);
-        il.Emit(OpCodes.Box, _types.Double);
-        il.Emit(OpCodes.Call, inputs.SetProperty);
-
-        // For a native matcher and global flags, the String#matchAll materializer
-        // already produces spec-shaped match arrays and a stateful iterator. Its
-        // intrinsic matcher branch avoids re-entering this protocol.
+        // For a native matcher with the intrinsic exec and global flags, the
+        // String#matchAll materializer already produces spec-shaped match arrays
+        // and a stateful iterator. Its intrinsic matcher branch avoids re-entering
+        // this protocol.
+        var materialize = il.DefineLabel();
         var execute = il.DefineLabel();
         il.Emit(OpCodes.Ldloc, global);
         il.Emit(OpCodes.Brfalse, execute);
-        il.Emit(OpCodes.Ldloc, matcher);
-        il.Emit(OpCodes.Isinst, regExp.Type);
+        il.Emit(OpCodes.Ldloc, nativeMatcher);
         il.Emit(OpCodes.Brfalse, execute);
+        EmitBranchIfIntrinsicRegExpExec(il, regExps,
+            new BranchIfIntrinsicRegExpExecInputs(inputs.DescriptorStorage, inputs.TSFunctionGetMethodInfo, inputs.TSFunctionType),
+            nativeMatcher, materialize, execute);
+        il.MarkLabel(materialize);
         il.Emit(OpCodes.Ldloc, s);
         il.Emit(OpCodes.Ldloc, matcher);
         il.Emit(OpCodes.Ldc_I4_1);
@@ -202,11 +187,10 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Brtrue, nextMatch);
         il.Emit(OpCodes.Ldloc, matcher);
         il.Emit(OpCodes.Ldstr, "lastIndex");
-        il.Emit(OpCodes.Ldloc, s);
-        il.Emit(OpCodes.Ldloc, matcher);
-        il.Emit(OpCodes.Ldstr, "lastIndex");
         il.Emit(OpCodes.Call, inputs.GetProperty);
-        il.Emit(OpCodes.Call, inputs.NumericCoercion.JsToInt32);
+        EmitToLengthInt(il, inputs.NumericCoercion, lastIndexNumber, lastIndex, isNaN, floor);
+        il.Emit(OpCodes.Ldloc, s);
+        il.Emit(OpCodes.Ldloc, lastIndex);
         il.Emit(OpCodes.Ldloc, flags);
         il.Emit(OpCodes.Ldstr, "u");
         il.Emit(OpCodes.Callvirt, contains);
@@ -215,9 +199,8 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Callvirt, contains);
         il.Emit(OpCodes.Or);
         il.Emit(OpCodes.Call, regExp.AdvanceStringIndex);
-        il.Emit(OpCodes.Conv_R8);
-        il.Emit(OpCodes.Box, _types.Double);
-        il.Emit(OpCodes.Call, inputs.SetProperty);
+        il.Emit(OpCodes.Stloc, lastIndex);
+        EmitSetMatcherLastIndex();
         il.Emit(OpCodes.Br, nextMatch);
 
         il.MarkLabel(finished);
@@ -225,5 +208,36 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Call, inputs.NormalizeToEnumerator);
         il.Emit(OpCodes.Ret);
         regExp.MarkMatchAllProtocolBodyEmitted();
+
+        // Set(matcher, "lastIndex", lastIndex, true). The strict write would shadow a
+        // native RegExp's typed slot with a descriptor that exec does not read, so
+        // that receiver takes the writability check and the ordinary write.
+        void EmitSetMatcherLastIndex()
+        {
+            var ordinary = il.DefineLabel();
+            var written = il.DefineLabel();
+            il.Emit(OpCodes.Ldloc, nativeMatcher);
+            il.Emit(OpCodes.Brfalse, ordinary);
+            EmitStrictWritableCheck(il,
+                new StrictWritableCheckInputs(inputs.CreateException, inputs.DescriptorStorage, inputs.ObjectStorage, inputs.TSTypeErrorCtor),
+                matcher, "lastIndex");
+            EmitLoadWrite();
+            il.Emit(OpCodes.Call, inputs.SetProperty);
+            il.Emit(OpCodes.Br, written);
+            il.MarkLabel(ordinary);
+            EmitLoadWrite();
+            il.Emit(OpCodes.Ldc_I4_1);
+            il.Emit(OpCodes.Call, inputs.SetPropertyStrict);
+            il.MarkLabel(written);
+        }
+
+        void EmitLoadWrite()
+        {
+            il.Emit(OpCodes.Ldloc, matcher);
+            il.Emit(OpCodes.Ldstr, "lastIndex");
+            il.Emit(OpCodes.Ldloc, lastIndex);
+            il.Emit(OpCodes.Conv_R8);
+            il.Emit(OpCodes.Box, _types.Double);
+        }
     }
 }
