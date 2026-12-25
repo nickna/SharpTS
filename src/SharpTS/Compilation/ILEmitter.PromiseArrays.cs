@@ -1,4 +1,5 @@
 using System.Reflection.Emit;
+using System.Runtime.InteropServices;
 using SharpTS.Parsing;
 using SharpTS.Parsing.Visitors;
 using SharpTS.TypeSystem;
@@ -9,7 +10,7 @@ public partial class ILEmitter
 {
     private Dictionary<Expr.Binary, (LocalBuilder List, LocalBuilder? Publication, LocalBuilder Count)>? _promiseIdentityComparisons;
 
-    // A sequential fill immediately after [] can reserve once and append.
+    // A sequential fill immediately after [] can reserve its storage once.
     // Only a proven, effect-free producer may bypass the ordinary indexed write.
     private bool TryEmitPromiseArrayFill(List<Stmt> statements, int index, Stmt.For loop, out bool published)
     {
@@ -26,8 +27,22 @@ public partial class ILEmitter
             types.Get(fill.Array) is not TypeInfo.Array { ElementType: TypeInfo.Promise } ||
             counter.Name.Lexeme == fill.Bound.Name.Lexeme || counter.Name.Lexeme == fill.Array.Name.Lexeme ||
             GetPrivateLoopLocal(fill.Array) is not { } local || local.LocalType != _ctx.Types.Object ||
-            !IsPlainLoopNumberParameter(fill.Bound, out int bound) || HasRawNumericValue(fill.Bound) ||
-            ResolvePureAsyncCall(fill.Value) is not { Value: null })
+            !IsPlainLoopNumberParameter(fill.Bound, out int bound) || HasRawNumericValue(fill.Bound))
+            return false;
+
+        if (fill.Value is Expr.Variable shared)
+        {
+            if (_ctx.Locals.SymbolSink != null || _ctx.RuntimeFeatures is not { UsesWithEnvironment: false } ||
+                shared.Name.Lexeme == counter.Name.Lexeme || types.Get(shared) is not TypeInfo.Promise ||
+                types.GetConstInitializer(shared.Name) == null)
+                return false;
+
+            // A repeated reference must never enter the distinct-identity
+            // analysis, even when the array is immediately published.
+            EmitSharedPromiseFill(loop, shared, local, bound);
+            return true;
+        }
+        if (ResolvePureAsyncCall(fill.Value) is not { Value: null })
             return false;
 
         var uses = new PromiseArrayUses(types, binding);
@@ -54,11 +69,9 @@ public partial class ILEmitter
         var publication = published ? IL.DeclareLocal(_ctx.PublishedPromiseArray!.Constructor.DeclaringType!) : null;
 
         var fallback = IL.DefineLabel();
-        var next = IL.DefineLabel();
         var done = IL.DefineLabel();
-        var listType = _ctx.Types.ListOfObject;
-        var list = IL.DeclareLocal(listType);
-        var count = IL.DeclareLocal(_ctx.Types.Int32);
+        var (list, count) = EmitPromiseFillBounds(local, bound, fallback);
+        var next = IL.DefineLabel();
         var position = IL.DeclareLocal(_ctx.Types.Int32);
         if (privateIdentities && uses.Comparisons.Count != 0)
         {
@@ -67,28 +80,11 @@ public partial class ILEmitter
                 _promiseIdentityComparisons[comparison] = (list, publication, count);
         }
 
-        IL.Emit(OpCodes.Ldloc, local);
-        IL.Emit(OpCodes.Isinst, listType);
-        IL.Emit(OpCodes.Stloc, list);
-        IL.Emit(OpCodes.Ldloc, list);
-        IL.Emit(OpCodes.Brfalse, fallback);
-        // Bound speculative allocation like other counted array reservations.
-        // For positive fractional bounds, i < n visits exactly ceil(n) slots.
-        IL.Emit(OpCodes.Ldarg, bound);
-        IL.Emit(OpCodes.Ldc_R8, 0d);
-        IL.Emit(OpCodes.Blt_Un, fallback);
-        IL.Emit(OpCodes.Ldarg, bound);
-        IL.Emit(OpCodes.Ldc_R8, 1_000_000d);
-        IL.Emit(OpCodes.Bgt, fallback);
-        IL.Emit(OpCodes.Ldarg, bound);
-        IL.Emit(OpCodes.Call, _ctx.Types.GetMethod(_ctx.Types.Math, "Ceiling", _ctx.Types.Double));
-        IL.Emit(OpCodes.Conv_I4);
-        IL.Emit(OpCodes.Stloc, count);
         if (!published)
         {
             IL.Emit(OpCodes.Ldloc, list);
             IL.Emit(OpCodes.Ldloc, count);
-            IL.Emit(OpCodes.Callvirt, _ctx.Types.GetMethod(listType, "EnsureCapacity", _ctx.Types.Int32));
+            IL.Emit(OpCodes.Callvirt, _ctx.Types.GetMethod(list.LocalType, "EnsureCapacity", _ctx.Types.Int32));
             IL.Emit(OpCodes.Pop);
         }
         IL.Emit(OpCodes.Ldc_I4_0);
@@ -111,7 +107,7 @@ public partial class ILEmitter
                 EmitExpression(fill.Value);
                 EnsureBoxed();
             }
-            IL.Emit(OpCodes.Callvirt, _ctx.Types.GetMethod(listType, "Add", _ctx.Types.Object));
+            IL.Emit(OpCodes.Callvirt, _ctx.Types.GetMethod(list.LocalType, "Add", _ctx.Types.Object));
         }
         IL.Emit(OpCodes.Ldloc, position);
         IL.Emit(OpCodes.Ldc_I4_1);
@@ -143,6 +139,81 @@ public partial class ILEmitter
         IL.MarkLabel(done);
         SetStackUnknown();
         return true;
+    }
+
+    private (LocalBuilder List, LocalBuilder Count) EmitPromiseFillBounds(LocalBuilder local, int bound, Label fallback)
+    {
+        var listType = _ctx.Types.ListOfObject;
+        var list = IL.DeclareLocal(listType);
+        var count = IL.DeclareLocal(_ctx.Types.Int32);
+        IL.Emit(OpCodes.Ldloc, local);
+        IL.Emit(OpCodes.Isinst, listType);
+        IL.Emit(OpCodes.Stloc, list);
+        IL.Emit(OpCodes.Ldloc, list);
+        IL.Emit(OpCodes.Brfalse, fallback);
+        // Bound speculative allocation like other counted array reservations.
+        // For positive fractional bounds, i < n visits exactly ceil(n) slots.
+        IL.Emit(OpCodes.Ldarg, bound);
+        IL.Emit(OpCodes.Ldc_R8, 0d);
+        IL.Emit(OpCodes.Blt_Un, fallback);
+        IL.Emit(OpCodes.Ldarg, bound);
+        IL.Emit(OpCodes.Ldc_R8, 1_000_000d);
+        IL.Emit(OpCodes.Bgt, fallback);
+        IL.Emit(OpCodes.Ldarg, bound);
+        IL.Emit(OpCodes.Call, _ctx.Types.GetMethod(_ctx.Types.Math, "Ceiling", _ctx.Types.Double));
+        IL.Emit(OpCodes.Conv_I4);
+        IL.Emit(OpCodes.Stloc, count);
+        return (list, count);
+    }
+
+    private void EmitSharedPromiseFill(Stmt.For loop, Expr.Variable shared, LocalBuilder local, int bound)
+    {
+        var fallback = IL.DefineLabel();
+        var done = IL.DefineLabel();
+        var (list, count) = EmitPromiseFillBounds(local, bound, fallback);
+        // A zero-trip loop must not touch an uninitialized binding.
+        EmitCancellationCheck();
+        IL.Emit(OpCodes.Ldloc, count);
+        IL.Emit(OpCodes.Brfalse, done);
+        var value = IL.DeclareLocal(_ctx.Types.Object);
+        EmitExpression(shared);
+        EnsureBoxed();
+        IL.Emit(OpCodes.Stloc, value);
+
+        // SetCount grows the new list as needed. No guest code can observe
+        // its storage until all slots hold the original reference.
+        IL.Emit(OpCodes.Ldloc, list);
+        IL.Emit(OpCodes.Ldloc, count);
+        IL.Emit(OpCodes.Call, EmitGenerics.MakeGenericMethod(
+            typeof(CollectionsMarshal).GetMethod(nameof(CollectionsMarshal.SetCount))!, typeof(object)));
+        var span = IL.DeclareLocal(typeof(Span<object>));
+        IL.Emit(OpCodes.Ldloc, list);
+        IL.Emit(OpCodes.Call, ObjectListAsSpan);
+        IL.Emit(OpCodes.Stloc, span);
+        var next = IL.DefineLabel();
+        var position = IL.DeclareLocal(_ctx.Types.Int32);
+        IL.Emit(OpCodes.Ldc_I4_0);
+        IL.Emit(OpCodes.Stloc, position);
+        IL.MarkLabel(next);
+        IL.Emit(OpCodes.Ldloca, span);
+        IL.Emit(OpCodes.Ldloc, position);
+        IL.Emit(OpCodes.Call, typeof(Span<object>).GetProperty("Item")!.GetMethod!);
+        IL.Emit(OpCodes.Ldloc, value);
+        IL.Emit(OpCodes.Stind_Ref);
+        IL.Emit(OpCodes.Ldloc, position);
+        IL.Emit(OpCodes.Ldc_I4_1);
+        IL.Emit(OpCodes.Add);
+        IL.Emit(OpCodes.Stloc, position);
+        EmitCancellationCheck();
+        IL.Emit(OpCodes.Ldloc, position);
+        IL.Emit(OpCodes.Ldloc, count);
+        IL.Emit(OpCodes.Blt, next);
+        IL.Emit(OpCodes.Br, done);
+        IL.MarkLabel(fallback);
+        SetStackUnknown();
+        EmitStatement(loop);
+        IL.MarkLabel(done);
+        SetStackUnknown();
     }
 
     // Collect only identity observations. A single unaccounted reference
