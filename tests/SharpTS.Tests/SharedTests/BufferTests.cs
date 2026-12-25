@@ -144,6 +144,103 @@ public class BufferTests
     }
 
     [Theory, ModeData]
+    public void ConcatReturnsEmptyBufferForEmptyListBeforeValidatingLength(ExecutionMode mode)
+    {
+        const string source = """
+            const concat = Buffer.concat;
+            for (const call of [(list, n) => Buffer.concat(list, n), (list, n) => concat(list, n)])
+                for (const n of [2, '2', null])
+                    try { console.log(call([], n).length); }
+                    catch (e) { console.log(e.name, e.code); }
+            """;
+        Assert.Equal(string.Concat(Enumerable.Repeat("0\n", 6)), TestHarness.RunUnchecked(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void ConcatRejectsNonNumberLengthBeforeElements(ExecutionMode mode)
+    {
+        const string source = """
+            const concat = Buffer.concat;
+            for (const call of [(list, n) => Buffer.concat(list, n), (list, n) => concat(list, n)]) {
+                for (const n of ['2', null, true, {}, 2n])
+                    try { console.log(call([Buffer.of(65), 'x'], n).length); }
+                    catch (e) { console.log(e.name, e.code, /length/i.test(e.message)); }
+                try { console.log(call([Buffer.of(65)], undefined).length); }
+                catch (e) { console.log(e.name, e.code); }
+            }
+            console.log(Buffer.concat([Buffer.of(65)]).length, concat([Buffer.of(65)]).length);
+            """;
+        var perCall = string.Concat(Enumerable.Repeat("TypeError ERR_INVALID_ARG_TYPE true\n", 5)) + "1\n";
+        Assert.Equal(perCall + perCall + "1 1\n", TestHarness.RunUnchecked(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void ConcatAcceptsNumberHeldByUnionParameter(ExecutionMode mode)
+    {
+        // Compiled methods hold a union parameter in a wrapper struct; plain functions use an object slot.
+        const string source = """
+            class Padder {
+                static pad(n: number | string): void {
+                    const concat = Buffer.concat;
+                    if (typeof n === 'number') {
+                        try { console.log(Buffer.concat([Buffer.of(65)], n).length); }
+                        catch (e: any) { console.log(e.name); }
+                        try { console.log(concat([Buffer.of(65)], n).length); }
+                        catch (e: any) { console.log(e.name); }
+                    }
+                }
+            }
+            Padder.pad(2);
+            """;
+        Assert.Equal("2\n2\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void ConcatReadsEveryIndexBelowListLength(ExecutionMode mode)
+    {
+        const string source = """
+            const concat = Buffer.concat;
+            const part = Buffer.of(65);
+            const holeTail = [part];
+            holeTail.length = 2048;
+            const filled = new Array(2048);
+            for (let i = 0; i < 2048; i++) filled[i] = i < 2047 ? part : Buffer.of(66);
+            for (const call of [(list, n) => Buffer.concat(list, n), (list, n) => concat(list, n)])
+                for (const list of [new Array(2048), holeTail, filled])
+                    for (const n of [undefined, 0])
+                        try { console.log(call(list, n).toString('hex').slice(-4)); }
+                        catch (e) { console.log(e.name, e.code); }
+            """;
+        var perCall = string.Concat(Enumerable.Repeat("TypeError ERR_INVALID_ARG_TYPE\n", 4)) + "4142\n\n";
+        Assert.Equal(perCall + perCall, TestHarness.RunUnchecked(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void ConcatRejectsInferredLengthAboveByteArrayLimit(ExecutionMode mode)
+    {
+        // The first list totals Array.MaxLength + 1, which still fits an Int32; the second passes 4 GiB.
+        const string source = """
+            const concat = Buffer.concat;
+            const part = new Uint8Array(65536);
+            const overLimit = [], over4GiB = [];
+            for (let i = 0; i < 65536; i++) {
+                if (i < 32767) overLimit.push(part);
+                over4GiB.push(part);
+            }
+            overLimit.push(part.subarray(0, 65480));
+            over4GiB.push(Buffer.of(66));
+            for (const list of [overLimit, over4GiB]) {
+                console.log(Buffer.concat(list, 1).length, concat(list, 1).length);
+                for (const call of [(parts) => Buffer.concat(parts), (parts) => concat(parts)])
+                    try { console.log(call(list).length); }
+                    catch (e) { console.log(e.name, e.code); }
+            }
+            """;
+        const string perList = "1 1\nRangeError ERR_OUT_OF_RANGE\nRangeError ERR_OUT_OF_RANGE\n";
+        Assert.Equal(perList + perList, TestHarness.RunUnchecked(source, mode));
+    }
+
+    [Theory, ModeData]
     public void Buffer_TypeAnnotation_Works(ExecutionMode mode)
     {
         var source = """
