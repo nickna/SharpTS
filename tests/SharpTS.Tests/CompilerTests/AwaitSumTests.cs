@@ -10,6 +10,59 @@ namespace SharpTS.Tests.CompilerTests;
 
 public sealed class AwaitSumTests
 {
+    [Fact]
+    public void CompoundSharedAwait_UsesNumericCounterAndGuardsTheResolvedValue()
+    {
+        const string source = """
+            const ready = Promise.resolve(99);
+            async function total(n: number) {
+                let count = 0;
+                for (let i = 0; i < n; i++) count += await ready;
+                return count;
+            }
+            async function run() {
+                let calls = 0;
+                const bound: any = { valueOf() { calls++; return 2.5; } };
+                console.log(await total(bound), calls);
+                console.log(await total(NaN), await total(100));
+            }
+            run();
+            """;
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        var machine = FindNumericSumStateMachine(source);
+        Assert.NotNull(machine);
+        Assert.Equal(typeof(double), machine.GetField("i")!.FieldType);
+        Assert.Contains(machine.GetFields(InstanceFields),
+            field => field.Name.StartsWith("<>awaitSumBoxed", StringComparison.Ordinal));
+        Assert.Equal("297 4\n0 9900\n", TestHarness.RunCompiledStandalone(source));
+    }
+
+    [Theory, ModeData]
+    public void CompoundSharedAwait_RoundsEachAdditionAndPreservesReactionOrder(ExecutionMode mode)
+    {
+        const string source = """
+            const ready = Promise.resolve(1);
+            async function total(n: number) {
+                let sum = 9007199254740992;
+                for (let i = 0; i < n; i++) sum += await ready;
+                return sum;
+            }
+            ready.then(() => console.log("first"));
+            const result = total(2);
+            ready.then(() => console.log("second"));
+            result.then(n => console.log(n === 9007199254740992));
+            queueMicrotask(() => {
+                console.log("a");
+                queueMicrotask(() => {
+                    console.log("b");
+                    queueMicrotask(() => console.log("c"));
+                });
+            });
+            console.log(Promise.resolve(ready) === ready, result !== ready);
+            """;
+        Assert.Equal("true true\nfirst\nsecond\na\nb\ntrue\nc\n", TestHarness.Run(source, mode));
+    }
+
     [Theory]
     [InlineData("Promise.resolve(i)")]
     [InlineData("identity(i)")]
@@ -85,10 +138,13 @@ public sealed class AwaitSumTests
         Assert.Equal("3\n499503\n", TestHarness.RunCompiledStandalone(source));
     }
 
-    [Theory, ModeData]
-    public void ThenableAndPendingPromise_CoerceOnceInOrderAndStayGeneric(ExecutionMode mode)
+    [Theory]
+    [InlineData(ExecutionMode.Interpreted, "sum = sum +")]
+    [InlineData(ExecutionMode.Compiled, "sum = sum +")]
+    [InlineData(ExecutionMode.Compiled, "sum +=")]
+    public void ThenableAndPendingPromise_CoerceOnceInOrderAndStayGeneric(ExecutionMode mode, string update)
     {
-        const string source = """
+        string source = """
             function get(i: number): any {
                 console.log("get" + i);
                 if (i === 0) return new Promise<number>(resolve => queueMicrotask(() => resolve(2)));
@@ -105,7 +161,7 @@ public sealed class AwaitSumTests
             }
             total().then((s: any) => console.log(s));
             queueMicrotask(() => console.log("queued"));
-            """;
+            """.Replace("sum = sum +", update);
         if (mode == ExecutionMode.Compiled) Assert.NotNull(FindNumericSumStateMachine(source));
         Assert.Equal("get0\nqueued\nget1\nthen\nconvert\nget2\n3x4\n", TestHarness.Run(source, mode));
     }
@@ -130,10 +186,13 @@ public sealed class AwaitSumTests
         Assert.Equal("1 0\n5 0\n1 1\n5 1\nqueued\n3\n11\n", TestHarness.Run(source, mode));
     }
 
-    [Theory, ModeData]
-    public void Rejection_StopsTheLoopAndRunsCallerCleanup(ExecutionMode mode)
+    [Theory]
+    [InlineData(ExecutionMode.Interpreted, "sum = sum +")]
+    [InlineData(ExecutionMode.Compiled, "sum = sum +")]
+    [InlineData(ExecutionMode.Compiled, "sum +=")]
+    public void Rejection_StopsTheLoopAndRunsCallerCleanup(ExecutionMode mode, string update)
     {
-        const string source = """
+        string source = """
             function get(i: number): any {
                 console.log(i);
                 if (i === 1) return Promise.reject("stop");
@@ -150,7 +209,7 @@ public sealed class AwaitSumTests
                 finally { console.log("cleanup"); }
             }
             run();
-            """;
+            """.Replace("sum = sum +", update);
         if (mode == ExecutionMode.Compiled) Assert.NotNull(FindNumericSumStateMachine(source));
         Assert.Equal("0\n1\nstop\ncleanup\n", TestHarness.Run(source, mode));
     }
@@ -196,10 +255,12 @@ public sealed class AwaitSumTests
         Assert.Equal("4\nstop\n", TestHarness.RunCompiledStandalone(source));
     }
 
-    [Fact]
-    public void CapturedSum_PreservesPreAwaitValueAndObservableWrites()
+    [Theory]
+    [InlineData("sum = sum +")]
+    [InlineData("sum +=")]
+    public void CapturedSum_PreservesPreAwaitValueAndObservableWrites(string update)
     {
-        const string source = """
+        string source = $$"""
             async function total(): Promise<number> {
                 function next(): Promise<number> {
                     console.log(sum);
@@ -207,7 +268,7 @@ public sealed class AwaitSumTests
                     return Promise.resolve(2);
                 }
                 let sum = 1;
-                for (let i = 0; i < 2; i++) sum = sum + await next();
+                for (let i = 0; i < 2; i++) {{update}} await next();
                 return sum;
             }
             total().then((s: number) => console.log(s));

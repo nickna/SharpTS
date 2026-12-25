@@ -60,7 +60,7 @@ public partial class ILCompiler
     {
         if (_straightAwaitMethods.TryGetValue(stub, out var existing)) return existing;
         var plan = PlanStraightAwait(function, ctx);
-        return _straightAwaitMethods[stub] = plan == null ? null : EmitStraightAwaitMethod(stub, plan);
+        return _straightAwaitMethods[stub] = plan is { Turns: > 0 } ? EmitStraightAwaitMethod(stub, plan) : null;
     }
 
     private StraightAwait? PlanStraightAwait(Stmt.Function function, CompilationContext ctx)
@@ -102,7 +102,7 @@ public partial class ILCompiler
                     return null;
             }
         }
-        if (!Visit(result) || turns == 0) return null;
+        if (!Visit(result)) return null;
         return new(turns, firstAwaitUsesInput && inputReads == 1, (il, value) =>
         {
             var locals = new LocalBuilder[slots.Count];
