@@ -201,7 +201,14 @@ public sealed class SharpTSBufferConstructor
             return RuntimeValue.FromObject(new SharpTSBuffer(0));
         }
 
-        int? totalLength = args.Length > 1 && args[1].IsNumber ? (int)args[1].AsNumberUnsafe() : null;
+        int? totalLength = null;
+        if (buffers.Count != 0 && args.Length > 1 && !args[1].IsUndefined)
+        {
+            if (!args[1].IsNumber)
+                throw new ThrowException(new SharpTSTypeError("The Buffer.concat totalLength must be a number")
+                    { Code = "ERR_INVALID_ARG_TYPE" });
+            totalLength = (int)args[1].AsNumberUnsafe();
+        }
 
         return RuntimeValue.FromObject(SharpTSBuffer.Concat(buffers, totalLength));
     }

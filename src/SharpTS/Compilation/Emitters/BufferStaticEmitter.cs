@@ -94,8 +94,6 @@ public sealed class BufferStaticEmitter : IStaticTypeEmitterStrategy
 
             case "concat":
                 // Buffer.concat(buffers, totalLength?)
-                // First argument: array of buffers - store in local for reuse
-                var listLocal = il.DeclareLocal(ctx.Types.ListOfObject);
                 if (arguments.Count > 0)
                 {
                     emitter.EmitExpression(arguments[0]);
@@ -107,24 +105,17 @@ public sealed class BufferStaticEmitter : IStaticTypeEmitterStrategy
                     // Empty list
                     il.Emit(OpCodes.Newobj, ctx.Types.GetConstructor(ctx.Types.ListOfObject));
                 }
-                il.Emit(OpCodes.Stloc, listLocal);
-                il.Emit(OpCodes.Ldloc, listLocal);
 
-                // Second argument: totalLength (optional)
                 if (arguments.Count > 1)
                 {
                     emitter.EmitExpression(arguments[1]);
                     emitter.EmitBoxIfNeeded(arguments[1]);
-                    il.Emit(OpCodes.Unbox_Any, ctx.Types.Double);
-                    il.Emit(OpCodes.Conv_I4);
                 }
                 else
                 {
-                    // Calculate total length from buffers using helper method
-                    il.Emit(OpCodes.Ldloc, listLocal);
-                    il.Emit(OpCodes.Call, ctx.Runtime!.RequireBuffer().CalculateTotalLength);
+                    il.Emit(OpCodes.Ldsfld, ctx.Runtime!.Sentinels.UndefinedInstance);
                 }
-                il.Emit(OpCodes.Call, ctx.Runtime!.RequireBuffer().Concat);
+                il.Emit(OpCodes.Call, ctx.Runtime!.RequireBuffer().ConcatValue);
                 return true;
 
             default:

@@ -211,7 +211,16 @@ public class SharpTSBuffer : ITypeCategorized
                 { Code = "ERR_INVALID_ARG_TYPE" })
         };
 
-        var result = new byte[totalLength ?? buffers.Sum(item => VisibleBytes(item).Length)];
+        if (totalLength is null)
+        {
+            long inferred = buffers.Sum(item => (long)VisibleBytes(item).Length);
+            if (inferred > Array.MaxLength)
+                throw new ThrowException(new SharpTSRangeError("The Buffer.concat result exceeds the maximum Buffer length")
+                    { Code = "ERR_OUT_OF_RANGE" });
+            totalLength = (int)inferred;
+        }
+
+        var result = new byte[totalLength.Value];
         int offset = 0;
         foreach (var item in buffers)
         {

@@ -196,20 +196,6 @@ public sealed class EmittedBufferRuntime
         set => Set(ref _copyBytesFromValue, value);
     }
 
-    private MethodBuilder? _concat;
-    public MethodBuilder Concat
-    {
-        get => Require(_concat);
-        internal set => Set(ref _concat, value);
-    }
-
-    private MethodBuilder? _calculateTotalLength;
-    public MethodBuilder CalculateTotalLength
-    {
-        get => Require(_calculateTotalLength);
-        internal set => Set(ref _calculateTotalLength, value);
-    }
-
     private MethodBuilder? _isBuffer;
     public MethodBuilder IsBuffer
     {
@@ -768,8 +754,6 @@ public sealed class EmittedBufferRuntime
         _ = CompareValue;
         _ = IsEncodingValue;
         _ = CopyBytesFromValue;
-        _ = Concat;
-        _ = CalculateTotalLength;
         _ = IsBuffer;
         _ = ToStringMethod;
         _ = Slice;
