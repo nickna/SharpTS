@@ -239,10 +239,10 @@ public partial class ILCompiler
         var classType = _typeMap.GetClassType(className);
         if (classType != null && classType.Getters.TryGetValue(autoAccessor.Name.Lexeme, out var accessorTypeInfo))
         {
-            return _typeMapper.MapTypeInfoStrict(accessorTypeInfo);
+            return MapFieldStorage(autoAccessor.TypeAnnotation, accessorTypeInfo);
         }
 
-        return TypeMapper.GetClrType(autoAccessor.TypeAnnotation);
+        return MapFieldStorage(autoAccessor.TypeAnnotation);
     }
 
     /// <summary>
