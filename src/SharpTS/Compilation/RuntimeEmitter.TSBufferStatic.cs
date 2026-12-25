@@ -70,34 +70,7 @@ public partial class RuntimeEmitter
         compare.Emit(OpCodes.Box, _types.Double);
         compare.Emit(OpCodes.Ret);
 
-        EmitBufferConcatMethods(owner, runtime, buffer);
-        buffer.ConcatValue = Define("BufferConcatValue", _types.Object, _types.Object);
-        var concat = buffer.ConcatValue.GetILGenerator();
-        var buffers = concat.DeclareLocal(_types.ListOfObject);
-        var validList = concat.DefineLabel();
-        concat.Emit(OpCodes.Ldarg_0);
-        concat.Emit(OpCodes.Isinst, _types.ListOfObject);
-        concat.Emit(OpCodes.Stloc, buffers);
-        concat.Emit(OpCodes.Ldloc, buffers);
-        concat.Emit(OpCodes.Brtrue, validList);
-        EmitThrowTypeError(concat, runtime.Errors, "Buffer.concat requires an array");
-        concat.MarkLabel(validList);
-        concat.Emit(OpCodes.Ldloc, buffers);
-        var calculate = concat.DefineLabel();
-        var ready = concat.DefineLabel();
-        concat.Emit(OpCodes.Ldarg_1);
-        concat.Emit(OpCodes.Isinst, _types.Double);
-        concat.Emit(OpCodes.Brfalse, calculate);
-        concat.Emit(OpCodes.Ldarg_1);
-        concat.Emit(OpCodes.Unbox_Any, _types.Double);
-        concat.Emit(OpCodes.Conv_I4);
-        concat.Emit(OpCodes.Br, ready);
-        concat.MarkLabel(calculate);
-        concat.Emit(OpCodes.Ldloc, buffers);
-        concat.Emit(OpCodes.Call, buffer.CalculateTotalLength);
-        concat.MarkLabel(ready);
-        concat.Emit(OpCodes.Call, buffer.Concat);
-        concat.Emit(OpCodes.Ret);
+        EmitBufferConcatValue(owner, runtime, buffer);
 
         buffer.IsEncodingValue = Define("BufferIsEncodingValue", _types.Object);
         var encodingIL = buffer.IsEncodingValue.GetILGenerator();
@@ -1021,7 +994,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ret);
     }
 
-    private void EmitBufferConcatMethods(TypeBuilder owner, EmittedRuntime runtime, EmittedBufferRuntime buffer)
+    private void EmitBufferConcatValue(TypeBuilder owner, EmittedRuntime runtime, EmittedBufferRuntime buffer)
     {
         // Both passes use the same intrinsic byte range, including for sliced or detached views.
         var segmentType = typeof(ArraySegment<byte>);
@@ -1073,51 +1046,139 @@ public partial class RuntimeEmitter
             il.MarkLabel(invalid);
         }
 
-        il.Emit(OpCodes.Ldstr, "Buffer.concat requires Buffer or Uint8Array elements");
-        il.Emit(OpCodes.Newobj, runtime.Errors.TypeErrorConstructor);
-        il.Emit(OpCodes.Dup);
-        il.Emit(OpCodes.Ldstr, "ERR_INVALID_ARG_TYPE");
-        il.Emit(OpCodes.Callvirt, runtime.Errors.CodeSetter);
-        il.Emit(OpCodes.Call, runtime.Errors.CreateException);
-        il.Emit(OpCodes.Throw);
+        ThrowCodedError(il, runtime.Errors.TypeErrorConstructor,
+            "Buffer.concat requires Buffer or Uint8Array elements", "ERR_INVALID_ARG_TYPE");
 
-        const MethodAttributes attributes = MethodAttributes.Public | MethodAttributes.Static;
-        buffer.CalculateTotalLength = owner.DefineMethod("CalculateBuffersTotalLength", attributes,
-            _types.Int32, [_types.ListOfObject]);
-        buffer.Concat = owner.DefineMethod("Concat", attributes, buffer.Type, [_types.ListOfObject, _types.Int32]);
-        EmitPass(buffer.CalculateTotalLength.GetILGenerator(), copy: false);
-        EmitPass(buffer.Concat.GetILGenerator(), copy: true);
+        buffer.ConcatValue = owner.DefineMethod("BufferConcatValue", MethodAttributes.Public | MethodAttributes.Static,
+            buffer.Type, [_types.Object, _types.Object]);
+        buffer.ConcatValue.SetCustomAttribute(runtime.FunctionAttributes.PadUndefinedCtor, CustomAttributeEncoder.EmptyBlob);
+        var body = buffer.ConcatValue.GetILGenerator();
+        var list = body.DeclareLocal(_types.ListOfObject);
+        var validList = body.DefineLabel();
+        body.Emit(OpCodes.Ldarg_0);
+        body.Emit(OpCodes.Isinst, _types.ListOfObject);
+        body.Emit(OpCodes.Stloc, list);
+        body.Emit(OpCodes.Ldloc, list);
+        body.Emit(OpCodes.Brtrue, validList);
+        EmitThrowTypeError(body, runtime.Errors, "Buffer.concat requires an array");
+        body.MarkLabel(validList);
 
-        void EmitPass(ILGenerator body, bool copy)
+        // $Array inherits List<object>, but its sparse elements live outside the inherited list.
+        var array = body.DeclareLocal(runtime.ArrayStorage.Type);
+        var listLength = body.DeclareLocal(_types.Int64);
+        var plainList = body.DefineLabel();
+        var hasListLength = body.DefineLabel();
+        var notEmpty = body.DefineLabel();
+        body.Emit(OpCodes.Ldarg_0);
+        body.Emit(OpCodes.Isinst, runtime.ArrayStorage.Type);
+        body.Emit(OpCodes.Stloc, array);
+        body.Emit(OpCodes.Ldloc, array);
+        body.Emit(OpCodes.Brfalse, plainList);
+        body.Emit(OpCodes.Ldloc, array);
+        body.Emit(OpCodes.Callvirt, runtime.ArrayStorage.LongLengthGetter);
+        body.Emit(OpCodes.Br, hasListLength);
+        body.MarkLabel(plainList);
+        body.Emit(OpCodes.Ldloc, list);
+        body.Emit(OpCodes.Callvirt, _types.GetProperty(_types.ListOfObject, "Count").GetGetMethod()!);
+        body.Emit(OpCodes.Conv_I8);
+        body.MarkLabel(hasListLength);
+        body.Emit(OpCodes.Stloc, listLength);
+        body.Emit(OpCodes.Ldloc, listLength);
+        body.Emit(OpCodes.Ldc_I8, 0L);
+        body.Emit(OpCodes.Bgt, notEmpty);
+        body.Emit(OpCodes.Ldc_I4_0);
+        body.Emit(OpCodes.Newobj, buffer.CtorSize);
+        body.Emit(OpCodes.Ret);
+        body.MarkLabel(notEmpty);
+
+        // A number read from a union-typed method parameter arrives inside its union wrapper.
+        var notUnion = body.DefineLabel();
+        body.Emit(OpCodes.Ldarg_1);
+        body.Emit(OpCodes.Isinst, runtime.UnionValues.Interface);
+        body.Emit(OpCodes.Brfalse, notUnion);
+        body.Emit(OpCodes.Ldarg_1);
+        body.Emit(OpCodes.Castclass, runtime.UnionValues.Interface);
+        body.Emit(OpCodes.Callvirt, runtime.UnionValues.ValueGetter);
+        body.Emit(OpCodes.Starg, (short)1);
+        body.MarkLabel(notUnion);
+
+        var byteLength = body.DeclareLocal(_types.Int32);
+        var infer = body.DefineLabel();
+        var numeric = body.DefineLabel();
+        var allocate = body.DefineLabel();
+        body.Emit(OpCodes.Ldarg_1);
+        body.Emit(OpCodes.Isinst, runtime.Sentinels.UndefinedType);
+        body.Emit(OpCodes.Brtrue, infer);
+        body.Emit(OpCodes.Ldarg_1);
+        body.Emit(OpCodes.Isinst, _types.Double);
+        body.Emit(OpCodes.Brtrue, numeric);
+        ThrowCodedError(body, runtime.Errors.TypeErrorConstructor,
+            "The Buffer.concat totalLength must be a number", "ERR_INVALID_ARG_TYPE");
+        body.MarkLabel(numeric);
+        body.Emit(OpCodes.Ldarg_1);
+        body.Emit(OpCodes.Unbox_Any, _types.Double);
+        body.Emit(OpCodes.Conv_I4);
+        body.Emit(OpCodes.Stloc, byteLength);
+        body.Emit(OpCodes.Br, allocate);
+
+        body.MarkLabel(infer);
+        var inferred = EmitPass(null);
+        var representable = body.DefineLabel();
+        body.Emit(OpCodes.Ldloc, inferred);
+        body.Emit(OpCodes.Ldc_I8, (long)Array.MaxLength);
+        body.Emit(OpCodes.Ble, representable);
+        ThrowCodedError(body, runtime.Errors.RangeErrorConstructor,
+            "The Buffer.concat result exceeds the maximum Buffer length", "ERR_OUT_OF_RANGE");
+        body.MarkLabel(representable);
+        body.Emit(OpCodes.Ldloc, inferred);
+        body.Emit(OpCodes.Conv_I4);
+        body.Emit(OpCodes.Stloc, byteLength);
+
+        body.MarkLabel(allocate);
+        var bytes = body.DeclareLocal(_types.ByteArray);
+        body.Emit(OpCodes.Ldloc, byteLength);
+        body.Emit(OpCodes.Newarr, _types.Byte);
+        body.Emit(OpCodes.Stloc, bytes);
+        EmitPass(bytes);
+        body.Emit(OpCodes.Ldloc, bytes);
+        body.Emit(OpCodes.Newobj, buffer.Ctor);
+        body.Emit(OpCodes.Ret);
+
+        // Validates every element, copies it when a destination is given, and returns the byte total's local.
+        LocalBuilder EmitPass(LocalBuilder? destination)
         {
-            var index = body.DeclareLocal(_types.Int32);
-            var offset = body.DeclareLocal(_types.Int32);
+            var index = body.DeclareLocal(_types.Int64);
+            var offset = body.DeclareLocal(_types.Int64);
             var segment = body.DeclareLocal(segmentType);
             var count = body.DeclareLocal(_types.Int32);
             var check = body.DefineLabel();
             var next = body.DefineLabel();
-            LocalBuilder? destination = null;
-            if (copy)
-            {
-                destination = body.DeclareLocal(_types.ByteArray);
-                body.Emit(OpCodes.Ldarg_1);
-                body.Emit(OpCodes.Newarr, _types.Byte);
-                body.Emit(OpCodes.Stloc, destination);
-            }
+            var readList = body.DefineLabel();
+            var hasElement = body.DefineLabel();
 
             body.Emit(OpCodes.Br, check);
             body.MarkLabel(next);
-            body.Emit(OpCodes.Ldarg_0);
+            body.Emit(OpCodes.Ldloc, array);
+            body.Emit(OpCodes.Brfalse, readList);
+            body.Emit(OpCodes.Ldloc, array);
             body.Emit(OpCodes.Ldloc, index);
+            body.Emit(OpCodes.Callvirt, runtime.ArrayStorage.GetLong);
+            body.Emit(OpCodes.Br, hasElement);
+            body.MarkLabel(readList);
+            body.Emit(OpCodes.Ldloc, list);
+            body.Emit(OpCodes.Ldloc, index);
+            body.Emit(OpCodes.Conv_I4);
             body.Emit(OpCodes.Callvirt, _types.GetMethod(_types.ListOfObject, "get_Item", _types.Int32));
+            body.MarkLabel(hasElement);
             body.Emit(OpCodes.Call, getSegment);
             body.Emit(OpCodes.Stloc, segment);
             body.Emit(OpCodes.Ldloca, segment);
             body.Emit(OpCodes.Call, segmentType.GetProperty("Count")!.GetMethod!);
             if (destination != null)
             {
-                body.Emit(OpCodes.Ldarg_1);
+                body.Emit(OpCodes.Ldloc, byteLength);
                 body.Emit(OpCodes.Ldloc, offset);
+                body.Emit(OpCodes.Conv_I4);
                 body.Emit(OpCodes.Sub);
                 body.Emit(OpCodes.Call, _types.MathMinInt32);
             }
@@ -1130,30 +1191,35 @@ public partial class RuntimeEmitter
                 body.Emit(OpCodes.Call, segmentType.GetProperty("Offset")!.GetMethod!);
                 body.Emit(OpCodes.Ldloc, destination);
                 body.Emit(OpCodes.Ldloc, offset);
+                body.Emit(OpCodes.Conv_I4);
                 body.Emit(OpCodes.Ldloc, count);
                 body.Emit(OpCodes.Call, _types.ArrayCopy5);
             }
             body.Emit(OpCodes.Ldloc, offset);
             body.Emit(OpCodes.Ldloc, count);
+            body.Emit(OpCodes.Conv_I8);
             body.Emit(OpCodes.Add);
             body.Emit(OpCodes.Stloc, offset);
             body.Emit(OpCodes.Ldloc, index);
-            body.Emit(OpCodes.Ldc_I4_1);
+            body.Emit(OpCodes.Ldc_I8, 1L);
             body.Emit(OpCodes.Add);
             body.Emit(OpCodes.Stloc, index);
             body.MarkLabel(check);
             body.Emit(OpCodes.Ldloc, index);
-            body.Emit(OpCodes.Ldarg_0);
-            body.Emit(OpCodes.Callvirt, _types.GetProperty(_types.ListOfObject, "Count").GetGetMethod()!);
+            body.Emit(OpCodes.Ldloc, listLength);
             body.Emit(OpCodes.Blt, next);
-            if (destination != null)
-            {
-                body.Emit(OpCodes.Ldloc, destination);
-                body.Emit(OpCodes.Newobj, buffer.Ctor);
-            }
-            else
-                body.Emit(OpCodes.Ldloc, offset);
-            body.Emit(OpCodes.Ret);
+            return offset;
+        }
+
+        void ThrowCodedError(ILGenerator target, ConstructorInfo ctor, string message, string code)
+        {
+            target.Emit(OpCodes.Ldstr, message);
+            target.Emit(OpCodes.Newobj, ctor);
+            target.Emit(OpCodes.Dup);
+            target.Emit(OpCodes.Ldstr, code);
+            target.Emit(OpCodes.Callvirt, runtime.Errors.CodeSetter);
+            target.Emit(OpCodes.Call, runtime.Errors.CreateException);
+            target.Emit(OpCodes.Throw);
         }
     }
 
