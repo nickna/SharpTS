@@ -11,6 +11,19 @@ namespace SharpTS.Compilation;
 /// </summary>
 public partial class ILCompiler
 {
+    // A guest Promise may be a Task<object> or a $Promise, regardless of
+    // its fulfillment type. Store the original reference in every field
+    // representation, including when only the annotation is available.
+    private Type MapFieldStorage(string annotation, TSTypeInfo? type = null) => type switch
+    {
+        TSTypeInfo.Promise => _types.Object,
+        TSTypeInfo.Union union when union.FlattenedTypes.Any(t => t is TSTypeInfo.Promise) => _types.Object,
+        // Without checker information, only primitive annotations have
+        // a known CLR representation suitable for a guest field.
+        null => PrimitiveTypeMappings.StringToClrType.GetValueOrDefault(annotation, _types.Object),
+        _ => _typeMapper.MapTypeInfoStrict(type)
+    };
+
     /// <summary>
     /// Gets the .NET type for a field based on its TypeScript type annotation.
     /// Uses TypeInfo from TypeMap for accurate type resolution (including typed arrays).
@@ -44,7 +57,7 @@ public partial class ILCompiler
                 if (fieldTypeInfo is TSTypeInfo.Union { ContainsUndefined: true })
                     return _types.Object;
 
-                var mapped = _typeMapper.MapTypeInfoStrict(fieldTypeInfo);
+                var mapped = MapFieldStorage(field.TypeAnnotation, fieldTypeInfo);
                 // Guest callables use $TSFunction rather than CLR Delegate storage. Concrete
                 // CLR delegate types retain their own interop signatures and conversion policy.
                 if (mapped == _types.Delegate)
@@ -62,7 +75,7 @@ public partial class ILCompiler
             }
         }
 
-        return TypeMapper.GetClrType(field.TypeAnnotation);
+        return MapFieldStorage(field.TypeAnnotation);
     }
 
     /// <summary>

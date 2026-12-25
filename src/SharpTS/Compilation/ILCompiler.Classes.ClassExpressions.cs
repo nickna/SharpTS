@@ -358,7 +358,7 @@ public partial class ILCompiler
                 return param;
         }
 
-        return TypeMapper.GetClrType(field.TypeAnnotation);
+        return MapFieldStorage(field.TypeAnnotation);
     }
 
     /// <summary>
