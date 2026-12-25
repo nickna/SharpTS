@@ -171,18 +171,21 @@ public class StringMatchAllTests
                 regex.constructor = { [Symbol.species]: Species };
                 try {
                     const matches: any = Array.from("abcb".matchAll(regex));
-                    return matches.map((match: any) => match[0]).join(",");
+                    return `${matches.length} [${matches.map((match: any) => match[0]).join(",")}]`;
                 } catch (e: any) { return e.name; }
             };
             matcher = { exec(): any { return null; } };
-            console.log(`no result: [${results("")}]`);
+            console.log(`no result: ${results("")}`);
             let calls = 0;
             matcher = { exec(): any { calls++; return calls < 3 ? ["r" + calls] : null; } };
-            console.log(`two results: [${results("g")}]`, calls);
+            console.log(`two results: ${results("g")}`, calls);
+            let empties = 0;
+            matcher = { exec(): any { empties++; return empties === 1 ? [""] : null; } };
+            console.log(`empty result: ${results("g")}`, empties, matcher.lastIndex);
             """;
 
         var output = TestHarness.Run(source, mode);
-        Assert.Equal("no result: []\ntwo results: [r1,r2] 3\n", output);
+        Assert.Equal("no result: 0 []\ntwo results: 2 [r1,r2] 3\nempty result: 1 [] 2 1\n", output);
     }
 
     [Theory, ModeData]
