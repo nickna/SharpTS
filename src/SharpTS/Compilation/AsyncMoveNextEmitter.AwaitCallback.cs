@@ -121,8 +121,10 @@ public partial class AsyncMoveNextEmitter
         il.Emit(OpCodes.Ldloc, target);
         il.Emit(OpCodes.Ldloc, method);
         il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Call, typeof(Delegate).GetMethod(nameof(Delegate.CreateDelegate),
-            [typeof(Type), typeof(object), typeof(MethodInfo), typeof(bool)])!);
+        // Select the MethodInfo overload statically so the trimmer does not
+        // root the unrelated string-based CreateDelegate overloads.
+        Func<Type, object?, MethodInfo, bool, Delegate?> create = Delegate.CreateDelegate;
+        il.Emit(OpCodes.Call, create.Method);
         il.Emit(OpCodes.Castclass, typeof(Func<object>));
         il.Emit(OpCodes.Ret);
         il.MarkLabel(miss);
