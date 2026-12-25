@@ -1026,6 +1026,8 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Ldflda, construction.NumStore);
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Ldfld, construction.NumCount);
+            il.Emit(OpCodes.Ldc_I4_2);                      // a cloned empty array has count 0; floor before ×2 so overflow stays negative
+            il.Emit(OpCodes.Call, _types.MathMaxInt32);
             il.Emit(OpCodes.Ldc_I4_2);
             il.Emit(OpCodes.Mul);
             il.Emit(OpCodes.Call, arrayResize);
@@ -1099,7 +1101,7 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Ldfld, construction.IsNumeric);
             il.Emit(OpCodes.Brfalse, boxedPath);
 
-            // Numeric append: ensure capacity (null → new double[4]; full → Array.Resize ×2).
+            // Numeric append: ensure capacity (null → new double[4]; full → Array.Resize ×2, at least 4).
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Ldfld, construction.NumStore);
             il.Emit(OpCodes.Brtrue, hasStore);
@@ -1120,6 +1122,8 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Ldflda, construction.NumStore);
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Ldfld, construction.NumCount);
+            il.Emit(OpCodes.Ldc_I4_2);                      // a cloned empty array has count 0; floor before ×2 so overflow stays negative
+            il.Emit(OpCodes.Call, _types.MathMaxInt32);
             il.Emit(OpCodes.Ldc_I4_2);
             il.Emit(OpCodes.Mul);
             il.Emit(OpCodes.Call, arrayResize);
