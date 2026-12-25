@@ -21,6 +21,52 @@ public sealed class PackedNumberArrayParityTests
     }
 
     [Theory, ModeData]
+    public void EmptyArrayAndItsSlice_GrowIndependentlyThroughPushes(ExecutionMode mode)
+    {
+        const string source = """
+            function push(a: number[], value: number): void { a.push(value); }
+            function copy(a: number[]): number[] { return a.slice(); }
+            const a: number[] = [];
+            const b = copy(a);
+            try {
+                push(b, 7);
+                console.log(a.length, b.length, b[0]);
+                for (let i = 1; i < 10; i++) push(b, i);
+                for (let i = 0; i < 9; i++) push(a, 100 + i);
+            } catch (error) { console.log("push threw"); }
+            console.log(a.length, a.join(","));
+            console.log(b.length, b.join(","));
+            """;
+        Assert.Equal(
+            "0 1 7\n9 100,101,102,103,104,105,106,107,108\n10 7,1,2,3,4,5,6,7,8,9\n",
+            TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void EmptyArrayAndItsSlice_GrowIndependentlyThroughIndexWrites(ExecutionMode mode)
+    {
+        // A counted loop writing a[i] directly reserves capacity up front, so
+        // each write goes through a function to reach on-demand growth.
+        const string source = """
+            function assign(a: number[], index: number, value: number): void { a[index] = value; }
+            function copy(a: number[]): number[] { return a.slice(); }
+            const a: number[] = [];
+            const b = copy(a);
+            try {
+                assign(b, 0, 7);
+                console.log(a.length, b.length, b[0]);
+                for (let i = 1; i < 10; i++) assign(b, i, i);
+                for (let i = 0; i < 9; i++) assign(a, i, 100 + i);
+            } catch (error) { console.log("write threw"); }
+            console.log(a.length, a.join(","));
+            console.log(b.length, b.join(","));
+            """;
+        Assert.Equal(
+            "0 1 7\n9 100,101,102,103,104,105,106,107,108\n10 7,1,2,3,4,5,6,7,8,9\n",
+            TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
     public void NonNumberWrite_MaterializesWithoutLosingValues(ExecutionMode mode)
     {
         const string source = """
