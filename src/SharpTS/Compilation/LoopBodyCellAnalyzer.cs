@@ -51,7 +51,8 @@ internal sealed class LoopBodyCellAnalyzer : AstVisitorBase
     private readonly List<Owner> _owners = [];
     private readonly Stack<Dictionary<string, Binding>> _scopes = new();
     private readonly Dictionary<Token, Binding> _declarations = new(ReferenceEqualityComparer.Instance);
-    private readonly Dictionary<Expr.Variable, Binding> _variableBindings = new(ReferenceEqualityComparer.Instance);
+    // A compound assignment reads its variable through the operator node itself.
+    private readonly Dictionary<Expr, Binding> _variableBindings = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<object, Dictionary<string, Binding>> _moduleRootBindings = new(ReferenceEqualityComparer.Instance);
     private readonly object _singleSourceRootOwner = new();
     private readonly Dictionary<object, Dictionary<string, Binding>> _tentative = new(ReferenceEqualityComparer.Instance);
@@ -89,8 +90,8 @@ internal sealed class LoopBodyCellAnalyzer : AstVisitorBase
     public void MarkUndefinedBodyVarReferences(TypeSystem.TypeMap typeMap)
     {
         foreach (var (reference, binding) in _variableBindings)
-            if (binding.NeedsUndefinedCell && !binding.ParameterBodyCopy)
-                typeMap.MarkUndefinedReachableReturn(reference);
+            if (binding.NeedsUndefinedCell && !binding.ParameterBodyCopy && reference is Expr.Variable variable)
+                typeMap.MarkUndefinedReachableReturn(variable);
     }
     public HashSet<string> GetCellOnlyCapturedNames(object owner) =>
         _cellOnlyCapturedNames.GetValueOrDefault(owner) ?? [];
@@ -100,7 +101,7 @@ internal sealed class LoopBodyCellAnalyzer : AstVisitorBase
     public bool IsReferenceToDeclaration(Expr.Variable reference, Token declaration) =>
         _variableBindings.TryGetValue(reference, out var binding) && ReferenceEquals(binding.Name, declaration);
 
-    public (Token Declaration, object Owner)? UncapturedFunctionBinding(Expr.Variable reference, bool requireParameter = false) =>
+    public (Token Declaration, object Owner)? UncapturedFunctionBinding(Expr reference, bool requireParameter = false) =>
         _variableBindings.TryGetValue(reference, out var binding) && !binding.Captured
         && (!requireParameter || binding.FormalParameter)
         && !_mappedArgumentParameters.Contains(binding.Name) && binding.Owner.Node is Stmt.Function or Expr.ArrowFunction
@@ -557,7 +558,12 @@ internal sealed class LoopBodyCellAnalyzer : AstVisitorBase
         Reference(expr.Name.Lexeme);
     }
     protected override void VisitAssign(Expr.Assign expr) { Reference(expr.Name.Lexeme); base.VisitAssign(expr); }
-    protected override void VisitCompoundAssign(Expr.CompoundAssign expr) { Reference(expr.Name.Lexeme); base.VisitCompoundAssign(expr); }
+    protected override void VisitCompoundAssign(Expr.CompoundAssign expr)
+    {
+        if (VisibleBinding(expr.Name.Lexeme) is { } binding) _variableBindings[expr] = binding;
+        Reference(expr.Name.Lexeme);
+        base.VisitCompoundAssign(expr);
+    }
     protected override void VisitLogicalAssign(Expr.LogicalAssign expr) { Reference(expr.Name.Lexeme); base.VisitLogicalAssign(expr); }
 
     protected override void VisitVar(Stmt.Var stmt)

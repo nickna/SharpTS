@@ -12,7 +12,7 @@ internal sealed record PrivateNumericAwait(
 
 public partial class ILCompiler
 {
-    private enum NumericForwarderKind { ThenChain, AwaitSum, Identity }
+    private enum NumericForwarderKind { ThenChain, AwaitSum, Immediate }
 
     private sealed record NumericForwarder(TypeBuilder Display, MethodBuilder Invoke, FieldBuilder? Owner, FieldBuilder Bound,
         FieldBuilder? Live, FieldBuilder? Original);
@@ -43,6 +43,7 @@ public partial class ILCompiler
 
         MethodBuilder stub;
         bool identity = false;
+        MethodBuilder? immediate = null;
         FieldBuilder? original = null;
         string name = callee.Name.Lexeme;
         if (ctx.CapturedFunctionLocals?.Contains(ctx.ResolveFunctionDCFieldName(name)) == true)
@@ -82,17 +83,27 @@ public partial class ILCompiler
                 return;
             identity = _async.StableNumericAsyncIdentities.TryGetValue(binding, out var exact) &&
                 ReferenceEquals(exact, local);
-            if (!identity && (!_async.Functions.TryGetValue(local.Name, out var declaration) ||
+            // Only a proven numeric expression can bypass the async stub's
+            // exception handling and task construction. Use the real compiled
+            // core, and only for an actual Double at the point of invocation.
+            if (_async.StableSuspensionFreePrimitiveCores.TryGetValue(local.Name, out var core) &&
+                core.ReturnType == _types.Double && core.GetParameters() is [var input] &&
+                input.ParameterType == _types.Double &&
+                _async.SuspensionFreePrimitiveFunctions.TryGetValue(local.Name, out var leaf) &&
+                leaf.Body is [Stmt.Return] && types.GetValueBinding(leaf.Name) == binding &&
+                PlanStraightAwait(leaf, ctx) is { Turns: 0 })
+                immediate = core;
+            if (!identity && immediate == null && (!_async.Functions.TryGetValue(local.Name, out var declaration) ||
                 !_stableSelfCallFunctions.Contains(declaration) || types.GetValueBinding(declaration.Name) != binding))
                 return;
             stub = local;
         }
         var forwarder = new NumericForwarder(display, invoke, owner, bound, ctx.TopLevelStaticVars?.GetValueOrDefault(name), original);
-        if (identity)
+        if (identity || immediate != null)
         {
             // These stubs have no state-machine body to visit later.
             _privateNumericAwait ??= DefinePrivateNumericAwait();
-            EmitNumericForwarder(forwarder, 0, 0, false, NumericForwarderKind.Identity);
+            EmitNumericForwarder(forwarder, kind: NumericForwarderKind.Immediate, immediate: immediate);
             return;
         }
         if (!_async.Functions.TryGetValue(stub.Name, out var function) ||
@@ -117,7 +128,8 @@ public partial class ILCompiler
     }
 
     private void EmitNumericForwarder(NumericForwarder arrow, double seed = 0, double literal = 0, bool useIndex = false,
-        NumericForwarderKind kind = NumericForwarderKind.ThenChain, MethodBuilder? straight = null)
+        NumericForwarderKind kind = NumericForwarderKind.ThenChain, MethodBuilder? straight = null,
+        MethodBuilder? immediate = null)
     {
         var loop = _privateNumericAwait!;
         var display = arrow.Display;
@@ -199,15 +211,16 @@ public partial class ILCompiler
             il.Emit(OpCodes.Ldarg_2);
             il.Emit(OpCodes.Ldloc, argument);
             il.Emit(OpCodes.Unbox_Any, _types.Double);
-            il.Emit(OpCodes.Stfld, kind == NumericForwarderKind.Identity ? loop.Fields.Value : loop.Limit);
-            if (kind == NumericForwarderKind.Identity)
+            if (immediate != null) il.Emit(OpCodes.Call, immediate);
+            il.Emit(OpCodes.Stfld, kind == NumericForwarderKind.Immediate ? loop.Fields.Value : loop.Limit);
+            if (kind == NumericForwarderKind.Immediate)
             {
                 il.Emit(OpCodes.Ldarg_2);
                 il.Emit(OpCodes.Ldc_R8, 0d);
                 il.Emit(OpCodes.Stfld, loop.Limit);
             }
         }
-        if (kind != NumericForwarderKind.Identity)
+        if (kind != NumericForwarderKind.Immediate)
         {
             il.Emit(OpCodes.Ldarg_2);
             il.Emit(OpCodes.Ldc_I4_0);

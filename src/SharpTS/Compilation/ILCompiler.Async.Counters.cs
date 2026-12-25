@@ -85,13 +85,14 @@ public partial class ILCompiler
         }
         else
         {
-            if (single is not Stmt.Expression { Expr: Expr.Assign
-                { IsVarRedeclaration: false, IsLexicalInitialization: false } update } ||
-                update.Name.Lexeme == name || update.Name.Lexeme == bound.Name.Lexeme)
-                return null;
-            value = update.Value is Expr.Binary
-                { Operator.Type: TokenType.PLUS, Left: Expr.Variable left } sum && left.Name.Lexeme == update.Name.Lexeme
-                ? sum.Right : update.Value;
+            if (single is not Stmt.Expression { Expr: var update }) return null;
+            Token target;
+            if (AsyncMoveNextEmitter.MatchAwaitSumUpdate(update) is { } sum)
+                (target, value) = (sum.Target, sum.Operand);
+            else if (update is Expr.Assign { IsVarRedeclaration: false, IsLexicalInitialization: false } assignment)
+                (target, value) = (assignment.Name, assignment.Value);
+            else return null;
+            if (target.Lexeme == name || target.Lexeme == bound.Name.Lexeme) return null;
         }
         if (value is not Expr.Await { Expression: var operand } ||
             !(Independent(operand) ||

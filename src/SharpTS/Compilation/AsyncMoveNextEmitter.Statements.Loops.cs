@@ -8,6 +8,8 @@ public partial class AsyncMoveNextEmitter
     // EmitWhile: inherited from StatementEmitterBase (identical logic)
 
     private FieldBuilder? _awaitCounter;
+    private FieldBuilder? _callbackSum;
+    private FieldBuilder? _callbackSumBoxed;
 
     // A repeated await can have an independent, block-scoped trip counter
     // even when the enclosing function has other loops and suspension sites.
@@ -40,10 +42,14 @@ public partial class AsyncMoveNextEmitter
 
         // Nothing in the body may observe or update the induction variable.
         var statement = loop.Body is Stmt.Block { Statements: [var only] } ? only : loop.Body;
-        if (statement is not Stmt.Expression { Expr: var expression }) return false;
+        if (statement is not Stmt.Expression { Expr: var update }) return false;
+        var expression = update;
         if (expression is Expr.Assign { IsVarRedeclaration: false, IsLexicalInitialization: false } assign &&
             assign.Name.Lexeme != name)
             expression = assign.Value;
+        else if (expression is Expr.CompoundAssign { Operator.Type: TokenType.PLUS_EQUAL, Value: Expr.Await } compound &&
+            compound.Name.Lexeme != name)
+            expression = compound.Value;
         if (expression is Expr.Binary { Left: Expr.Variable left } binary && left.Name.Lexeme != name)
             expression = binary.Right;
         if (expression is not Expr.Await { Expression: Expr.Call { Optional: false,
@@ -53,11 +59,58 @@ public partial class AsyncMoveNextEmitter
 
         // Only one such loop can be live in this machine (its body is a
         // single expression). Sibling scopes may reuse the boxed slot.
+        var sum = PrepareCallbackSum(loop, update, declaration, bound, callback);
         _awaitCounter ??= DefineStateMachineField("<>awaitCounter", Types.Double);
         _builder.HoistedLocals[name] = _awaitCounter;
+        _awaitSum = sum;
         try { base.EmitFor(loop); }
-        finally { _builder.HoistedLocals[name] = boxed; }
+        finally
+        {
+            _awaitSum = null;
+            _builder.HoistedLocals[name] = boxed;
+        }
+        if (sum != null) PublishAwaitSum(sum);
         return true;
+    }
+
+    private AwaitSum? PrepareCallbackSum(Stmt.For loop, Expr update, Stmt.Var counter,
+        Expr.Variable bound, Expr.Variable callback)
+    {
+        // The accumulator may be updated between loops. Only defer its
+        // writes when no callback, conversion or handler can observe them.
+        if (_analysis.HasTryCatch || _functionBody == null || Ctx.TypeMap is not { } types ||
+            !TryMatchAwaitSum(update, out var target, out var operand, out var boxed) ||
+            target.Lexeme == counter.Name.Lexeme || target.Lexeme == bound.Name.Lexeme ||
+            target.Lexeme == callback.Name.Lexeme || target.Lexeme == "arguments" ||
+            types.GetValueBinding(target) is not { } symbol ||
+            !_functionBody.Any(s => s is Stmt.Var { IsVar: false, IsDeclare: false, IsSourceConst: false,
+                Initializer: Expr.Literal { Value: double } } declaration &&
+                declaration.Name.Start >= 0 && declaration.Name.Start < counter.Name.Start &&
+                types.GetValueBinding(declaration.Name) == symbol && !BlockScopeRenames.ContainsKey(declaration)))
+            return null;
+
+        // Reload the actual seed on each entry, including re-entry from an
+        // enclosing loop. A prior callback may already have produced a string.
+        _callbackSum ??= DefineStateMachineField("<>callbackSum", Types.Double);
+        _callbackSumBoxed ??= DefineStateMachineField("<>callbackSumBoxed", Types.Boolean);
+        var ready = IL.DefineLabel();
+        IL.Emit(OpCodes.Ldarg_0);
+        IL.Emit(OpCodes.Ldarg_0);
+        IL.Emit(OpCodes.Ldfld, boxed);
+        IL.Emit(OpCodes.Isinst, Types.Double);
+        IL.Emit(OpCodes.Ldnull);
+        IL.Emit(OpCodes.Ceq);
+        IL.Emit(OpCodes.Stfld, _callbackSumBoxed);
+        IL.Emit(OpCodes.Ldarg_0);
+        IL.Emit(OpCodes.Ldfld, _callbackSumBoxed);
+        IL.Emit(OpCodes.Brtrue, ready);
+        IL.Emit(OpCodes.Ldarg_0);
+        IL.Emit(OpCodes.Ldarg_0);
+        IL.Emit(OpCodes.Ldfld, boxed);
+        IL.Emit(OpCodes.Unbox_Any, Types.Double);
+        IL.Emit(OpCodes.Stfld, _callbackSum);
+        IL.MarkLabel(ready);
+        return new(loop, 0, update, operand, boxed, _callbackSum, _callbackSumBoxed, null, null);
     }
 
     protected override void EmitConditionCheck(Expr condition)

@@ -65,6 +65,8 @@ public abstract partial class AsyncFunctionMoveNextEmitter
     /// </summary>
     protected virtual bool AllowSuspensionFreePrimitiveAsyncCoreAwait => false;
 
+    private protected virtual Label? EmitAwaitCallback(Expr.Await awaited, FieldBuilder parameter) => null;
+
     protected override void EmitAwait(Expr.Await a)
     {
         if (a.Expression is Expr.Call { Callee: Expr.Variable empty } &&
@@ -108,18 +110,11 @@ public abstract partial class AsyncFunctionMoveNextEmitter
 
         // Read only an ordinary parameter slot. On a miss the normal call
         // may read it again, so never probe getters, cells or shadow bindings.
+        var parameter = GetAwaitCallbackParameter(a);
+        var invoked = parameter == null ? null : EmitAwaitCallback(a, parameter);
         (Label Entry, bool ReuseBox)? prepared = null;
-        if (Ctx.PrivateNumericAwait is { } loop && Ctx.StablePromiseIntrinsics &&
-            Ctx.Runtime?.EventLoop.Hosted is null &&
-            AsyncBuilder is AsyncStateMachineBuilder machine &&
-            a.Expression is Expr.Call { Optional: false, Arguments.Count: 0,
-                PreparedEvalStatements: null, IsCapturedIntrinsicEval: false, Callee: Expr.Variable variable } &&
-            Ctx.TypeMap is { } types && types.GetValueBinding(variable.Name) is { } binding &&
-            Ctx.ClosureAnalyzer?.IsUncapturedFunctionBinding(variable, binding, types, requireParameter: true) == true &&
-            !BlockScopeRenames.ContainsKey(variable) && !LexicalEnvironmentCellAccess.HasOwnAccess(Ctx, variable.Name.Lexeme) &&
-            machine.HoistedParameters.TryGetValue(variable.Name.Lexeme, out var parameter) &&
-            parameter.FieldType == Types.Object && machine.GetVariableField(variable.Name.Lexeme) == parameter &&
-            Ctx.CapturedFunctionLocals?.Contains(variable.Name.Lexeme) != true)
+        if (parameter != null && Ctx.PrivateNumericAwait is { } loop && Ctx.StablePromiseIntrinsics &&
+            Ctx.Runtime?.EventLoop.Hosted is null)
         {
             _numericAwaiter ??= DefineStateMachineField("<>numericAwaiter", loop.Type);
             _awaitingNumber ??= DefineStateMachineField("<>awaitingNumber", Types.Boolean);
@@ -135,10 +130,22 @@ public abstract partial class AsyncFunctionMoveNextEmitter
         // 1. Emit the awaited expression (should produce Task<object> or $Promise or any value)
         EmitExpression(a.Expression);
         EnsureBoxed();
+        if (invoked is { } readyTask) IL.MarkLabel(readyTask);
 
         // 2+. Coerce to Task<object>, suspend/resume, and leave the awaited result on the stack.
         EmitAwaitFromValueOnStack(NextAwaitState(), prepared);
     }
+
+    private FieldBuilder? GetAwaitCallbackParameter(Expr.Await awaited) =>
+        AsyncBuilder is AsyncStateMachineBuilder machine &&
+        awaited.Expression is Expr.Call { Optional: false, Arguments.Count: 0,
+            PreparedEvalStatements: null, IsCapturedIntrinsicEval: false, Callee: Expr.Variable variable } &&
+        Ctx.TypeMap is { } types && types.GetValueBinding(variable.Name) is { } binding &&
+        Ctx.ClosureAnalyzer?.IsUncapturedFunctionBinding(variable, binding, types, requireParameter: true) == true &&
+        !BlockScopeRenames.ContainsKey(variable) && !LexicalEnvironmentCellAccess.HasOwnAccess(Ctx, variable.Name.Lexeme) &&
+        machine.HoistedParameters.TryGetValue(variable.Name.Lexeme, out var parameter) &&
+        parameter.FieldType == Types.Object && machine.GetVariableField(variable.Name.Lexeme) == parameter &&
+        Ctx.CapturedFunctionLocals?.Contains(variable.Name.Lexeme) != true ? parameter : null;
 
     /// <summary>
     /// Emits the await of a value already on the evaluation stack (boxed): coerces it to

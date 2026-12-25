@@ -10,7 +10,7 @@ public partial class AsyncMoveNextEmitter
     private AwaitSum? _awaitSum;
     internal (double Seed, Expr Addend)? PrivateAwaitSum { get; private set; }
 
-    private sealed record AwaitSum(Stmt.For Loop, double Seed, Expr.Assign Update, Expr.Await Operand,
+    private sealed record AwaitSum(Stmt.For Loop, double Seed, Expr Update, Expr.Await Operand,
         FieldBuilder Boxed, FieldBuilder Number, FieldBuilder? UseBoxed, Expr? FulfilledNumber,
         Stmt.Const? PrivateSource);
 
@@ -45,11 +45,11 @@ public partial class AsyncMoveNextEmitter
             // The sum proof below establishes the exact addend and any private
             // initializer. Only forward the whole call if nothing else can run.
             if (_builder.NativeLocalTypes != null && sum.FulfilledNumber is { } addend &&
-                _functionBody is [.., Stmt.Var, Stmt.For, Stmt.Return { Value: Expr.Variable result }] body &&
+                _functionBody is [.., Stmt.Var declaration, Stmt.For, Stmt.Return { Value: Expr.Variable result }] body &&
                 (sum.PrivateSource == null ? body.Count == 3 :
                     body.Count == 4 && ReferenceEquals(body[0], sum.PrivateSource)) &&
                 ReferenceEquals(body[^2], loop) &&
-                Ctx.TypeMap!.GetValueBinding(result.Name) == Ctx.TypeMap.GetValueBinding(sum.Update.Name))
+                Ctx.TypeMap!.GetValueBinding(result.Name) == Ctx.TypeMap.GetValueBinding(declaration.Name))
                 PrivateAwaitSum = (sum.Seed, addend);
 
             IL.Emit(OpCodes.Ldarg_0);
@@ -59,7 +59,17 @@ public partial class AsyncMoveNextEmitter
         _awaitSum = sum;
         base.EmitFor(loop);
         _awaitSum = null;
-        if (sum is null) return;
+        if (sum != null) PublishAwaitSum(sum);
+    }
+
+    private void PublishAwaitSum(AwaitSum sum)
+    {
+        if (_awaitCallback != null)
+        {
+            IL.Emit(OpCodes.Ldarg_0);
+            IL.Emit(OpCodes.Ldnull);
+            IL.Emit(OpCodes.Stfld, _awaitCallback);
+        }
         if (sum.UseBoxed is null)
         {
             EmitBoxedSum(sum);
@@ -75,33 +85,61 @@ public partial class AsyncMoveNextEmitter
         IL.MarkLabel(done);
     }
 
+    // Both forms read the left operand before evaluating the await. Keep the
+    // original node so the checker and the capture analysis agree on its identity.
+    internal static (Token Target, Expr Read, Expr.Await Operand)? MatchAwaitSumUpdate(Expr update) => update switch
+    {
+        Expr.Assign { IsLexicalInitialization: false, IsVarRedeclaration: false, Name: var target,
+            Value: Expr.Binary { Operator.Type: TokenType.PLUS, Left: Expr.Variable left, Right: Expr.Await operand } }
+            when left.Name.Lexeme == target.Lexeme => (target, left, operand),
+        Expr.CompoundAssign { Operator.Type: TokenType.PLUS_EQUAL, Value: Expr.Await operand } compound =>
+            (compound.Name, compound, operand),
+        _ => null
+    };
+
+    private bool TryMatchAwaitSum(Expr update, out Token target, out Expr.Await operand, out FieldBuilder boxed)
+    {
+        target = null!;
+        operand = null!;
+        boxed = null!;
+        if (MatchAwaitSumUpdate(update) is not { } sum || Ctx.TypeMap is not { } types ||
+            Ctx.ClosureAnalyzer is not { } closures || types.IsConstBinding(sum.Target) ||
+            types.GetValueBinding(sum.Target) is not { } binding ||
+            sum.Read is Expr.Variable left && types.GetValueBinding(left.Name) != binding ||
+            !closures.IsUncapturedFunctionBinding(sum.Read, binding, types) ||
+            BlockScopeRenames.ContainsKey(update) || BlockScopeRenames.ContainsKey(sum.Read))
+            return false;
+
+        string name = sum.Target.Lexeme;
+        if (Ctx.HasLoopBodyBindingAccess(name) || TryGetFunctionDCField(name, out _) ||
+            !_builder.HoistedLocals.TryGetValue(name, out var field) || field.FieldType != Types.Object ||
+            _builder.GetVariableField(name) != field)
+            return false;
+        target = sum.Target;
+        operand = sum.Operand;
+        boxed = field;
+        return true;
+    }
+
     private AwaitSum? TryPlanAwaitSum(Stmt.For loop)
     {
         // Only a private local immediately preceding a top-level loop can have its
         // writes deferred to loop exit. No handler, debugger or closure can see a
         // stale binding if an await rejects or guest code throws during coercion.
         var statement = loop.Body is Stmt.Block { Statements: [var only] } ? only : loop.Body;
-        if (statement is not Stmt.Expression { Expr: Expr.Assign
-            {
-                IsLexicalInitialization: false, IsVarRedeclaration: false,
-                Value: Expr.Binary { Operator.Type: TokenType.PLUS, Left: Expr.Variable left, Right: Expr.Await operand }
-            } update } ||
+        if (statement is not Stmt.Expression { Expr: var update } ||
             _functionBody is null || Ctx.TypeMap is not { } types || Ctx.ClosureAnalyzer is not { } closures ||
             Ctx.RuntimeFeatures is not { UsesWithEnvironment: false } || Ctx.StaticDirectEvalStatements is { Count: > 0 } ||
-            Ctx.DebugScope != null || Ctx.HoistedDebugSymbols != null || _analysis.HasTryCatch)
+            Ctx.DebugScope != null || Ctx.HoistedDebugSymbols != null || _analysis.HasTryCatch ||
+            !TryMatchAwaitSum(update, out var target, out var operand, out var boxed))
             return null;
 
         int position = _functionBody.FindIndex(s => ReferenceEquals(s, loop));
-        string name = update.Name.Lexeme;
+        string name = target.Lexeme;
         if (position <= 0 || _functionBody[position - 1] is not Stmt.Var
             { IsVar: false, IsDeclare: false, IsSourceConst: false, Initializer: Expr.Literal { Value: double seed } } declaration ||
-            declaration.Name.Lexeme != name || left.Name.Lexeme != name ||
-            types.GetValueBinding(declaration.Name) is not { } binding || types.GetValueBinding(left.Name) != binding ||
-            types.GetValueBinding(update.Name) != binding || !closures.IsUncapturedFunctionBinding(left, binding, types) ||
-            BlockScopeRenames.ContainsKey(declaration) || BlockScopeRenames.ContainsKey(update) || BlockScopeRenames.ContainsKey(left) ||
-            Ctx.HasLoopBodyBindingAccess(name) || TryGetFunctionDCField(name, out _) ||
-            !_builder.HoistedLocals.TryGetValue(name, out var boxed) || boxed.FieldType != Types.Object ||
-            _builder.GetVariableField(name) != boxed)
+            declaration.Name.Lexeme != name || types.GetValueBinding(declaration.Name) != types.GetValueBinding(target) ||
+            BlockScopeRenames.ContainsKey(declaration))
             return null;
 
         // Exclude any other reference to the accumulator (including in call arguments).

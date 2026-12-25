@@ -259,7 +259,7 @@ public partial class ClosureAnalyzer : AstVisitorBase
         return _allCapturedVariables.Contains(name);
     }
 
-    internal bool IsUncapturedFunctionBinding(Expr.Variable reference, BindingSymbol symbol, TypeMap typeMap,
+    internal bool IsUncapturedFunctionBinding(Expr reference, BindingSymbol symbol, TypeMap typeMap,
         bool requireParameter = false)
     {
         // The cell analysis resolves the source reference and the checker declaration independently.
