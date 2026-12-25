@@ -521,8 +521,6 @@ public static class StringBuiltIns
     {
         var source = pattern is SharpTSUndefined
             ? ""
-            : pattern is SharpTSRegExp sourceRegex
-                ? sourceRegex.Source
             : interpreter.ToStringForBuiltInArgument(pattern);
         var tempRegex = new SharpTSRegExp(source, "g");
         object? createdMatcher = interpreter.GetSymbolPropertyValue(

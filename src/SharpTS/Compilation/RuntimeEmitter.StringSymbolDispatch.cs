@@ -6,8 +6,7 @@ namespace SharpTS.Compilation;
 public partial class RuntimeEmitter
 {
     private readonly record struct StringSymbolDispatchInputs(
-        Type SymbolType, Type UndefinedType, MethodInfo TypeOf, Type? RegExpType,
-        MethodInfo GetSymbolStorage, MethodInfo GetIndex, MethodInfo InvokeMethod);
+        Type SymbolType, Type UndefinedType, MethodInfo TypeOf, MethodInfo GetIndex, MethodInfo InvokeMethod);
 
     /// <summary>
     /// Implements the shared GetMethod(object, wellKnownSymbol) portion of the
@@ -22,7 +21,7 @@ public partial class RuntimeEmitter
             "StringTryInvokeSymbolMethod",
             MethodAttributes.Public | MethodAttributes.Static,
             _types.Object,
-            [_types.Object, inputs.SymbolType, _types.ObjectArray, _types.Boolean.MakeByRefType(), _types.Boolean.MakeByRefType()]);
+            [_types.Object, inputs.SymbolType, _types.ObjectArray, _types.Boolean.MakeByRefType()]);
         strings.TryInvokeSymbolMethod = method;
 
         var il = method.GetILGenerator();
@@ -33,11 +32,6 @@ public partial class RuntimeEmitter
 
         // invoked = false
         il.Emit(OpCodes.Ldarg_3);
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Stind_I1);
-        // hasOwnNativeSymbol = false. Callers use this to distinguish an
-        // inherited native RegExp protocol from an own nullish override.
-        il.Emit(OpCodes.Ldarg, 4);
         il.Emit(OpCodes.Ldc_I4_0);
         il.Emit(OpCodes.Stind_I1);
 
@@ -62,35 +56,10 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Call, _types.GetMethod(_types.String, "op_Equality", _types.String, _types.String));
         il.Emit(OpCodes.Brfalse, noMethodLabel);
         il.MarkLabel(objectCandidateLabel);
-        // Record whether a native RegExp supplied an own symbol property.
-        // Regardless of that result, continue through ordinary GetIndex below:
-        // it resolves the current RegExp.prototype descriptor before falling
-        // back to the intrinsic. This makes prototype replacements observable
-        // to String.prototype.match/search/replace/split as required by GetMethod.
-        if (inputs.RegExpType is not null)
-        {
-            var notNativeRegExpLabel = il.DefineLabel();
-            var afterOwnRegExpSymbolLabel = il.DefineLabel();
-            var ownSymbolsLocal = il.DeclareLocal(_types.DictionaryObjectObject);
-            var ownSymbolValueLocal = il.DeclareLocal(_types.Object);
-            il.Emit(OpCodes.Ldarg_0);
-            il.Emit(OpCodes.Isinst, inputs.RegExpType);
-            il.Emit(OpCodes.Brfalse, notNativeRegExpLabel);
-            il.Emit(OpCodes.Ldarg_0);
-            il.Emit(OpCodes.Call, inputs.GetSymbolStorage);
-            il.Emit(OpCodes.Stloc, ownSymbolsLocal);
-            il.Emit(OpCodes.Ldloc, ownSymbolsLocal);
-            il.Emit(OpCodes.Ldarg_1);
-            il.Emit(OpCodes.Ldloca, ownSymbolValueLocal);
-            il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.DictionaryObjectObject, "TryGetValue"));
-            il.Emit(OpCodes.Brfalse, afterOwnRegExpSymbolLabel);
-            il.Emit(OpCodes.Ldarg, 4);
-            il.Emit(OpCodes.Ldc_I4_1);
-            il.Emit(OpCodes.Stind_I1);
-            il.MarkLabel(afterOwnRegExpSymbolLabel);
-            il.MarkLabel(notNativeRegExpLabel);
-        }
-
+        // Ordinary GetIndex resolves the current RegExp.prototype descriptor
+        // before falling back to the intrinsic. This makes prototype replacements
+        // observable to String.prototype.match/search/replace/split as required
+        // by GetMethod.
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Call, inputs.GetIndex);

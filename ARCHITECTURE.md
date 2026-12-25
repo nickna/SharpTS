@@ -693,14 +693,13 @@ tracked, with unchanged sources, Node expectations and execution deadlines.
 Shared reflection helpers and local builders remain in the full ownership audit.
 
 Required `Strings` also owns the shared symbol-protocol dispatch declaration.
-Its scoped emitter receives the destination, owner and seven metadata inputs,
-including an explicitly optional RegExp type. The existing string completion
-boundary validates this handle, and missing/null/duplicate declarations and
-post-completion writes are rejected. Tests cover repair after failed completion,
-fresh handles across reused emitters with/without RegExp, custom and nullish
-hooks, lookup order, exceptions, standalone output and hosted declarations.
-The original signature, by-reference flags, method order and generated IL remain
-unchanged. Three existing output differences from Node (own-null RegExp match,
+Its scoped emitter receives the destination, owner and five metadata inputs. The
+existing string completion boundary validates this handle, and
+missing/null/duplicate declarations and post-completion writes are rejected.
+Tests cover repair after failed completion, fresh handles across reused emitters
+with/without RegExp, custom and nullish hooks, lookup order, exceptions,
+standalone output and hosted declarations. One by-reference flag reports whether
+a hook was invoked. Three existing output differences from Node (own-null RegExp match,
 primitive prototype hooks and borrowed receivers) are retained separately;
 preserving them establishes refactor parity, not passing language conformance.
 Shared reflection metadata and local builders remain in the full ownership audit.

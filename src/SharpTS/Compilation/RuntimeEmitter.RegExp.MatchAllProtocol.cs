@@ -9,6 +9,7 @@ public partial class RuntimeEmitter
         MethodBuilder CreateException,
         MethodBuilder GetIndex,
         MethodBuilder GetProperty,
+        MethodBuilder NormalizeToEnumerator,
         EmittedNumericCoercionRuntime NumericCoercion,
         MethodBuilder SetProperty,
         EmittedStringCoercionRuntime StringCoercion,
@@ -34,6 +35,9 @@ public partial class RuntimeEmitter
         var lastIndexNumber = il.DeclareLocal(_types.Double);
         var lastIndex = il.DeclareLocal(_types.Int32);
         var global = il.DeclareLocal(_types.Boolean);
+        var match = il.DeclareLocal(_types.Object);
+        var results = il.DeclareLocal(_types.ListOfObject);
+        var contains = _types.GetMethod(_types.String, "Contains", _types.String);
 
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Call, inputs.StringCoercion.ToJsString);
@@ -83,7 +87,7 @@ public partial class RuntimeEmitter
 
         il.Emit(OpCodes.Ldloc, flags);
         il.Emit(OpCodes.Ldstr, "g");
-        il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.String, "Contains", _types.String));
+        il.Emit(OpCodes.Callvirt, contains);
         il.Emit(OpCodes.Stloc, global);
 
         // Construct the matcher. RegExpFromArgs is the intrinsic default and
@@ -155,14 +159,70 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Box, _types.Double);
         il.Emit(OpCodes.Call, inputs.SetProperty);
 
-        // The String#matchAll materializer already produces spec-shaped match
-        // arrays and a stateful iterator. Its intrinsic matcher branch avoids
-        // re-entering this protocol.
+        // For a native matcher and global flags, the String#matchAll materializer
+        // already produces spec-shaped match arrays and a stateful iterator. Its
+        // intrinsic matcher branch avoids re-entering this protocol.
+        var execute = il.DefineLabel();
+        il.Emit(OpCodes.Ldloc, global);
+        il.Emit(OpCodes.Brfalse, execute);
+        il.Emit(OpCodes.Ldloc, matcher);
+        il.Emit(OpCodes.Isinst, regExp.Type);
+        il.Emit(OpCodes.Brfalse, execute);
         il.Emit(OpCodes.Ldloc, s);
         il.Emit(OpCodes.Ldloc, matcher);
         il.Emit(OpCodes.Ldc_I4_1);
-        il.Emit(OpCodes.Ldloc, global);
         il.Emit(OpCodes.Call, regExp.StringMatchAllPrepared);
+        il.Emit(OpCodes.Ret);
+
+        // Otherwise collect RegExpExec(matcher, S) until null, or once when not global.
+        il.MarkLabel(execute);
+        il.Emit(OpCodes.Newobj, _types.GetDefaultConstructor(_types.ListOfObject));
+        il.Emit(OpCodes.Stloc, results);
+        var nextMatch = il.DefineLabel();
+        var finished = il.DefineLabel();
+        il.MarkLabel(nextMatch);
+        il.Emit(OpCodes.Ldloc, matcher);
+        il.Emit(OpCodes.Ldloc, s);
+        il.Emit(OpCodes.Call, regExp.Exec);
+        il.Emit(OpCodes.Stloc, match);
+        il.Emit(OpCodes.Ldloc, match);
+        il.Emit(OpCodes.Brfalse, finished);
+        il.Emit(OpCodes.Ldloc, results);
+        il.Emit(OpCodes.Ldloc, match);
+        il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.ListOfObject, "Add", _types.Object));
+        il.Emit(OpCodes.Ldloc, global);
+        il.Emit(OpCodes.Brfalse, finished);
+
+        // An empty match must move lastIndex itself, by code point in a unicode mode.
+        il.Emit(OpCodes.Ldloc, match);
+        il.Emit(OpCodes.Ldstr, "0");
+        il.Emit(OpCodes.Call, inputs.GetProperty);
+        il.Emit(OpCodes.Call, inputs.StringCoercion.ToJsString);
+        il.Emit(OpCodes.Callvirt, _types.GetProperty(_types.String, "Length").GetGetMethod()!);
+        il.Emit(OpCodes.Brtrue, nextMatch);
+        il.Emit(OpCodes.Ldloc, matcher);
+        il.Emit(OpCodes.Ldstr, "lastIndex");
+        il.Emit(OpCodes.Ldloc, s);
+        il.Emit(OpCodes.Ldloc, matcher);
+        il.Emit(OpCodes.Ldstr, "lastIndex");
+        il.Emit(OpCodes.Call, inputs.GetProperty);
+        il.Emit(OpCodes.Call, inputs.NumericCoercion.JsToInt32);
+        il.Emit(OpCodes.Ldloc, flags);
+        il.Emit(OpCodes.Ldstr, "u");
+        il.Emit(OpCodes.Callvirt, contains);
+        il.Emit(OpCodes.Ldloc, flags);
+        il.Emit(OpCodes.Ldstr, "v");
+        il.Emit(OpCodes.Callvirt, contains);
+        il.Emit(OpCodes.Or);
+        il.Emit(OpCodes.Call, regExp.AdvanceStringIndex);
+        il.Emit(OpCodes.Conv_R8);
+        il.Emit(OpCodes.Box, _types.Double);
+        il.Emit(OpCodes.Call, inputs.SetProperty);
+        il.Emit(OpCodes.Br, nextMatch);
+
+        il.MarkLabel(finished);
+        il.Emit(OpCodes.Ldloc, results);
+        il.Emit(OpCodes.Call, inputs.NormalizeToEnumerator);
         il.Emit(OpCodes.Ret);
         regExp.MarkMatchAllProtocolBodyEmitted();
     }

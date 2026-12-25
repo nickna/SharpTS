@@ -150,7 +150,7 @@ public partial class RuntimeEmitter
         Type UndefinedType
     );
 
-    private LocalBuilder EmitStringSymbolDispatchPreamble(
+    private void EmitStringSymbolDispatchPreamble(
         ILGenerator il,
         MethodBuilder stringTryInvokeSymbolMethod,
         FieldBuilder symbol,
@@ -158,7 +158,6 @@ public partial class RuntimeEmitter
     )
     {
         var invokedLocal = il.DeclareLocal(_types.Boolean);
-        var hasOwnNativeSymbolLocal = il.DeclareLocal(_types.Boolean);
         var resultLocal = il.DeclareLocal(_types.Object);
         var continueLabel = il.DefineLabel();
 
@@ -174,7 +173,6 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Stelem_Ref);
         }
         il.Emit(OpCodes.Ldloca, invokedLocal);
-        il.Emit(OpCodes.Ldloca, hasOwnNativeSymbolLocal);
         il.Emit(OpCodes.Call, stringTryInvokeSymbolMethod);
         il.Emit(OpCodes.Stloc, resultLocal);
         il.Emit(OpCodes.Ldloc, invokedLocal);
@@ -182,7 +180,6 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldloc, resultLocal);
         il.Emit(OpCodes.Ret);
         il.MarkLabel(continueLabel);
-        return hasOwnNativeSymbolLocal;
     }
 
     private void EmitRegExpMethods(TypeBuilder typeBuilder, EmittedRegExpRuntime regExps, RegExpMethodsInputs inputs)
@@ -439,10 +436,10 @@ public partial class RuntimeEmitter
     }
 
     /// <summary>
-    /// Runtime helper for String.prototype.replaceAll with optional RegExp pattern.
+    /// Runtime helper for String.prototype.replaceAll.
     /// Compiled signature: (object receiver, object pattern, object replacement) -> object.
-    /// Dispatches to $RegExp.Replace for global-regex patterns, otherwise falls
-    /// back to C#'s String.Replace (full-string all-occurrences semantics).
+    /// Dispatches to the pattern's @@replace method; without one, replaces every
+    /// occurrence of ToString(pattern), a RegExp included.
     /// </summary>
     private void EmitStringReplaceAllRegExp(
         TypeBuilder typeBuilder,
@@ -459,13 +456,9 @@ public partial class RuntimeEmitter
         regExp.StringReplaceAll = method;
 
         var il = method.GetILGenerator();
-        var regexpLocal = il.DeclareLocal(regExp.Type);
         var stringLocal = il.DeclareLocal(_types.String);
         var replacementLocal = il.DeclareLocal(_types.String);
         var searchLocal = il.DeclareLocal(_types.String);
-        var effectivePatternLocal = il.DeclareLocal(_types.Object);
-        var stringCoercionLabel = il.DefineLabel();
-        var stringPathLabel = il.DefineLabel();
         var returnOriginalLabel = il.DefineLabel();
 
         // RequireObjectCoercible(this) precedes every other observable step,
@@ -486,9 +479,6 @@ public partial class RuntimeEmitter
         // Validate a regexp-like value's observable flags before retrieving @@replace.
         var symbolDispatchLabel = il.DefineLabel();
         var validateFlagsLabel = il.DefineLabel();
-        il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Isinst, regExp.Type);
-        il.Emit(OpCodes.Stloc, regexpLocal);
         EmitBranchIfRegExpArgument(il, regExp.Type, inputs.UndefinedType, inputs.Symbols.Match,
             inputs.GetIndex, inputs.Booleans.IsTruthy, inputs.TypeOf, validateFlagsLabel);
         il.Emit(OpCodes.Br, symbolDispatchLabel);
@@ -497,7 +487,7 @@ public partial class RuntimeEmitter
             inputs.CreateException, inputs.TSTypeErrorCtor, "replaceAll");
         il.MarkLabel(symbolDispatchLabel);
 
-        var hasOwnNativeReplaceLocal = EmitStringSymbolDispatchPreamble(il, inputs.StringTryInvokeSymbolMethod, inputs.Symbols.Replace, 0, 2);
+        EmitStringSymbolDispatchPreamble(il, inputs.StringTryInvokeSymbolMethod, inputs.Symbols.Replace, 0, 2);
 
         // No custom @@replace method handled the operation. Only now perform
         // the spec's ToString(O), retaining its abrupt-completion ordering
@@ -510,30 +500,9 @@ public partial class RuntimeEmitter
         // precedes both IsCallable(replaceValue) and ToString(replaceValue).
         // Preserve the already-coerced search string for the functional path
         // as well, so observable coercion occurs exactly once.
-        var nativePatternLabel = il.DefineLabel();
-        var patternReadyLabel = il.DefineLabel();
-        il.Emit(OpCodes.Ldloc, regexpLocal);
-        il.Emit(OpCodes.Brfalse, stringCoercionLabel);
-        il.Emit(OpCodes.Ldloc, hasOwnNativeReplaceLocal);
-        il.Emit(OpCodes.Brfalse, nativePatternLabel);
-        il.Emit(OpCodes.Br, stringCoercionLabel);
-
-        il.MarkLabel(stringCoercionLabel);
-        // From this point the operation is ordinary string search, even when
-        // the original value was a RegExp with an own nullish @@replace.
-        il.Emit(OpCodes.Ldnull);
-        il.Emit(OpCodes.Stloc, regexpLocal);
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Call, inputs.StringCoercion.ToJsString);
         il.Emit(OpCodes.Stloc, searchLocal);
-        il.Emit(OpCodes.Ldloc, searchLocal);
-        il.Emit(OpCodes.Stloc, effectivePatternLocal);
-        il.Emit(OpCodes.Br, patternReadyLabel);
-
-        il.MarkLabel(nativePatternLabel);
-        il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Stloc, effectivePatternLocal);
-        il.MarkLabel(patternReadyLabel);
 
         // Only the built-in fallback decides whether replaceValue is callable;
         // custom @@replace methods above receive the original value unchanged.
@@ -544,7 +513,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Call, _types.GetMethod(_types.String, "op_Equality", _types.String, _types.String));
         il.Emit(OpCodes.Brfalse, nonCallableReplacementLabel);
         il.Emit(OpCodes.Ldloc, stringLocal);
-        il.Emit(OpCodes.Ldloc, effectivePatternLocal);
+        il.Emit(OpCodes.Ldloc, searchLocal);
         il.Emit(OpCodes.Ldarg_2);
         il.Emit(OpCodes.Ldc_I4_1);
         il.Emit(OpCodes.Call, regExp.StringReplaceWithFunction);
@@ -555,31 +524,6 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Call, inputs.StringCoercion.ToJsString);
         il.Emit(OpCodes.Stloc, replacementLocal);
 
-        // Native patterns retain the RegExp path; string fallback patterns
-        // were already coerced above and have a null regexpLocal.
-        il.Emit(OpCodes.Ldloc, regexpLocal);
-        il.Emit(OpCodes.Brfalse, stringPathLabel);
-
-        // return regexp.Replace(str, replacement, regexp._global) — Replace
-        // walks all matches for global regexes. String.prototype.replace
-        // doesn't go through Symbol.replace's spec-aligned flags chain, so
-        // pass the typed `_global` field directly (no user PDS override
-        // expected through this path).
-        il.Emit(OpCodes.Ldloc, regexpLocal);
-        il.Emit(OpCodes.Ldloc, stringLocal);
-        il.Emit(OpCodes.Ldloc, replacementLocal);
-        il.Emit(OpCodes.Ldloc, regexpLocal);
-        il.Emit(OpCodes.Callvirt, regExp.GlobalGetter);
-        il.Emit(OpCodes.Call, regExp.InstanceReplace);
-        il.Emit(OpCodes.Ret);
-
-        // String pattern path: search = ToString(pattern). Route values
-        // through the full JavaScript
-        // coercion protocol so valueOf/toString side effects and abrupt
-        // completions are observable.
-        // The string-coercion path above performed ToString(searchValue) before
-        // replacement coercion. Arrive here with searchLocal ready.
-        il.MarkLabel(stringPathLabel);
         // String-search replacement has no capture list or namedCaptures.
         // .NET Regex.Replace would otherwise consume $1..$99 and $<...>
         // tokens using its own capture syntax. Escape just those dollar
@@ -1244,14 +1188,15 @@ public partial class RuntimeEmitter
     {
         var regExp = regExps.RequireImplementation();
         // The public two-argument wrapper enters the full String#matchAll
-        // protocol. RegExp.prototype[@@matchAll] calls the prepared core after
-        // it has already completed SpeciesConstructor/flags construction; that
-        // path must not re-read global/unicode from the constructed matcher.
+        // protocol. RegExp.prototype[@@matchAll] calls the prepared core for a
+        // native matcher and global flags, after it has already completed
+        // SpeciesConstructor/flags construction; that path must not re-read
+        // global/unicode from the constructed matcher.
         var coreMethod = typeBuilder.DefineMethod(
             "StringMatchAllRegExpPrepared",
             MethodAttributes.Public | MethodAttributes.Static,
             _types.Object,
-            [_types.Object, _types.Object, _types.Boolean, _types.Boolean]
+            [_types.Object, _types.Object, _types.Boolean]
         );
         regExp.StringMatchAllPrepared = coreMethod;
 
@@ -1268,7 +1213,6 @@ public partial class RuntimeEmitter
         wrapperIL.Emit(OpCodes.Ldarg_0);
         wrapperIL.Emit(OpCodes.Ldarg_1);
         wrapperIL.Emit(OpCodes.Ldc_I4_0);
-        wrapperIL.Emit(OpCodes.Ldc_I4_1);
         wrapperIL.Emit(OpCodes.Call, coreMethod);
         wrapperIL.Emit(OpCodes.Ret);
 
@@ -1286,11 +1230,9 @@ public partial class RuntimeEmitter
         var symbolRawLocal = il.DeclareLocal(_types.Object);
         var symbolDescriptorLocal = il.DeclareLocal(inputs.DescriptorStorage.DescriptorType);
         var symbolGetterLocal = il.DeclareLocal(_types.Object);
-        var sourceLocal = il.DeclareLocal(_types.String);
         var patternTypeLocal = il.DeclareLocal(_types.String);
         var patternIsObjectLocal = il.DeclareLocal(_types.Boolean);
         var patternIsRegExpLocal = il.DeclareLocal(_types.Boolean);
-        var globalLocal = il.DeclareLocal(_types.Boolean);
         var buildResultLabel = il.DefineLabel();
         var fallbackCreateLabel = il.DefineLabel();
 
@@ -1312,20 +1254,9 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Isinst, regExp.Type);
         il.Emit(OpCodes.Stloc, regexpLocal);
 
-        // String.prototype.matchAll's ordinary fallback always creates a
-        // global matcher. RegExp.prototype[@@matchAll] supplies the global
-        // bit derived from the ORIGINAL receiver's flags; a custom species
-        // result may have different flags and must not change that decision.
-        il.Emit(OpCodes.Ldc_I4_1);
-        il.Emit(OpCodes.Stloc, globalLocal);
         var preparedMatcherLabel = il.DefineLabel();
         il.Emit(OpCodes.Ldarg_2);
-        var notPreparedLabel = il.DefineLabel();
-        il.Emit(OpCodes.Brfalse, notPreparedLabel);
-        il.Emit(OpCodes.Ldarg_3);
-        il.Emit(OpCodes.Stloc, globalLocal);
-        il.Emit(OpCodes.Br, preparedMatcherLabel);
-        il.MarkLabel(notPreparedLabel);
+        il.Emit(OpCodes.Brtrue, preparedMatcherLabel);
 
         // Both IsRegExp and the subsequent @@matchAll GetMethod lookup only
         // observe protocol properties on Object candidates.
@@ -1432,35 +1363,15 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Br, buildResultLabel);
 
         // S = ToString(O), then rx = RegExpCreate(pattern, "g"). Undefined is
-        // the empty pattern; a native RegExp contributes its source; every
-        // other value follows ToString. Construct a real guest $RegExp so an
-        // overridden RegExp.prototype[@@matchAll] observes the correct `this`.
+        // the empty pattern; every other value, a RegExp included, follows
+        // ToString. Construct a real guest $RegExp so an overridden
+        // RegExp.prototype[@@matchAll] observes the correct `this`.
         il.MarkLabel(fallbackCreateLabel);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Call, inputs.StringCoercion.ToJsString);
         il.Emit(OpCodes.Stloc, stringLocal);
-        var sourceReadyLabel = il.DefineLabel();
-        var sourceCoerceLabel = il.DefineLabel();
-        var sourceUndefinedLabel = il.DefineLabel();
-        il.Emit(OpCodes.Ldloc, regexpLocal);
-        il.Emit(OpCodes.Brfalse, sourceUndefinedLabel);
-        il.Emit(OpCodes.Ldloc, regexpLocal);
-        il.Emit(OpCodes.Callvirt, regExp.SourceGetter);
-        il.Emit(OpCodes.Stloc, sourceLocal);
-        il.Emit(OpCodes.Br, sourceReadyLabel);
-        il.MarkLabel(sourceUndefinedLabel);
         il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Isinst, inputs.UndefinedType);
-        il.Emit(OpCodes.Brfalse, sourceCoerceLabel);
-        il.Emit(OpCodes.Ldstr, "");
-        il.Emit(OpCodes.Stloc, sourceLocal);
-        il.Emit(OpCodes.Br, sourceReadyLabel);
-        il.MarkLabel(sourceCoerceLabel);
-        il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Call, inputs.StringCoercion.ToJsString);
-        il.Emit(OpCodes.Stloc, sourceLocal);
-        il.MarkLabel(sourceReadyLabel);
-        il.Emit(OpCodes.Ldloc, sourceLocal);
+        il.Emit(OpCodes.Call, regExp.CoerceArgument);
         il.Emit(OpCodes.Ldstr, "g");
         NativePrototypeFieldsLookup.EmitCarrierCreate(_nativePrototypeFields, il, regExp.PatternFlagsConstructor);
         il.Emit(OpCodes.Stloc, regexpLocal);
@@ -1762,8 +1673,6 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldc_I4_1);
         il.Emit(OpCodes.Add);
         il.Emit(OpCodes.Stloc, iLocal);
-        il.Emit(OpCodes.Ldloc, globalLocal);
-        il.Emit(OpCodes.Brfalse, loopEndLabel);
         il.Emit(OpCodes.Br, loopStartLabel);
 
         il.MarkLabel(loopEndLabel);

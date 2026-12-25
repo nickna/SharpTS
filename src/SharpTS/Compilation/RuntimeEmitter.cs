@@ -948,6 +948,7 @@ public partial class RuntimeEmitter
                     runtime.Errors.CreateException,
                     runtime.ObjectRead.Index,
                     runtime.ObjectRead.Property,
+                    runtime.IteratorHelpers.NormalizeToEnumerator,
                     runtime.NumericCoercion,
                     runtime.ObjectWrite.Property,
                     runtime.StringCoercion,
