@@ -75,21 +75,33 @@ public partial class ILEmitter
             var holder = IL.DeclareLocal(publication.Constructor.DeclaringType!);
             var raw = _ctx.Locals.GetLocal(array.Name.Lexeme)!;
             var exposed = IL.DefineLabel();
+            var ordinary = IL.DeclareLocal(_ctx.Runtime!.ArrayStorage.Type);
+            IL.Emit(OpCodes.Ldloc, raw);
+            IL.Emit(OpCodes.Isinst, ordinary.LocalType);
+            IL.Emit(OpCodes.Stloc, ordinary);
+            IL.Emit(OpCodes.Ldloc, ordinary);
+            IL.Emit(OpCodes.Brtrue, exposed);
             IL.Emit(OpCodes.Ldloc, raw);
             IL.Emit(OpCodes.Isinst, holder.LocalType);
             IL.Emit(OpCodes.Stloc, holder);
             IL.Emit(OpCodes.Ldloc, holder);
-            IL.Emit(OpCodes.Brfalse, exposed);
+            IL.Emit(OpCodes.Brfalse, fallback);
             IL.Emit(OpCodes.Ldloc, holder);
             IL.Emit(OpCodes.Volatile);
             IL.Emit(OpCodes.Ldfld, publication.Observed);
             IL.Emit(OpCodes.Brfalse, fallback);
-            // An ordinary producer may have stored the actual list directly.
-            IL.MarkLabel(exposed);
-            IL.Emit(OpCodes.Ldloc, raw);
+            IL.Emit(OpCodes.Ldloc, holder);
             IL.Emit(OpCodes.Call, publication.Read);
-            EmitEnsureBoxedArray();
-            IL.Emit(OpCodes.Isinst, list.LocalType);
+            IL.Emit(OpCodes.Isinst, ordinary.LocalType);
+            IL.Emit(OpCodes.Stloc, ordinary);
+            IL.Emit(OpCodes.Ldloc, ordinary);
+            IL.Emit(OpCodes.Brfalse, fallback);
+            // An ordinary producer may have stored the actual array directly.
+            IL.MarkLabel(exposed);
+            IL.Emit(OpCodes.Ldloc, ordinary);
+            IL.Emit(OpCodes.Callvirt, _ctx.Runtime.ArrayStorage.IsNumericGetter);
+            IL.Emit(OpCodes.Brtrue, fallback);
+            IL.Emit(OpCodes.Ldloc, ordinary);
             IL.Emit(OpCodes.Stloc, list);
         }
         IL.Emit(OpCodes.Ldloc, list);
@@ -127,6 +139,7 @@ public partial class ILEmitter
             // Slice only after proving that the original loop would visit at
             // least one pair and that all indices fit the physical storage.
             var limit = IL.DeclareLocal(_ctx.Types.Int32);
+            var full = IL.DefineLabel();
             if (range.FixedLimit is { } fixedLimit)
                 IL.Emit(OpCodes.Ldc_I4, fixedLimit);
             else
@@ -146,6 +159,13 @@ public partial class ILEmitter
                 IL.Emit(OpCodes.Ldloc, number);
                 IL.Emit(OpCodes.Ldc_R8, 1d);
                 IL.Emit(OpCodes.Ble_Un, fallback);
+                // When the bound is the entire dense prefix, the span
+                // already has the required length.
+                IL.Emit(OpCodes.Ldloc, number);
+                IL.Emit(OpCodes.Ldloca, span);
+                IL.Emit(OpCodes.Call, length);
+                IL.Emit(OpCodes.Conv_R8);
+                IL.Emit(OpCodes.Beq, full);
                 IL.Emit(OpCodes.Ldloc, number);
                 IL.Emit(OpCodes.Ldloca, span);
                 IL.Emit(OpCodes.Call, length);
@@ -165,6 +185,7 @@ public partial class ILEmitter
             IL.Emit(OpCodes.Ldloc, limit);
             IL.Emit(OpCodes.Call, typeof(Span<object>).GetMethod("Slice", [typeof(int), typeof(int)])!);
             IL.Emit(OpCodes.Stloc, span);
+            IL.MarkLabel(full);
         }
 
         // Every adjacent pair has one odd index. Proving that this element is
@@ -173,6 +194,21 @@ public partial class ILEmitter
         var neighbor = IL.DeclareLocal(_ctx.Types.Object);
         var task = IL.DeclareLocal(_ctx.Types.Object);
         var index = IL.DeclareLocal(_ctx.Types.Int32);
+        bool equal = comparison.Operator.Type == TokenType.EQUAL_EQUAL_EQUAL;
+        var matches = total == null ? null : IL.DeclareLocal(_ctx.Types.Int32);
+        var finish = IL.DefineLabel();
+        if (matches != null)
+        {
+            // An Int32 seed plus at most Int32.MaxValue unit increments is
+            // exact as a Number. Other seeds may round after each increment.
+            IL.Emit(OpCodes.Ldloc, total!);
+            IL.Emit(OpCodes.Conv_I4);
+            IL.Emit(OpCodes.Conv_R8);
+            IL.Emit(OpCodes.Ldloc, total!);
+            IL.Emit(OpCodes.Bne_Un, fallback);
+            IL.Emit(OpCodes.Ldc_I4_0);
+            IL.Emit(OpCodes.Stloc, matches);
+        }
         var resume = IL.DefineLabel();
         var start = IL.DefineLabel();
         var get = typeof(Span<object>).GetProperty("Item")!.GetMethod!;
@@ -183,9 +219,13 @@ public partial class ILEmitter
         CompareNext(task);
         CompareNext(neighbor);
         IL.Emit(OpCodes.Br, start);
+        IL.MarkLabel(finish);
+        Publish();
+        IL.Emit(OpCodes.Br, complete);
         // Resume at the first uncertain pair or taken exit. This leaves any
         // return or throw expression to ordinary emission at the actual index.
         IL.MarkLabel(resume);
+        Publish();
         IL.Emit(OpCodes.Ldloc, index);
         IL.Emit(OpCodes.Conv_I8);
         IL.Emit(OpCodes.Stloc, range.Counter);
@@ -193,28 +233,50 @@ public partial class ILEmitter
         SetStackUnknown();
         return complete;
 
+        void Publish()
+        {
+            if (matches == null) return;
+            // Pairs [1, index) have been compared. A miss must leave this
+            // pair for ordinary evaluation. Keep a -0 seed if no ++ ran.
+            var unchanged = IL.DefineLabel();
+            var delta = IL.DeclareLocal(_ctx.Types.Int32);
+            if (!equal)
+            {
+                IL.Emit(OpCodes.Ldloc, index);
+                IL.Emit(OpCodes.Ldc_I4_1);
+                IL.Emit(OpCodes.Sub);
+            }
+            IL.Emit(OpCodes.Ldloc, matches);
+            if (!equal) IL.Emit(OpCodes.Sub);
+            IL.Emit(OpCodes.Stloc, delta);
+            IL.Emit(OpCodes.Ldloc, delta);
+            IL.Emit(OpCodes.Brfalse, unchanged);
+            IL.Emit(OpCodes.Ldloc, total!);
+            IL.Emit(OpCodes.Ldloc, delta);
+            IL.Emit(OpCodes.Conv_R8);
+            IL.Emit(OpCodes.Add);
+            IL.Emit(OpCodes.Stloc, total!);
+            IL.MarkLabel(unchanged);
+        }
+
         void CompareNext(LocalBuilder slot)
         {
-            EmitCancellationCheck();
+            EmitCancellationCheck(Publish);
             IL.Emit(OpCodes.Ldloc, index);
             IL.Emit(OpCodes.Ldloca, span);
             IL.Emit(OpCodes.Call, length);
-            IL.Emit(OpCodes.Bge_Un, complete);
+            IL.Emit(OpCodes.Bge_Un, finish);
             Read(slot);
+            if (matches != null) IL.Emit(OpCodes.Ldloc, matches);
             IL.Emit(OpCodes.Ldloc, task);
             IL.Emit(OpCodes.Ldloc, neighbor);
-            bool equal = comparison.Operator.Type == TokenType.EQUAL_EQUAL_EQUAL;
-            if (total == null)
+            if (matches == null)
                 IL.Emit(equal ? OpCodes.Beq : OpCodes.Bne_Un, resume);
             else
             {
-                var next = IL.DefineLabel();
-                IL.Emit(equal ? OpCodes.Bne_Un : OpCodes.Beq, next);
-                IL.Emit(OpCodes.Ldloc, total);
-                IL.Emit(OpCodes.Ldc_R8, 1d);
+                IL.Emit(OpCodes.Ceq);
                 IL.Emit(OpCodes.Add);
-                IL.Emit(OpCodes.Stloc, total);
-                IL.MarkLabel(next);
+                IL.Emit(OpCodes.Stloc, matches);
             }
             IL.Emit(OpCodes.Ldloc, index);
             IL.Emit(OpCodes.Ldc_I4_1);

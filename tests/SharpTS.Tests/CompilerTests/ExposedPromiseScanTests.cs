@@ -43,6 +43,157 @@ public sealed class ExposedPromiseScanTests
 
         """;
 
+    private const string Repeat = """
+        function repeat(fn: () => number, seed: any) {
+            let total: any = seed;
+            let times = 4;
+            for (let i = 0; i < times; i++) total = total + fn();
+            return total;
+        }
+        function run(n: number, seed: any) {
+            return repeat(() => snapshot(n), seed);
+        }
+
+        """;
+
+    [Fact]
+    public void CallbackLoopChecksTheWrapperAndKeepsTheOrdinaryCall()
+    {
+        const string source = Scans + Repeat + """
+            publish(8);
+            expose();
+            console.log(run(8, 0));
+            """;
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        var assembly = Compile(source);
+        var instructions = ReadInstructions(FindFunction(assembly, "repeat")).ToList();
+        Assert.Contains(instructions, i => i.Operand?.Name == "TrySum");
+        Assert.Contains(instructions, i => i.Operand?.Name == "InvokeMethodValue");
+        var method = assembly.GetTypes().SelectMany(t => t.GetMethods(BindingFlags.NonPublic | BindingFlags.Instance))
+            .Single(m => m.Name == "TrySum");
+        Assert.Contains(ReadInstructions(method), i => i.Operand?.Name == "snapshot");
+    }
+
+    [Theory, ModeData]
+    public void RepeatedCallbacksReadLiveCapturesAndFallBackForOtherValues(ExecutionMode mode)
+    {
+        const string source = Scans + Repeat + """
+            function changing() {
+                let n = 3;
+                const next = () => { n++; };
+                function step(size: number) { next(); return snapshot(size); }
+                return repeat(() => step(n), 0);
+            }
+            publish(8);
+            const batch = expose();
+            console.log(run(8, 0), run(8, "a"), changing());
+            batch[4] = batch[3];
+            console.log(run(8, 0.5), run(4, 0));
+            const other: any = () => "x";
+            console.log(repeat(other, 1));
+            """;
+        Assert.Equal("28 a7777 14\n24.5 12\n1xxxx\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void BareCallbackCallsKeepTheReceiversSeparateAndPublishPartialSumsOnThrow(ExecutionMode mode)
+    {
+        const string source = """
+            "use strict";
+            let calls = 0;
+            function value(this: any, n: number): number {
+                if (this !== undefined) throw "receiver";
+                if (++calls === 7) throw "stop";
+                return n;
+            }
+            function make(n: number) { return () => value(n); }
+            function sum(this: any, fn: () => number) {
+                let total: any = 0;
+                let times = 4;
+                for (let i = 0; i < times; i++) total = total + fn();
+                console.log(this.tag, total);
+            }
+            function guarded(this: any, fn: () => number) {
+                let total: any = 0;
+                let times = 4;
+                try {
+                    for (let i = 0; i < times; i++) total = total + fn();
+                } catch (e) { console.log(this.tag, e, total); }
+            }
+            const owner = { tag: "caller" };
+            sum.call(owner, make(17));
+            guarded.call(owner, make(2));
+            sum.call(owner, make(5));
+            """;
+        Assert.Equal("caller 68\ncaller stop 4\ncaller 20\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void CapturedSizesAfterAwaitRetainIdentityAndFifoOrder(ExecutionMode mode)
+    {
+        const string source = Scans + Repeat + """
+            async function check() {
+                for (const n of [8, 32]) {
+                    publish(n);
+                    await Promise.resolve();
+                    const all = expose();
+                    const saved = all[2];
+                    saved.then(() => console.log("first"));
+                    queueMicrotask(() => console.log("middle"));
+                    all[3] = saved;
+                    console.log(repeat(() => snapshot(n), 0), all[2] === all[3],
+                        Promise.resolve(all[3]) === saved);
+                    all[3].then(() => console.log("last"));
+                }
+            }
+            check();
+            """;
+        Assert.Equal("24 true true\nfirst\nmiddle\nlast\n120 true true\nfirst\nmiddle\nlast\n",
+            TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void CountsPreserveSignedZeroAndRoundingAtEveryIncrement(ExecutionMode mode)
+    {
+        const string source = Scans + """
+            function tally(batch: Promise<null>[], seed: number) {
+                let total = seed;
+                for (let i = 1; i < batch.length; i++) {
+                    if (batch[i] === batch[i - 1]) total++;
+                }
+                return total;
+            }
+            publish(6);
+            const a: any = expose();
+            console.log(Object.is(tally(a, -0), -0));
+            a[2] = a[1];
+            a[3] = a[2];
+            a[4] = 7;
+            a[5] = 7;
+            console.log(tally(a, -5), tally(a, 0.25), tally(a, 9007199254740992));
+            """;
+        Assert.Equal("true\n-2 3.25 9007199254740992\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void RepeatedScansPreserveEffectsOfEachBoundConversion(ExecutionMode mode)
+    {
+        const string source = Scans + Repeat + """
+            publish(6);
+            const a = expose();
+            let calls = 0;
+            const n: any = { valueOf() {
+                calls++;
+                if (calls === 7) a[2] = a[1];
+                if (calls === 17) throw "stop";
+                return 6;
+            } };
+            try { console.log(run(n, 0)); } catch (e) { console.log(e, calls); }
+            console.log(run(6, 0));
+            """;
+        Assert.Equal("stop 17\n16\n", TestHarness.Run(source, mode));
+    }
+
     [Fact]
     public void NumericDispatchForALoopBoundAlsoUsesTheGuardedScan()
     {
