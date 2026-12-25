@@ -39,6 +39,11 @@ internal static class CompactClassStorageAnalyzer
         if (eligibleByName.Count == 0)
             return [];
 
+        // Reuse the class-shape checks without broadening compact storage to
+        // captured objects. Only programs awaiting fields need the extra pass.
+        if (declarations.AwaitsField && !features.UsesWithEnvironment && !features.UsesAliasedGlobalEvaluator)
+            PrivatePromiseFieldAnalyzer.Analyze(program, typeMap, features, eligibleByName, declarations.ExportedNames);
+
         var visitor = new UsageVisitor(typeMap, eligibleByName);
         foreach (var statement in program)
             visitor.Visit(statement);
@@ -142,6 +147,14 @@ internal static class CompactClassStorageAnalyzer
         public Dictionary<string, List<Stmt.Class>> Classes { get; } =
             new(StringComparer.Ordinal);
         public HashSet<string> ExportedNames { get; } = new(StringComparer.Ordinal);
+        public bool AwaitsField { get; private set; }
+
+        protected override void VisitAwait(Expr.Await expression)
+        {
+            if (expression.Expression is Expr.Get { Object: Expr.Variable, Optional: false })
+                AwaitsField = true;
+            base.VisitAwait(expression);
+        }
 
         protected override void VisitNamespace(Stmt.Namespace statement)
         {
