@@ -36,7 +36,9 @@ public partial class RuntimeEmitter
     private readonly record struct RegExpCoerceArgInputs(EmittedStringCoercionRuntime StringCoercion, Type UndefinedType);
 
     private readonly record struct StringReplaceAllRegExpInputs(
+        EmittedBooleanRuntime Booleans,
         MethodBuilder CreateException,
+        MethodBuilder GetIndex,
         MethodBuilder GetProperty,
         EmittedStringCoercionRuntime StringCoercion,
         MethodBuilder StringTryInvokeSymbolMethod,
@@ -305,7 +307,9 @@ public partial class RuntimeEmitter
             typeBuilder,
             regExp,
             new StringReplaceAllRegExpInputs(
+                inputs.Booleans,
                 inputs.CreateException,
+                inputs.GetIndex,
                 inputs.GetProperty,
                 inputs.StringCoercion,
                 inputs.StringTryInvokeSymbolMethod,
@@ -479,23 +483,37 @@ public partial class RuntimeEmitter
         GuestErrorEmitter.ThrowError(il, inputs.CreateException, inputs.TSTypeErrorCtor, "String.prototype.replaceAll called on null or undefined");
         il.MarkLabel(receiverDefinedLabel);
 
-        // Validate a native RegExp's observable flags before retrieving
+        // Validate a regexp-like value's observable flags before retrieving
         // @@replace. Both Get(flags) and ToString(flags) may run user code
         // or throw; the internal global bit cannot replace these steps.
         var symbolDispatchLabel = il.DefineLabel();
+        var validateFlagsLabel = il.DefineLabel();
+        var flagsMissingLabel = il.DefineLabel();
+        var flagsLocal = il.DeclareLocal(_types.Object);
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Isinst, regExp.Type);
         il.Emit(OpCodes.Stloc, regexpLocal);
-        il.Emit(OpCodes.Ldloc, regexpLocal);
-        il.Emit(OpCodes.Brfalse, symbolDispatchLabel);
+        EmitBranchIfRegExpArgument(il, regExp.Type, inputs.UndefinedType, inputs.Symbols.Match,
+            inputs.GetIndex, inputs.Booleans.IsTruthy, inputs.TypeOf, validateFlagsLabel);
+        il.Emit(OpCodes.Br, symbolDispatchLabel);
+        il.MarkLabel(validateFlagsLabel);
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Ldstr, "flags");
         il.Emit(OpCodes.Call, inputs.GetProperty);
+        il.Emit(OpCodes.Stloc, flagsLocal);
+        il.Emit(OpCodes.Ldloc, flagsLocal);
+        il.Emit(OpCodes.Brfalse, flagsMissingLabel);
+        il.Emit(OpCodes.Ldloc, flagsLocal);
+        il.Emit(OpCodes.Isinst, inputs.UndefinedType);
+        il.Emit(OpCodes.Brtrue, flagsMissingLabel);
+        il.Emit(OpCodes.Ldloc, flagsLocal);
         il.Emit(OpCodes.Call, inputs.StringCoercion.ToJsString);
         il.Emit(OpCodes.Ldstr, "g");
         il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.String, "Contains", _types.String));
         il.Emit(OpCodes.Brtrue, symbolDispatchLabel);
         GuestErrorEmitter.ThrowError(il, inputs.CreateException, inputs.TSTypeErrorCtor, "String.prototype.replaceAll called with a non-global RegExp argument");
+        il.MarkLabel(flagsMissingLabel);
+        GuestErrorEmitter.ThrowError(il, inputs.CreateException, inputs.TSTypeErrorCtor, "RegExp flags are null or undefined");
         il.MarkLabel(symbolDispatchLabel);
 
         var hasOwnNativeReplaceLocal = EmitStringSymbolDispatchPreamble(il, inputs.StringTryInvokeSymbolMethod, inputs.Symbols.Replace, 0, 2);
@@ -1326,8 +1344,8 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Stloc, patternIsObjectLocal);
         il.MarkLabel(patternClassificationDone);
 
-        // IsRegExp(pattern): an explicit @@match value controls the result;
-        // otherwise the internal $RegExp brand does. Only regexp-like Objects
+        // IsRegExp(pattern): any @@match value but undefined, null included, controls
+        // the result; otherwise the internal $RegExp brand does. Only regexp-like Objects
         // participate in the mandatory observable global-flags validation.
         var isRegExpReady = il.DefineLabel();
         var useNativeBrand = il.DefineLabel();
@@ -1339,8 +1357,6 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Stloc, matcherLocal);
         EmitObserveRegExpPrototypeOverride(inputs.Symbols.Match, regExp.SymbolMatch,
             loadReceiver: () => il.Emit(OpCodes.Ldarg_1));
-        il.Emit(OpCodes.Ldloc, matcherLocal);
-        il.Emit(OpCodes.Brfalse, useNativeBrand);
         il.Emit(OpCodes.Ldloc, matcherLocal);
         il.Emit(OpCodes.Isinst, inputs.UndefinedType);
         il.Emit(OpCodes.Brtrue, useNativeBrand);
@@ -1406,11 +1422,16 @@ public partial class RuntimeEmitter
         il.MarkLabel(standardOriginalMatcher);
 
         // The standard intrinsic can only take this fast path for a genuinely
-        // native receiver. Assigning it to an ordinary object must still call
-        // it and let the RegExp receiver guard throw.
+        // native receiver whose flags were validated as global above. Assigning it to
+        // an ordinary object must still call it and let the RegExp receiver guard throw;
+        // a RegExp that skipped validation needs it to read the RegExp's own flags.
         var standardReceiverOk = il.DefineLabel();
+        var invokeStandardLabel = il.DefineLabel();
         il.Emit(OpCodes.Ldloc, regexpLocal);
+        il.Emit(OpCodes.Brfalse, invokeStandardLabel);
+        il.Emit(OpCodes.Ldloc, patternIsRegExpLocal);
         il.Emit(OpCodes.Brtrue, standardReceiverOk);
+        il.MarkLabel(invokeStandardLabel);
         EmitInvokeCurrentMatcher(loadReceiver: () => il.Emit(OpCodes.Ldarg_1),
             loadArgument: () => il.Emit(OpCodes.Ldarg_0));
         il.MarkLabel(standardReceiverOk);

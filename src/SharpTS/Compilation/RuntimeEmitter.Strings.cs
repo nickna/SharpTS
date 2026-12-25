@@ -7,7 +7,7 @@ public partial class RuntimeEmitter
 {
     // Scoped inputs for coercion, error, and RegExp peers; no persistent copy is retained.
     private readonly record struct StringSearchInputs(
-        Type? RegExpType, Type UndefinedType, FieldInfo SymbolMatch, MethodInfo GetIndex, MethodInfo IsTruthy,
+        Type? RegExpType, Type UndefinedType, FieldInfo SymbolMatch, MethodInfo GetIndex, MethodInfo IsTruthy, MethodInfo TypeOf,
         MethodInfo ToIntegerOrInfinity, MethodInfo ToJsString, MethodInfo CreateException, ConstructorInfo TypeErrorCtor);
 
     private void EmitStringCharAt(TypeBuilder typeBuilder, EmittedStringRuntime strings, MethodInfo toNumber)
@@ -1066,6 +1066,59 @@ public partial class RuntimeEmitter
     }
 
     /// <summary>
+    /// Emits ECMA-262 IsRegExp for argument 1: branches to <paramref name="isRegExp"/>
+    /// when it holds and falls through otherwise, with an empty stack either way.
+    /// Primitives are never RegExps and skip the observable Symbol.match read. Any
+    /// matcher except undefined, null included, answers by its truthiness.
+    /// </summary>
+    private void EmitBranchIfRegExpArgument(ILGenerator il, Type regExpType, Type undefinedType,
+        FieldInfo symbolMatch, MethodInfo getIndex, MethodInfo isTruthy, MethodInfo typeOf, Label isRegExp)
+    {
+        var objectLabel = il.DefineLabel();
+        var brandCheckLabel = il.DefineLabel();
+        var notRegExpLabel = il.DefineLabel();
+        var typeLocal = il.DeclareLocal(_types.String);
+        var matcherLocal = il.DeclareLocal(_types.Object);
+        var stringEquals = _types.GetMethod(_types.String, "op_Equality", _types.String, _types.String);
+
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Brfalse, notRegExpLabel);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Isinst, _types.String);
+        il.Emit(OpCodes.Brtrue, notRegExpLabel);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Call, typeOf);
+        il.Emit(OpCodes.Stloc, typeLocal);
+        il.Emit(OpCodes.Ldloc, typeLocal);
+        il.Emit(OpCodes.Ldstr, "object");
+        il.Emit(OpCodes.Call, stringEquals);
+        il.Emit(OpCodes.Brtrue, objectLabel);
+        il.Emit(OpCodes.Ldloc, typeLocal);
+        il.Emit(OpCodes.Ldstr, "function");
+        il.Emit(OpCodes.Call, stringEquals);
+        il.Emit(OpCodes.Brfalse, notRegExpLabel);
+
+        il.MarkLabel(objectLabel);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Ldsfld, symbolMatch);
+        il.Emit(OpCodes.Call, getIndex);
+        il.Emit(OpCodes.Stloc, matcherLocal);
+        il.Emit(OpCodes.Ldloc, matcherLocal);
+        il.Emit(OpCodes.Isinst, undefinedType);
+        il.Emit(OpCodes.Brtrue, brandCheckLabel);
+        il.Emit(OpCodes.Ldloc, matcherLocal);
+        il.Emit(OpCodes.Call, isTruthy);
+        il.Emit(OpCodes.Brtrue, isRegExp);
+        il.Emit(OpCodes.Br, notRegExpLabel);
+
+        il.MarkLabel(brandCheckLabel);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Isinst, regExpType);
+        il.Emit(OpCodes.Brtrue, isRegExp);
+        il.MarkLabel(notRegExpLabel);
+    }
+
+    /// <summary>
     /// Emits a string search helper (Contains/StartsWith/EndsWith) that
     /// throws TypeError if the search argument is a RegExp per ECMA-262
     /// §22.1.3.{7,20,6} step 4. Without the check the prototype-dispatch
@@ -1089,33 +1142,14 @@ public partial class RuntimeEmitter
         assign(method);
 
         var il = method.GetILGenerator();
-        // IsRegExp first observes searchString[Symbol.match]. An explicit
-        // non-nullish value controls the answer (and its getter may throw);
-        // only when absent do native RegExp objects fall back to their brand.
         // This check must precede ToString(searchString).
         if (search.RegExpType != null)
         {
             var rejectRegExpLabel = il.DefineLabel();
-            var brandCheckLabel = il.DefineLabel();
             var notRegExpLabel = il.DefineLabel();
-            var matchValueLocal = il.DeclareLocal(_types.Object);
-            il.Emit(OpCodes.Ldarg_1);
-            il.Emit(OpCodes.Ldsfld, search.SymbolMatch);
-            il.Emit(OpCodes.Call, search.GetIndex);
-            il.Emit(OpCodes.Stloc, matchValueLocal);
-            il.Emit(OpCodes.Ldloc, matchValueLocal);
-            il.Emit(OpCodes.Brfalse, brandCheckLabel);
-            il.Emit(OpCodes.Ldloc, matchValueLocal);
-            il.Emit(OpCodes.Isinst, search.UndefinedType);
-            il.Emit(OpCodes.Brtrue, brandCheckLabel);
-            il.Emit(OpCodes.Ldloc, matchValueLocal);
-            il.Emit(OpCodes.Call, search.IsTruthy);
-            il.Emit(OpCodes.Brtrue, rejectRegExpLabel);
+            EmitBranchIfRegExpArgument(il, search.RegExpType, search.UndefinedType, search.SymbolMatch,
+                search.GetIndex, search.IsTruthy, search.TypeOf, rejectRegExpLabel);
             il.Emit(OpCodes.Br, notRegExpLabel);
-            il.MarkLabel(brandCheckLabel);
-            il.Emit(OpCodes.Ldarg_1);
-            il.Emit(OpCodes.Isinst, search.RegExpType);
-            il.Emit(OpCodes.Brfalse, notRegExpLabel);
             il.MarkLabel(rejectRegExpLabel);
             il.Emit(OpCodes.Ldstr, "First argument to String.prototype." + jsMethodName + " must not be a regular expression");
             GuestErrorEmitter.ThrowErrorFromStack(il, search.CreateException, search.TypeErrorCtor);

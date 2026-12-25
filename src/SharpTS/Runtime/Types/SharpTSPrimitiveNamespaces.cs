@@ -425,6 +425,11 @@ internal sealed class StringPrototypeMethodWrapper : ISharpTSCallable, IBuiltInF
                 arguments.Count > 0 ? arguments[0] : SharpTSUndefined.Instance,
                 arguments.Count > 1 ? arguments[1] : SharpTSUndefined.Instance).ToObject();
         }
+        if (_name == "matchAll")
+        {
+            return StringBuiltIns.MatchAllWithoutSymbolDispatch(interpreter, coerced,
+                arguments.Count > 0 ? arguments[0] : SharpTSUndefined.Instance).ToObject();
+        }
         return _inner.Bind(coerced).Call(interpreter, arguments);
     }
 

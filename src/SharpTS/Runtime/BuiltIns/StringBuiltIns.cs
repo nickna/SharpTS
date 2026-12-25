@@ -118,7 +118,7 @@ public static class StringBuiltIns
         }
 
         if (requireGlobalRegExp)
-            ValidateReplaceAllRegExpFlags(interpreter, searchValue);
+            RequireGlobalRegExp(interpreter, searchValue, "replaceAll");
 
         object? replaceMethod = interpreter.GetSymbolPropertyValue(
             searchValue, SharpTSSymbol.Replace);
@@ -217,11 +217,13 @@ public static class StringBuiltIns
         object? pattern = arguments.Count > 0
             ? arguments[0]
             : SharpTSUndefined.Instance;
-        if (pattern is null or SharpTSUndefined or SharpTSRegExp)
+        if (pattern is null or SharpTSUndefined)
         {
             result = null;
             return false;
         }
+
+        RequireGlobalRegExp(interpreter, pattern, "matchAll");
 
         object? matcher = interpreter.GetSymbolPropertyValue(
             pattern, SharpTSSymbol.MatchAll);
@@ -508,47 +510,15 @@ public static class StringBuiltIns
     private static RuntimeValue MatchAllV2(Interpreter interpreter, string str, ReadOnlySpan<RuntimeValue> args)
     {
         object? pattern = ArgumentOrUndefined(args, 0);
-        if (pattern is not (null or SharpTSUndefined or SharpTSRegExp))
-        {
-            object? matcher = interpreter.GetSymbolPropertyValue(
-                pattern, SharpTSSymbol.MatchAll);
-            if (matcher is not (null or SharpTSUndefined))
-            {
-                if (matcher is not ISharpTSCallable callable)
-                {
-                    throw new ThrowException(new SharpTSTypeError(
-                        "Symbol.matchAll property is not callable"));
-                }
+        return TryInvokeCustomMatchAll(interpreter, str, [pattern], out object? result)
+            ? RuntimeValue.FromBoxed(result)
+            : MatchAllWithoutSymbolDispatch(interpreter, str, pattern);
+    }
 
-                return RuntimeValue.FromBoxed(FunctionBuiltIns.CallWithThis(
-                    interpreter, callable, pattern, [str]));
-            }
-        }
-
-        if (pattern is SharpTSRegExp regex)
-        {
-            object? flagsValue = interpreter.GetPropertyValue(regex, "flags");
-            if (flagsValue is null or SharpTSUndefined)
-                throw new ThrowException(new SharpTSTypeError(
-                    "String.prototype.matchAll requires RegExp flags"));
-            string flags = interpreter.ToStringForBuiltInArgument(flagsValue);
-            if (!flags.Contains('g'))
-                throw new ThrowException(new SharpTSTypeError(
-                    "String.prototype.matchAll called with a non-global RegExp argument"));
-            object? matcher = interpreter.GetSymbolPropertyValue(
-                regex, SharpTSSymbol.MatchAll);
-            if (matcher is not (null or SharpTSUndefined))
-            {
-                if (matcher is not ISharpTSCallable callable)
-                {
-                    throw new ThrowException(new SharpTSTypeError(
-                        "Symbol.matchAll property is not callable"));
-                }
-                return RuntimeValue.FromBoxed(FunctionBuiltIns.CallWithThis(
-                    interpreter, callable, regex, [str]));
-            }
-        }
-
+    // The caller already validated flags and resolved @@matchAll with the original receiver.
+    internal static RuntimeValue MatchAllWithoutSymbolDispatch(
+        Interpreter interpreter, string str, object? pattern)
+    {
         var source = pattern is SharpTSUndefined
             ? ""
             : pattern is SharpTSRegExp sourceRegex
@@ -965,7 +935,7 @@ public static class StringBuiltIns
         object? searchValue = args[0].ToObject();
         object? replaceValue = args[1].ToObject();
 
-        ValidateReplaceAllRegExpFlags(interpreter, searchValue);
+        RequireGlobalRegExp(interpreter, searchValue, "replaceAll");
 
         if (searchValue is not (null or SharpTSUndefined))
         {
@@ -986,17 +956,19 @@ public static class StringBuiltIns
         return ReplaceAllWithoutSymbolDispatch(interpreter, str, searchValue, replaceValue);
     }
 
-    private static void ValidateReplaceAllRegExpFlags(Interpreter interpreter, object? searchValue)
+    private static void RequireGlobalRegExp(Interpreter interpreter, object? value, string methodName)
     {
-        if (searchValue is not SharpTSRegExp)
+        if (!RegExpBuiltIns.IsRegExp(interpreter, value))
             return;
 
-        // Validation observes flags before resolving @@replace or coercing a borrowed receiver.
-        string flags = interpreter.ToStringForBuiltInArgument(
-            interpreter.GetProperty(searchValue, "flags"));
-        if (!flags.Contains('g'))
+        // Validation observes flags before resolving the protocol hook or coercing a borrowed receiver.
+        object? flags = interpreter.GetProperty(value, "flags");
+        if (flags is null or SharpTSUndefined)
             throw new ThrowException(new SharpTSTypeError(
-                "String.prototype.replaceAll called with a non-global RegExp argument"));
+                $"String.prototype.{methodName} requires RegExp flags"));
+        if (!interpreter.ToStringForBuiltInArgument(flags).Contains('g'))
+            throw new ThrowException(new SharpTSTypeError(
+                $"String.prototype.{methodName} called with a non-global RegExp argument"));
     }
 
     // Borrowed calls already validated flags and resolved @@replace with the original receiver.
@@ -1103,19 +1075,10 @@ public static class StringBuiltIns
         ReadOnlySpan<RuntimeValue> args,
         string methodName)
     {
-        // IsRegExp only reads @@match for objects. A present null marker is
-        // falsy; only undefined falls back to the RegExp internal slot.
-        if (args.IsEmpty || !args[0].IsObject)
-            return StringArgument(interpreter, args, 0);
-        object value = args[0].ToObject()!;
-        object? matcher = interpreter.GetSymbolPropertyValue(value, SharpTSSymbol.Match);
-        bool isRegExp = matcher is SharpTSUndefined
-            ? value is SharpTSRegExp
-            : Compilation.RuntimeTypes.IsTruthy(matcher);
-        if (isRegExp)
+        if (!args.IsEmpty && args[0].IsObject && RegExpBuiltIns.IsRegExp(interpreter, args[0].ToObject()))
             throw new ThrowException(new SharpTSTypeError(
                 $"String.prototype.{methodName} does not accept a RegExp"));
-        return interpreter.ToStringForBuiltInArgument(value);
+        return StringArgument(interpreter, args, 0);
     }
 
     private static double IntegerArgument(

@@ -158,6 +158,31 @@ public class StringMatchAllTests
     }
 
     [Theory, ModeData]
+    public void MatchAll_BorrowedReceiver_ValidatesFlagsBeforeHookAndConversion(ExecutionMode mode)
+    {
+        var source = """
+            const matchAll: any = String.prototype.matchAll;
+            const receiver: any = { toString() { console.log("receiver"); return "abcb"; } };
+            const pattern: any = {
+                flags: "",
+                [Symbol.match]: true,
+                [Symbol.matchAll]() { console.log("hook"); return []; }
+            };
+            try {
+                matchAll.call(receiver, pattern);
+                console.log("no error");
+            } catch (e) {
+                console.log(e instanceof TypeError);
+            }
+            console.log(Array.from(matchAll.call(receiver, /b/g)).length);
+            console.log(Array.from(matchAll.call(receiver, "b")).length);
+            """;
+
+        var output = TestHarness.Run(source, mode);
+        Assert.Equal("true\nreceiver\n2\nreceiver\n2\n", output);
+    }
+
+    [Theory, ModeData]
     public void MatchAll_ForOfIteration(ExecutionMode mode)
     {
         var source = """
