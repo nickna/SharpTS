@@ -1026,10 +1026,10 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Ldflda, construction.NumStore);
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Ldfld, construction.NumCount);
+            il.Emit(OpCodes.Ldc_I4_2);                      // a cloned empty array has count 0; floor before ×2 so overflow stays negative
+            il.Emit(OpCodes.Call, _types.MathMaxInt32);
             il.Emit(OpCodes.Ldc_I4_2);
             il.Emit(OpCodes.Mul);
-            il.Emit(OpCodes.Ldc_I4_4);                      // cloning an empty array leaves a zero-length store
-            il.Emit(OpCodes.Call, _types.MathMaxInt32);
             il.Emit(OpCodes.Call, arrayResize);
 
             il.MarkLabel(doStore);
@@ -1122,10 +1122,10 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Ldflda, construction.NumStore);
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Ldfld, construction.NumCount);
+            il.Emit(OpCodes.Ldc_I4_2);                      // a cloned empty array has count 0; floor before ×2 so overflow stays negative
+            il.Emit(OpCodes.Call, _types.MathMaxInt32);
             il.Emit(OpCodes.Ldc_I4_2);
             il.Emit(OpCodes.Mul);
-            il.Emit(OpCodes.Ldc_I4_4);                      // cloning an empty array leaves a zero-length store
-            il.Emit(OpCodes.Call, _types.MathMaxInt32);
             il.Emit(OpCodes.Call, arrayResize);
 
             il.MarkLabel(doStore);
