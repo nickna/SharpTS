@@ -179,13 +179,14 @@ public partial class ILEmitter
         _ => false
     };
 
-    // Before the first observation each dense slot denotes a distinct Promise.
+    // Before the array escapes each dense slot denotes a distinct Promise.
     // A non-integral or out-of-bounds property must use normal JS lookup.
     private Label? EmitPromiseIdentityComparison(Expr.Binary comparison)
     {
-        if (_promiseIdentityComparisons == null || !_promiseIdentityComparisons.TryGetValue(comparison, out var storage) ||
-            comparison.Left is not Expr.GetIndex left || comparison.Right is not Expr.GetIndex right)
+        if (comparison.Left is not Expr.GetIndex left || comparison.Right is not Expr.GetIndex right)
             return null;
+        if (_promiseIdentityComparisons == null || !_promiseIdentityComparisons.TryGetValue(comparison, out var storage))
+            return EmitSnapshotIdentityComparison(left, right);
 
         var (list, publication, count) = storage;
         if (!IsPurePromiseIndex(left.Index) || !IsPurePromiseIndex(right.Index))
@@ -194,7 +195,6 @@ public partial class ILEmitter
             return null;
         }
         var fallback = IL.DefineLabel();
-        var done = IL.DefineLabel();
         if (publication != null)
         {
             // A reader may have changed the contents, including holes or aliases.
@@ -207,9 +207,30 @@ public partial class ILEmitter
         }
         IL.Emit(OpCodes.Ldloc, list);
         IL.Emit(OpCodes.Brfalse, fallback);
+        var done = EmitPromisePair(left, right, fallback, publication == null ? list : null, count);
+        Materialize();
+        return done;
+
+        // Generic property/index operations may run user code and observe
+        // the published binding in the middle of the comparison.
+        void Materialize()
+        {
+            if (publication == null) return;
+            IL.Emit(OpCodes.Ldloc, publication);
+            IL.Emit(OpCodes.Call, _ctx.PublishedPromiseArray!.Read);
+            IL.Emit(OpCodes.Pop);
+        }
+    }
+
+    // A private publication has a logical length and unique slot identities.
+    // A local list may contain shared promises, so compare its actual elements.
+    private Label EmitPromisePair(Expr.GetIndex left, Expr.GetIndex right, Label fallback,
+        LocalBuilder? list, LocalBuilder count)
+    {
+        var done = IL.DefineLabel();
         var first = Index(left.Index);
         var second = Index(right.Index);
-        if (publication != null)
+        if (list == null)
         {
             IL.Emit(OpCodes.Ldloc, first);
             IL.Emit(OpCodes.Ldloc, second);
@@ -227,23 +248,12 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Ceq);
         IL.Emit(OpCodes.Br, done);
         IL.MarkLabel(fallback);
-        Materialize();
         SetStackUnknown();
         return done;
 
-        // Generic property/index operations may run user code and observe
-        // the published binding in the middle of the comparison.
-        void Materialize()
-        {
-            if (publication == null) return;
-            IL.Emit(OpCodes.Ldloc, publication);
-            IL.Emit(OpCodes.Call, _ctx.PublishedPromiseArray!.Read);
-            IL.Emit(OpCodes.Pop);
-        }
-
         void LoadCount()
         {
-            if (publication != null) IL.Emit(OpCodes.Ldloc, count);
+            if (list == null) IL.Emit(OpCodes.Ldloc, count);
             else
             {
                 IL.Emit(OpCodes.Ldloc, list);

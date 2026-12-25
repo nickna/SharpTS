@@ -1080,6 +1080,7 @@ public partial class ILEmitter
                 _loopMinMaxSuffix = EmitLoopMinMaxPreamble(f, numericLoop);
             var packedLoopComplete = EmitGuardedNumericRestReduction(f, activeIntCounter)
                 ?? EmitGuardedJsonRecordSum(f, ascending)
+                ?? EmitExposedPromiseScan(f, ascending)
                 ?? EmitGuardedModularSum(f, ascending)
                 ?? EmitGuardedAtomicIncrementLoop(f, ascending)
                 ?? EmitGuardedRemainderReduction(f, ascending?.TripCount)
@@ -2307,6 +2308,17 @@ public partial class ILEmitter
                 : desc.GetListType(_ctx.Types);
             var typedLocal = IL.DeclareLocal(hoistType);
 
+            // Reserve the cache but defer loading the list until a read needs
+            // an actual element. A scan may only compare private slot identities.
+            if (desc.Kind == ArrayElementsKind.Object && indexedRead != null &&
+                GetPromiseSnapshot(indexedRead) is { } snapshot)
+            {
+                IL.Emit(OpCodes.Ldnull);
+                IL.Emit(OpCodes.Stloc, typedLocal);
+                cache[varName] = new HoistedArrayEntry(typedLocal, desc) { GuardedReadBinding = snapshot.Binding };
+                continue;
+            }
+
             // Resolve once at loop entry. This covers parameters as well as
             // locals; the previous local-only lookup forced
             // helper parameters such as fillIndex(a, n) to cast on every write.
@@ -2318,21 +2330,7 @@ public partial class ILEmitter
                 IL.Emit(OpCodes.Box, _ctx.Types.Boolean);
 
             if (desc.Kind == ArrayElementsKind.Object && guardedReadBinding == null)
-            {
-                // A number[] can reach this loop through an any[] alias. The
-                // cached List<object> reads require its boxed representation.
-                var notNumericArray = IL.DefineLabel();
-                IL.Emit(OpCodes.Dup);
-                IL.Emit(OpCodes.Isinst, _ctx.Runtime!.ArrayStorage.Type);
-                IL.Emit(OpCodes.Dup);
-                IL.Emit(OpCodes.Brfalse, notNumericArray);
-                IL.Emit(OpCodes.Callvirt, _ctx.Runtime.ArrayStorage.EnsureBoxed);
-                var ready = IL.DefineLabel();
-                IL.Emit(OpCodes.Br, ready);
-                IL.MarkLabel(notNumericArray);
-                IL.Emit(OpCodes.Pop);
-                IL.MarkLabel(ready);
-            }
+                EmitEnsureBoxedArray();
             IL.Emit(OpCodes.Isinst, hoistType);
             IL.Emit(OpCodes.Stloc, typedLocal);
 
@@ -2342,6 +2340,23 @@ public partial class ILEmitter
         if (cache.Count == 0) return false;
         _ctx.HoistedArrayCaches.Push(cache);
         return true;
+    }
+
+    // A number[] can reach this loop through an any[] alias. The cached
+    // List<object> reads require its boxed representation.
+    private void EmitEnsureBoxedArray()
+    {
+        var notNumericArray = IL.DefineLabel();
+        IL.Emit(OpCodes.Dup);
+        IL.Emit(OpCodes.Isinst, _ctx.Runtime!.ArrayStorage.Type);
+        IL.Emit(OpCodes.Dup);
+        IL.Emit(OpCodes.Brfalse, notNumericArray);
+        IL.Emit(OpCodes.Callvirt, _ctx.Runtime.ArrayStorage.EnsureBoxed);
+        var ready = IL.DefineLabel();
+        IL.Emit(OpCodes.Br, ready);
+        IL.MarkLabel(notNumericArray);
+        IL.Emit(OpCodes.Pop);
+        IL.MarkLabel(ready);
     }
 
     /// <summary>

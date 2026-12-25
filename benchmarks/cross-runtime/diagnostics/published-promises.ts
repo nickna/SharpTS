@@ -25,6 +25,16 @@ function observe(n: number): Promise<number> {
     return result;
 }
 
+function scan(n: number): Promise<number> {
+    const result = publish(n);
+    const batch = published;
+    if (batch.length !== n) throw new Error("length");
+    for (let i = 1; i < n; i++) {
+        if (batch[i] === batch[i - 1]) throw new Error("identity");
+    }
+    return result;
+}
+
 async function main(): Promise<void> {
     const n = 100;
     await benchAsync("publish-read-every", n, () => observe(n), n - 1);
@@ -34,5 +44,6 @@ async function main(): Promise<void> {
         if (tick % 10 === 0) return observe(n);
         return publish(n);
     }, n - 1);
+    await benchAsync("publish-scan-all", n, () => scan(n), n - 1);
 }
 main();

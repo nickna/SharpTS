@@ -1762,7 +1762,23 @@ public partial class ILEmitter
         var done = IL.DefineLabel();
         IL.Emit(OpCodes.Stloc, index);
         IL.Emit(OpCodes.Ldloc, list);
-        IL.Emit(OpCodes.Brfalse, fallback);
+        if (read.Object is Expr.Variable receiver && GetPromiseSnapshot(receiver) != null)
+        {
+            // Resolve the original snapshot once on the first ordinary read,
+            // including a fallback after mid-loop exposure or an invalid key.
+            var ready = IL.DefineLabel();
+            IL.Emit(OpCodes.Brtrue, ready);
+            IL.Emit(OpCodes.Ldloc, _ctx.Locals.GetLocal(receiver.Name.Lexeme)!);
+            IL.Emit(OpCodes.Call, _ctx.PublishedPromiseArray!.Read);
+            EmitEnsureBoxedArray();
+            IL.Emit(OpCodes.Isinst, list.LocalType);
+            IL.Emit(OpCodes.Dup);
+            IL.Emit(OpCodes.Stloc, list);
+            IL.Emit(OpCodes.Brfalse, fallback);
+            IL.MarkLabel(ready);
+        }
+        else
+            IL.Emit(OpCodes.Brfalse, fallback);
         IL.Emit(OpCodes.Ldloc, index);
         IL.Emit(OpCodes.Ldloc, list);
         IL.Emit(OpCodes.Callvirt, _ctx.Types.GetProperty(list.LocalType, "Count").GetGetMethod()!);

@@ -92,12 +92,16 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Ldfld, field);
     }
 
-    private bool TryLoadPublication(Expr receiver)
+    private bool TryLoadPublication(Expr.Variable variable, Label fallback)
     {
-        if (receiver is not Expr.Variable variable) return false;
-        if (_ctx.Locals.TryGetTag(variable.Name.Lexeme, out var tag) && tag is PromiseArraySnapshot snapshot &&
-            _ctx.TypeMap?.GetValueBinding(variable.Name) == snapshot.Binding)
+        if (GetPromiseSnapshot(variable) is { } snapshot)
         {
+            // Once this loop has obtained the public list it stays public.
+            if (_ctx.TryGetHoistedArray(variable.Name.Lexeme, snapshot.Binding) is { } cached)
+            {
+                IL.Emit(OpCodes.Ldloc, cached.TypedLocal);
+                IL.Emit(OpCodes.Brtrue, fallback);
+            }
             IL.Emit(OpCodes.Ldloc, _ctx.Locals.GetLocal(variable.Name.Lexeme)!);
             return true;
         }
@@ -106,11 +110,34 @@ public partial class ILEmitter
         return true;
     }
 
+    private PromiseArraySnapshot? GetPromiseSnapshot(Expr.Variable receiver) =>
+        _ctx.PublishedPromiseArray != null &&
+        _ctx.Locals.TryGetTag(receiver.Name.Lexeme, out var tag) && tag is PromiseArraySnapshot snapshot &&
+        _ctx.TypeMap?.GetValueBinding(receiver.Name) == snapshot.Binding ? snapshot : null;
+
+    private Label? EmitSnapshotIdentityComparison(Expr.GetIndex left, Expr.GetIndex right)
+    {
+        if (_ctx.PublishedPromiseArray is not { } publication || left.Optional || right.Optional ||
+            left.Object is not Expr.Variable a || right.Object is not Expr.Variable b ||
+            GetPromiseSnapshot(a) is not { } snapshot || _ctx.TypeMap?.GetValueBinding(b.Name) != snapshot.Binding ||
+            !IsPurePromiseIndex(left.Index) || !IsPurePromiseIndex(right.Index))
+            return null;
+
+        // Another alias can expose and mutate the array between iterations.
+        // Recheck on every comparison and let ordinary reads handle any miss.
+        var fallback = IL.DefineLabel();
+        if (!TryEmitPendingPublication(a, fallback)) return null;
+        var count = IL.DeclareLocal(_ctx.Types.Int32);
+        IL.Emit(OpCodes.Ldfld, publication.Length);
+        IL.Emit(OpCodes.Stloc, count);
+        return EmitPromisePair(left, right, fallback, null, count);
+    }
+
     private bool TryEmitPendingPublication(Expr receiver, Label fallback)
     {
         if (_ctx.PublishedPromiseArray is not { } publication || receiver is not Expr.Variable variable ||
             _ctx.TypeMap?.Get(receiver) is not TypeInfo.Array { ElementType: TypeInfo.Promise } ||
-            _ctx.TryGetHoistedArray(variable.Name.Lexeme) != null || !TryLoadPublication(receiver))
+            _ctx.TryGetHoistedArray(variable.Name.Lexeme) != null || !TryLoadPublication(variable, fallback))
             return false;
 
         var holder = IL.DeclareLocal(publication.Constructor.DeclaringType!);
@@ -151,7 +178,9 @@ public partial class ILEmitter
     {
         // The ordinary path reevaluates the receiver and key on a miss. Only
         // probe direct bindings and numeric expressions with no guest effects.
-        if (_ctx.PublishedPromiseArray is not { } publication || get.Optional || !IsPurePromiseIndex(get.Index))
+        if (_ctx.PublishedPromiseArray is not { } publication || get.Optional || !IsPurePromiseIndex(get.Index) ||
+            get.Object is Expr.Variable variable && GetPromiseSnapshot(variable) is { } snapshot &&
+            _ctx.TryGetHoistedArray(variable.Name.Lexeme, snapshot.Binding) != null)
             return false;
 
         var ordinary = IL.DefineLabel();
