@@ -159,21 +159,26 @@ public class StringMatchAllTests
         Assert.Equal("plain at 2: [1]\nsticky at 0: []\nsticky at 1: [1]\nglobal at 2: [3]\n", output);
     }
 
+    // results(flags) runs matchAll with whatever `matcher` holds as the species result.
+    private const string SpeciesResults = """
+        let matcher: any;
+        function Species(): any { return matcher; }
+        const results = (flags: string): string => {
+            const regex: any = new RegExp("b", flags);
+            Object.defineProperty(regex, Symbol.match, { value: null });
+            regex.constructor = { [Symbol.species]: Species };
+            try {
+                const matches: any = Array.from("abcb".matchAll(regex));
+                return `${matches.length} [${matches.map((match: any) => match[0]).join(",")}]`;
+            } catch (e: any) { return e.name; }
+        };
+
+        """;
+
     [Theory, ModeData]
     public void MatchAll_SpeciesReturningOrdinaryObject_CallsItsExec(ExecutionMode mode)
     {
-        var source = """
-            let matcher: any;
-            function Species(): any { return matcher; }
-            const results = (flags: string): string => {
-                const regex: any = new RegExp("b", flags);
-                Object.defineProperty(regex, Symbol.match, { value: null });
-                regex.constructor = { [Symbol.species]: Species };
-                try {
-                    const matches: any = Array.from("abcb".matchAll(regex));
-                    return `${matches.length} [${matches.map((match: any) => match[0]).join(",")}]`;
-                } catch (e: any) { return e.name; }
-            };
+        var source = SpeciesResults + """
             matcher = { exec(): any { return null; } };
             console.log(`no result: ${results("")}`);
             let calls = 0;
@@ -186,6 +191,73 @@ public class StringMatchAllTests
 
         var output = TestHarness.Run(source, mode);
         Assert.Equal("no result: 0 []\ntwo results: 2 [r1,r2] 3\nempty result: 1 [] 2 1\n", output);
+    }
+
+    [Theory, ModeData]
+    public void MatchAll_GlobalMatcherWithReplacedExec_CallsIt(ExecutionMode mode)
+    {
+        var source = SpeciesResults + """
+            let calls = 0;
+            matcher = /b/g;
+            matcher.exec = function(): any { calls++; return calls === 1 ? ["own"] : null; };
+            console.log(`own: ${results("g")}`, calls);
+            calls = 0;
+            matcher = /b/g;
+            const prototype: any = RegExp.prototype;
+            const original = prototype.exec;
+            prototype.exec = function(): any { calls++; return calls === 1 ? ["inherited"] : null; };
+            try { console.log(`inherited: ${results("g")}`, calls); }
+            finally { prototype.exec = original; }
+            """;
+
+        var output = TestHarness.Run(source, mode);
+        Assert.Equal("own: 1 [own] 2\ninherited: 1 [inherited] 2\n", output);
+    }
+
+    [Theory, ModeData]
+    public void MatchAll_EmptyMatchAtNegativeLastIndex_AdvancesFromZero(ExecutionMode mode)
+    {
+        var source = SpeciesResults + """
+            for (const flags of ["g", "gu"]) {
+                let calls = 0;
+                matcher = {
+                    exec(): any {
+                        calls++;
+                        if (calls > 1) return null;
+                        matcher.lastIndex = -1;
+                        return [""];
+                    }
+                };
+                console.log(`${flags}: ${results(flags)}`, calls, matcher.lastIndex);
+            }
+            """;
+
+        var output = TestHarness.Run(source, mode);
+        Assert.Equal("g: 1 [] 2 1\ngu: 1 [] 2 1\n", output);
+    }
+
+    [Theory, ModeData]
+    public void MatchAll_MatcherWithReadOnlyLastIndex_ThrowsTypeError(ExecutionMode mode)
+    {
+        var source = SpeciesResults + """
+            let calls = 0;
+            matcher = { exec(): any { calls++; return null; } };
+            Object.defineProperty(matcher, "lastIndex", { value: 0 });
+            console.log(`from the start: ${results("g")}`, calls);
+            calls = 0;
+            matcher = {
+                lastIndex: 0,
+                exec(): any {
+                    calls++;
+                    Object.defineProperty(matcher, "lastIndex", { writable: false });
+                    return calls < 4 ? [""] : null;
+                }
+            };
+            console.log(`after a match: ${results("g")}`, calls);
+            """;
+
+        var output = TestHarness.Run(source, mode);
+        Assert.Equal("from the start: TypeError 0\nafter a match: TypeError 1\n", output);
     }
 
     [Theory, ModeData]
