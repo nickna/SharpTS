@@ -111,12 +111,50 @@ public class StringMatchAllTests
                 const matches = "hello".matchAll(/hello/);
                 console.log("no error");
             } catch (e) {
-                console.log("non-global");
+                console.log(e instanceof TypeError);
             }
             """;
 
         var output = TestHarness.Run(source, mode);
-        Assert.Contains("non-global", output);
+        Assert.Equal("true\n", output);
+    }
+
+    [Theory, ModeData]
+    public void MatchAll_NonGlobalRegexWithNullMatchMarker_MatchesOnce(ExecutionMode mode)
+    {
+        var source = """
+            const regex: any = /b/;
+            Object.defineProperty(regex, Symbol.match, { value: null });
+            try {
+                console.log([..."abcb".matchAll(regex)].length);
+            } catch (e) {
+                console.log(e instanceof TypeError ? "TypeError" : e);
+            }
+            """;
+
+        var output = TestHarness.Run(source, mode);
+        Assert.Equal("1\n", output);
+    }
+
+    [Theory, ModeData]
+    public void MatchAll_RegExpLikeWithoutGlobalFlag_ThrowsBeforeMatchAllHook(ExecutionMode mode)
+    {
+        var source = """
+            const pattern: any = {
+                flags: "",
+                [Symbol.match]: true,
+                [Symbol.matchAll]() { console.log("hook"); return []; }
+            };
+            try {
+                "abcb".matchAll(pattern);
+                console.log("no error");
+            } catch (e) {
+                console.log(e instanceof TypeError);
+            }
+            """;
+
+        var output = TestHarness.Run(source, mode);
+        Assert.Equal("true\n", output);
     }
 
     [Theory, ModeData]
