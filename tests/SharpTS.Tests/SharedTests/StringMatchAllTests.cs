@@ -137,6 +137,76 @@ public class StringMatchAllTests
     }
 
     [Theory, ModeData]
+    public void MatchAll_RegexWithNullMatchMarker_FollowsItsFlagsAndLastIndex(ExecutionMode mode)
+    {
+        var source = """
+            const indexes = (flags: string, lastIndex: number): string => {
+                const regex: any = new RegExp("b", flags);
+                Object.defineProperty(regex, Symbol.match, { value: null });
+                regex.lastIndex = lastIndex;
+                try {
+                    const matches: any = Array.from("abcb".matchAll(regex));
+                    return matches.map((match: any) => match.index).join(",");
+                } catch (e: any) { return e.name; }
+            };
+            console.log(`plain at 2: [${indexes("", 2)}]`);
+            console.log(`sticky at 0: [${indexes("y", 0)}]`);
+            console.log(`sticky at 1: [${indexes("y", 1)}]`);
+            console.log(`global at 2: [${indexes("g", 2)}]`);
+            """;
+
+        var output = TestHarness.Run(source, mode);
+        Assert.Equal("plain at 2: [1]\nsticky at 0: []\nsticky at 1: [1]\nglobal at 2: [3]\n", output);
+    }
+
+    [Theory, ModeData]
+    public void MatchAll_SpeciesReturningOrdinaryObject_CallsItsExec(ExecutionMode mode)
+    {
+        var source = """
+            let matcher: any;
+            function Species(): any { return matcher; }
+            const results = (flags: string): string => {
+                const regex: any = new RegExp("b", flags);
+                Object.defineProperty(regex, Symbol.match, { value: null });
+                regex.constructor = { [Symbol.species]: Species };
+                try {
+                    const matches: any = Array.from("abcb".matchAll(regex));
+                    return matches.map((match: any) => match[0]).join(",");
+                } catch (e: any) { return e.name; }
+            };
+            matcher = { exec(): any { return null; } };
+            console.log(`no result: [${results("")}]`);
+            let calls = 0;
+            matcher = { exec(): any { calls++; return calls < 3 ? ["r" + calls] : null; } };
+            console.log(`two results: [${results("g")}]`, calls);
+            """;
+
+        var output = TestHarness.Run(source, mode);
+        Assert.Equal("no result: []\ntwo results: [r1,r2] 3\n", output);
+    }
+
+    [Theory, ModeData]
+    public void MatchAll_RegexWithNullishMatchAllHook_MatchesItsString(ExecutionMode mode)
+    {
+        var source = """
+            const indexes = (flags: string, hook: any): string => {
+                const regex: any = new RegExp("b", flags);
+                Object.defineProperty(regex, Symbol.match, { value: null });
+                Object.defineProperty(regex, Symbol.matchAll, { value: hook });
+                try {
+                    const matches: any = Array.from(("abcb /b/" + flags).matchAll(regex));
+                    return matches.map((match: any) => match.index).join(",");
+                } catch (e: any) { return e.name; }
+            };
+            console.log(`null: [${indexes("", null)}] [${indexes("g", null)}]`);
+            console.log(`undefined: [${indexes("", undefined)}] [${indexes("g", undefined)}]`);
+            """;
+
+        var output = TestHarness.Run(source, mode);
+        Assert.Equal("null: [5] [5]\nundefined: [5] [5]\n", output);
+    }
+
+    [Theory, ModeData]
     public void MatchAll_RegExpLikeWithoutGlobalFlag_ThrowsBeforeMatchAllHook(ExecutionMode mode)
     {
         var source = """

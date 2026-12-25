@@ -151,6 +151,25 @@ public class StringMethodRegexParamTests
     }
 
     [Theory, ModeData]
+    public void ReplaceAll_RegexInheritingNullReplaceHook_SearchesForItsString(ExecutionMode mode)
+    {
+        var output = TestHarness.Run("""
+            const regex: any = /b/;
+            Object.defineProperty(regex, Symbol.match, { value: null });
+            const prototype: any = RegExp.prototype;
+            const original = prototype[Symbol.replace];
+            prototype[Symbol.replace] = null;
+            try {
+                console.log("abcb /b/".replaceAll(regex, "x"));
+                console.log("abcb /b/".replaceAll(regex, () => "x"));
+                console.log("abcb /b/g".replaceAll(/b/g, "x"));
+            } catch (e: any) { console.log(e.name); }
+            finally { prototype[Symbol.replace] = original; }
+            """, mode);
+        Assert.Equal("abcb x\nabcb x\nabcb x\n", output);
+    }
+
+    [Theory, ModeData]
     public void ReplaceAll_RegExpLikeWithoutGlobalFlag_ThrowsBeforeReplaceHook(ExecutionMode mode)
     {
         var output = TestHarness.Run("""
