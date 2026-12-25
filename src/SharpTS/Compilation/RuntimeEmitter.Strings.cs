@@ -1142,7 +1142,7 @@ public partial class RuntimeEmitter
         assign(method);
 
         var il = method.GetILGenerator();
-        // This check must precede ToString(searchString).
+        // IsRegExp must precede ToString(searchString).
         if (search.RegExpType != null)
         {
             var rejectRegExpLabel = il.DefineLabel();

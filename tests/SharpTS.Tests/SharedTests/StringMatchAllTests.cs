@@ -176,10 +176,11 @@ public class StringMatchAllTests
             }
             console.log(Array.from(matchAll.call(receiver, /b/g)).length);
             console.log(Array.from(matchAll.call(receiver, "b")).length);
+            console.log(Array.from(matchAll.call(String.prototype, /o/g)).length);
             """;
 
         var output = TestHarness.Run(source, mode);
-        Assert.Equal("true\nreceiver\n2\nreceiver\n2\n", output);
+        Assert.Equal("true\nreceiver\n2\nreceiver\n2\n0\n", output);
     }
 
     [Theory, ModeData]

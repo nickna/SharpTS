@@ -483,13 +483,9 @@ public partial class RuntimeEmitter
         GuestErrorEmitter.ThrowError(il, inputs.CreateException, inputs.TSTypeErrorCtor, "String.prototype.replaceAll called on null or undefined");
         il.MarkLabel(receiverDefinedLabel);
 
-        // Validate a regexp-like value's observable flags before retrieving
-        // @@replace. Both Get(flags) and ToString(flags) may run user code
-        // or throw; the internal global bit cannot replace these steps.
+        // Validate a regexp-like value's observable flags before retrieving @@replace.
         var symbolDispatchLabel = il.DefineLabel();
         var validateFlagsLabel = il.DefineLabel();
-        var flagsMissingLabel = il.DefineLabel();
-        var flagsLocal = il.DeclareLocal(_types.Object);
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Isinst, regExp.Type);
         il.Emit(OpCodes.Stloc, regexpLocal);
@@ -497,23 +493,8 @@ public partial class RuntimeEmitter
             inputs.GetIndex, inputs.Booleans.IsTruthy, inputs.TypeOf, validateFlagsLabel);
         il.Emit(OpCodes.Br, symbolDispatchLabel);
         il.MarkLabel(validateFlagsLabel);
-        il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Ldstr, "flags");
-        il.Emit(OpCodes.Call, inputs.GetProperty);
-        il.Emit(OpCodes.Stloc, flagsLocal);
-        il.Emit(OpCodes.Ldloc, flagsLocal);
-        il.Emit(OpCodes.Brfalse, flagsMissingLabel);
-        il.Emit(OpCodes.Ldloc, flagsLocal);
-        il.Emit(OpCodes.Isinst, inputs.UndefinedType);
-        il.Emit(OpCodes.Brtrue, flagsMissingLabel);
-        il.Emit(OpCodes.Ldloc, flagsLocal);
-        il.Emit(OpCodes.Call, inputs.StringCoercion.ToJsString);
-        il.Emit(OpCodes.Ldstr, "g");
-        il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.String, "Contains", _types.String));
-        il.Emit(OpCodes.Brtrue, symbolDispatchLabel);
-        GuestErrorEmitter.ThrowError(il, inputs.CreateException, inputs.TSTypeErrorCtor, "String.prototype.replaceAll called with a non-global RegExp argument");
-        il.MarkLabel(flagsMissingLabel);
-        GuestErrorEmitter.ThrowError(il, inputs.CreateException, inputs.TSTypeErrorCtor, "RegExp flags are null or undefined");
+        EmitRequireGlobalFlags(il, inputs.GetProperty, inputs.StringCoercion.ToJsString, inputs.UndefinedType,
+            inputs.CreateException, inputs.TSTypeErrorCtor, "replaceAll");
         il.MarkLabel(symbolDispatchLabel);
 
         var hasOwnNativeReplaceLocal = EmitStringSymbolDispatchPreamble(il, inputs.StringTryInvokeSymbolMethod, inputs.Symbols.Replace, 0, 2);
@@ -1231,6 +1212,34 @@ public partial class RuntimeEmitter
         il.MarkLabel(receiverOk);
     }
 
+    // Throws TypeError unless argument 1's flags include "g". Get(flags) and ToString(flags) may
+    // run user code or throw, so the internal global bit cannot replace them. Keeps the stack empty.
+    private void EmitRequireGlobalFlags(ILGenerator il, MethodInfo getProperty, MethodInfo toJsString, Type undefinedType,
+        MethodInfo createException, ConstructorInfo typeErrorCtor, string methodName)
+    {
+        var flagsPresent = il.DefineLabel();
+        var flagsThrow = il.DefineLabel();
+        var isGlobal = il.DefineLabel();
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Ldstr, "flags");
+        il.Emit(OpCodes.Call, getProperty);
+        il.Emit(OpCodes.Dup);
+        il.Emit(OpCodes.Brfalse, flagsThrow);
+        il.Emit(OpCodes.Dup);
+        il.Emit(OpCodes.Isinst, undefinedType);
+        il.Emit(OpCodes.Brfalse, flagsPresent);
+        il.MarkLabel(flagsThrow);
+        il.Emit(OpCodes.Pop);
+        GuestErrorEmitter.ThrowError(il, createException, typeErrorCtor, "RegExp flags are null or undefined");
+        il.MarkLabel(flagsPresent);
+        il.Emit(OpCodes.Call, toJsString);
+        il.Emit(OpCodes.Ldstr, "g");
+        il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.String, "Contains", _types.String));
+        il.Emit(OpCodes.Brtrue, isGlobal);
+        GuestErrorEmitter.ThrowError(il, createException, typeErrorCtor, $"String.prototype.{methodName} called with a non-global RegExp argument");
+        il.MarkLabel(isGlobal);
+    }
+
     private void EmitStringMatchAllRegExp(TypeBuilder typeBuilder, EmittedRegExpRuntime regExps, StringMatchAllRegExpInputs inputs)
     {
         var regExp = regExps.RequireImplementation();
@@ -1278,7 +1287,6 @@ public partial class RuntimeEmitter
         var symbolDescriptorLocal = il.DeclareLocal(inputs.DescriptorStorage.DescriptorType);
         var symbolGetterLocal = il.DeclareLocal(_types.Object);
         var sourceLocal = il.DeclareLocal(_types.String);
-        var flagsLocal = il.DeclareLocal(_types.String);
         var patternTypeLocal = il.DeclareLocal(_types.String);
         var patternIsObjectLocal = il.DeclareLocal(_types.Boolean);
         var patternIsRegExpLocal = il.DeclareLocal(_types.Boolean);
@@ -1374,29 +1382,8 @@ public partial class RuntimeEmitter
         var flagsValidated = il.DefineLabel();
         il.Emit(OpCodes.Ldloc, patternIsRegExpLocal);
         il.Emit(OpCodes.Brfalse, flagsValidated);
-        il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Ldstr, "flags");
-        il.Emit(OpCodes.Call, inputs.GetProperty);
-        il.Emit(OpCodes.Dup);
-        var flagsPresent = il.DefineLabel();
-        var flagsThrow = il.DefineLabel();
-        il.Emit(OpCodes.Brfalse, flagsThrow);
-        il.Emit(OpCodes.Dup);
-        il.Emit(OpCodes.Isinst, inputs.UndefinedType);
-        il.Emit(OpCodes.Brfalse, flagsPresent);
-        il.MarkLabel(flagsThrow);
-        il.Emit(OpCodes.Pop);
-        GuestErrorEmitter.ThrowError(il, inputs.CreateException, inputs.TSTypeErrorCtor, "RegExp flags are null or undefined");
-        il.MarkLabel(flagsPresent);
-        il.Emit(OpCodes.Call, inputs.StringCoercion.ToJsString);
-        il.Emit(OpCodes.Stloc, flagsLocal);
-        il.Emit(OpCodes.Ldloc, flagsLocal);
-        il.Emit(OpCodes.Ldstr, "g");
-        il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.String, "Contains", _types.String));
-        var isGlobal = il.DefineLabel();
-        il.Emit(OpCodes.Brtrue, isGlobal);
-        GuestErrorEmitter.ThrowError(il, inputs.CreateException, inputs.TSTypeErrorCtor, "String.prototype.matchAll called with a non-global RegExp argument");
-        il.MarkLabel(isGlobal);
+        EmitRequireGlobalFlags(il, inputs.GetProperty, inputs.StringCoercion.ToJsString, inputs.UndefinedType,
+            inputs.CreateException, inputs.TSTypeErrorCtor, "matchAll");
         il.MarkLabel(flagsValidated);
 
         // GetMethod(pattern, @@matchAll). A missing method falls through to
@@ -1424,7 +1411,7 @@ public partial class RuntimeEmitter
         // The standard intrinsic can only take this fast path for a genuinely
         // native receiver whose flags were validated as global above. Assigning it to
         // an ordinary object must still call it and let the RegExp receiver guard throw;
-        // a RegExp that skipped validation needs it to read the RegExp's own flags.
+        // a RegExp that skipped validation must also call it, so its own flags decide global.
         var standardReceiverOk = il.DefineLabel();
         var invokeStandardLabel = il.DefineLabel();
         il.Emit(OpCodes.Ldloc, regexpLocal);
