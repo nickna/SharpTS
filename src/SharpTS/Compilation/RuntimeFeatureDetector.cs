@@ -982,6 +982,7 @@ public sealed partial class RuntimeFeatureDetector
                 VisitExpr(dw.Condition);
                 break;
             case Stmt.For f:
+                _set.HasCallbackSum |= CallbackSum.Match(f) != null;
                 if (f.Initializer is not null) VisitStmt(f.Initializer);
                 if (f.Condition is not null) VisitExpr(f.Condition);
                 if (f.Increment is not null) VisitExpr(f.Increment);

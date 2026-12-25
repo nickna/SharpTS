@@ -139,6 +139,7 @@ public sealed class RuntimeFeatureSet
     public bool UsesPromise { get; set; } = true;           // Promise references, async/await, and Promise-returning host/module surfaces
     public bool UsesArrayFromAsync { get; set; } = true;
     internal bool UsesArguments { get; set; } = true;
+    internal bool HasCallbackSum { get; set; }
     public bool UsesUserClasses { get; set; } = true;       // user-class receiver initialization and guest prototype lookup
     // Emission-only reachability of the public Object descriptor-definition helpers.
     // Keep separate from mutation guards, which control semantic optimizations.

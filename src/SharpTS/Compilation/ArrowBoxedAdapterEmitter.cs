@@ -42,6 +42,8 @@ internal sealed class ArrowBoxedAdapterEmitter
 {
     internal NumericArrayCallback NumericCallbacks { get; } = new();
 
+    internal MethodBuilder? CallbackSum { get; set; }
+
     // Keyed by (typed arrow method, adapter arity). Arity is the delegate's
     // parameter count (1 for map/filter/forEach/find/…, 2 for reduce); the arrow
     // itself may declare fewer params, in which case the extra adapter args are

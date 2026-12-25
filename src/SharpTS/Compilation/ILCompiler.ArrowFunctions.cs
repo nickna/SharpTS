@@ -1807,7 +1807,8 @@ public partial class ILCompiler
     private bool IsStrictFunction(Stmt.Function function)
         => _strictFunctions.Contains(function) || _isStrictMode || BodyDeclaresUseStrict(function.Body);
 
-    private void EmitArrowBody(Expr.ArrowFunction arrow, MethodBuilder method, TypeBuilder? displayClass)
+    private void EmitArrowBody(Expr.ArrowFunction arrow, MethodBuilder method, TypeBuilder? displayClass,
+        FieldBuilder? sumTarget = null)
     {
         method = NewTargetBody(method);
         var il = method.GetILGenerator();
@@ -2064,7 +2065,7 @@ public partial class ILCompiler
 
         var emitter = new ILEmitter(ctx);
 
-        if (displayClass != null)
+        if (displayClass != null && sumTarget == null)
             RegisterNumericForwarder(ctx, arrow, method, displayClass);
 
         int environmentArgOffset = (displayClass != null ? 1 : 0) + (arrow.HasOwnThis ? 1 : 0);
@@ -2234,8 +2235,25 @@ public partial class ILCompiler
                 }
             }
 
-            EmitArrowExpressionReturn(
+            if (sumTarget != null)
+            {
+                emitter.EmitCallbackSumBody(sumTarget, arrow.ExpressionBody);
+                return;
+            }
+            // Only the actual unboxed result of this expression proves that
+            // repeated calls can use Number addition. An annotation cannot.
+            bool returnsNumber = EmitArrowExpressionReturn(
                 il, emitter, arrow.ExpressionBody, arrowReturnType);
+            if (returnsNumber && displayClass != null && !EmitDebugSymbols && !_nativeAotProjectOutput &&
+                ctx.RuntimeFeatures is { HasCallbackSum: true, UsesWithEnvironment: false, UsesArguments: false, UsesNewTarget: false } &&
+                arrow is { Parameters.Count: 0, HasOwnThis: false, IsAsync: false, IsGenerator: false,
+                    Name: null, ExpressionBody: Expr.Call { Callee: Expr.Variable, Optional: false, Arguments: [Expr.Variable] } } &&
+                method.GetParameters().Length == 0 && (method.ReturnType == _types.Object || method.ReturnType == _types.Double))
+            {
+                var contract = ctx.ArrowBoxedAdapters.CallbackSum ??= CallbackSum.Define(_moduleBuilder, _types);
+                var (sum, expected) = CallbackSum.Implement(displayClass, contract, method, _types);
+                EmitArrowBody(arrow, sum, displayClass, expected);
+            }
         }
         else if (arrow.BlockBody != null)
         {
@@ -2271,13 +2289,14 @@ public partial class ILCompiler
 
     }
 
-    private void EmitArrowExpressionReturn(
+    private bool EmitArrowExpressionReturn(
         ILGenerator il,
         ILEmitter emitter,
         Expr expression,
         Type arrowReturnType)
     {
         emitter.EmitExpression(expression);
+        bool number = emitter.Helpers.StackType == StackType.Double;
 
         if (arrowReturnType == _types.Object)
         {
@@ -2300,6 +2319,7 @@ public partial class ILCompiler
         }
 
         il.Emit(OpCodes.Ret);
+        return number;
     }
 
     private bool TryGetArrowParameterRecordShape(
