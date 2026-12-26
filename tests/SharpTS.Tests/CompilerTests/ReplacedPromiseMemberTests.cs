@@ -20,11 +20,13 @@ public sealed class ReplacedPromiseMemberTests
     [InlineData("alias['read']")]
     [InlineData("alias[key()]")]
     [InlineData("(Holder.prototype as any)[key()]")]
+    [InlineData("(Holder as any)[prototypeKey()][key()]")]
     [InlineData("Holder.prototype.read")]
     public void TypedCallUsesReplacementAndOriginalThis(string member)
     {
         string source = Setup + $$"""
             function key() { return "read"; }
+            function prototypeKey() { return "prototype"; }
             function count(n: number) {
                 let matches = 0;
                 for (let i = 0; i < n; i++) if (h.read() === b) matches++;
@@ -40,17 +42,26 @@ public sealed class ReplacedPromiseMemberTests
         Assert.Equal("0 0\n3 3\n2 4\n", TestHarness.RunCompiledStandalone(source));
     }
 
-    [Fact]
-    public void AssignedMethodCanChangeItsResultOnEveryCall()
+    [Theory]
+    [InlineData("Object.assign(alias, { read: replacement });")]
+    [InlineData("const copy = Object.assign; copy(alias, { read: replacement });")]
+    [InlineData("const copy = Object[operation()]; copy(alias, { read: replacement });")]
+    [InlineData("alias.read &&= replacement;")]
+    [InlineData("alias[key()] &&= replacement;")]
+    [InlineData("Object.defineProperty(alias, key(), { value: replacement, configurable: true });")]
+    public void AssignedMethodCanChangeItsResultOnEveryCall(string install)
     {
-        const string source = Setup + """
+        string source = Setup + $$"""
+            function key() { return "read"; }
+            function operation() { return "assign"; }
+            function replacement() { calls++; return calls % 2 === 0 ? a : b; }
             function matches(n: number) {
                 let count = 0;
                 for (let i = 0; i < n; i++) if (h.read() === a) count++;
                 return count;
             }
             console.log(matches(3), calls);
-            Object.assign(alias, { read() { calls++; return calls % 2 === 0 ? a : b; } });
+            {{install}}
             console.log(matches(5), calls);
             delete alias.read;
             console.log(matches(3), calls);

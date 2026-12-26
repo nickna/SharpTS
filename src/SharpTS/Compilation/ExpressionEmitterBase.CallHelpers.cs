@@ -2273,6 +2273,7 @@ public abstract partial class ExpressionEmitterBase
     }
 
     protected bool GuardClassMethodPrototype => Ctx.RuntimeFeatures?.UsesReflect != false
+        || Ctx.RuntimeFeatures.UsesComputedClassMemberWrites
         || Ctx.RuntimeFeatures is { UsesClassPrototypeMutation: true };
 
     // The direct-call emitters retain their nominal fast path. Structural class
@@ -2386,7 +2387,7 @@ public abstract partial class ExpressionEmitterBase
                 classType2, methodBuilder, Ctx.EmittingTypeBuilder, out var castType, out var callTarget))
             return false;
 
-        if (AnyContainsSuspension(arguments) || Ctx.RuntimeFeatures?.MayAssignMethod(methodName) == true)
+        if (AnyContainsSuspension(arguments) || Ctx.RuntimeFeatures?.NeedsDynamicMethodLookup(methodName) == true)
         {
             EmitDynamicMethodCallPreservingThis(receiver, methodName, arguments);
             return true;

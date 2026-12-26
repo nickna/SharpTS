@@ -854,7 +854,7 @@ public partial class ILEmitter
 
         // A write to this method name can install a replacement on the
         // instance or its prototype, including through an untyped alias.
-        if (AnyContainsSuspension(arguments) || _ctx.RuntimeFeatures?.MayAssignMethod(methodName) == true)
+        if (AnyContainsSuspension(arguments) || _ctx.RuntimeFeatures?.NeedsDynamicMethodLookup(methodName) == true)
         {
             EmitDynamicMethodCallPreservingThis(receiver, methodName, arguments);
             return true;
