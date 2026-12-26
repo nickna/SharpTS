@@ -27,6 +27,13 @@ public partial class ILEmitter
             return true;
         if (expression is Expr.Call push && TryEmitRetainedRecordPush(push))
             return true;
+        if (expression is Expr.Set { Object: Expr.Variable log, Name.Lexeme: "length", Value: Expr.Literal { Value: 0d } }
+            && CanWriteArrayStorageDirectly && !_ctx.RuntimeFeatures!.MayRedefineClassFields
+            && _ctx.TypeMap?.Get(log) is TypeSystem.TypeInfo.Array { ElementType: TypeSystem.TypeInfo.Promise })
+        {
+            EmitPromiseArrayClear(log);
+            return true;
+        }
         // The public wrapper has checked all fields read by this numeric-only
         // body. A discarded store needs no temporary receiver or result slot.
         if (expression is Expr.Set { Object: Expr.This } set
@@ -148,8 +155,7 @@ public partial class ILEmitter
         TypeSystem.TypeInfo? receiverType = _ctx.TypeMap?.Get(methodGet.Object);
         if (receiverType is not TypeSystem.TypeInfo.Array
             || arguments[0] is Expr.Spread
-            || _ctx.RuntimeFeatures?.UsesDynamicPropertyDescriptors != false
-            || _ctx.RuntimeFeatures.UsesArrayPrototypeMutation)
+            || Emitters.ArrayEmitter.RequiresLiveMethod(_ctx.RuntimeFeatures, "push"))
             return false;
 
         // A discarded push on a promoted local needs neither the JavaScript length
@@ -179,7 +185,7 @@ public partial class ILEmitter
         EmitBoxIfNeeded(methodGet.Object);
         EmitExpression(arguments[0]);
         EmitBoxIfNeeded(arguments[0]);
-        if (CanWriteArrayStorageDirectly && !_ctx.RuntimeFeatures.MayRedefineClassFields &&
+        if (CanWriteArrayStorageDirectly && !_ctx.RuntimeFeatures!.MayRedefineClassFields &&
             receiverType is TypeSystem.TypeInfo.Array { ElementType: TypeSystem.TypeInfo.Promise } &&
             methodGet.Object is Expr.Variable destination &&
             _ctx.TypeMap?.GetConstInitializer(destination.Name) is Expr.ArrayLiteral &&
@@ -365,6 +371,7 @@ public partial class ILEmitter
         // never strands across a suspension (cf. the promoted-local push, which likewise has no guard).
         // push() with no args falls through to the generic path.
         if (methodName == "push" && !methodGet.Optional && arguments.Count > 0
+            && !Emitters.ArrayEmitter.RequiresLiveMethod(_ctx.RuntimeFeatures, methodName)
             && ArrayElements.Resolve(_ctx.TypeMap?.Get(methodGet.Object)) is { Kind: ArrayElementsKind.Double }
             && arguments.All(a => IsNumericType(_ctx.TypeMap?.Get(a))))
         {

@@ -137,6 +137,7 @@ public partial class RuntimeEmitter
         EmittedReflectAssignment? ReflectAssignment,
         MethodBuilder SafeGetMethod,
         EmittedSymbolAccessorRuntime SymbolAccessors,
+        MethodInfo ToNumber,
         TypeBuilder TSFunctionType,
         Type UndefinedType,
         MethodInfo? NativeProxyRejection,
@@ -1582,8 +1583,7 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Brfalse, notLengthLabel);
 
             // A writable:false array-length descriptor blocks assignment.
-            // In sloppy code the failed Set is silent; SetPropertyStrict has
-            // already performed the same check and throws before delegating.
+            // In sloppy code the failed Set is silent.
             var lengthWritableLabel = il.DefineLabel();
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Ldstr, "length");
@@ -1592,53 +1592,7 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Ret);
             il.MarkLabel(lengthWritableLabel);
 
-            // Coerce value through ToNumber (handles strings, booleans, etc.)
-            // then enforce ToUint32 round-trip. The .NET `Convert.ToInt64` path
-            // truncates fractional parts; we need to flag fractional / NaN /
-            // out-of-range as a RangeError instead.
-            var doubleValLocal = il.DeclareLocal(_types.Double);
-            var u32Local = il.DeclareLocal(_types.Int64);
-            var validLengthLabel = il.DefineLabel();
-            var rangeErrorLabel = il.DefineLabel();
-
-            il.Emit(OpCodes.Ldarg_2);
-            il.Emit(OpCodes.Call, inputs.NumericCoercion.ToNumber);
-            il.Emit(OpCodes.Stloc, doubleValLocal);
-
-            // Reject NaN / +Infinity / -Infinity via IsFinite.
-            il.Emit(OpCodes.Ldloc, doubleValLocal);
-            il.Emit(OpCodes.Call, _types.GetMethod(_types.Double, "IsFinite", [_types.Double])!);
-            il.Emit(OpCodes.Brfalse, rangeErrorLabel);
-
-            // ToUint32 reciprocity: cast to long, ensure 0..2^32-1 inclusive,
-            // and that the round-trip back to double matches the original.
-            il.Emit(OpCodes.Ldloc, doubleValLocal);
-            il.Emit(OpCodes.Conv_I8);
-            il.Emit(OpCodes.Stloc, u32Local);
-            // negative → throw
-            il.Emit(OpCodes.Ldloc, u32Local);
-            il.Emit(OpCodes.Ldc_I8, 0L);
-            il.Emit(OpCodes.Blt, rangeErrorLabel);
-            // > uint.MaxValue → throw
-            il.Emit(OpCodes.Ldloc, u32Local);
-            il.Emit(OpCodes.Ldc_I8, (long)uint.MaxValue);
-            il.Emit(OpCodes.Bgt, rangeErrorLabel);
-            // round-trip mismatch (fractional component) → throw
-            il.Emit(OpCodes.Ldloc, u32Local);
-            il.Emit(OpCodes.Conv_R8);
-            il.Emit(OpCodes.Ldloc, doubleValLocal);
-            il.Emit(OpCodes.Bne_Un, rangeErrorLabel);
-            il.Emit(OpCodes.Br, validLengthLabel);
-
-            il.MarkLabel(rangeErrorLabel);
-            GuestErrorEmitter.ThrowError(il, inputs.Errors.CreateException, inputs.Errors.RangeErrorConstructor, "Invalid array length");
-
-            il.MarkLabel(validLengthLabel);
-            il.Emit(OpCodes.Ldarg_0);
-            il.Emit(OpCodes.Castclass, inputs.ArrayStorage.Type);
-            il.Emit(OpCodes.Ldloc, u32Local);
-            il.Emit(OpCodes.Callvirt, inputs.ArrayStorage.SetLength);
-            il.Emit(OpCodes.Ret);
+            EmitArrayLengthAssignment(il, inputs.ArrayStorage, inputs.NumericCoercion.ToNumber, inputs.Errors);
 
             il.MarkLabel(notLengthLabel);
             // Other named writes on arrays go to PDS as data descriptors.
@@ -2760,6 +2714,55 @@ public partial class RuntimeEmitter
         il.MarkLabel(carrierFallback);
     }
 
+    // Both property setters have already checked that this array length is
+    // writable. Validate the requested length before changing any elements.
+    private void EmitArrayLengthAssignment(ILGenerator il, EmittedArrayStorageRuntime storage,
+        MethodInfo toNumber, EmittedErrorRuntime errors, Label? reject = null)
+    {
+        var numeric = il.DeclareLocal(_types.Double);
+        var requested = il.DeclareLocal(_types.Int64);
+        var valid = il.DefineLabel();
+        var invalid = il.DefineLabel();
+        il.Emit(OpCodes.Ldarg_2);
+        il.Emit(OpCodes.Call, toNumber);
+        il.Emit(OpCodes.Stloc, numeric);
+        il.Emit(OpCodes.Ldloc, numeric);
+        il.Emit(OpCodes.Call, _types.GetMethod(_types.Double, "IsFinite", [_types.Double])!);
+        il.Emit(OpCodes.Brfalse, invalid);
+
+        // Require an exact uint32 round trip, including lengths above Int32.MaxValue.
+        il.Emit(OpCodes.Ldloc, numeric);
+        il.Emit(OpCodes.Conv_I8);
+        il.Emit(OpCodes.Stloc, requested);
+        il.Emit(OpCodes.Ldloc, requested);
+        il.Emit(OpCodes.Ldc_I8, (long)uint.MaxValue);
+        il.Emit(OpCodes.Bgt_Un, invalid);
+        il.Emit(OpCodes.Ldloc, requested);
+        il.Emit(OpCodes.Conv_R8);
+        il.Emit(OpCodes.Ldloc, numeric);
+        il.Emit(OpCodes.Beq, valid);
+        il.MarkLabel(invalid);
+        GuestErrorEmitter.ThrowError(il, errors.CreateException, errors.RangeErrorConstructor, "Invalid array length");
+
+        il.MarkLabel(valid);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Castclass, storage.Type);
+        il.Emit(OpCodes.Ldloc, requested);
+        il.Emit(OpCodes.Callvirt, storage.SetLength);
+        if (reject is { } failed)
+        {
+            // A non-configurable index may stop truncation after higher
+            // elements have been deleted. Preserve those deletions and check
+            // the effective length without coercing the guest value again.
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Castclass, storage.Type);
+            il.Emit(OpCodes.Callvirt, storage.LongLengthGetter);
+            il.Emit(OpCodes.Ldloc, requested);
+            il.Emit(OpCodes.Bne_Un, failed);
+        }
+        il.Emit(OpCodes.Ret);
+    }
+
     // A descriptor claims its key even when it has no callable setter. This
     // distinction matters for arrays: a missing setter must not fall through
     // to a farther inherited setter or create a dense own element.
@@ -2789,41 +2792,18 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Br, writableData);
     }
 
-    private void EmitInheritedArrayIndexSetPolicy(
-        ILGenerator il, EmittedDescriptorStorageRuntime descriptors, Type undefinedType,
-        MethodBuilder invokeMethodValue, FieldBuilder arrayPrototype, Action loadKey,
-        Label writableData, Label reject)
+    // For a missing index an inherited setter or Proxy can consume the
+    // write even when the receiver is non-extensible. Only the remaining
+    // ordinary data write needs permission to create a new own property.
+    private void EmitMissingArrayIndexSetPolicy(ILGenerator il, ArrayIndexPrototypeSetInputs inputs,
+        Action loadKey, Label reject)
     {
-        var prototype = il.DeclareLocal(_types.Object);
-        var descriptor = il.DeclareLocal(descriptors.DescriptorType);
-        var loop = il.DefineLabel();
-        var next = il.DefineLabel();
-        var inheritedData = il.DefineLabel();
-        il.Emit(OpCodes.Ldsfld, arrayPrototype);
-        il.Emit(OpCodes.Stloc, prototype);
-        il.MarkLabel(loop);
-        il.Emit(OpCodes.Ldloc, prototype);
-        il.Emit(OpCodes.Brfalse, writableData);
-        il.Emit(OpCodes.Ldloc, prototype);
-        loadKey();
-        il.Emit(OpCodes.Call, descriptors.GetPropertyDescriptor);
-        il.Emit(OpCodes.Stloc, descriptor);
-        il.Emit(OpCodes.Ldloc, descriptor);
-        il.Emit(OpCodes.Brfalse, next);
-        EmitArrayDescriptorSetPolicy(il, descriptors, undefinedType, invokeMethodValue, descriptor, inheritedData, reject);
-        il.MarkLabel(inheritedData);
-        // Frozen prototype data is effectively non-writable even when the
-        // stored descriptor predates the integrity-level change.
-        il.Emit(OpCodes.Ldloc, prototype);
-        loadKey();
-        il.Emit(OpCodes.Call, descriptors.IsWritable);
+        var create = il.DefineLabel();
+        EmitArrayIndexPrototypeSetPolicy(il, inputs, loadKey, create, reject);
+        il.MarkLabel(create);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Call, inputs.DescriptorStorage.IsExtensible);
         il.Emit(OpCodes.Brfalse, reject);
-        il.Emit(OpCodes.Br, writableData);
-        il.MarkLabel(next);
-        il.Emit(OpCodes.Ldloc, prototype);
-        il.Emit(OpCodes.Call, descriptors.GetPrototype);
-        il.Emit(OpCodes.Stloc, prototype);
-        il.Emit(OpCodes.Br, loop);
     }
 
     private readonly record struct ArrayIndexPrototypeSetInputs(
@@ -3256,8 +3236,8 @@ public partial class RuntimeEmitter
         // $Array / List<object?> strict handler: ECMA-262 §10.4.2.1 / OrdinarySet
         // step 5 — a frozen array or an own non-writable data property makes the
         // assignment fail; in strict mode PutValue then throws a TypeError. We
-        // honor those two cases here, then delegate the actual store to the
-        // non-strict SetProperty (shared length/numeric/PDS-data-descriptor path).
+        // handle partial truncation here and delegate ordinary named stores
+        // to the non-strict SetProperty.
         il.MarkLabel(arraySetStrictLabel);
         {
             var arrayDoStoreLabel = il.DefineLabel();
@@ -3297,10 +3277,12 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Conv_U8);
             il.Emit(OpCodes.Callvirt, inputs.ArrayStorage.HasIndex);
             il.Emit(OpCodes.Brtrue, arrayIndexedRawStoreLabel);
-            EmitInheritedArrayIndexSetPolicy(
-                il, inputs.DescriptorStorage, inputs.UndefinedType, inputs.InvokeMethodValue,
-                inputs.ArrayOperations.PrototypeField, () => il.Emit(OpCodes.Ldarg_1),
-                arrayIndexedRawStoreLabel, arrayRejectLabel);
+            EmitMissingArrayIndexSetPolicy(il,
+                new ArrayIndexPrototypeSetInputs(inputs.DescriptorStorage, inputs.TypedArrays, inputs.InvokeMethodUnwrapped,
+                    inputs.InvokeMethodValue, inputs.ObjectDescriptors, inputs.ObjectPrototypes,
+                    inputs.ObjectRead, inputs.ProxySelected, inputs.ReflectAssignment,
+                    inputs.UndefinedType, inputs.NativeProxyRejection),
+                () => il.Emit(OpCodes.Ldarg_1), arrayRejectLabel);
 
             il.MarkLabel(arrayIndexedRawStoreLabel);
             il.Emit(OpCodes.Ldarg_0);
@@ -3355,7 +3337,11 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Ldarg_1);
             il.Emit(OpCodes.Ldstr, "length");
             il.Emit(OpCodes.Call, _types.StringOpEquality);
-            il.Emit(OpCodes.Brtrue, arrayDoStoreLabel);
+            il.Emit(OpCodes.Brfalse, checkArrayExtensibility);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Isinst, inputs.ArrayStorage.Type);
+            il.Emit(OpCodes.Brfalse, arrayDoStoreLabel);
+            EmitArrayLengthAssignment(il, inputs.ArrayStorage, inputs.ToNumber, inputs.Errors, arrayRejectLabel);
             il.MarkLabel(checkArrayExtensibility);
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Ldarg_1);
@@ -3836,13 +3822,12 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Call, _types.GetMethod(_types.Convert, "ToInt64", _types.Object));
         il.Emit(OpCodes.Callvirt, inputs.ArrayStorage.HasIndex);
         il.Emit(OpCodes.Brtrue, strictArrayNoInheritedSetterLabel);
-        EmitArrayIndexPrototypeSetPolicy(
+        EmitMissingArrayIndexSetPolicy(
             il, new ArrayIndexPrototypeSetInputs(inputs.DescriptorStorage, inputs.TypedArrays,
                 inputs.InvokeMethodUnwrapped, inputs.InvokeMethodValue, inputs.ObjectDescriptors,
                 inputs.ObjectPrototypes, inputs.ObjectRead, inputs.ProxySelected,
                 inputs.ReflectAssignment, inputs.UndefinedType, NativeProxyRejection: inputs.NativeProxyRejection),
-            () => il.Emit(OpCodes.Ldloc, strictArrayKeyLocal),
-            strictArrayNoInheritedSetterLabel, strictArrayRejectLabel);
+            () => il.Emit(OpCodes.Ldloc, strictArrayKeyLocal), strictArrayRejectLabel);
 
         il.MarkLabel(strictArrayNoInheritedSetterLabel);
         il.Emit(OpCodes.Ldarg_0);

@@ -737,6 +737,11 @@ public partial class ILCompiler
                 environmentParamTypes[i] = innerParamTypes != null && i < innerParamTypes.Length
                     ? innerParamTypes[i] ?? _types.Object
                     : _types.Object;
+            if (hasDisplayClass && environmentParamTypes is [var inputType] && inputType == _types.Object &&
+                func is { IsAsync: false, IsGenerator: false, TypeParams: null or { Count: 0 }, ThisType: null,
+                    Decorators: null or { Count: 0 } } && ctx.Runtime?.FunctionValues.GetPromiseFieldCallback != null)
+                _promiseObservers.RegisterAppend(_moduleBuilder, ctx, _innerFunctionMethods[func],
+                    func.Parameters[0], null, func.Body);
             EmitFunctionEnvironmentPrologue(
                 il,
                 ctx,

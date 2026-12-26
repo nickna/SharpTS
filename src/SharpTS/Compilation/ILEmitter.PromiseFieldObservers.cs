@@ -27,7 +27,11 @@ internal sealed partial class PromiseObserverBindings
                         DestructuredProperties: null, Decorators: null or { Count: 0 } }],
                     Body.Count: > 0 } function &&
                 stable.Contains(function) && types.GetValueBinding(function.Name) is { } binding)
+            {
                 Functions[binding] = function;
+                if (AppendLog(types, function.Parameters[0], null, function.Body) is { } log)
+                    NamedAppends.Add((function, log));
+            }
 
             Token? token = statement switch
             {

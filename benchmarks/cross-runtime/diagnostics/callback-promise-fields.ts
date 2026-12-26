@@ -147,7 +147,7 @@ function main() {
         replace(alternate, n);
         return previous === two ? 1 : 0;
     }, 1);
-    // The general dispatch path must run all calls. Every push is visible.
+    // Every input must appear in the reused log in its original order.
     const log: Promise<number>[] = [];
     const append = (p: Promise<number>) => { log.push(p); };
     bench("append-read", n, () => {

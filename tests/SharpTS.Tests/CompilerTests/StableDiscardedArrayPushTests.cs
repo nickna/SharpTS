@@ -123,9 +123,86 @@ public sealed class StableDiscardedArrayPushTests
 
         var instructions = ReadInstructions(FindFunction(assembly, "append")).ToArray();
         Assert.Contains(instructions, instruction =>
-            instruction.Operand is MethodBase { Name: "ArrayPushProto" });
+            instruction.Operand is MethodBase { Name: "GetProperty" });
+        Assert.Contains(instructions, instruction =>
+            instruction.Operand is MethodBase { Name: "InvokeMethodValue" });
         Assert.DoesNotContain(instructions, instruction =>
+            instruction.Operand is MethodBase { Name: "ArrayPushOneDiscarded" or "ArrayPushProto" });
+    }
+
+    [Fact]
+    public void NumericIndicesAndUnrelatedKeysKeepDirectPush()
+    {
+        Assembly assembly = Compile("""
+            type Item = { value: number };
+            function store(items: Item[], index: number, item: Item): void {
+                items[index] = item;
+                items[items.length] = item;
+                const key = "other";
+                (items as any)[key] = item;
+            }
+            function append(items: Item[], item: Item): void {
+                items.push(item);
+            }
+            """);
+
+        Assert.Contains(ReadInstructions(FindFunction(assembly, "append")), instruction =>
             instruction.Operand is MethodBase { Name: "ArrayPushOneDiscarded" });
+    }
+
+    [Theory]
+    [InlineData("key")]
+    [InlineData("'push'")]
+    [InlineData("'pu' + 'sh'")]
+    public void ComputedPushOverrideReceivesEveryPromiseInOrder(string property)
+    {
+        string source = $$"""
+            const first = Promise.resolve(1);
+            const second = Promise.resolve(1);
+            class Holder { p: Promise<number> = first; }
+            const h = new Holder();
+            const log: Promise<number>[] = [];
+            const append = (p: Promise<number>) => { log.push(p); };
+            function replace(cb: (p: Promise<number>) => void, n: number) {
+                for (let i = 0; i < n; i++) {
+                    h.p = (i & 1) === 0 ? second : first;
+                    cb(h.p);
+                }
+            }
+            function install(alias: any, key: string) {
+                const field = {{property}};
+                alias[field] = function(p: Promise<number>) {
+                    console.log(this === log, p === h.p, p === second);
+                    return 0;
+                };
+            }
+            replace(append, 2);
+            install(log, "push");
+            replace(append, 3);
+            console.log(log.length, log[0] === second, log[1] === first);
+            """;
+
+        Assert.Equal("true true true\ntrue true false\ntrue true true\n2 true true\n",
+            TestHarness.RunCompiledStandalone(source));
+    }
+
+    [Fact]
+    public void NumericArrayResolvesPushBeforeEvaluatingTheArgument()
+    {
+        const string source = """
+            function put(log: number[], make: () => number) { return log.push(make()); }
+            const log: number[] = [1, 2, 3];
+            const alias: any = log;
+            alias.push = function(x: number) { console.log("called", this === log, x); return 12; };
+            function arg() {
+                alias.push = function(x: number) { console.log("changed", this === log, x); return 34; };
+                return 7;
+            }
+            console.log(put(log, arg), log.length);
+            console.log(put(log, arg), log.length);
+            """;
+
+        Assert.Equal("called true 7\n12 3\nchanged true 7\n34 3\n", TestHarness.RunCompiledStandalone(source));
     }
 
     [Fact]

@@ -75,6 +75,34 @@ public partial class ILEmitter
         return list;
     }
 
+    // Reusing a log starts with a discarded length = 0. An ordinary dense
+    // array derives its length from Count. Clear releases the references
+    // while retaining capacity. Other representations need normal PutValue.
+    private void EmitPromiseArrayClear(Expr.Variable log)
+    {
+        var fallback = IL.DefineLabel();
+        var done = IL.DefineLabel();
+        var receiver = IL.DeclareLocal(_ctx.Types.Object);
+        EmitExpression(log);
+        EnsureBoxed();
+        IL.Emit(OpCodes.Stloc, receiver);
+        IL.Emit(OpCodes.Ldloc, receiver);
+        var list = CheckPromiseArrayStorage(fallback);
+        IL.Emit(OpCodes.Ldloc, list);
+        IL.Emit(OpCodes.Callvirt, _ctx.Types.GetMethodNoParams(list.LocalType, "Clear"));
+        IL.Emit(OpCodes.Br, done);
+        IL.MarkLabel(fallback);
+        if (!IsNullPlaceholderGlobal(log))
+            EmitThrowIfReceiverUndefined(receiver, "length", isWrite: true);
+        IL.Emit(OpCodes.Ldloc, receiver);
+        IL.Emit(OpCodes.Ldstr, "length");
+        IL.Emit(OpCodes.Ldc_R8, 0d);
+        IL.Emit(OpCodes.Box, _ctx.Types.Double);
+        EmitPropertyWrite(indexed: false);
+        IL.MarkLabel(done);
+        SetStackUnknown();
+    }
+
     // A discarded append to a stable array literal needs no integrity
     // table lookups when the program cannot freeze, seal or redefine it.
     // Keep the receiver and argument evaluated exactly once before testing
@@ -102,15 +130,24 @@ public partial class ILEmitter
 
     // Keep the original references in every slot. Growing a short list is
     // safe here, but a longer destination must retain its untouched suffix.
-    private void EmitPromiseSnapshot(LocalBuilder list, LocalBuilder count, LocalBuilder even, LocalBuilder? odd)
+    private void EmitPromiseSnapshot(LocalBuilder list, LocalBuilder count, LocalBuilder even, LocalBuilder? odd,
+        LocalBuilder? offset)
     {
         var ready = IL.DefineLabel();
+        if (offset == null)
+        {
+            IL.Emit(OpCodes.Ldloc, list);
+            IL.Emit(OpCodes.Callvirt, _ctx.Types.GetProperty(list.LocalType, "Count").GetMethod!);
+            IL.Emit(OpCodes.Ldloc, count);
+            IL.Emit(OpCodes.Bge, ready);
+        }
         IL.Emit(OpCodes.Ldloc, list);
-        IL.Emit(OpCodes.Callvirt, _ctx.Types.GetProperty(list.LocalType, "Count").GetMethod!);
         IL.Emit(OpCodes.Ldloc, count);
-        IL.Emit(OpCodes.Bge, ready);
-        IL.Emit(OpCodes.Ldloc, list);
-        IL.Emit(OpCodes.Ldloc, count);
+        if (offset != null)
+        {
+            IL.Emit(OpCodes.Ldloc, offset);
+            IL.Emit(OpCodes.Add);
+        }
         IL.Emit(OpCodes.Call, EmitGenerics.MakeGenericMethod(
             typeof(CollectionsMarshal).GetMethod(nameof(CollectionsMarshal.SetCount))!, typeof(object)));
         IL.MarkLabel(ready);
@@ -118,6 +155,13 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Ldloc, list);
         IL.Emit(OpCodes.Call, ObjectListAsSpan);
         IL.Emit(OpCodes.Stloc, span);
+        if (offset != null)
+        {
+            IL.Emit(OpCodes.Ldloca, span);
+            IL.Emit(OpCodes.Ldloc, offset);
+            IL.Emit(OpCodes.Call, typeof(Span<object>).GetMethod("Slice", [typeof(int)])!);
+            IL.Emit(OpCodes.Stloc, span);
+        }
         // Seed the first pair, then duplicate the completed prefix with
         // the runtime's bulk reference copy (including GC write barriers).
         // Every complete prefix is even, so a partial tail also starts even.

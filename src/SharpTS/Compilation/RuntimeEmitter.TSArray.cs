@@ -29,29 +29,27 @@ public partial class RuntimeEmitter
 
     private sealed record ArrayCollectionMethods(
         MethodInfo SparseTryGetValue,
-        MethodInfo SparseCountGetter,
         MethodInfo SparseRemove,
         MethodInfo SparseSetItem,
         MethodInfo ListCountGetter,
         MethodInfo ListAdd,
-        MethodInfo ListRemoveAt,
+        MethodInfo ListRemoveRange,
         MethodInfo ListGetItem,
         MethodInfo ListSetItem);
 
     private ArrayCollectionMethods CreateArrayCollectionMethods(Type sparseType)
     {
         var sparseTryGetValue = _types.GetMethod(sparseType, "TryGetValue", [_types.UInt32, _types.Object.MakeByRefType()])!;
-        var sparseCountGetter = _types.GetProperty(sparseType, "Count").GetGetMethod()!;
         var sparseRemove = _types.GetMethod(sparseType, "Remove", [_types.UInt32])!;
         var sparseSetItem = _types.GetMethod(sparseType, "set_Item", [_types.UInt32, _types.Object])!;
         var listCountGetter = _types.GetProperty(_types.ListOfObject, "Count").GetGetMethod()!;
         var listAdd = _types.GetMethod(_types.ListOfObject, "Add", [_types.Object])!;
-        var listRemoveAt = _types.GetMethod(_types.ListOfObject, "RemoveAt", [_types.Int32])!;
+        var listRemoveRange = _types.GetMethod(_types.ListOfObject, "RemoveRange", [_types.Int32, _types.Int32])!;
         var listGetItem = _types.GetMethod(_types.ListOfObject, "get_Item", [_types.Int32])!;
         var listSetItem = _types.GetMethod(_types.ListOfObject, "set_Item", [_types.Int32, _types.Object])!;
         return new ArrayCollectionMethods(
-            sparseTryGetValue, sparseCountGetter, sparseRemove, sparseSetItem,
-            listCountGetter, listAdd, listRemoveAt, listGetItem, listSetItem);
+            sparseTryGetValue, sparseRemove, sparseSetItem,
+            listCountGetter, listAdd, listRemoveRange, listGetItem, listSetItem);
     }
 
     private void EmitTSArrayClass(ModuleBuilder moduleBuilder, EmittedRuntime runtime)
@@ -1882,7 +1880,7 @@ public partial class RuntimeEmitter
 
     /// <summary>
     /// <c>private void TryCollapseSparse()</c> — drops the sparse dict when
-    /// empty OR fully covered by the dense prefix.
+    /// the dense prefix covers the full logical length.
     /// </summary>
     private MethodBuilder EmitTSArrayTryCollapseSparse(ArrayConstruction construction, TypeBuilder typeBuilder, EmittedArrayStorageRuntime arrays)
     {
@@ -1890,21 +1888,14 @@ public partial class RuntimeEmitter
 
         var il = method.GetILGenerator();
         EmitTSArrayDeoptGuard(construction, il, arrays);
-        var collapseLabel = il.DefineLabel();
         var doneLabel = il.DefineLabel();
 
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldfld, construction.Sparse);
         il.Emit(OpCodes.Brfalse, doneLabel);
 
-        // if (_sparse.Count == 0) collapse
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldfld, construction.Sparse);
-        il.Emit(OpCodes.Callvirt, construction.Methods.SparseCountGetter);
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Beq, collapseLabel);
-
-        // else if (_length <= (long)_dense.Count) collapse
+        // Even an empty sparse dictionary can represent holes or descriptor-only
+        // indices. Clearing it early would let SyncLength discard that tail.
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldfld, construction.Length);
         il.Emit(OpCodes.Ldarg_0);
@@ -1912,7 +1903,6 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Conv_I8);
         il.Emit(OpCodes.Bgt, doneLabel);
 
-        il.MarkLabel(collapseLabel);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldnull);
         il.Emit(OpCodes.Stfld, construction.Sparse);
@@ -2552,8 +2542,7 @@ public partial class RuntimeEmitter
         var padLoopHead = il.DefineLabel();
         var padLoopExit = il.DefineLabel();
         var truncateSparseDoneLabel = il.DefineLabel();
-        var truncateDenseLoopHead = il.DefineLabel();
-        var truncateDenseLoopExit = il.DefineLabel();
+        var denseTruncated = il.DefineLabel();
         var truncateForLoopHead = il.DefineLabel();
         var truncateForLoopBody = il.DefineLabel();
         var truncateForLoopNext = il.DefineLabel();
@@ -2595,6 +2584,18 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldfld, construction.Length);
         il.Emit(OpCodes.Bge, extendPathLabel);
+
+        // Object.seal records effective configurability in the descriptor
+        // store. The array's non-extensible flag also covers preventExtensions,
+        // which still permits deleting configurable elements.
+        LocalBuilder? sealedArray = null;
+        if (_features.UsesObjectIntegrityMutation)
+        {
+            sealedArray = il.DeclareLocal(_types.Boolean);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Call, runtime.DescriptorStorage.IsSealed);
+            il.Emit(OpCodes.Stloc, sealedArray);
+        }
 
         // ArraySetLength must also truncate indexed properties represented by
         // the descriptor store. First raise the effective length above the
@@ -2660,9 +2661,16 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Stloc, descriptorLocal);
         il.Emit(OpCodes.Ldloc, descriptorLocal);
         il.Emit(OpCodes.Brfalse, descriptorFirstNext);
+        var retainDescriptor = il.DefineLabel();
+        if (sealedArray != null)
+        {
+            il.Emit(OpCodes.Ldloc, sealedArray);
+            il.Emit(OpCodes.Brtrue, retainDescriptor);
+        }
         il.Emit(OpCodes.Ldloc, descriptorLocal);
         il.Emit(OpCodes.Callvirt, runtime.DescriptorStorage.DescriptorConfigurable.GetGetMethod()!);
         il.Emit(OpCodes.Brtrue, descriptorFirstNext);
+        il.MarkLabel(retainDescriptor);
         il.Emit(OpCodes.Ldloc, descriptorIndexLocal);
         il.Emit(OpCodes.Conv_U8);
         il.Emit(OpCodes.Ldc_I4_1);
@@ -2679,6 +2687,11 @@ public partial class RuntimeEmitter
         // Pass 2: remove configurable indexed descriptors that are actually
         // truncated at the effective length.
         il.MarkLabel(descriptorFirstDone);
+        if (sealedArray != null)
+        {
+            il.Emit(OpCodes.Ldloc, sealedArray);
+            il.Emit(OpCodes.Brtrue, descriptorSecondDone);
+        }
         il.Emit(OpCodes.Ldc_I4_0);
         il.Emit(OpCodes.Stloc, descriptorLoopIndexLocal);
         il.MarkLabel(descriptorSecondLoop);
@@ -2772,6 +2785,22 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Blt_Un, truncateForLoopNext);
 
+        // On a sealed array each present key raises the lower bound to
+        // key + 1. Iterate stored keys only, even for a uint32-sized tail.
+        if (sealedArray != null)
+        {
+            var remove = il.DefineLabel();
+            il.Emit(OpCodes.Ldloc, sealedArray);
+            il.Emit(OpCodes.Brfalse, remove);
+            il.Emit(OpCodes.Ldloc, keyLocal);
+            il.Emit(OpCodes.Conv_U8);
+            il.Emit(OpCodes.Ldc_I8, 1L);
+            il.Emit(OpCodes.Add);
+            il.Emit(OpCodes.Starg_S, (byte)1);
+            il.Emit(OpCodes.Br, truncateForLoopNext);
+            il.MarkLabel(remove);
+        }
+
         // _sparse.Remove(key);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldfld, construction.Sparse);
@@ -2789,23 +2818,59 @@ public partial class RuntimeEmitter
 
         il.MarkLabel(sparseCheckSkipLabel);
 
-        // while (_dense.Count > newLength) _dense.RemoveAt(_dense.Count - 1);
-        il.MarkLabel(truncateDenseLoopHead);
+        // Sealing leaves length writable. Skip trailing dense holes, but
+        // stop at the last own element (including null or undefined).
+        if (sealedArray != null)
+        {
+            var end = il.DeclareLocal(_types.Int32);
+            var check = il.DefineLabel();
+            var done = il.DefineLabel();
+            il.Emit(OpCodes.Ldloc, sealedArray);
+            il.Emit(OpCodes.Brfalse, done);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Callvirt, construction.Methods.ListCountGetter);
+            il.Emit(OpCodes.Stloc, end);
+            il.MarkLabel(check);
+            il.Emit(OpCodes.Ldloc, end);
+            il.Emit(OpCodes.Conv_I8);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Ble, done);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldloc, end);
+            il.Emit(OpCodes.Ldc_I4_1);
+            il.Emit(OpCodes.Sub);
+            il.Emit(OpCodes.Dup);
+            il.Emit(OpCodes.Stloc, end);
+            il.Emit(OpCodes.Callvirt, construction.Methods.ListGetItem);
+            il.Emit(OpCodes.Isinst, runtime.ArrayStorage.HoleType);
+            il.Emit(OpCodes.Brtrue, check);
+            il.Emit(OpCodes.Ldloc, end);
+            il.Emit(OpCodes.Ldc_I4_1);
+            il.Emit(OpCodes.Add);
+            il.Emit(OpCodes.Conv_I8);
+            il.Emit(OpCodes.Starg_S, (byte)1);
+            il.MarkLabel(done);
+        }
+
+        // Clear the dense suffix once, retaining the capacity for reuse.
+        // A remaining sparse tail can still put newLength above Int32.MaxValue.
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Callvirt, construction.Methods.ListCountGetter);
         il.Emit(OpCodes.Conv_I8);
         il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Ble, truncateDenseLoopExit);
+        il.Emit(OpCodes.Ble, denseTruncated);
 
         il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Conv_I4);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Callvirt, construction.Methods.ListCountGetter);
-        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Conv_I4);
         il.Emit(OpCodes.Sub);
-        il.Emit(OpCodes.Callvirt, construction.Methods.ListRemoveAt);
-        il.Emit(OpCodes.Br, truncateDenseLoopHead);
+        il.Emit(OpCodes.Callvirt, construction.Methods.ListRemoveRange);
 
-        il.MarkLabel(truncateDenseLoopExit);
+        il.MarkLabel(denseTruncated);
 
         // _length = newLength; TryCollapseSparse(); return;
         il.Emit(OpCodes.Ldarg_0);
