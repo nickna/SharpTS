@@ -3296,25 +3296,6 @@ public partial class Interpreter
                 return value;
 
             case TypeCategory.Array when obj is SharpTSArray array:
-                if (memberName == "length")
-                {
-                    if (array is SharpTSArguments)
-                    {
-                        SetArrayNamedProperty(array, memberName, value, strictMode);
-                        return value;
-                    }
-                    if (strictMode && (array.IsFrozen || !array.IsLengthWritable))
-                    {
-                        throw new ThrowException(new SharpTSTypeError(
-                            "Cannot assign to read only property 'length' of array"));
-                    }
-                    // ECMA-262: `a.length = N` truncates (if N < length) or extends
-                    // with holes (if N > length). SharpTSArray.SetLength handles both
-                    // paths and transitions to sparse storage for large extensions.
-                    double newLength = ArrayBuiltIns.CoerceArrayLength(this, value);
-                    array.SetLength((long)newLength);
-                    return value;
-                }
                 if (uint.TryParse(memberName,
                         System.Globalization.NumberStyles.None,
                         System.Globalization.CultureInfo.InvariantCulture,
@@ -3427,9 +3408,8 @@ public partial class Interpreter
     private void SetArrayNamedProperty(
         SharpTSArray array, string name, object? value, bool strictMode)
     {
-        // Bracket assignment (`array["length"] = value`) reaches the named-key
-        // path, but length is still the array exotic's special own data
-        // property. Keep it on the same ArraySetLength path as dot assignment.
+        // Dot and bracket assignments share ArraySetLength. An arguments
+        // object's length is an ordinary named property.
         if (name == "length" && array is not SharpTSArguments)
         {
             if (strictMode && (array.IsFrozen || !array.IsLengthWritable))
@@ -3437,8 +3417,15 @@ public partial class Interpreter
                 throw new ThrowException(new SharpTSTypeError(
                     "Cannot assign to read only property 'length' of array"));
             }
-            double newLength = ArrayBuiltIns.CoerceArrayLength(this, value);
-            array.SetLength((long)newLength);
+            long requested = (long)ArrayBuiltIns.CoerceArrayLength(this, value);
+            array.SetLength(requested);
+            // A non-configurable index stops truncation after higher indices
+            // have been deleted. Strict assignment must report that failure.
+            if (strictMode && array.LongLength != requested)
+            {
+                throw new ThrowException(new SharpTSTypeError(
+                    $"Cannot delete property '{array.LongLength - 1}' of array"));
+            }
             return;
         }
 
