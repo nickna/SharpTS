@@ -852,7 +852,9 @@ public partial class ILEmitter
         if (!hasRestParam && arguments.Any(a => a is Expr.Spread))
             return false;
 
-        if (AnyContainsSuspension(arguments))
+        // A write to this method name can install a replacement on the
+        // instance or its prototype, including through an untyped alias.
+        if (AnyContainsSuspension(arguments) || _ctx.RuntimeFeatures?.AssignedMemberNames.Contains(methodName) == true)
         {
             EmitDynamicMethodCallPreservingThis(receiver, methodName, arguments);
             return true;

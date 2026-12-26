@@ -1262,6 +1262,7 @@ public sealed partial class RuntimeFeatureDetector
                 break;
 
             case Expr.Set s:
+                _set.AssignedMemberNames.Add(s.Name.Lexeme);
                 MarkMutationTarget(s.Object);
                 MarkGlobalPropertyMutation(s.Object, s.Name.Lexeme);
                 if (CouldTargetClassMethod(s.Object, s.Name.Lexeme))
@@ -1380,7 +1381,10 @@ public sealed partial class RuntimeFeatureDetector
             case Expr.SetIndex si:
                 MarkMutationTarget(si.Object);
                 if (si.Index is Expr.Literal { Value: string setIndexMember })
+                {
+                    _set.AssignedMemberNames.Add(setIndexMember);
                     MarkGlobalPropertyMutation(si.Object, setIndexMember);
+                }
                 if (si.Index is Expr.Literal { Value: string methodName }
                         ? CouldTargetClassMethod(si.Object, methodName)
                         : IsClassInstance(si.Object))

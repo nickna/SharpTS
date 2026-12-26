@@ -2746,6 +2746,16 @@ public partial class ILEmitter
             && _ctx.ClassRegistry?.NativeOwnProperties?.ContainsOwner(nativeOwnWriteOwner) == true)
             return false;
 
+        FieldBuilder? invalidated = null;
+        if (_ctx.RuntimeFeatures?.MayRedefineClassFields == true &&
+            setterBuilder.DeclaringType is TypeBuilder owner &&
+            _ctx.ClassRegistry!.TryGetOwnGuestDataField(owner, propertyName, out var field) &&
+            field.NativeSetter == setterBuilder && field.NativeType == _ctx.Types.Object)
+        {
+            invalidated = _ctx.Runtime!.GuestOwnProperties?.InvalidatedFieldReads;
+            if (invalidated == null) return false;
+        }
+
         if (_ctx.ClassRegistry!.TryGetPrimitiveGuestField(className, propertyName, out var guestField))
         {
             if (_ctx.RuntimeFeatures?.UsesDynamicPropertyDescriptors != false ||
@@ -2846,9 +2856,18 @@ public partial class ILEmitter
 
         var nominalSetter = IL.DefineLabel();
         var endLabel = IL.DefineLabel();
+        var guestSetterPath = IL.DefineLabel();
+        if (invalidated != null)
+        {
+            // Evaluate the RHS first. It can install a setter through an alias.
+            IL.Emit(OpCodes.Volatile);
+            IL.Emit(OpCodes.Ldsfld, invalidated);
+            IL.Emit(OpCodes.Brtrue, guestSetterPath);
+        }
         IL.Emit(OpCodes.Ldloc, receiverTemp);
         IL.Emit(OpCodes.Isinst, castType);
         IL.Emit(OpCodes.Brtrue, nominalSetter);
+        IL.MarkLabel(guestSetterPath);
         EmitStructuralClassPropertyWrite(receiverTemp, propertyName, assignedValue);
         IL.Emit(OpCodes.Br, endLabel);
         IL.MarkLabel(nominalSetter);

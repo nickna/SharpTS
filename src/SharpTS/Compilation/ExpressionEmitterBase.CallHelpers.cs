@@ -2386,7 +2386,7 @@ public abstract partial class ExpressionEmitterBase
                 classType2, methodBuilder, Ctx.EmittingTypeBuilder, out var castType, out var callTarget))
             return false;
 
-        if (AnyContainsSuspension(arguments))
+        if (AnyContainsSuspension(arguments) || Ctx.RuntimeFeatures?.AssignedMemberNames.Contains(methodName) == true)
         {
             EmitDynamicMethodCallPreservingThis(receiver, methodName, arguments);
             return true;
