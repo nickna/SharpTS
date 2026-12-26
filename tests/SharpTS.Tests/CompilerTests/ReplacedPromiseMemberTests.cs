@@ -18,10 +18,17 @@ public sealed class ReplacedPromiseMemberTests
     [Theory]
     [InlineData("alias.read")]
     [InlineData("alias['read']")]
+    [InlineData("alias[key()]")]
+    [InlineData("(Holder.prototype as any)[key()]")]
+    [InlineData("(Holder as any)[prototypeKey()][key()]")]
+    [InlineData("ctor[prototypeKey()][key()]")]
     [InlineData("Holder.prototype.read")]
     public void TypedCallUsesReplacementAndOriginalThis(string member)
     {
         string source = Setup + $$"""
+            const ctor: any = Holder;
+            function key() { return "read"; }
+            function prototypeKey() { return "prototype"; }
             function count(n: number) {
                 let matches = 0;
                 for (let i = 0; i < n; i++) if (h.read() === b) matches++;
@@ -35,6 +42,34 @@ public sealed class ReplacedPromiseMemberTests
             """;
         Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
         Assert.Equal("0 0\n3 3\n2 4\n", TestHarness.RunCompiledStandalone(source));
+    }
+
+    [Theory]
+    [InlineData("Object.assign(alias, { read: replacement });")]
+    [InlineData("const copy = Object.assign; copy(alias, { read: replacement });")]
+    [InlineData("const copy = Object[operation()]; copy(alias, { read: replacement });")]
+    [InlineData("const obj: any = Object; obj[operation()](alias, { read: replacement });")]
+    [InlineData("alias.read &&= replacement;")]
+    [InlineData("alias[key()] &&= replacement;")]
+    [InlineData("Object.defineProperty(alias, key(), { value: replacement, configurable: true });")]
+    public void AssignedMethodCanChangeItsResultOnEveryCall(string install)
+    {
+        string source = Setup + $$"""
+            function key() { return "read"; }
+            function operation() { return "assign"; }
+            function replacement() { calls++; return calls % 2 === 0 ? a : b; }
+            function matches(n: number) {
+                let count = 0;
+                for (let i = 0; i < n; i++) if (h.read() === a) count++;
+                return count;
+            }
+            console.log(matches(3), calls);
+            {{install}}
+            console.log(matches(5), calls);
+            delete alias.read;
+            console.log(matches(3), calls);
+            """;
+        Assert.Equal("3 0\n2 5\n3 5\n", TestHarness.RunCompiledStandalone(source));
     }
 
     [Fact]

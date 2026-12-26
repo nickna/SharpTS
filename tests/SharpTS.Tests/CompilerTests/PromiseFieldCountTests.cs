@@ -36,7 +36,7 @@ public sealed class PromiseFieldCountTests
         """;
 
     [Fact]
-    public void OnlyPrivateReceiversUseGuardedCounts()
+    public void SharedCountsAlsoCheckForMethodShadows()
     {
         foreach (var prefix in new[] { "", "const alias = h;" })
         {
@@ -48,7 +48,8 @@ public sealed class PromiseFieldCountTests
                 var method = StableNumericHotPathTests.FindFunction(assembly, name);
                 var instructions = StableNumericHotPathTests.ReadInstructions(method);
                 bool guarded = instructions.Any(i => i.Operand is { Name: "Truncate", DeclaringType.Name: "Math" });
-                Assert.True(guarded == (prefix.Length == 0), $"Unexpected reduction for {name} with '{prefix}'");
+                Assert.True(guarded, $"Missing reduction for {name} with '{prefix}'");
+                Assert.Equal(prefix.Length != 0 && name == "method", instructions.Any(i => i.Operand?.Name == "HasOwn"));
             }
         }
     }

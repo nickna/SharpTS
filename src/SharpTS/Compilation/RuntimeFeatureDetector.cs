@@ -76,6 +76,8 @@ public sealed partial class RuntimeFeatureDetector
     private bool _hasPossibleGlobalObjectSource;
     private bool _readsBufferBacking;
     private bool _hasComputedIntlCandidate;
+    private bool _hasOpaqueMemberRead;
+    private bool _hasEscapedDescriptorOwner;
 
     public RuntimeFeatureDetector() : this(nativeClassBodiesOnly: false) { }
 
@@ -179,6 +181,14 @@ public sealed partial class RuntimeFeatureDetector
         CollectCanonicalCompactRecordShapes(statements);
         foreach (var stmt in statements)
             VisitStmt(stmt);
+        // An unknown indexed read alone (e.g. a dictionary lookup) says
+        // nothing about writes. Combine the two facts after visiting all
+        // statements so it does not matter in which order aliases appear.
+        if (_hasOpaqueMemberRead)
+        {
+            if (_hasEscapedDescriptorOwner) _set.UsesComputedClassMemberWrites = true;
+            if (_set.UsesComputedClassMemberWrites) _set.UsesClassPrototypeMutation = true;
+        }
         if (!_set.UsesIntl && _hasPossibleGlobalObjectSource && _hasComputedIntlCandidate)
         {
             // Resolve global receivers and captured aliases using binding identities.
@@ -1057,6 +1067,10 @@ public sealed partial class RuntimeFeatureDetector
     private void TrackFieldMutationMember(string name)
     {
         if (name == "deleteProperty") _set.DeletedPropertyNames = null;
+        // These functions can be extracted and later called with a class
+        // instance (including a structurally typed alias) as their target.
+        if (name is "assign" or "defineProperty" or "defineProperties")
+            _set.UsesComputedClassMemberWrites = true;
         // A constructor alias can reach Object.defineProperty without
         // ever referencing Object by name.
         if (name is "constructor" or "defineProperty" or "defineProperties")
@@ -1078,6 +1092,8 @@ public sealed partial class RuntimeFeatureDetector
                 _set.UsesNewTarget = true;
                 break;
             case Expr.Variable v:
+                if (_constructorReceiverReads == 0 && v.Name.Lexeme is "Object" or "Reflect")
+                    _hasEscapedDescriptorOwner = true;
                 if (_constructorReceiverReads == 0 && IsDateConstructor(v))
                     _set.UsesDateConstructorMutation = true;
                 if (_constructorReceiverReads == 0 && (IsPromiseConstructor(v) || IsReflectObject(v)))
@@ -1314,6 +1330,17 @@ public sealed partial class RuntimeFeatureDetector
                 _set.UsesObjectDefinitionRuntime = true;
                 if (gi.Index is Expr.Literal { Value: "prototype" or "__proto__" or "setPrototypeOf" })
                     _set.UsesClassPrototypeMutation = true;
+                else if (gi.Index is not Expr.Literal &&
+                    _typeMap?.Get(gi.Index) is not (TypeInfo.NumberLiteral or TypeInfo.Primitive { Type: TokenType.TYPE_NUMBER }))
+                {
+                    // A computed key can expose a prototype or extract a method
+                    // writer such as Object.assign through an untyped alias.
+                    var owner = _typeMap?.Get(ExpressionUnwrapper.Unwrap(gi.Object));
+                    if (owner is TypeInfo.Class or TypeInfo.MutableClass)
+                        _set.UsesClassPrototypeMutation = true;
+                    if (owner is null or TypeInfo.Any or TypeInfo.Unknown)
+                        _hasOpaqueMemberRead = true;
+                }
                 if (gi.Index is Expr.Literal { Value: string arrayMember }
                         ? IsArrayMethodValueName(arrayMember)
                         : gi.Index is not Expr.Literal)
@@ -1352,11 +1379,15 @@ public sealed partial class RuntimeFeatureDetector
                     else
                         _set.UsesIntl = IsGlobalObject(gi.Object);
                 }
-                if (gi.Object is Expr.Variable indexedDescriptorOwner
-                    && indexedDescriptorOwner.Name.Lexeme is "Object" or "Reflect")
+                if (IsGlobalBuiltin(gi.Object, "Object") || IsReflectObject(gi.Object))
                 {
                     // Computed access may resolve to defineProperty at runtime.
                     _set.UsesDynamicPropertyDescriptors = true;
+                    if (gi.Index is not Expr.Literal)
+                    {
+                        _set.UsesComputedClassMemberWrites = true;
+                        _set.UsesClassPrototypeMutation = true;
+                    }
                     _set.UsesArrayPrototypeMutation = true;
                     // It may also resolve to getPrototypeOf, yielding an alias
                     // to the RegExp prototype that a later write can mutate.
@@ -1380,11 +1411,7 @@ public sealed partial class RuntimeFeatureDetector
                 break;
             case Expr.SetIndex si:
                 MarkMutationTarget(si.Object);
-                if (si.Index is Expr.Literal { Value: string setIndexMember })
-                {
-                    _set.AssignedMemberNames.Add(setIndexMember);
-                    MarkGlobalPropertyMutation(si.Object, setIndexMember);
-                }
+                TrackIndexedMemberWrite(si.Object, si.Index);
                 if (si.Index is Expr.Literal { Value: string methodName }
                         ? CouldTargetClassMethod(si.Object, methodName)
                         : IsClassInstance(si.Object))
@@ -1639,6 +1666,7 @@ public sealed partial class RuntimeFeatureDetector
                 break;
             case Expr.CompoundSet cs:
                 MarkMutationTarget(cs.Object);
+                _set.AssignedMemberNames.Add(cs.Name.Lexeme);
                 MarkGlobalPropertyMutation(cs.Object, cs.Name.Lexeme);
                 if (IsPromiseMutationTarget(cs.Object)
                     || cs.Name.Lexeme is "then" or "constructor" or "__proto__")
@@ -1669,8 +1697,7 @@ public sealed partial class RuntimeFeatureDetector
                 break;
             case Expr.CompoundSetIndex csi:
                 MarkMutationTarget(csi.Object);
-                if (csi.Index is Expr.Literal { Value: string compoundIndexMember })
-                    MarkGlobalPropertyMutation(csi.Object, compoundIndexMember);
+                TrackIndexedMemberWrite(csi.Object, csi.Index);
                 if (IsPromiseMutationTarget(csi.Object)
                     || csi.Index is Expr.Literal
                     {
@@ -1734,6 +1761,7 @@ public sealed partial class RuntimeFeatureDetector
                 break;
             case Expr.LogicalSet ls:
                 MarkMutationTarget(ls.Object);
+                _set.AssignedMemberNames.Add(ls.Name.Lexeme);
                 MarkGlobalPropertyMutation(ls.Object, ls.Name.Lexeme);
                 if (IsPromiseMutationTarget(ls.Object)
                     || ls.Name.Lexeme is "then" or "constructor" or "__proto__")
@@ -1764,8 +1792,7 @@ public sealed partial class RuntimeFeatureDetector
                 break;
             case Expr.LogicalSetIndex lsi:
                 MarkMutationTarget(lsi.Object);
-                if (lsi.Index is Expr.Literal { Value: string logicalIndexMember })
-                    MarkGlobalPropertyMutation(lsi.Object, logicalIndexMember);
+                TrackIndexedMemberWrite(lsi.Object, lsi.Index);
                 if (IsPromiseMutationTarget(lsi.Object)
                     || lsi.Index is Expr.Literal
                     {
@@ -2476,6 +2503,18 @@ public sealed partial class RuntimeFeatureDetector
             _regExpConstructorAliases.Add(name);
         if (IsRegExpPrototype(initializer))
             _regExpPrototypeAliases.Add(name);
+    }
+
+    private void TrackIndexedMemberWrite(Expr receiver, Expr index)
+    {
+        if (index is Expr.Literal { Value: string name })
+        {
+            _set.AssignedMemberNames.Add(name);
+            MarkGlobalPropertyMutation(receiver, name);
+        }
+        else if (index is not Expr.Literal &&
+            _typeMap?.Get(receiver) is not (TypeInfo.Array or TypeInfo.Tuple or TypeInfo.TypedArray))
+            _set.UsesComputedClassMemberWrites = true;
     }
 
     private bool CouldTargetClassMethod(Expr receiver, string methodName) =>
