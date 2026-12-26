@@ -2789,41 +2789,18 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Br, writableData);
     }
 
-    private void EmitInheritedArrayIndexSetPolicy(
-        ILGenerator il, EmittedDescriptorStorageRuntime descriptors, Type undefinedType,
-        MethodBuilder invokeMethodValue, FieldBuilder arrayPrototype, Action loadKey,
-        Label writableData, Label reject)
+    // For a missing index an inherited setter or Proxy can consume the
+    // write even when the receiver is non-extensible. Only the remaining
+    // ordinary data write needs permission to create a new own property.
+    private void EmitMissingArrayIndexSetPolicy(ILGenerator il, ArrayIndexPrototypeSetInputs inputs,
+        Action loadKey, Label reject)
     {
-        var prototype = il.DeclareLocal(_types.Object);
-        var descriptor = il.DeclareLocal(descriptors.DescriptorType);
-        var loop = il.DefineLabel();
-        var next = il.DefineLabel();
-        var inheritedData = il.DefineLabel();
-        il.Emit(OpCodes.Ldsfld, arrayPrototype);
-        il.Emit(OpCodes.Stloc, prototype);
-        il.MarkLabel(loop);
-        il.Emit(OpCodes.Ldloc, prototype);
-        il.Emit(OpCodes.Brfalse, writableData);
-        il.Emit(OpCodes.Ldloc, prototype);
-        loadKey();
-        il.Emit(OpCodes.Call, descriptors.GetPropertyDescriptor);
-        il.Emit(OpCodes.Stloc, descriptor);
-        il.Emit(OpCodes.Ldloc, descriptor);
-        il.Emit(OpCodes.Brfalse, next);
-        EmitArrayDescriptorSetPolicy(il, descriptors, undefinedType, invokeMethodValue, descriptor, inheritedData, reject);
-        il.MarkLabel(inheritedData);
-        // Frozen prototype data is effectively non-writable even when the
-        // stored descriptor predates the integrity-level change.
-        il.Emit(OpCodes.Ldloc, prototype);
-        loadKey();
-        il.Emit(OpCodes.Call, descriptors.IsWritable);
+        var create = il.DefineLabel();
+        EmitArrayIndexPrototypeSetPolicy(il, inputs, loadKey, create, reject);
+        il.MarkLabel(create);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Call, inputs.DescriptorStorage.IsExtensible);
         il.Emit(OpCodes.Brfalse, reject);
-        il.Emit(OpCodes.Br, writableData);
-        il.MarkLabel(next);
-        il.Emit(OpCodes.Ldloc, prototype);
-        il.Emit(OpCodes.Call, descriptors.GetPrototype);
-        il.Emit(OpCodes.Stloc, prototype);
-        il.Emit(OpCodes.Br, loop);
     }
 
     private readonly record struct ArrayIndexPrototypeSetInputs(
@@ -3297,10 +3274,12 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Conv_U8);
             il.Emit(OpCodes.Callvirt, inputs.ArrayStorage.HasIndex);
             il.Emit(OpCodes.Brtrue, arrayIndexedRawStoreLabel);
-            EmitInheritedArrayIndexSetPolicy(
-                il, inputs.DescriptorStorage, inputs.UndefinedType, inputs.InvokeMethodValue,
-                inputs.ArrayOperations.PrototypeField, () => il.Emit(OpCodes.Ldarg_1),
-                arrayIndexedRawStoreLabel, arrayRejectLabel);
+            EmitMissingArrayIndexSetPolicy(il,
+                new ArrayIndexPrototypeSetInputs(inputs.DescriptorStorage, inputs.TypedArrays, inputs.InvokeMethodUnwrapped,
+                    inputs.InvokeMethodValue, inputs.ObjectDescriptors, inputs.ObjectPrototypes,
+                    inputs.ObjectRead, inputs.ProxySelected, inputs.ReflectAssignment,
+                    inputs.UndefinedType, inputs.NativeProxyRejection),
+                () => il.Emit(OpCodes.Ldarg_1), arrayRejectLabel);
 
             il.MarkLabel(arrayIndexedRawStoreLabel);
             il.Emit(OpCodes.Ldarg_0);
@@ -3836,13 +3815,12 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Call, _types.GetMethod(_types.Convert, "ToInt64", _types.Object));
         il.Emit(OpCodes.Callvirt, inputs.ArrayStorage.HasIndex);
         il.Emit(OpCodes.Brtrue, strictArrayNoInheritedSetterLabel);
-        EmitArrayIndexPrototypeSetPolicy(
+        EmitMissingArrayIndexSetPolicy(
             il, new ArrayIndexPrototypeSetInputs(inputs.DescriptorStorage, inputs.TypedArrays,
                 inputs.InvokeMethodUnwrapped, inputs.InvokeMethodValue, inputs.ObjectDescriptors,
                 inputs.ObjectPrototypes, inputs.ObjectRead, inputs.ProxySelected,
                 inputs.ReflectAssignment, inputs.UndefinedType, NativeProxyRejection: inputs.NativeProxyRejection),
-            () => il.Emit(OpCodes.Ldloc, strictArrayKeyLocal),
-            strictArrayNoInheritedSetterLabel, strictArrayRejectLabel);
+            () => il.Emit(OpCodes.Ldloc, strictArrayKeyLocal), strictArrayRejectLabel);
 
         il.MarkLabel(strictArrayNoInheritedSetterLabel);
         il.Emit(OpCodes.Ldarg_0);
