@@ -1082,6 +1082,7 @@ public partial class ILEmitter
                 ?? EmitGuardedCallbackSum(f, ascending)
                 ?? EmitGuardedJsonRecordSum(f, ascending)
                 ?? EmitExposedPromiseScan(f, ascending)
+                ?? EmitPromiseFieldCount(f, ascending)
                 ?? EmitGuardedModularSum(f, ascending)
                 ?? EmitGuardedAtomicIncrementLoop(f, ascending)
                 ?? EmitGuardedRemainderReduction(f, ascending?.TripCount)

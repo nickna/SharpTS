@@ -28,7 +28,8 @@ public sealed class RuntimeFeatureSet
     internal Dictionary<Stmt.Const, ProjectedRecordListPlan> ProjectedRecordLists { get; } = new(ReferenceEqualityComparer.Instance);
     internal Dictionary<Expr.Call, TypeSystem.ObjectConsumerInfo> IndexedObjectConsumers { get; } = new(ReferenceEqualityComparer.Instance);
     internal Dictionary<Expr.Call, List<Expr>> NumericRestSpreadArguments { get; } = new(ReferenceEqualityComparer.Instance);
-    internal Dictionary<Expr.Get, (Stmt.Field Source, bool RequiresGuard)> PromiseFieldReads { get; } =
+    // The key is a field access or a proven transparent field-returning call.
+    internal Dictionary<Expr, (Stmt.Field Source, bool RequiresGuard)> PromiseFieldReads { get; } =
         new(ReferenceEqualityComparer.Instance);
     /// <summary>
     /// Closed record shapes reachable from a direct, one-argument

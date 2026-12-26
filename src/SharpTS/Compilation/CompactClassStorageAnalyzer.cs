@@ -25,7 +25,7 @@ internal static class CompactClassStorageAnalyzer
             || features.UsesClassPrototypeMutation)
             return [];
 
-        var declarations = new DeclarationCollector();
+        var declarations = new DeclarationCollector(typeMap);
         foreach (var statement in program)
             declarations.Visit(statement);
 
@@ -38,12 +38,12 @@ internal static class CompactClassStorageAnalyzer
             .ToDictionary(statement => statement.Name.Lexeme, StringComparer.Ordinal);
         if (eligibleByName.Count == 0) return [];
 
-        bool analyzeAwaits = declarations.AwaitedFields.Count != 0 &&
+        bool analyzeReads = (declarations.AwaitedFields.Count != 0 || declarations.HasFieldComparison) &&
             !features.UsesWithEnvironment && !features.UsesAliasedGlobalEvaluator;
         // An ordinary object-backed field stays installed across assignments
         // when the program cannot delete it or redefine its descriptor. The
         // emitter still checks the actual receiver and partial initialization.
-        if (analyzeAwaits && !features.UsesPropertyDeletion)
+        if (analyzeReads && !features.UsesPropertyDeletion)
         {
             foreach (var read in declarations.AwaitedFields)
             {
@@ -63,7 +63,7 @@ internal static class CompactClassStorageAnalyzer
 
         // A private binding also allows alias reads and can remain safe in
         // programs that delete unrelated properties.
-        if (analyzeAwaits)
+        if (analyzeReads)
             PrivatePromiseFieldAnalyzer.Analyze(program, typeMap, features, eligibleByName, declarations.ExportedNames);
 
         var visitor = new UsageVisitor(typeMap, eligibleByName);
@@ -166,7 +166,7 @@ internal static class CompactClassStorageAnalyzer
         }
     }
 
-    private sealed class DeclarationCollector : AstVisitorBase
+    private sealed class DeclarationCollector(TypeMap types) : AstVisitorBase
     {
         private int _namespaceDepth;
 
@@ -174,6 +174,16 @@ internal static class CompactClassStorageAnalyzer
             new(StringComparer.Ordinal);
         public HashSet<string> ExportedNames { get; } = new(StringComparer.Ordinal);
         public List<Expr.Get> AwaitedFields { get; } = [];
+        public bool HasFieldComparison { get; private set; }
+
+        protected override void VisitBinary(Expr.Binary expression)
+        {
+            if (!HasFieldComparison && expression.Operator.Type is TokenType.EQUAL_EQUAL_EQUAL or TokenType.BANG_EQUAL_EQUAL &&
+                expression.Right is Expr.Variable && expression.Left is Expr.Get or Expr.Call { Callee: Expr.Get } &&
+                types.Get(expression.Left) is TypeInfo.Promise)
+                HasFieldComparison = true;
+            base.VisitBinary(expression);
+        }
 
         protected override void VisitAwait(Expr.Await expression)
         {
