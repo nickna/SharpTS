@@ -302,6 +302,64 @@ public sealed class PromiseFieldAppendTests
             TestHarness.RunCompiledStandalone(source));
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("\"use strict\";")]
+    public void ComputedResetCanShadowPushBetweenBatches(string directive)
+    {
+        string source = directive + "\n" + Setup + """
+            function reset(log: Promise<number>[], key: "length") { log[key] = 0; }
+            function run() {
+                const log: Promise<number>[] = [two];
+                const append = (p: Promise<number>) => { log.push(p); };
+                reset(log, "length");
+                read(append, 5);
+                console.log(log.length, log[0] === one);
+                reset(log, "push" as any);
+                try { read(append, 8); } catch (e) { console.log(e instanceof TypeError); }
+                console.log(log.length, typeof log.push);
+            }
+            run();
+            """;
+        Assert.True(UsesBulkAppend(Compile(source), "read"));
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("5 true\ntrue\n5 number\n", TestHarness.RunCompiledStandalone(source));
+    }
+
+    [Fact]
+    public void ComputedWriteDuringArgumentEvaluationOnlyAffectsTheNextLookup()
+    {
+        const string source = """
+            const p = Promise.resolve(7);
+            const log: Promise<number>[] = [];
+            function reset(a: Promise<number>[], key: "length") { a[key] = 0; }
+            function next() { console.log("arg"); reset(log, "push" as any); return p; }
+            log.push(next());
+            console.log(log.length, log[0] === p);
+            try { log.push(next()); } catch (e) { console.log(e instanceof TypeError); }
+            """;
+        Assert.Equal("arg\n1 true\narg\ntrue\n", TestHarness.RunCompiledStandalone(source));
+    }
+
+    [Theory]
+    [InlineData("log.length = 0;")]
+    [InlineData("log[key] = 0;")]
+    public void StructuralAliasCanReplacePushBeforeReset(string reset)
+    {
+        string source = $$"""
+            function refill(log: Promise<number>[], key: "length") {
+                {{reset}}
+                log.push(Promise.resolve(1));
+            }
+            const items: Promise<number>[] = [];
+            const alias: { push: any } = items as any;
+            alias.push = function() { console.log(this === items); };
+            refill(items, "length");
+            console.log(items.length);
+            """;
+        Assert.Equal("true\n0\n", TestHarness.RunCompiledStandalone(source));
+    }
+
     private static bool UsesBulkAppend(Assembly assembly, string name) =>
         ReadInstructions(FindFunction(assembly, name)).Any(instruction =>
             instruction.Operand is MethodInfo { Name: nameof(CollectionsMarshal.SetCount) } call &&

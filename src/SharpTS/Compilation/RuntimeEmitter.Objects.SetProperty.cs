@@ -3695,6 +3695,7 @@ public partial class RuntimeEmitter
         objectWrite.IndexStrict = method;
 
         var il = method.GetILGenerator();
+        EmitArrayPushInvalidation(il, objectWrite);
         var nullLabel = il.DefineLabel();
         var sharpTSArrayLabel = il.DefineLabel();
         var listLabel = il.DefineLabel();

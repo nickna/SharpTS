@@ -2073,6 +2073,13 @@ public partial class ILEmitter
         // dynamic key must keep its original value until PutValue converts it.
         if (!IsNumericType(_ctx.TypeMap?.Get(si.Index)) || HasRawNumericValue(si.Index))
         {
+            if (si.Index is not Expr.Literal && TryEmitPromiseArrayClear(si))
+            {
+                // Assignment returns the RHS, even on a rejected sloppy write.
+                IL.Emit(OpCodes.Ldc_R8, 0d);
+                SetStackType(StackType.Double);
+                return;
+            }
             EmitGenericIndexWrite(si);
             return;
         }

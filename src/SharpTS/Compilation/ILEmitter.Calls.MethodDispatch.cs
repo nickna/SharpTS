@@ -27,20 +27,8 @@ public partial class ILEmitter
             return true;
         if (expression is Expr.Call push && TryEmitRetainedRecordPush(push))
             return true;
-        // A computed key can have effects even when its type is the literal "length".
-        var resetTarget = expression switch
-        {
-            Expr.Set { Name.Lexeme: "length", Value: Expr.Literal { Value: 0d } } setLength => setLength.Object,
-            Expr.SetIndex { Index: Expr.Literal { Value: "length" }, Value: Expr.Literal { Value: 0d } } index => index.Object,
-            _ => null
-        };
-        if (resetTarget is Expr.Variable log
-            && CanWriteArrayStorageDirectly && !_ctx.RuntimeFeatures!.MayRedefineClassFields
-            && _ctx.TypeMap?.Get(log) is TypeSystem.TypeInfo.Array { ElementType: TypeSystem.TypeInfo.Promise })
-        {
-            EmitPromiseArrayClear(log);
+        if (TryEmitPromiseArrayClear(expression))
             return true;
-        }
         // The public wrapper has checked all fields read by this numeric-only
         // body. A discarded store needs no temporary receiver or result slot.
         if (expression is Expr.Set { Object: Expr.This } set
@@ -160,6 +148,13 @@ public partial class ILEmitter
         // disable this path; the emitted helper repeats receiver-local guards
         // for sparse and subclassed arrays before appending directly.
         TypeSystem.TypeInfo? receiverType = _ctx.TypeMap?.Get(methodGet.Object);
+        if (receiverType is TypeSystem.TypeInfo.Array { ElementType: TypeSystem.TypeInfo.Promise } &&
+            methodGet.Object is Expr.Variable log && arguments[0] is not Expr.Spread &&
+            _ctx.Runtime?.ObjectWrite.InvalidatedArrayPush is { } invalidated)
+        {
+            EmitGuardedPromiseArrayPush(log, arguments, invalidated);
+            return true;
+        }
         if (receiverType is not TypeSystem.TypeInfo.Array
             || arguments[0] is Expr.Spread
             || Emitters.ArrayEmitter.RequiresLiveMethod(_ctx.RuntimeFeatures, "push"))

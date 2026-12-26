@@ -1316,6 +1316,26 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ret);
     }
 
+    // The direct length reset bypasses the generic setters. A different key
+    // (including an object requiring coercion) can shadow push on any alias.
+    // Stop assuming the built-in binding before guest code can run.
+    private void EmitArrayPushInvalidation(ILGenerator il, EmittedObjectWriteRuntime objectWrite)
+    {
+        if (objectWrite.InvalidatedArrayPush is not { } invalidated) return;
+        var safe = il.DefineLabel();
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Isinst, _types.Double);
+        il.Emit(OpCodes.Brtrue, safe);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Isinst, _types.String);
+        il.Emit(OpCodes.Ldstr, "length");
+        il.Emit(OpCodes.Call, _types.StringOpEquality);
+        il.Emit(OpCodes.Brtrue, safe);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Stsfld, invalidated);
+        il.MarkLabel(safe);
+    }
+
     private void EmitSetIndex(TypeBuilder typeBuilder, EmittedObjectWriteRuntime objectWrite, SetIndexInputs inputs)
     {
         var method = typeBuilder.DefineMethod(
@@ -1331,6 +1351,10 @@ public partial class RuntimeEmitter
         EmitSetSymbolIndexBody(objectWrite.SymbolIndex, inputs);
 
         var il = method.GetILGenerator();
+        if (_features.GuardPromiseArrayPush)
+            objectWrite.InvalidatedArrayPush = typeBuilder.DefineField("InvalidatedArrayPush",
+                _types.Boolean, FieldAttributes.Assembly | FieldAttributes.Static);
+        EmitArrayPushInvalidation(il, objectWrite);
         var dictLabel = il.DefineLabel();
         var dictStringKeyLabel = il.DefineLabel();
         var dictNumericKeyLabel = il.DefineLabel();
