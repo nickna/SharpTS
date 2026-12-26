@@ -75,6 +75,34 @@ public partial class ILEmitter
         return list;
     }
 
+    // Reusing a log starts with a discarded length = 0. An ordinary dense
+    // array derives its length from Count. Clear releases the references
+    // while retaining capacity. Other representations need normal PutValue.
+    private void EmitPromiseArrayClear(Expr.Variable log)
+    {
+        var fallback = IL.DefineLabel();
+        var done = IL.DefineLabel();
+        var receiver = IL.DeclareLocal(_ctx.Types.Object);
+        EmitExpression(log);
+        EnsureBoxed();
+        IL.Emit(OpCodes.Stloc, receiver);
+        IL.Emit(OpCodes.Ldloc, receiver);
+        var list = CheckPromiseArrayStorage(fallback);
+        IL.Emit(OpCodes.Ldloc, list);
+        IL.Emit(OpCodes.Callvirt, _ctx.Types.GetMethodNoParams(list.LocalType, "Clear"));
+        IL.Emit(OpCodes.Br, done);
+        IL.MarkLabel(fallback);
+        if (!IsNullPlaceholderGlobal(log))
+            EmitThrowIfReceiverUndefined(receiver, "length", isWrite: true);
+        IL.Emit(OpCodes.Ldloc, receiver);
+        IL.Emit(OpCodes.Ldstr, "length");
+        IL.Emit(OpCodes.Ldc_R8, 0d);
+        IL.Emit(OpCodes.Box, _ctx.Types.Double);
+        EmitPropertyWrite(indexed: false);
+        IL.MarkLabel(done);
+        SetStackUnknown();
+    }
+
     // A discarded append to a stable array literal needs no integrity
     // table lookups when the program cannot freeze, seal or redefine it.
     // Keep the receiver and argument evaluated exactly once before testing

@@ -27,6 +27,13 @@ public partial class ILEmitter
             return true;
         if (expression is Expr.Call push && TryEmitRetainedRecordPush(push))
             return true;
+        if (expression is Expr.Set { Object: Expr.Variable log, Name.Lexeme: "length", Value: Expr.Literal { Value: 0d } }
+            && CanWriteArrayStorageDirectly && !_ctx.RuntimeFeatures!.MayRedefineClassFields
+            && _ctx.TypeMap?.Get(log) is TypeSystem.TypeInfo.Array { ElementType: TypeSystem.TypeInfo.Promise })
+        {
+            EmitPromiseArrayClear(log);
+            return true;
+        }
         // The public wrapper has checked all fields read by this numeric-only
         // body. A discarded store needs no temporary receiver or result slot.
         if (expression is Expr.Set { Object: Expr.This } set
