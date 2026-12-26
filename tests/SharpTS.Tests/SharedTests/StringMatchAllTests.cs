@@ -163,11 +163,11 @@ public class StringMatchAllTests
     private const string SpeciesResults = """
         let matcher: any;
         function Species(): any { return matcher; }
-        const iterate = (flags: string): any => {
+        const iterate = (flags: string, text: string = "abcb"): any => {
             const regex: any = new RegExp("b", flags);
             Object.defineProperty(regex, Symbol.match, { value: null });
             regex.constructor = { [Symbol.species]: Species };
-            return "abcb".matchAll(regex);
+            return text.matchAll(regex);
         };
         const results = (flags: string): string => {
             try {
@@ -253,6 +253,21 @@ public class StringMatchAllTests
             """);
 
         Assert.Equal("1 1\n", output);
+    }
+
+    [Fact]
+    public void MatchAll_CompiledCustomMatcher_AdvancesByCodePointOnlyInUnicodeModes()
+    {
+        var output = TestHarness.RunCompiled(SpeciesResults + """
+            for (const flags of ["g", "gu", "gv"]) {
+                let calls = 0;
+                matcher = { exec(): any { calls++; return calls === 1 ? [""] : null; } };
+                iterate(flags, "😀").next();
+                console.log(flags, matcher.lastIndex);
+            }
+            """);
+
+        Assert.Equal("g 1\ngu 2\ngv 2\n", output);
     }
 
     [Fact]
