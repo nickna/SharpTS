@@ -7,6 +7,7 @@ namespace SharpTS.Compilation;
 public sealed class EmittedFunctionValueRuntime
 {
     internal EmittedFunctionValueRuntime() { }
+    internal MethodBuilder? GetPromiseFieldCallback { get; set; }
     public bool IsComplete { get; private set; }
 
     private MethodBuilder? _invokeConstructed;

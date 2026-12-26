@@ -31,6 +31,8 @@ public sealed class RuntimeFeatureSet
     // The key is a field access or a proven transparent field-returning call.
     internal Dictionary<Expr, (Stmt.Field Source, bool RequiresGuard)> PromiseFieldReads { get; } =
         new(ReferenceEqualityComparer.Instance);
+    internal HashSet<string>? PromiseCallbackWrites { get; set; }
+    internal bool UsesPromiseFieldCallback => PromiseCallbackWrites != null;
     /// <summary>
     /// Closed record shapes reachable from a direct, one-argument
     /// <c>JSON.stringify</c> call. Object-literal emission uses this allow-list
