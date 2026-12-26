@@ -23,45 +23,61 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Ldloc, wrapper);
         IL.Emit(OpCodes.Brfalse, fallback);
         LocalBuilder? log = null;
-        if (CanWriteArrayStorageDirectly && _ctx.PromiseObservers is { Appends.Count: > 0 } bindings)
+        if (CanWriteArrayStorageDirectly && _ctx.PromiseObservers is { } bindings &&
+            (bindings.AppendContract != null || bindings.NamedAppends.Count != 0) &&
+            !_ctx.RuntimeFeatures!.AssignedMemberNames.Contains("push"))
         {
-            // These closures have no guest effects except the append. A
-            // matching method alone cannot identify a particular capture.
-            log = IL.DeclareLocal(_ctx.Types.ListOfObject);
             var ordinary = IL.DefineLabel();
-            // Bound generated code even for programs containing many
-            // different logging closures. Other targets use normal calls.
-            foreach (var plan in bindings.Appends.Take(4))
+            var checkStorage = IL.DefineLabel();
+            var target = IL.DeclareLocal(_ctx.Types.Object);
+            IL.Emit(OpCodes.Ldloc, wrapper);
+            IL.Emit(OpCodes.Call, functions.GetTarget);
+            IL.Emit(OpCodes.Stloc, target);
+            if (bindings.AppendContract is { } contract)
             {
-                var next = IL.DefineLabel();
-                var target = IL.DeclareLocal(plan.Environment.DeclaringType!);
-                var environment = IL.DeclareLocal(plan.Environment.FieldType);
+                var named = IL.DefineLabel();
+                var appender = IL.DeclareLocal(contract.DeclaringType!);
+                IL.Emit(OpCodes.Ldloc, target);
+                IL.Emit(OpCodes.Isinst, appender.LocalType);
+                IL.Emit(OpCodes.Stloc, appender);
+                IL.Emit(OpCodes.Ldloc, appender);
+                IL.Emit(OpCodes.Brfalse, named);
+                IL.Emit(OpCodes.Ldloc, appender);
                 IL.Emit(OpCodes.Ldloc, wrapper);
-                IL.Emit(OpCodes.Call, functions.GetTarget);
-                IL.Emit(OpCodes.Isinst, target.LocalType);
-                IL.Emit(OpCodes.Stloc, target);
-                IL.Emit(OpCodes.Ldloc, target);
-                IL.Emit(OpCodes.Brfalse, next);
-                CheckMethod(plan.Invoke, bindings, next);
-                IL.Emit(OpCodes.Ldloc, target);
-                IL.Emit(OpCodes.Ldfld, plan.Environment);
-                IL.Emit(OpCodes.Stloc, environment);
-                IL.Emit(OpCodes.Ldloc, environment);
-                IL.Emit(OpCodes.Brfalse, ordinary);
-                if (plan.Initialized != null)
-                {
-                    IL.Emit(OpCodes.Ldloc, environment);
-                    IL.Emit(OpCodes.Ldfld, plan.Initialized);
-                    IL.Emit(OpCodes.Brfalse, ordinary);
-                }
-                IL.Emit(OpCodes.Ldloc, environment);
-                IL.Emit(OpCodes.Ldfld, plan.Array);
-                var dense = CheckPromiseArrayStorage(ordinary);
-                IL.Emit(OpCodes.Ldloc, dense);
-                IL.Emit(OpCodes.Stloc, log);
-                IL.Emit(OpCodes.Br, append);
-                IL.MarkLabel(next);
+                IL.Emit(OpCodes.Call, functions.GetMethodInfo);
+                IL.Emit(OpCodes.Callvirt, contract);
+                IL.Emit(OpCodes.Br, checkStorage);
+                IL.MarkLabel(named);
             }
+            if (_ctx.EntryPointDisplayClassStaticField is { } display && bindings.NamedAppends.Count != 0)
+            {
+                IL.Emit(OpCodes.Ldloc, target);
+                IL.Emit(OpCodes.Brtrue, ordinary);
+                foreach (var (function, variable) in bindings.NamedAppends)
+                {
+                    string name = variable.Name.Lexeme;
+                    if (!bindings.Methods.TryGetValue(function, out var method) ||
+                        _ctx.TypeMap!.GetValueBinding(variable.Name) is not { } binding ||
+                        !bindings.Captures.TryGetValue(binding, out var array) ||
+                        _ctx.EntryPointDisplayClassFields?.GetValueOrDefault(name) != array ||
+                        _ctx.TopLevelLexicalInitFields?.GetValueOrDefault(name) is not { IsStatic: false } initialized)
+                        continue;
+
+                    var next = IL.DefineLabel();
+                    CheckMethod(method, bindings, next);
+                    IL.Emit(OpCodes.Ldsfld, display);
+                    IL.Emit(OpCodes.Ldfld, initialized);
+                    IL.Emit(OpCodes.Brfalse, ordinary);
+                    IL.Emit(OpCodes.Ldsfld, display);
+                    IL.Emit(OpCodes.Ldfld, array);
+                    IL.Emit(OpCodes.Br, checkStorage);
+                    IL.MarkLabel(next);
+                }
+            }
+            IL.Emit(OpCodes.Br, ordinary);
+            IL.MarkLabel(checkStorage);
+            log = CheckPromiseArrayStorage(ordinary);
+            IL.Emit(OpCodes.Br, append);
             IL.MarkLabel(ordinary);
         }
         LocalBuilder? repeatable = null;

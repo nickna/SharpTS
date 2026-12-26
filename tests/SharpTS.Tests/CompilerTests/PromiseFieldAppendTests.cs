@@ -52,13 +52,106 @@ public sealed class PromiseFieldAppendTests
             run();
             """;
         var assembly = Compile(source);
-        foreach (string name in new[] { "read", "replace" })
-            Assert.Contains(ReadInstructions(FindFunction(assembly, name)), instruction =>
-                instruction.Operand is MethodInfo { Name: nameof(CollectionsMarshal.SetCount) } call &&
-                call.DeclaringType == typeof(CollectionsMarshal));
+        Assert.True(UsesBulkAppend(assembly, "read"));
+        Assert.True(UsesBulkAppend(assembly, "replace"));
         Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
         Assert.Equal("80 true true true true\n77\n3 true true true\n",
             TestHarness.RunCompiledStandalone(source));
+    }
+
+    [Fact]
+    public void DifferentCallbackFormsPreserveTheOriginalReferences()
+    {
+        const string source = Setup + """
+            const log: Promise<number>[] = [];
+            function named(p: Promise<number>) { log.push(p); }
+            function make(items: Promise<number>[]) {
+                return (p: Promise<number>) => items.push(p);
+            }
+            const makeArrow = (items: Promise<number>[]) => (p: Promise<number>) => items.push(p);
+            function run() {
+                const items = new Array<Promise<number>>();
+                function nested(p: Promise<number>) { return items.push(p); }
+                const callbacks = [
+                    (p: Promise<number>) => items.push(p),
+                    (p: Promise<number>) => void items.push(p),
+                    function(p: Promise<number>) { return items.push(p); },
+                    (p: Promise<number>) => { items[items.length] = p; },
+                    (p: Promise<number>) => { items["push"](p); },
+                    nested, make(items), makeArrow(items)
+                ];
+                for (const cb of callbacks) {
+                    replace(cb, 3);
+                    read(cb, 2);
+                }
+                let matches = 0;
+                for (let i = 0; i < items.length; i++) {
+                    if (items[i] === (i % 5 === 1 ? one : two)) matches++;
+                }
+                replace(named, 4);
+                console.log(items.length, matches, log.length, log[0] === two, log[3] === one, h.p === one);
+                console.log(callbacks[0](one), callbacks[1](two), items.length);
+            }
+            run();
+            """;
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("40 40 4 true true true\n41 undefined 42\n", TestHarness.RunCompiledStandalone(source));
+    }
+
+    [Fact]
+    public void ReassignedLogIsReadFromTheCurrentClosureOnEveryCall()
+    {
+        const string source = Setup + """
+            function run() {
+                let log: Promise<number>[] = [one];
+                const append = (p: Promise<number>) => log.push(p);
+                const first = log;
+                replace(append, 3);
+                log = [];
+                read(append, 2);
+                const second = log;
+                log = first;
+                replace(append, 2);
+                console.log(first.length, first[1] === two, first[2] === one, first[5] === one);
+                console.log(second.length, second[0] === two, second[1] === two, h.p === one);
+            }
+            run();
+            """;
+        Assert.Equal("6 true true true\n2 true true true\n", TestHarness.RunCompiledStandalone(source));
+    }
+
+    [Fact]
+    public void IndexedWriteRequiresTheLengthOfTheSameBinding()
+    {
+        const string source = Setup + """
+            const log: Promise<number>[] = [one];
+            const other: Promise<number>[] = [two];
+            replace((p: Promise<number>) => { log[other.length] = p; }, 5);
+            console.log(log.length, log[0] === one, log[1] === two, h.p === two);
+            """;
+        Assert.False(UsesBulkAppend(Compile(source), "replace"));
+        Assert.Equal("2 true true true\n", TestHarness.RunCompiledStandalone(source));
+    }
+
+    [Fact]
+    public void ArrayLikeAndBoundCallbacksUseTheirOwnSemantics()
+    {
+        const string source = Setup + """
+            function make(items: Promise<number>[]) {
+                return (p: Promise<number>) => items.push(p);
+            }
+            const log: Promise<number>[] = [];
+            const receiver: any = { push(p: Promise<number>) {
+                console.log(this === receiver, p === h.p, p === two);
+                return 0;
+            }};
+            const append = make(log);
+            replace(make(receiver), 2);
+            replace(append.bind(null, one), 3);
+            read(append, 2);
+            console.log(log.length, log[0] === one, log[2] === one, log[4] === two);
+            """;
+        Assert.Equal("true true true\ntrue true false\n5 true true true\n", TestHarness.RunCompiledStandalone(source));
     }
 
     [Fact]
@@ -209,15 +302,25 @@ public sealed class PromiseFieldAppendTests
             TestHarness.RunCompiledStandalone(source));
     }
 
-    [Fact]
-    public void PendingAndRejectedEntriesKeepTheirOriginalReactionOrder()
+    private static bool UsesBulkAppend(Assembly assembly, string name) =>
+        ReadInstructions(FindFunction(assembly, name)).Any(instruction =>
+            instruction.Operand is MethodInfo { Name: nameof(CollectionsMarshal.SetCount) } call &&
+            call.DeclaringType == typeof(CollectionsMarshal));
+
+    [Theory]
+    [InlineData("const append = (p: Promise<number>) => { log.push(p); };")]
+    [InlineData("const append = (p: Promise<number>) => log.push(p);")]
+    [InlineData("const append = (p: Promise<number>) => { log[log.length] = p; };")]
+    [InlineData("function append(p: Promise<number>) { log.push(p); }")]
+    [InlineData("const append = function(p: Promise<number>) { return log.push(p); };")]
+    public void PendingAndRejectedEntriesKeepTheirOriginalReactionOrder(string declaration)
     {
         string source = Setup.Replace("const one = Promise.resolve(1);",
             "let resolve: any; const one = new Promise<number>(r => { resolve = r; });")
             .Replace("const two = Promise.resolve(1);",
-            "let reject: any; const two = new Promise<number>((r, f) => { reject = f; });") + """
+            "let reject: any; const two = new Promise<number>((r, f) => { reject = f; });") + $$"""
             const log: Promise<number>[] = [];
-            const append = (p: Promise<number>) => { log.push(p); };
+            {{declaration}}
             replace(append, 3);
             console.log(log[0] === two, log[1] === one, log[0] === log[2], h.p === two);
             log[0].catch(e => console.log("first", e));
@@ -228,6 +331,7 @@ public sealed class PromiseFieldAppendTests
             resolve(7);
             console.log("sync");
             """;
+        Assert.True(UsesBulkAppend(Compile(source), "replace"));
         Assert.Equal("true true true true\nsync\nfirst no\nlast no\ntick\nmiddle 7\n",
             TestHarness.RunCompiledStandalone(source));
     }

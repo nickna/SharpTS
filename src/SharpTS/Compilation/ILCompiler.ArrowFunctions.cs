@@ -2190,8 +2190,10 @@ public partial class ILCompiler
         ctx.UseOwnedCapturedParameterStorage = true;
 
         if (displayClass != null && sumTarget == null && environmentParamTypes is [var inputType] &&
+            arrow is { IsAsync: false, IsGenerator: false, TypeParams: null or { Count: 0 }, ThisType: null } &&
             inputType == _types.Object && ctx.Runtime?.FunctionValues.GetPromiseFieldCallback != null)
-            _promiseObservers.RegisterAppend(ctx, arrow, method);
+            _promiseObservers.RegisterAppend(_moduleBuilder, ctx, method, arrow.Parameters[0],
+                arrow.ExpressionBody, arrow.BlockBody);
 
         if (arrow.ExpressionBody != null)
         {
