@@ -44,12 +44,9 @@ public partial class RuntimeEmitter
         var matcher = il.DeclareLocal(_types.Object);
         var nativeMatcher = il.DeclareLocal(regExp.Type);
         var args = il.DeclareLocal(_types.ObjectArray);
-        var lastIndexNumber = il.DeclareLocal(_types.Double);
-        var lastIndex = il.DeclareLocal(_types.Int32);
+        var lastIndex = il.DeclareLocal(_types.Double);
         var global = il.DeclareLocal(_types.Boolean);
         var contains = _types.GetMethod(_types.String, "Contains", _types.String);
-        var isNaN = _types.GetMethod(_types.Double, "IsNaN", _types.Double);
-        var floor = _types.GetMethod(typeof(Math), "Floor", _types.Double);
 
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Call, inputs.StringCoercion.ToJsString);
@@ -139,7 +136,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldstr, "lastIndex");
         il.Emit(OpCodes.Call, inputs.GetProperty);
-        EmitToLengthInt(il, inputs.NumericCoercion, lastIndexNumber, lastIndex, isNaN, floor);
+        EmitToLength(il, inputs.NumericCoercion, lastIndex);
         EmitSetMatcherLastIndex(il, regExp, inputs, matcher, lastIndex);
 
         // For a native matcher with the intrinsic exec and global flags, the
@@ -230,8 +227,7 @@ public partial class RuntimeEmitter
         il = moveNext.GetILGenerator();
         var matcher = il.DeclareLocal(_types.Object);
         var match = il.DeclareLocal(_types.Object);
-        var lastIndexNumber = il.DeclareLocal(_types.Double);
-        var lastIndex = il.DeclareLocal(_types.Int32);
+        var lastIndex = il.DeclareLocal(_types.Double);
         var completed = il.DefineLabel();
         var matched = il.DefineLabel();
         var advance = il.DefineLabel();
@@ -279,16 +275,33 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldloc, matcher);
         il.Emit(OpCodes.Ldstr, "lastIndex");
         il.Emit(OpCodes.Call, inputs.GetProperty);
-        EmitToLengthInt(il, inputs.NumericCoercion, lastIndexNumber, lastIndex,
-            _types.GetMethod(_types.Double, "IsNaN", _types.Double),
-            _types.GetMethod(typeof(Math), "Floor", _types.Double));
+        EmitToLength(il, inputs.NumericCoercion, lastIndex);
+
+        // AdvanceStringIndex takes an int, which holds any index inside the string but not every length.
+        var pastEnd = il.DefineLabel();
+        var advanced = il.DefineLabel();
+        il.Emit(OpCodes.Ldloc, lastIndex);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, stringField);
+        il.Emit(OpCodes.Callvirt, _types.GetProperty(_types.String, "Length").GetGetMethod()!);
+        il.Emit(OpCodes.Conv_R8);
+        il.Emit(OpCodes.Bge, pastEnd);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldfld, stringField);
         il.Emit(OpCodes.Ldloc, lastIndex);
+        il.Emit(OpCodes.Conv_I4);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldfld, unicodeField);
         il.Emit(OpCodes.Call, regExp.AdvanceStringIndex);
+        il.Emit(OpCodes.Conv_R8);
         il.Emit(OpCodes.Stloc, lastIndex);
+        il.Emit(OpCodes.Br, advanced);
+        il.MarkLabel(pastEnd);
+        il.Emit(OpCodes.Ldloc, lastIndex);
+        il.Emit(OpCodes.Ldc_R8, 1.0);
+        il.Emit(OpCodes.Add);
+        il.Emit(OpCodes.Stloc, lastIndex);
+        il.MarkLabel(advanced);
         EmitSetMatcherLastIndex(il, regExp, inputs, matcher, lastIndex);
 
         il.MarkLabel(returnMatch);
@@ -317,6 +330,32 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Ldc_I4_1);
             il.Emit(OpCodes.Stfld, doneField);
         }
+    }
+
+    /// <summary>
+    /// Emits ToLength: consumes the boxed value on the stack and stores the length as a
+    /// double, because a custom matcher observes lengths past the int range.
+    /// </summary>
+    private void EmitToLength(ILGenerator il, EmittedNumericCoercionRuntime numericCoercion, LocalBuilder length)
+    {
+        var positive = il.DefineLabel();
+        var done = il.DefineLabel();
+        il.Emit(OpCodes.Call, numericCoercion.ToNumber);
+        il.Emit(OpCodes.Stloc, length);
+        // The comparison is false for NaN, which becomes 0 like the negative values.
+        il.Emit(OpCodes.Ldloc, length);
+        il.Emit(OpCodes.Ldc_R8, 0.0);
+        il.Emit(OpCodes.Bgt, positive);
+        il.Emit(OpCodes.Ldc_R8, 0.0);
+        il.Emit(OpCodes.Stloc, length);
+        il.Emit(OpCodes.Br, done);
+        il.MarkLabel(positive);
+        il.Emit(OpCodes.Ldloc, length);
+        il.Emit(OpCodes.Ldc_R8, 9007199254740991.0);
+        il.Emit(OpCodes.Call, _types.GetMethod(typeof(Math), "Min", _types.Double, _types.Double));
+        il.Emit(OpCodes.Call, _types.GetMethod(typeof(Math), "Floor", _types.Double));
+        il.Emit(OpCodes.Stloc, length);
+        il.MarkLabel(done);
     }
 
     /// <summary>
@@ -354,7 +393,6 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Ldloc, matcher);
             il.Emit(OpCodes.Ldstr, "lastIndex");
             il.Emit(OpCodes.Ldloc, lastIndex);
-            il.Emit(OpCodes.Conv_R8);
             il.Emit(OpCodes.Box, _types.Double);
         }
     }
