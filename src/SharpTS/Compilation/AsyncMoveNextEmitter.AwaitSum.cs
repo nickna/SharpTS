@@ -201,7 +201,7 @@ public partial class AsyncMoveNextEmitter
 
         bool Independent(Expr expr, string excluded) => remaining-- > 0 && expr switch
         {
-            Expr.Literal => true,
+            Expr.Literal or Expr.This => true,
             Expr.Variable variable => variable.Name.Lexeme != excluded && variable.Name.Lexeme != "eval",
             Expr.Get property => Independent(property.Object, excluded),
             Expr.GetIndex access => Independent(access.Object, excluded) && Independent(access.Index, excluded),

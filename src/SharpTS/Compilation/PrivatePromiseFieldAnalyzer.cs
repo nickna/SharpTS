@@ -37,7 +37,7 @@ internal sealed class PrivatePromiseFieldAnalyzer(
         {
             if (!visitor._constructors.ContainsKey(instance.Constructor)) continue;
             foreach (var (read, field) in instance.Reads)
-                features.PrivatePromiseFieldReads[read] = field;
+                features.PromiseFieldReads[read] = (field, RequiresGuard: false);
         }
     }
 

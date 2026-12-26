@@ -59,6 +59,7 @@ public sealed class EmittedGuestOwnPropertyRuntime
     internal IReadOnlyDictionary<string, MethodBuilder> Operations { get; }
     internal FieldInfo StateOrder { get; }
     internal MethodInfo GetState { get; }
+    internal FieldBuilder? InvalidatedFieldReads { get; init; }
     /// <summary>Records a successful definition and its active source field; false success is inert. Performs no property operation.</summary>
     public MethodBuilder CommitDefinition => Operations[nameof(CommitDefinition)];
     /// <summary>Checks a successful existing-slot update while retaining its order and active field.</summary>

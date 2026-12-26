@@ -60,7 +60,7 @@ public class EmitterSyncTests
         },
         [typeof(AsyncFunctionMoveNextEmitter)] = new()
         {
-            "EmitDynamicPropertyRead", // #4329: reload proven Promise fields on each async visit, including after suspension
+            "EmitDynamicPropertyReadFromStack", // #4329: reload proven Promise fields after suspension, including on guest this
             // --- #774: await-aware exception handling + async-function completion ---
             "EmitReturn",           // Async return: route through finally(s), then complete the task
             "EmitTryCatch",         // Await-aware (flag-based) exception handling
