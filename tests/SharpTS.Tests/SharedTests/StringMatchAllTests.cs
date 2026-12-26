@@ -271,6 +271,32 @@ public class StringMatchAllTests
     }
 
     [Fact]
+    public void MatchAll_CompiledCustomMatcher_AdvancesPastTheIntRange()
+    {
+        var output = TestHarness.RunCompiled(SpeciesResults + """
+            const advanced = (flags: string, lastIndex: number): any => {
+                let calls = 0;
+                matcher = {
+                    exec(): any {
+                        calls++;
+                        if (calls > 1) return null;
+                        matcher.lastIndex = lastIndex;
+                        return [""];
+                    }
+                };
+                try { iterate(flags).next(); return matcher.lastIndex; } catch { return "threw"; }
+            };
+            for (const flags of ["g", "gu", "gv"]) {
+                console.log(flags, advanced(flags, 2147483647), advanced(flags, 4294967296), advanced(flags, Infinity));
+                console.log(flags, advanced(flags, NaN), advanced(flags, -1), advanced(flags, 1.5));
+            }
+            """);
+
+        const string expected = "2147483648 4294967297 9007199254740992\n";
+        Assert.Equal($"g {expected}g 1 1 2\ngu {expected}gu 1 1 2\ngv {expected}gv 1 1 2\n", output);
+    }
+
+    [Fact]
     public void MatchAll_CompiledCustomMatcher_ContinuesAfterABreakAndAfterAnError()
     {
         var output = TestHarness.RunCompiled(SpeciesResults + """
@@ -326,6 +352,19 @@ public class StringMatchAllTests
             """);
 
         Assert.Equal("call b 1\nvariable b 1\n", output);
+    }
+
+    // A native RegExp clamps a number assigned to lastIndex but keeps a string, so only the string reaches matchAll whole.
+    [Fact]
+    public void MatchAll_CompiledCustomMatcher_ReceivesALastIndexPastTheIntRange()
+    {
+        var output = TestHarness.RunCompiled(AssignedMarker + """
+            regex.lastIndex = "4294967296";
+            "abcb".matchAll(regex);
+            console.log(matcher.lastIndex, calls);
+            """);
+
+        Assert.Equal("4294967296 0\n", output);
     }
 
     [Fact]
