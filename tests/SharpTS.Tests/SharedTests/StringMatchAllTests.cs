@@ -159,16 +159,19 @@ public class StringMatchAllTests
         Assert.Equal("plain at 2: [1]\nsticky at 0: []\nsticky at 1: [1]\nglobal at 2: [3]\n", output);
     }
 
-    // results(flags) runs matchAll with whatever `matcher` holds as the species result.
+    // iterate(flags) runs matchAll with whatever `matcher` holds as the species result; results(flags) drains it.
     private const string SpeciesResults = """
         let matcher: any;
         function Species(): any { return matcher; }
-        const results = (flags: string): string => {
+        const iterate = (flags: string): any => {
             const regex: any = new RegExp("b", flags);
             Object.defineProperty(regex, Symbol.match, { value: null });
             regex.constructor = { [Symbol.species]: Species };
+            return "abcb".matchAll(regex);
+        };
+        const results = (flags: string): string => {
             try {
-                const matches: any = Array.from("abcb".matchAll(regex));
+                const matches: any = Array.from(iterate(flags));
                 return `${matches.length} [${matches.map((match: any) => match[0]).join(",")}]`;
             } catch (e: any) { return e.name; }
         };
@@ -191,6 +194,99 @@ public class StringMatchAllTests
 
         var output = TestHarness.Run(source, mode);
         Assert.Equal("no result: 0 []\ntwo results: 2 [r1,r2] 3\nempty result: 1 [] 2 1\n", output);
+    }
+
+    // The MatchAll_CompiledCustomMatcher tests are compiled only: the interpreter still collects every match first.
+    [Fact]
+    public void MatchAll_CompiledCustomMatcher_CallsExecOncePerNext()
+    {
+        var output = TestHarness.RunCompiled(SpeciesResults + """
+            let calls = 0;
+            matcher = { exec(): any { calls++; return calls === 1 ? ["b"] : null; } };
+            const iterator: any = iterate("g");
+            console.log(calls);
+            const first: any = iterator.next();
+            console.log(calls, first.done, first.value[0]);
+            """);
+
+        Assert.Equal("0\n1 false b\n", output);
+    }
+
+    // An Iterator<any> receiver and an `any` receiver compile next() to different runtime helpers.
+    [Fact]
+    public void MatchAll_CompiledCustomMatcher_CompletesWithoutAValue()
+    {
+        var output = TestHarness.RunCompiled(SpeciesResults + """
+            let calls = 0;
+            let limit = 0;
+            matcher = { exec(): any { calls++; return calls <= limit ? ["b"] : null; } };
+            const state = (result: any): string => `${result.done}:${result.value === undefined}`;
+            const report = (label: string, created: number, first: any, second: any, third: any): void =>
+                console.log(label, created, state(first), state(second), state(third), calls);
+            for (const flags of ["", "g"]) {
+                limit = flags === "g" ? 1 : 5;
+                calls = 0;
+                const untyped: any = iterate(flags);
+                report(`any [${flags}]`, calls, untyped.next(), untyped.next(), untyped.next());
+                calls = 0;
+                const typed: Iterator<any> = iterate(flags);
+                report(`typed [${flags}]`, calls, typed.next(), typed.next(), typed.next());
+            }
+            """);
+
+        Assert.Equal(
+            "any [] 0 false:false true:true true:true 1\n" +
+            "typed [] 0 false:false true:true true:true 1\n" +
+            "any [g] 0 false:false true:true true:true 2\n" +
+            "typed [g] 0 false:false true:true true:true 2\n",
+            output);
+    }
+
+    [Fact]
+    public void MatchAll_CompiledCustomMatcher_AdvancesPastAnEmptyMatchBeforeReturningIt()
+    {
+        var output = TestHarness.RunCompiled(SpeciesResults + """
+            let calls = 0;
+            matcher = { exec(): any { calls++; return calls <= 5 ? [""] : null; } };
+            iterate("g").next();
+            console.log(calls, matcher.lastIndex);
+            """);
+
+        Assert.Equal("1 1\n", output);
+    }
+
+    [Fact]
+    public void MatchAll_CompiledCustomMatcher_ContinuesAfterABreakAndAfterAnError()
+    {
+        var output = TestHarness.RunCompiled(SpeciesResults + """
+            let calls = 0;
+            matcher = { exec(): any { calls++; return calls <= 5 ? ["b"] : null; } };
+            let iterator: any = iterate("g");
+            iterator.next();
+            iterator.next();
+            console.log(calls);
+            for (const match of iterator) break;
+            console.log(calls);
+            const last: any = iterator.next();
+            console.log(calls, last.done);
+
+            const attempt = (step: () => string): string => {
+                try { return step(); } catch (error: any) { return `threw ${error.message}`; }
+            };
+            calls = 0;
+            matcher = {
+                exec(): any {
+                    calls++;
+                    if (calls === 1) throw new Error("exec");
+                    return calls === 2 ? ["b"] : null;
+                }
+            };
+            console.log(attempt(() => { iterator = iterate("g"); return "created"; }), calls);
+            console.log(attempt(() => iterator.next().value[0]), calls);
+            console.log(attempt(() => iterator.next().value[0]), calls);
+            """);
+
+        Assert.Equal("2\n3\n4 false\ncreated 0\nthrew exec 1\nb 2\n", output);
     }
 
     [Theory, ModeData]
