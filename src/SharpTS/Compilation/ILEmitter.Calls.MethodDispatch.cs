@@ -365,6 +365,7 @@ public partial class ILEmitter
         // never strands across a suspension (cf. the promoted-local push, which likewise has no guard).
         // push() with no args falls through to the generic path.
         if (methodName == "push" && !methodGet.Optional && arguments.Count > 0
+            && !Emitters.ArrayEmitter.RequiresLiveMethod(_ctx.RuntimeFeatures, methodName)
             && ArrayElements.Resolve(_ctx.TypeMap?.Get(methodGet.Object)) is { Kind: ArrayElementsKind.Double }
             && arguments.All(a => IsNumericType(_ctx.TypeMap?.Get(a))))
         {

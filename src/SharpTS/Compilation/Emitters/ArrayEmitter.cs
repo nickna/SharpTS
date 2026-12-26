@@ -10,7 +10,7 @@ namespace SharpTS.Compilation.Emitters;
 public sealed class ArrayEmitter : ITypeEmitterStrategy
 {
     internal static bool RequiresLiveMethod(RuntimeFeatureSet? features, string methodName) =>
-        methodName is "shift" or "unshift" or "includes" or "map" or "filter" or "reduce" or "sort" &&
+        methodName is "push" or "shift" or "unshift" or "includes" or "map" or "filter" or "reduce" or "sort" &&
         (features?.UsesDynamicPropertyDescriptors != false || features.UsesArrayPrototypeMutation);
 
     /// <summary>

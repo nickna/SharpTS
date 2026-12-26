@@ -123,9 +123,30 @@ public sealed class StableDiscardedArrayPushTests
 
         var instructions = ReadInstructions(FindFunction(assembly, "append")).ToArray();
         Assert.Contains(instructions, instruction =>
-            instruction.Operand is MethodBase { Name: "ArrayPushProto" });
+            instruction.Operand is MethodBase { Name: "GetProperty" });
+        Assert.Contains(instructions, instruction =>
+            instruction.Operand is MethodBase { Name: "InvokeMethodValue" });
         Assert.DoesNotContain(instructions, instruction =>
-            instruction.Operand is MethodBase { Name: "ArrayPushOneDiscarded" });
+            instruction.Operand is MethodBase { Name: "ArrayPushOneDiscarded" or "ArrayPushProto" });
+    }
+
+    [Fact]
+    public void NumericArrayResolvesPushBeforeEvaluatingTheArgument()
+    {
+        const string source = """
+            function put(log: number[], make: () => number) { return log.push(make()); }
+            const log: number[] = [1, 2, 3];
+            const alias: any = log;
+            alias.push = function(x: number) { console.log("called", this === log, x); return 12; };
+            function arg() {
+                alias.push = function(x: number) { console.log("changed", this === log, x); return 34; };
+                return 7;
+            }
+            console.log(put(log, arg), log.length);
+            console.log(put(log, arg), log.length);
+            """;
+
+        Assert.Equal("called true 7\n12 3\nchanged true 7\n34 3\n", TestHarness.RunCompiledStandalone(source));
     }
 
     [Fact]
