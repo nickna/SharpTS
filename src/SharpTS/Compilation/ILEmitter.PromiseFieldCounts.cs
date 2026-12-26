@@ -7,8 +7,8 @@ namespace SharpTS.Compilation;
 public partial class ILEmitter
 {
     // Reduce a synchronous loop over a plain Promise field. An alternating
-    // store gives two stable values, one for each parity. No guest calls or
-    // suspension may cross the reads.
+    // store gives two stable inputs, one for each parity. The callback
+    // path re-reads the field across arbitrary guest calls.
     private Label? EmitPromiseFieldLoop(Stmt.For loop, AscendingIntegerLoop? ascending)
     {
         if (ascending is not { From: 0 } range || range.FixedLimit is < 2 || loop.Initializer is not Stmt.Var induction ||
@@ -18,8 +18,7 @@ public partial class ILEmitter
             !features.PromiseFieldReads.TryGetValue(body.Operation, out var plan))
             return null;
 
-        // No guest code can run inside a successful reduction. Ordinary
-        // parameter slots are just as stable here as constant bindings.
+        // Uncaptured parameter slots are stable across a callback.
         bool Stable(Expr.Variable value) =>
             types.Get(value) is TypeInfo.Promise or TypeInfo.Any &&
             (types.IsConstBinding(value.Name) || IsPlainLoopParameter(value, _ctx.Types.Object, out _));
@@ -113,17 +112,28 @@ public partial class ILEmitter
         }
 
         PromiseObserver? observer = null;
-        if (body.Observer is { } call &&
-            (reader is not Expr.Variable sourceHolder || features.MayRedefineClassFields || features.UsesPropertyDeletion ||
-             (observer = BindPromiseObserver(call, sourceHolder, field, even, odd)) == null))
-            return null;
+        int callback = -1;
+        if (body.Observer is { } call)
+        {
+            if (reader is not Expr.Variable sourceHolder || features.MayRedefineClassFields || features.UsesPropertyDeletion)
+                return null;
+            observer = BindPromiseObserver(call, sourceHolder, field, even, odd);
+            if (observer == null &&
+                (call.Callee is not Expr.Variable callee || !IsPlainLoopParameter(callee, _ctx.Types.Object, out callback) ||
+                 _ctx.Runtime?.FunctionValues.GetPromiseFieldCallback == null ||
+                 features.PromiseCallbackWrites?.Contains(sourceHolder.Name.Lexeme) != false ||
+                 !types.IsConstBinding(sourceHolder.Name) && !IsPlainLoopParameter(sourceHolder, _ctx.Types.Object, out _) ||
+                 body.Operation is Expr.Call && (features.UsesComputedClassMemberWrites || features.UsesReflect) ||
+                 even != null && field.BackingField == null))
+                return null;
+        }
 
-        return EmitGuardedFieldLoop(range, argument, boxed, total, reader, field, body, invalidated, even, odd, observer);
+        return EmitGuardedFieldLoop(range, argument, boxed, total, reader, field, body, invalidated, even, odd, observer, callback);
     }
 
     private Label EmitGuardedFieldLoop(AscendingIntegerLoop range, int argument, bool boxed, LocalBuilder? total,
         Expr reader, GuestDataField field, PromiseFieldLoop body, FieldBuilder? invalidated,
-        Expr.Variable? even, Expr.Variable? odd, PromiseObserver? observer)
+        Expr.Variable? even, Expr.Variable? odd, PromiseObserver? observer, int callback)
     {
         var fallback = IL.DefineLabel();
         var complete = _ctx.ILBuilder.DefineLabel("promise_field_complete");
@@ -187,7 +197,7 @@ public partial class ILEmitter
                 IL.Emit(OpCodes.Call, _ctx.Runtime!.GuestOwnProperties!.HasOwn);
                 IL.Emit(OpCodes.Brtrue, fallback);
             }
-            if (even != null)
+            if (even != null || callback >= 0)
             {
                 IL.Emit(OpCodes.Ldloc, holder);
                 IL.Emit(OpCodes.Callvirt, field.NativeGetter!);
@@ -195,6 +205,15 @@ public partial class ILEmitter
             }
         }
 
+        if (callback >= 0)
+        {
+            EmitPromiseFieldCallbackLoop(callback, body.Observer!, (Expr.Variable)reader, holder, field, trips,
+                even, odd, invalidated, range.Counter, fallback, complete);
+            IL.Emit(OpCodes.Br, complete);
+            IL.MarkLabel(fallback);
+            SetStackUnknown();
+            return complete;
+        }
         if (observer != null)
         {
             EmitPromiseObserver(observer, holder, field, trips, even, odd, fallback);

@@ -179,7 +179,14 @@ public partial class ILEmitter
         EmitBoxIfNeeded(methodGet.Object);
         EmitExpression(arguments[0]);
         EmitBoxIfNeeded(arguments[0]);
-        IL.Emit(OpCodes.Call, _ctx.Runtime!.ArrayOperations.PushOneDiscarded);
+        if (CanWriteArrayStorageDirectly && !_ctx.RuntimeFeatures.MayRedefineClassFields &&
+            receiverType is TypeSystem.TypeInfo.Array { ElementType: TypeSystem.TypeInfo.Promise } &&
+            methodGet.Object is Expr.Variable destination &&
+            _ctx.TypeMap?.GetConstInitializer(destination.Name) is Expr.ArrayLiteral &&
+            _ctx.RuntimeFeatures.PromiseCallbackWrites?.Contains(destination.Name.Lexeme) == false)
+            EmitPromiseArrayPush();
+        else
+            IL.Emit(OpCodes.Call, _ctx.Runtime!.ArrayOperations.PushOneDiscarded);
         SetStackUnknown();
         return true;
     }

@@ -1213,6 +1213,11 @@ public partial class RuntimeEmitter
             adjustArgsMethod, EmitConvertArguments, erasedInvokerTarget, inputs.Policy.NativeConstructedGenericResolver,
             inputs.Policy.NativeConstructedBodies?.FindCore);
 
+        if (_features.UsesPromiseFieldCallback && !inputs.Policy.RejectReflectiveCallableFallback)
+            functionValues.GetPromiseFieldCallback = EmitPromiseFieldCallback(typeBuilder, methodField, targetField,
+                inputs.FunctionAttributes.PadUndefinedType, paramCountField, expectsThisField, capturesArgumentsField,
+                hasListRestField, hasArrayRestField, needsArgConversionField);
+
         EmitTSFunctionInvokeWithThis0(
             typeBuilder,
             functionValues,

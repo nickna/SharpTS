@@ -208,6 +208,9 @@ public partial class ILCompiler
         }
 
         _functions.GenericParameters.Declare(methodBuilder, genericParams);
+        if (_features?.UsesPromiseFieldCallback == true && paramTypes.Length == 1 &&
+            paramTypes[0] == _types.Object && !isGeneric && _stableSelfCallFunctions.Contains(funcStmt))
+            _promiseObservers.Methods[funcStmt] = methodBuilder;
 
         // The public method still throws normally. A statically resolved call
         // to this exact body can forward its already evaluated Number to a

@@ -12,34 +12,13 @@ public partial class ILEmitter
     private LocalBuilder PreparePromiseSnapshot(Expr.SetIndex write, LocalBuilder count, LocalBuilder? first,
         Label fallback)
     {
-        var storage = _ctx.Runtime!.ArrayStorage;
-        var list = IL.DeclareLocal(_ctx.Types.ListOfObject);
         IL.Emit(OpCodes.Ldloc, count);
         IL.Emit(OpCodes.Ldc_I4, 1_000_000);
         IL.Emit(OpCodes.Bgt, fallback);
         EmitExpression(write.Object);
         EnsureBoxed();
-        IL.Emit(OpCodes.Isinst, storage.Type);
-        IL.Emit(OpCodes.Stloc, list);
-        IL.Emit(OpCodes.Ldloc, list);
-        IL.Emit(OpCodes.Brfalse, fallback);
-        IL.Emit(OpCodes.Ldloc, list);
-        IL.Emit(OpCodes.Callvirt, _ctx.Types.GetMethodNoParams(_ctx.Types.Object, "GetType"));
-        IL.Emit(OpCodes.Ldtoken, storage.Type);
-        IL.Emit(OpCodes.Call, _ctx.Types.TypeGetTypeFromHandle);
-        IL.Emit(OpCodes.Bne_Un, fallback);
-        IL.Emit(OpCodes.Ldloc, list);
-        IL.Emit(OpCodes.Castclass, storage.Type);
-        IL.Emit(OpCodes.Callvirt, storage.IsNumericGetter);
-        IL.Emit(OpCodes.Brtrue, fallback);
-        IL.Emit(OpCodes.Ldloc, list);
-        IL.Emit(OpCodes.Castclass, storage.Type);
-        IL.Emit(OpCodes.Callvirt, storage.LongLengthGetter);
+        var list = CheckPromiseArrayStorage(fallback);
         var length = _ctx.Types.GetProperty(list.LocalType, "Count").GetMethod!;
-        IL.Emit(OpCodes.Ldloc, list);
-        IL.Emit(OpCodes.Callvirt, length);
-        IL.Emit(OpCodes.Conv_I8);
-        IL.Emit(OpCodes.Bne_Un, fallback);
 
         if (first != null)
         {
@@ -66,6 +45,59 @@ public partial class ILEmitter
             IL.MarkLabel(done);
         }
         return list;
+    }
+
+    private LocalBuilder CheckPromiseArrayStorage(Label fallback)
+    {
+        var storage = _ctx.Runtime!.ArrayStorage;
+        var list = IL.DeclareLocal(_ctx.Types.ListOfObject);
+        IL.Emit(OpCodes.Isinst, storage.Type);
+        IL.Emit(OpCodes.Stloc, list);
+        IL.Emit(OpCodes.Ldloc, list);
+        IL.Emit(OpCodes.Brfalse, fallback);
+        IL.Emit(OpCodes.Ldloc, list);
+        IL.Emit(OpCodes.Callvirt, _ctx.Types.GetMethodNoParams(_ctx.Types.Object, "GetType"));
+        IL.Emit(OpCodes.Ldtoken, storage.Type);
+        IL.Emit(OpCodes.Call, _ctx.Types.TypeGetTypeFromHandle);
+        IL.Emit(OpCodes.Bne_Un, fallback);
+        IL.Emit(OpCodes.Ldloc, list);
+        IL.Emit(OpCodes.Castclass, storage.Type);
+        IL.Emit(OpCodes.Callvirt, storage.IsNumericGetter);
+        IL.Emit(OpCodes.Brtrue, fallback);
+        IL.Emit(OpCodes.Ldloc, list);
+        IL.Emit(OpCodes.Castclass, storage.Type);
+        IL.Emit(OpCodes.Callvirt, storage.LongLengthGetter);
+        var length = _ctx.Types.GetProperty(list.LocalType, "Count").GetMethod!;
+        IL.Emit(OpCodes.Ldloc, list);
+        IL.Emit(OpCodes.Callvirt, length);
+        IL.Emit(OpCodes.Conv_I8);
+        IL.Emit(OpCodes.Bne_Un, fallback);
+        return list;
+    }
+
+    // A discarded append to a stable array literal needs no integrity
+    // table lookups when the program cannot freeze, seal or redefine it.
+    // Keep the receiver and argument evaluated exactly once before testing
+    // the current representation, since evaluation may change the array.
+    private void EmitPromiseArrayPush()
+    {
+        var fallback = IL.DefineLabel();
+        var done = IL.DefineLabel();
+        var item = IL.DeclareLocal(_ctx.Types.Object);
+        var receiver = IL.DeclareLocal(_ctx.Types.Object);
+        IL.Emit(OpCodes.Stloc, item);
+        IL.Emit(OpCodes.Stloc, receiver);
+        IL.Emit(OpCodes.Ldloc, receiver);
+        var list = CheckPromiseArrayStorage(fallback);
+        IL.Emit(OpCodes.Ldloc, list);
+        IL.Emit(OpCodes.Ldloc, item);
+        IL.Emit(OpCodes.Callvirt, _ctx.Types.GetMethod(list.LocalType, "Add", _ctx.Types.Object));
+        IL.Emit(OpCodes.Br, done);
+        IL.MarkLabel(fallback);
+        IL.Emit(OpCodes.Ldloc, receiver);
+        IL.Emit(OpCodes.Ldloc, item);
+        IL.Emit(OpCodes.Call, _ctx.Runtime!.ArrayOperations.PushOneDiscarded);
+        IL.MarkLabel(done);
     }
 
     // Keep the original references in every slot. Growing a short list is

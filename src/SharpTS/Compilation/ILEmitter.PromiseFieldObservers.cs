@@ -11,7 +11,7 @@ public partial class ILCompiler
 
 // Keep checker identities as well as storage identities. In particular, a
 // local in the caller can shadow a binding used inside the observer.
-internal sealed class PromiseObserverBindings
+internal sealed partial class PromiseObserverBindings
 {
     internal Dictionary<BindingSymbol, Stmt.Function> Functions { get; } = [];
     internal Dictionary<BindingSymbol, FieldBuilder> Captures { get; } = [];
@@ -44,7 +44,7 @@ internal sealed class PromiseObserverBindings
 
 public partial class ILEmitter
 {
-    private enum ObserverUse { Input, Counter, Output }
+    private enum ObserverUse { Input, Counter, Output, InOut }
     private sealed record ObserverSlot(FieldBuilder Field, FieldBuilder Initialized, ObserverUse Use);
     private sealed record PromiseObserver(List<Stmt> Body, BindingSymbol Parameter,
         Dictionary<BindingSymbol, ObserverSlot> Slots, bool ChangesField);
@@ -53,20 +53,34 @@ public partial class ILEmitter
     // unknown store or a read of mutable state outside the loop-carried
     // field disqualifies the entire body, including both sides of branches.
     private PromiseObserver? BindPromiseObserver(Expr.Call call, Expr.Variable reader,
-        GuestDataField field, Expr.Variable? even, Expr.Variable? odd)
+        GuestDataField field, Expr.Variable? even, Expr.Variable? odd, Stmt.Function? function = null)
     {
         if (_ctx.PromiseObservers is not { } known || _ctx.TypeMap is not { } types ||
             _ctx.EntryPointDisplayClassStaticField == null || _ctx.TopLevelLexicalInitFields == null ||
             _ctx.EntryPointDisplayClassFields == null ||
-            call.Callee is not Expr.Variable callee || types.GetValueBinding(callee.Name) is not { } target ||
-            !known.Functions.TryGetValue(target, out var function) ||
-            types.GetValueBinding(function.Parameters[0].Name) is not { } parameter ||
             !types.IsConstBinding(reader.Name) || types.GetValueBinding(reader.Name) is not { } holder ||
-            !known.Captures.ContainsKey(holder) ||
-            _resolver.HasVariable(callee.Name.Lexeme) || _ctx.HasLoopBodyBindingAccess(callee.Name.Lexeme) ||
-            !_ctx.Functions.TryGetValue(_ctx.GetQualifiedFunctionName(callee.Name.Lexeme), out var method) ||
-            _ctx.ResolveFunctionName(callee.Name.Lexeme) != method.Name)
+            !known.Captures.ContainsKey(holder))
             return null;
+        if (function == null &&
+            (call.Callee is not Expr.Variable callee || types.GetValueBinding(callee.Name) is not { } target ||
+             !known.Functions.TryGetValue(target, out function) ||
+             _resolver.HasVariable(callee.Name.Lexeme) || _ctx.HasLoopBodyBindingAccess(callee.Name.Lexeme) ||
+             !_ctx.Functions.TryGetValue(_ctx.GetQualifiedFunctionName(callee.Name.Lexeme), out var method) ||
+             _ctx.ResolveFunctionName(callee.Name.Lexeme) != method.Name))
+            return null;
+        if (types.GetValueBinding(function.Parameters[0].Name) is not { } parameter) return null;
+
+        // One transparent forwarding call to another stable declaration
+        // still uses the identical argument. Validate the destination body
+        // normally and do not recursively expand further calls.
+        if (function.Body is [Stmt.Expression { Expr: Expr.Call { Optional: false,
+                IsCapturedIntrinsicEval: false, PreparedEvalStatements: null, Callee: Expr.Variable next,
+                Arguments: [Expr.Variable input] } }] && types.GetValueBinding(input.Name) == parameter &&
+            types.GetValueBinding(next.Name) is { } binding && known.Functions.TryGetValue(binding, out var destination) &&
+            known.Methods.TryGetValue(destination, out var entry) &&
+            _ctx.Functions.GetValueOrDefault(_ctx.GetQualifiedFunctionName(next.Name.Lexeme)) == entry &&
+            types.GetValueBinding(destination.Parameters[0].Name) is { } forwarded)
+            (function, parameter) = (destination, forwarded);
 
         Dictionary<BindingSymbol, ObserverSlot> slots = [];
         bool changes = even != null;
@@ -83,7 +97,13 @@ public partial class ILEmitter
                 _ctx.EntryPointDisplayClassFields.GetValueOrDefault(name.Lexeme) != capture ||
                 !_ctx.TopLevelLexicalInitFields.TryGetValue(name.Lexeme, out var initialized) || initialized.IsStatic)
                 return false;
-            if (slots.TryGetValue(binding, out var existing)) return existing.Use == use;
+            if (slots.TryGetValue(binding, out var existing))
+            {
+                if (existing.Use == use) return true;
+                if (existing.Use is not (ObserverUse.Output or ObserverUse.InOut) ||
+                    use is not (ObserverUse.Output or ObserverUse.InOut)) return false;
+                use = ObserverUse.InOut;
+            }
             slots[binding] = new(capture, initialized, use);
             return true;
         }
@@ -103,7 +123,9 @@ public partial class ILEmitter
                     return Use(count.Name, ObserverUse.Counter);
                 case Stmt.Expression { Expr: Expr.Assign { IsLexicalInitialization: false, IsVarRedeclaration: false,
                     Value: Expr.Variable value } save }:
-                    return types.GetValueBinding(value.Name) == parameter && Use(save.Name, ObserverUse.Output);
+                    return (types.GetValueBinding(value.Name) == parameter ||
+                            Use(value.Name, types.IsConstBinding(value.Name) ? ObserverUse.Input : ObserverUse.InOut))
+                        && Use(save.Name, ObserverUse.Output);
                 case Stmt.Expression { Expr: Expr.Set { Object: Expr.Variable receiver, Value: Expr.Variable source } set }:
                     changes = true;
                     return field.NativeSetter != null && !field.Source.IsReadonly && field.SourceName == set.Name.Lexeme &&
@@ -144,7 +166,7 @@ public partial class ILEmitter
             {
                 locals[binding] = IL.DeclareLocal(_ctx.Types.Object);
                 IL.Emit(OpCodes.Stloc, locals[binding]);
-                if (slot.Use == ObserverUse.Input) GuardFulfilled(locals[binding]);
+                if (slot.Use is ObserverUse.Input or ObserverUse.InOut) GuardFulfilled(locals[binding]);
             }
         }
 
@@ -238,8 +260,9 @@ public partial class ILEmitter
                     IL.Emit(OpCodes.Add);
                     IL.Emit(OpCodes.Stloc, Slot(count.Name));
                     break;
-                case Stmt.Expression { Expr: Expr.Assign save }:
-                    IL.Emit(OpCodes.Ldloc, argument);
+                case Stmt.Expression { Expr: Expr.Assign { Value: Expr.Variable value } save }:
+                    IL.Emit(OpCodes.Ldloc, _ctx.TypeMap!.GetValueBinding(value.Name) == observer.Parameter
+                        ? argument : Slot(value.Name));
                     IL.Emit(OpCodes.Stloc, Slot(save.Name));
                     break;
                 case Stmt.Expression { Expr: Expr.Set { Value: Expr.Variable source } }:

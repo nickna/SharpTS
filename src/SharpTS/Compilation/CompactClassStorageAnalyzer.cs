@@ -40,6 +40,15 @@ internal static class CompactClassStorageAnalyzer
 
         bool analyzeReads = declarations.FieldOperations.Count != 0 &&
             !features.UsesWithEnvironment && !features.UsesAliasedGlobalEvaluator;
+        if (analyzeReads && declarations.HasCallbackParameter && !features.UsesArguments && !features.UsesNewTarget)
+        {
+            // Even a const declaration may be written in unchecked input.
+            // A direct eval can change bindings without a visible write.
+            var writes = new StableFunctionBindingAnalyzer.WrittenNameCollector();
+            foreach (var statement in program) writes.Visit(statement);
+            if (!writes.MayWriteUnknownBinding)
+                (features.PromiseCallbackWrites ??= []).UnionWith(writes.Names);
+        }
         // An ordinary object-backed field stays installed across assignments
         // when the program cannot delete it or redefine its descriptor. The
         // emitter still checks the actual receiver and partial initialization.
@@ -190,12 +199,27 @@ internal static class CompactClassStorageAnalyzer
             new(StringComparer.Ordinal);
         public HashSet<string> ExportedNames { get; } = new(StringComparer.Ordinal);
         public List<Expr> FieldOperations { get; } = [];
+        public bool HasCallbackParameter { get; private set; }
+        private readonly HashSet<BindingSymbol> _parameters = [];
+
+        protected override void VisitFunction(Stmt.Function statement)
+        {
+            foreach (var parameter in statement.Parameters)
+                if (types.GetValueBinding(parameter.Name) is { } symbol)
+                    _parameters.Add(symbol);
+            base.VisitFunction(statement);
+        }
 
         protected override void VisitFor(Stmt.For statement)
         {
-            if (PromiseFieldLoop.Match(statement) is { Operation: var operation } &&
+            if (PromiseFieldLoop.Match(statement) is { Operation: var operation } loop &&
                 types.Get(operation) is TypeInfo.Promise)
+            {
                 FieldOperations.Add(operation);
+                if (loop.Observer?.Callee is Expr.Variable callee &&
+                    types.GetValueBinding(callee.Name) is { } binding && _parameters.Contains(binding))
+                    HasCallbackParameter = true;
+            }
             base.VisitFor(statement);
         }
 
