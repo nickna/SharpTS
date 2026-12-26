@@ -96,17 +96,20 @@ public sealed partial class ClassRegistry
     private readonly Dictionary<FieldBuilder, MethodBuilder> _guardedStores = [];
 
     // Keep the backing field private, including for writes from derived cores.
-    internal MethodBuilder GuardedStore(PrimitiveGuestField field)
+    internal MethodBuilder GuardedStore(PrimitiveGuestField field) =>
+        GuardedStore(field.DeclaringType, field.BackingField, field.SourceName);
+
+    internal MethodBuilder GuardedStore(TypeBuilder owner, FieldBuilder backing, string name)
     {
-        if (_guardedStores.TryGetValue(field.BackingField, out var existing)) return existing;
-        var store = field.DeclaringType.DefineMethod("<store>" + field.SourceName,
-            MethodAttributes.Assembly | MethodAttributes.HideBySig, typeof(void), [field.NativeType]);
+        if (_guardedStores.TryGetValue(backing, out var existing)) return existing;
+        var store = owner.DefineMethod("<store>" + name,
+            MethodAttributes.Assembly | MethodAttributes.HideBySig, typeof(void), [backing.FieldType]);
         var il = store.GetILGenerator();
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Stfld, field.BackingField);
+        il.Emit(OpCodes.Stfld, backing);
         il.Emit(OpCodes.Ret);
-        return _guardedStores[field.BackingField] = store;
+        return _guardedStores[backing] = store;
     }
 
     public bool CanUseNativePrimitiveField(PrimitiveGuestField field)

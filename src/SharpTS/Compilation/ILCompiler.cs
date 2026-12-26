@@ -2255,7 +2255,11 @@ public partial class ILCompiler
         RegisterPromiseArrayBindings(statements, moduleFields);
         if (!_hosted && !_nativeAotProjectOutput && !EmitDebugSymbols && moduleFields != null &&
             _runtime is { Promise: not null, Vm: null })
+        {
             _promiseObservers.Register(statements, _typeMap, _stableSelfCallFunctions, moduleFields);
+            if (_runtime.FunctionValues.GetPromiseFieldCallback != null && _rawCallStorage != null)
+                _promiseObservers.RegisterArguments(_typeMap, _rawCallStorage);
+        }
 
         static TValue GetOrCreate<TValue>(Dictionary<string, TValue> dict, string k)
             where TValue : new()
