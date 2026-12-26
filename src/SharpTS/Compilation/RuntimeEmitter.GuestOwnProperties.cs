@@ -45,7 +45,7 @@ public partial class RuntimeEmitter
 
         var operations = EmitTypeDefinitions.DefineType(module, "$GuestOwnPropertyState",
             TypeAttributes.NotPublic | TypeAttributes.Abstract | TypeAttributes.Sealed, _types.Object);
-        var invalidated = _features.PromiseFieldReads.Values.Any(read => read.RequiresGuard)
+        var invalidated = _features.MayReplaceClassField() || _features.PromiseFieldReads.Values.Any(read => read.RequiresGuard)
             ? operations.DefineField("InvalidatedFieldReads", _types.Boolean, FieldAttributes.Assembly | FieldAttributes.Static)
             : null;
         MethodBuilder Operation(string name, Type result, params Type[] parameters) => operations.DefineMethod(name,

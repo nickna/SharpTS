@@ -147,7 +147,7 @@ public sealed partial class RuntimeFeatureDetector
             UsesMap = false,
             UsesSet = false,
             UsesDynamicPropertyDescriptors = false,
-            UsesPropertyDeletion = false,
+            DeletedPropertyNames = new(StringComparer.Ordinal),
             UsesObjectIntegrityMutation = false,
             UsesClassPrototypeMutation = false,
             UsesDatePrototypeMutation = false,
@@ -950,6 +950,8 @@ public sealed partial class RuntimeFeatureDetector
                 }
                 foreach (var f in cls.Fields)
                     if (f.Initializer is not null) VisitExpr(f.Initializer);
+                if (cls.AutoAccessors is not null)
+                    foreach (var accessor in cls.AutoAccessors) VisitStmt(accessor);
                 if (cls.Accessors is not null)
                     foreach (var a in cls.Accessors)
                         foreach (var s in a.Body) VisitStmt(s);
@@ -1052,6 +1054,15 @@ public sealed partial class RuntimeFeatureDetector
             or "fill" or "copyWithin" or "entries" or "keys" or "values"
             or "toString" or "toLocaleString" or "next";
 
+    private void TrackFieldMutationMember(string name)
+    {
+        if (name == "deleteProperty") _set.DeletedPropertyNames = null;
+        // A constructor alias can reach Object.defineProperty without
+        // ever referencing Object by name.
+        if (name is "constructor" or "defineProperty" or "defineProperties")
+            _set.UsesIndirectPropertyDefinition = true;
+    }
+
     private void VisitExpr(Expr? expr)
     {
         if (expr is null) return;
@@ -1094,7 +1105,7 @@ public sealed partial class RuntimeFeatureDetector
                 break;
 
             case Expr.Get g:
-                if (g.Name.Lexeme == "deleteProperty") _set.UsesPropertyDeletion = true;
+                TrackFieldMutationMember(g.Name.Lexeme);
                 if (g.Name.Lexeme == "fromAsync")
                     _set.UsesArrayFromAsync = true;
                 _readsBufferBacking |= g.Name.Lexeme == "buffer";
@@ -1325,6 +1336,7 @@ public sealed partial class RuntimeFeatureDetector
                     _set.UsesStringPrototypeMutation = true;
                 if (gi.Index is Expr.Literal { Value: string computedGlobalName })
                 {
+                    TrackFieldMutationMember(computedGlobalName);
                     MarkProcessStreamRead(gi.Object, computedGlobalName);
                     // Computed global-object constructor access, e.g.
                     // `this["Date"]`, is semantically the same feature trigger
@@ -1828,9 +1840,11 @@ public sealed partial class RuntimeFeatureDetector
                 VisitExpr(u.Right);
                 break;
             case Expr.Delete d:
-                _set.UsesPropertyDeletion = true;
+                if (d.Operand is not Expr.Get)
+                    _set.DeletedPropertyNames = null;
                 if (d.Operand is Expr.Get deletedProperty)
                 {
+                    _set.DeletedPropertyNames?.Add(deletedProperty.Name.Lexeme);
                     MarkMutationTarget(deletedProperty.Object);
                     MarkGlobalPropertyMutation(
                         deletedProperty.Object, deletedProperty.Name.Lexeme);
@@ -2060,6 +2074,8 @@ public sealed partial class RuntimeFeatureDetector
                 }
                 foreach (var f in ce.Fields)
                     if (f.Initializer is not null) VisitExpr(f.Initializer);
+                if (ce.AutoAccessors is not null)
+                    foreach (var accessor in ce.AutoAccessors) VisitStmt(accessor);
                 if (ce.Accessors is not null)
                     foreach (var a in ce.Accessors)
                         foreach (var s in a.Body) VisitStmt(s);

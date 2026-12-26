@@ -178,7 +178,15 @@ public sealed class RuntimeFeatureSet
     // Object/Reflect descriptor APIs can install indexed accessors on arrays.
     // Such programs must not use backing-list-only indexed-read fast paths.
     public bool UsesDynamicPropertyDescriptors { get; set; } = true;
-    internal bool UsesPropertyDeletion { get; set; } = true;
+    // Null means that a computed key or an indirect operation can remove
+    // any field. Named deletes need not affect unrelated class layouts.
+    internal HashSet<string>? DeletedPropertyNames { get; set; }
+    internal bool UsesPropertyDeletion => DeletedPropertyNames is not { Count: 0 };
+    internal bool UsesIndirectPropertyDefinition { get; set; }
+    internal bool MayReplaceClassField(string? name = null) => UsesUserClasses &&
+        (UsesDynamicPropertyDescriptors || UsesObjectIntegrityMutation || UsesIndirectPropertyDefinition ||
+         (name == null ? UsesPropertyDeletion : DeletedPropertyNames?.Contains(name) != false));
+
     // Object.freeze/seal/preventExtensions (or an opaque route to those intrinsics)
     // can populate the emitted runtime's object-integrity tables. Direct typed
     // class setters may omit that table probe only while this is false.

@@ -2576,6 +2576,7 @@ public partial class ILEmitter
             && _ctx.ClassRegistry?.NativeOwnProperties?.ContainsOwner(nativeOwnReadOwner) == true)
             return false;
 
+        FieldBuilder? invalidated = null;
         if (_ctx.ClassRegistry!.TryGetPrimitiveGuestField(className, propertyName, out var guestField))
         {
             if (_ctx.RuntimeFeatures?.UsesDynamicPropertyDescriptors != false)
@@ -2588,6 +2589,17 @@ public partial class ILEmitter
         else
         {
             _nativePrimitiveFieldFacts.Clear();
+            // The CLR getter still sees the old backing value after a guest
+            // delete or redefinition. Use the same invalidation signal as
+            // guarded await reads, including for an inherited field slot.
+            if (_ctx.RuntimeFeatures?.MayReplaceClassField(propertyName) == true &&
+                getterBuilder.DeclaringType is TypeBuilder owner &&
+                _ctx.ClassRegistry.TryGetOwnGuestDataField(owner, propertyName, out var field) &&
+                field.NativeGetter == getterBuilder && field.NativeType == _ctx.Types.Object)
+            {
+                invalidated = _ctx.Runtime!.GuestOwnProperties?.InvalidatedFieldReads;
+                if (invalidated == null) return false;
+            }
         }
 
         // CLR virtual dispatch inherits getter and setter methods independently.
@@ -2607,7 +2619,7 @@ public partial class ILEmitter
             return false;
 
         bool mayObservePrototype = _ctx.RuntimeFeatures?.UsesClassPrototypeMutation != false;
-        if (!mayObservePrototype && HasNominalClassCarrier(receiver))
+        if (invalidated == null && !mayObservePrototype && HasNominalClassCarrier(receiver))
         {
             if (receiver is Expr.This && _ctx.GuardedNumericFields?.Contains(propertyName) == true)
             {
@@ -2642,6 +2654,12 @@ public partial class ILEmitter
         var getterReturnType = getterBuilder.ReturnType;
         var result = IL.DeclareLocal(_ctx.Types.Object);
         var guestProperty = IL.DefineLabel();
+        if (invalidated != null)
+        {
+            IL.Emit(OpCodes.Volatile);
+            IL.Emit(OpCodes.Ldsfld, invalidated);
+            IL.Emit(OpCodes.Brtrue, guestProperty);
+        }
         if (mayObservePrototype)
         {
             // A class prototype shares its CLR instance carrier, but its public

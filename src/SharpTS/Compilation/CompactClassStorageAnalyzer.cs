@@ -80,7 +80,12 @@ internal static class CompactClassStorageAnalyzer
         return new HashSet<Stmt.Class>(
             eligibleByName.Values
                 .Where(statement => visitor.AllocationCounts.GetValueOrDefault(statement) > 0)
-                .Where(statement => !visitor.UnsafeClasses.Contains(statement)),
+                .Where(statement => !visitor.UnsafeClasses.Contains(statement))
+                // A delete can run through an earlier closure, a static block
+                // or another class's initializer outside the local-use walk.
+                // Keep the own-property ledger for potentially affected fields.
+                .Where(statement => !statement.Fields.Any(field =>
+                    !field.IsStatic && features.MayReplaceClassField(field.Name.Lexeme))),
             ReferenceEqualityComparer.Instance);
     }
 
