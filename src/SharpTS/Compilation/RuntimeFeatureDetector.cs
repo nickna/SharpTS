@@ -1451,11 +1451,8 @@ public sealed partial class RuntimeFeatureDetector
                     && si.Index is Expr.Literal { Value: "parseInt" })
                     _set.UsesGlobalParseIntMutation = true;
                 if (IsArrayPrototype(si.Object)
-                    || CouldWriteArrayIterator(si.Object, si.Index)
-                    || si.Index is Expr.Literal { Value: "__proto__" }
-                    || (si.Index is Expr.Literal { Value: string arrayMethod }
-                        && IsArrayMutatorName(arrayMethod)
-                        && CouldTargetArray(si.Object)))
+                    || CouldWriteArrayMethod(si.Object, si.Index)
+                    || si.Index is Expr.Literal { Value: "__proto__" })
                     _set.UsesArrayPrototypeMutation = true;
                 VisitExpr(si.Object);
                 VisitExpr(si.Index);
@@ -1730,10 +1727,7 @@ public sealed partial class RuntimeFeatureDetector
                 if (IsGlobalObject(csi.Object)
                     && csi.Index is Expr.Literal { Value: "parseInt" })
                     _set.UsesGlobalParseIntMutation = true;
-                if (CouldWriteArrayIterator(csi.Object, csi.Index)
-                    || csi.Index is Expr.Literal { Value: string compoundArrayMethod }
-                    && IsArrayMutatorName(compoundArrayMethod)
-                    && CouldTargetArray(csi.Object))
+                if (CouldWriteArrayMethod(csi.Object, csi.Index))
                     _set.UsesArrayPrototypeMutation = true;
                 VisitExpr(csi.Object);
                 VisitExpr(csi.Index);
@@ -1825,10 +1819,7 @@ public sealed partial class RuntimeFeatureDetector
                 if (IsGlobalObject(lsi.Object)
                     && lsi.Index is Expr.Literal { Value: "parseInt" })
                     _set.UsesGlobalParseIntMutation = true;
-                if (CouldWriteArrayIterator(lsi.Object, lsi.Index)
-                    || lsi.Index is Expr.Literal { Value: string logicalArrayMethod }
-                    && IsArrayMutatorName(logicalArrayMethod)
-                    && CouldTargetArray(lsi.Object))
+                if (CouldWriteArrayMethod(lsi.Object, lsi.Index))
                     _set.UsesArrayPrototypeMutation = true;
                 VisitExpr(lsi.Object);
                 VisitExpr(lsi.Index);
@@ -1932,10 +1923,7 @@ public sealed partial class RuntimeFeatureDetector
                     if (IsGlobalObject(deletedIndex.Object)
                         && deletedIndex.Index is Expr.Literal { Value: "parseInt" })
                         _set.UsesGlobalParseIntMutation = true;
-                    if ((CouldTargetArray(deletedIndex.Object) && IsSymbolIterator(deletedIndex.Index))
-                        || deletedIndex.Index is Expr.Literal { Value: string deletedArrayMethod }
-                        && IsArrayMutatorName(deletedArrayMethod)
-                        && CouldTargetArray(deletedIndex.Object))
+                    if (CouldWriteArrayMethod(deletedIndex.Object, deletedIndex.Index))
                         _set.UsesArrayPrototypeMutation = true;
                 }
                 else
@@ -2020,6 +2008,10 @@ public sealed partial class RuntimeFeatureDetector
                 }
                 foreach (var prop in ol.Properties)
                 {
+                    if (prop.Key is Expr.IdentifierKey { Name.Lexeme: "push" } or Expr.LiteralKey { Literal.Literal: "push" }
+                        || prop.Key is Expr.ComputedKey key &&
+                            GlobalEvaluatorProvenanceAnalysis.CouldBePropertyKey(key.Expression, _typeMap, "push"))
+                        _set.HasObjectLiteralPush = true;
                     if (prop.IsSpread || prop.IsPrototypeSetter)
                         MarkPotentiallyMaterialized(prop.Value);
                     if (prop.Key is Expr.ComputedKey computed)
@@ -2664,22 +2656,21 @@ public sealed partial class RuntimeFeatureDetector
     private static bool IsArrayMutatorName(string name) =>
         name is "push" or "shift" or "unshift";
 
-    // An alias or parameter can erase the unique symbol type. The generic
-    // spread collector must still probe the live iterator before reading
-    // backing storage when a computed write could install an own method.
-    private bool CouldWriteArrayIterator(Expr receiver, Expr key)
+    // An alias or parameter can hide an own push, shift, unshift or iterator
+    // override. Numeric indices (including items[items.length]) and known
+    // unrelated string keys leave the built-in methods available.
+    private bool CouldWriteArrayMethod(Expr receiver, Expr key)
     {
         if (!CouldTargetArray(receiver)) return false;
+        key = ExpressionUnwrapper.Unwrap(key);
+        if (key is Expr.Literal literal)
+            return literal.Value is string name && IsArrayMutatorName(name);
+        if (_typeMap?.Get(key) is TypeInfo.NumberLiteral or TypeInfo.Primitive { Type: TokenType.TYPE_NUMBER })
+            return false;
         if (IsSymbolIterator(key)) return true;
-        return _typeMap?.Get(ExpressionUnwrapper.Unwrap(key)) is { } type && CouldBeIterator(type);
-
-        static bool CouldBeIterator(TypeInfo type) => type switch
-        {
-            TypeInfo.Symbol or TypeInfo.Any or TypeInfo.Unknown => true,
-            TypeInfo.UniqueSymbol { DeclarationId: "Symbol.iterator" } => true,
-            TypeInfo.Union union => union.Types.Any(CouldBeIterator),
-            _ => false
-        };
+        return GlobalEvaluatorProvenanceAnalysis.CouldBePropertyKey(key, _typeMap, "push")
+            || GlobalEvaluatorProvenanceAnalysis.CouldBePropertyKey(key, _typeMap, "shift")
+            || GlobalEvaluatorProvenanceAnalysis.CouldBePropertyKey(key, _typeMap, "unshift");
     }
 
     private bool CouldTargetArray(Expr expr)
@@ -2743,6 +2734,8 @@ public sealed partial class RuntimeFeatureDetector
         {
             MarkMutationTarget(property.Object);
             MarkGlobalPropertyMutation(property.Object, property.Name.Lexeme);
+            if (IsArrayMutatorName(property.Name.Lexeme) && CouldTargetArray(property.Object))
+                _set.UsesArrayPrototypeMutation = true;
             if (IsDatePrototype(property.Object)
                 || (IsDateInstanceMethodName(property.Name.Lexeme)
                     && CouldTargetDateInstance(property.Object))
@@ -2764,6 +2757,8 @@ public sealed partial class RuntimeFeatureDetector
         else if (operand is Expr.GetIndex index)
         {
             MarkMutationTarget(index.Object);
+            if (CouldWriteArrayMethod(index.Object, index.Index))
+                _set.UsesArrayPrototypeMutation = true;
             if (index.Index is Expr.Literal { Value: string incrementMember })
                 MarkGlobalPropertyMutation(index.Object, incrementMember);
             if (IsDatePrototype(index.Object)

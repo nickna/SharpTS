@@ -131,6 +131,62 @@ public sealed class StableDiscardedArrayPushTests
     }
 
     [Fact]
+    public void NumericIndicesAndUnrelatedKeysKeepDirectPush()
+    {
+        Assembly assembly = Compile("""
+            type Item = { value: number };
+            function store(items: Item[], index: number, item: Item): void {
+                items[index] = item;
+                items[items.length] = item;
+                const key = "other";
+                (items as any)[key] = item;
+            }
+            function append(items: Item[], item: Item): void {
+                items.push(item);
+            }
+            """);
+
+        Assert.Contains(ReadInstructions(FindFunction(assembly, "append")), instruction =>
+            instruction.Operand is MethodBase { Name: "ArrayPushOneDiscarded" });
+    }
+
+    [Theory]
+    [InlineData("key")]
+    [InlineData("'push'")]
+    [InlineData("'pu' + 'sh'")]
+    public void ComputedPushOverrideReceivesEveryPromiseInOrder(string property)
+    {
+        string source = $$"""
+            const first = Promise.resolve(1);
+            const second = Promise.resolve(1);
+            class Holder { p: Promise<number> = first; }
+            const h = new Holder();
+            const log: Promise<number>[] = [];
+            const append = (p: Promise<number>) => { log.push(p); };
+            function replace(cb: (p: Promise<number>) => void, n: number) {
+                for (let i = 0; i < n; i++) {
+                    h.p = (i & 1) === 0 ? second : first;
+                    cb(h.p);
+                }
+            }
+            function install(alias: any, key: string) {
+                const field = {{property}};
+                alias[field] = function(p: Promise<number>) {
+                    console.log(this === log, p === h.p, p === second);
+                    return 0;
+                };
+            }
+            replace(append, 2);
+            install(log, "push");
+            replace(append, 3);
+            console.log(log.length, log[0] === second, log[1] === first);
+            """;
+
+        Assert.Equal("true true true\ntrue true false\ntrue true true\n2 true true\n",
+            TestHarness.RunCompiledStandalone(source));
+    }
+
+    [Fact]
     public void NumericArrayResolvesPushBeforeEvaluatingTheArgument()
     {
         const string source = """

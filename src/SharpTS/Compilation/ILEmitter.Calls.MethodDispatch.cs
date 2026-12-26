@@ -148,8 +148,7 @@ public partial class ILEmitter
         TypeSystem.TypeInfo? receiverType = _ctx.TypeMap?.Get(methodGet.Object);
         if (receiverType is not TypeSystem.TypeInfo.Array
             || arguments[0] is Expr.Spread
-            || _ctx.RuntimeFeatures?.UsesDynamicPropertyDescriptors != false
-            || _ctx.RuntimeFeatures.UsesArrayPrototypeMutation)
+            || Emitters.ArrayEmitter.RequiresLiveMethod(_ctx.RuntimeFeatures, "push"))
             return false;
 
         // A discarded push on a promoted local needs neither the JavaScript length
@@ -179,7 +178,7 @@ public partial class ILEmitter
         EmitBoxIfNeeded(methodGet.Object);
         EmitExpression(arguments[0]);
         EmitBoxIfNeeded(arguments[0]);
-        if (CanWriteArrayStorageDirectly && !_ctx.RuntimeFeatures.MayRedefineClassFields &&
+        if (CanWriteArrayStorageDirectly && !_ctx.RuntimeFeatures!.MayRedefineClassFields &&
             receiverType is TypeSystem.TypeInfo.Array { ElementType: TypeSystem.TypeInfo.Promise } &&
             methodGet.Object is Expr.Variable destination &&
             _ctx.TypeMap?.GetConstInitializer(destination.Name) is Expr.ArrayLiteral &&
