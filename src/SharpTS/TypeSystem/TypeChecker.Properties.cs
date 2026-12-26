@@ -1327,15 +1327,8 @@ public partial class TypeChecker
         // compiler dispatch on SharpTSArray and route `length` to SetLength.
         if (objType is TypeInfo.Array)
         {
-            if (set.Name.Lexeme == "length")
-            {
-                TypeInfo valueType = CheckExpr(set.Value);
-                var numberType = TypeInfo.Primitive.Number;
-                if (!IsCompatible(numberType, valueType))
-                    throw new TypeCheckException($" Cannot assign '{valueType}' to array 'length' (expected number).", tsCode: "TS2322");
-                return valueType;
-            }
-            return CheckExpr(set.Value);
+            TypeInfo valueType = CheckExpr(set.Value);
+            return set.Name.Lexeme == "length" ? CheckArrayLengthValue(valueType) : valueType;
         }
         // Property write on a union: every constituent must expose the member, and the value
         // must be assignable to the union of the constituents' member types. (tsc permits

@@ -1020,7 +1020,25 @@ public class SharpTSArray : ITypeCategorized, IReadOnlyList<object?>
             // final length at index+1, while already-deleted higher entries
             // stay deleted (ECMA-262 10.4.2.4 steps 16-17).
             long effectiveLength = newLength;
-            if (_descriptors != null)
+            if (IsSealed)
+            {
+                // Sealing makes every present index non-configurable, even
+                // without an explicit descriptor. Only trailing holes can go.
+                // Inspect stored keys without walking the sparse length or calling getters.
+                if (_sparse != null)
+                    foreach (uint index in _sparse.Keys)
+                        effectiveLength = Math.Max(effectiveLength, (long)index + 1);
+                if (_indexAccessors != null)
+                    foreach (uint index in _indexAccessors.Keys)
+                        effectiveLength = Math.Max(effectiveLength, (long)index + 1);
+                for (int index = _dense.Count - 1; index >= effectiveLength; index--)
+                {
+                    if (_dense[index] is ArrayHole) continue;
+                    effectiveLength = index + 1;
+                    break;
+                }
+            }
+            else if (_descriptors != null)
             {
                 foreach (var pair in _descriptors)
                 {

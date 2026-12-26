@@ -27,7 +27,14 @@ public partial class ILEmitter
             return true;
         if (expression is Expr.Call push && TryEmitRetainedRecordPush(push))
             return true;
-        if (expression is Expr.Set { Object: Expr.Variable log, Name.Lexeme: "length", Value: Expr.Literal { Value: 0d } }
+        // A computed key can have effects even when its type is the literal "length".
+        var resetTarget = expression switch
+        {
+            Expr.Set { Name.Lexeme: "length", Value: Expr.Literal { Value: 0d } } setLength => setLength.Object,
+            Expr.SetIndex { Index: Expr.Literal { Value: "length" }, Value: Expr.Literal { Value: 0d } } index => index.Object,
+            _ => null
+        };
+        if (resetTarget is Expr.Variable log
             && CanWriteArrayStorageDirectly && !_ctx.RuntimeFeatures!.MayRedefineClassFields
             && _ctx.TypeMap?.Get(log) is TypeSystem.TypeInfo.Array { ElementType: TypeSystem.TypeInfo.Promise })
         {

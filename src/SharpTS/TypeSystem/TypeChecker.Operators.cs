@@ -889,6 +889,7 @@ public partial class TypeChecker
                 compound.Operator.Line,
                 tsCode: "TS2322");
 
+        bool arrayLength = objType is TypeInfo.Array && IsArrayLengthKey(indexType);
         bool canonicalArrayStringIndex = objType is TypeInfo.Array &&
             TryGetStringLiteralKeys(indexType, out var stringKeys) &&
             stringKeys.All(key => Runtime.Types.PropertySemantics.TryGetArrayIndex(key, out _));
@@ -897,7 +898,7 @@ public partial class TypeChecker
                 TypeInfo.Function or TypeInfo.GenericFunction or TypeInfo.OverloadedFunction or TypeInfo.OverloadSet) &&
             objType is not (TypeInfo.Array or TypeInfo.Tuple or TypeInfo.TypedArray) &&
             IsPropertyKeyDomain(indexType);
-        if (!IsNumber(indexType) && !canonicalArrayStringIndex && !ordinaryPropertyKey)
+        if (!IsNumber(indexType) && !arrayLength && !canonicalArrayStringIndex && !ordinaryPropertyKey)
             throw new TypeCheckException("Array index must be a number.", tsCode: "TS7053");
 
         if (objType is TypeInfo.Tuple { IsReadonly: true })
@@ -919,25 +920,26 @@ public partial class TypeChecker
                     $" Index signature in type '{objType}' only permits reading.",
                     compound.Operator.Line > 0 ? compound.Operator.Line : null, tsCode: "TS2542");
 
+            TypeInfo slotType = arrayLength ? TypeInfo.Primitive.Number : arrayType.ElementType;
             if (compound.Operator.Type == TokenType.PLUS_EQUAL)
             {
                 int line = compound.Operator.Line;
                 // A never-valued RHS does not complete the write. Retain the
                 // existing numeric compound result rather than rejecting number + never.
-                if (valueType is TypeInfo.Never && IsNumber(arrayType.ElementType))
-                    return arrayType.ElementType;
+                if (valueType is TypeInfo.Never && IsNumber(slotType))
+                    return slotType;
 
-                TypeInfo result = CheckPlusOperator(arrayType.ElementType, valueType, line);
+                TypeInfo result = CheckPlusOperator(slotType, valueType, line);
                 // A known string operand fixes the concatenation result even
                 // when the other operand is any. Validate Symbols above first.
                 if (result is TypeInfo.Any &&
-                    (IsKnownStringOperand(arrayType.ElementType) || IsKnownStringOperand(valueType)))
+                    (IsKnownStringOperand(slotType) || IsKnownStringOperand(valueType)))
                     result = TypeInfo.String.Shared;
                 // Compound arithmetic widens literal slots, but its result must
                 // still fit the writable element domain (e.g. not string into number[]).
-                if (!IsCompatible(WidenLiteralType(arrayType.ElementType), result))
+                if (!IsCompatible(WidenLiteralType(slotType), result))
                     throw new TypeCheckException(
-                        $"Type '{result}' is not assignable to type '{arrayType.ElementType}'.",
+                        $"Type '{result}' is not assignable to type '{slotType}'.",
                         line > 0 ? line : null, tsCode: "TS2322");
                 return result;
 
@@ -950,9 +952,9 @@ public partial class TypeChecker
                 };
             }
 
-            if (!IsNumber(arrayType.ElementType) || (valueType is not TypeInfo.Never && !IsNumber(valueType)))
+            if (!IsNumber(slotType) || (valueType is not TypeInfo.Never && !IsNumber(valueType)))
                 throw new TypeCheckException("Compound assignment requires numeric operands.", tsCode: "TS2365");
-            return arrayType.ElementType;
+            return slotType;
         }
 
         return TypeInfo.Any.Shared;
@@ -1160,7 +1162,7 @@ public partial class TypeChecker
         CheckReadonlyRecordIndex(objType, indexType, logical.Operator.Line);
         EnsureWritableClassIndex(objType, indexType, logical.Index);
         EnsureWritableInterfaceIndex(objType, indexType, logical.Index);
-        CheckExpr(logical.Value);
+        TypeInfo valueType = CheckExpr(logical.Value);
 
         // Invalidate any narrowings affected by this index assignment
         var basePath = ExtractNarrowingPath(logical.Object);
@@ -1184,6 +1186,8 @@ public partial class TypeChecker
 
         if (objType is TypeInfo.Array arrayType)
         {
+            if (CheckArrayLengthIndexWrite(arrayType, indexType, valueType) is { } readType)
+                return LogicalPropertyAssignmentResult(readType, valueType, logical.Operator.Type);
             return arrayType.ElementType;
         }
 

@@ -289,8 +289,9 @@ public partial class Interpreter
 
     // Compound/logical/update references retain the raw key until each phase.
     // Raw numbers must become property keys before selecting physical storage.
+    // A length write must also use PerformIndexSet for ArraySetLength semantics.
     private static bool UsesArrayRawIndexReference(object? target, object? key)
-        => target is SharpTSArray && (key is double || RuntimeValue.FromBoxed(key).IsObject);
+        => target is SharpTSArray && (key is double or "length" || RuntimeValue.FromBoxed(key).IsObject);
 
     private static bool UsesArrayUpdateReference(object? target, object? key)
         => UsesArrayRawIndexReference(target, key)

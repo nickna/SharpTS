@@ -918,6 +918,10 @@ public partial class TypeChecker
             foreach (var key in keyUnion.FlattenedTypes) EnsureWritableClassIndex(receiver, key, syntax);
             return;
         }
+        // Both dot and bracket writes (including updates) pass through here.
+        if (receiver is TypeInfo.Array { IsReadonly: true } && IsArrayLengthKey(index))
+            throw new TypeCheckException("Cannot assign to 'length' because it is a read-only property.",
+                TryGetExprLine(syntax) ?? _currentStatementLine, tsCode: "TS2540");
         if (receiver is not TypeInfo.Instance && receiver is not (TypeInfo.Class or TypeInfo.GenericClass or
             TypeInfo.InstantiatedGeneric { GenericDefinition: TypeInfo.GenericClass })) return;
         bool isStatic = receiver is not TypeInfo.Instance;
@@ -961,6 +965,38 @@ public partial class TypeChecker
                         TryGetExprLine(syntax) ?? _currentStatementLine, tsCode: "TS2542");
                 return;
             }
+    }
+
+    private static bool IsArrayLengthKey(TypeInfo key) =>
+        key is TypeInfo.StringLiteral { Value: "length" } or
+            TypeInfo.TypeParameter { Constraint: TypeInfo.StringLiteral { Value: "length" } };
+
+    private TypeInfo CheckArrayLengthValue(TypeInfo valueType)
+    {
+        if (!IsCompatible(TypeInfo.Primitive.Number, valueType))
+            throw new TypeCheckException($" Cannot assign '{valueType}' to array 'length' (expected number).", tsCode: "TS2322");
+        return valueType;
+    }
+
+    // Return the read type for logical assignments. Plain assignments keep the RHS type.
+    private TypeInfo? CheckArrayLengthIndexWrite(TypeInfo receiver, TypeInfo key, TypeInfo value)
+    {
+        if (receiver is not TypeInfo.Array array) return null;
+        if (IsArrayLengthKey(key))
+        {
+            CheckArrayLengthValue(value);
+            return TypeInfo.Primitive.Number;
+        }
+        // A key such as "length" | "0" can write either slot. Its value
+        // must be valid for both, even if the element type accepts it.
+        if (key is not TypeInfo.Union || !TryGetLiteralPropertyKeys(key, out var keys) || !keys.Contains("length"))
+            return null;
+        if (keys.Any(k => k != "length" && !Runtime.Types.PropertySemantics.TryGetArrayIndex(k, out _)))
+            throw new TypeCheckException($" Index type '{key}' is not valid for assigning to '{array}'.", tsCode: "TS7015");
+        CheckArrayLengthValue(value);
+        if (!IsCompatible(array.ElementType, value))
+            throw new TypeCheckException($" Cannot assign '{value}' through index type '{key}'.", tsCode: "TS2322");
+        return CreateUnion(TypeInfo.Primitive.Number, WithUncheckedUndefined(array.ElementType));
     }
 
     private TypeInfo CheckSetIndex(Expr.SetIndex setIndex)
@@ -1213,6 +1249,9 @@ public partial class TypeChecker
         // Handle Union types - verify assignment is valid for all union members
         if (objType is TypeInfo.Union union)
         {
+            if (IsArrayLengthKey(indexType) && union.FlattenedTypes.All(t => t is TypeInfo.Array))
+                return CheckArrayLengthValue(valueType);
+
             // Typed-array unions expose the union of their numeric element
             // types, as in TypeScript's number | bigint index signature.
             if (IsNumericConstructorIndex(indexType)
@@ -1254,7 +1293,8 @@ public partial class TypeChecker
             return valueType;
         }
 
-        if (TryCheckArraySubclassIndexWrite(objType, indexType, valueType, setIndex))
+        if (CheckArrayLengthIndexWrite(objType, indexType, valueType) is not null ||
+            TryCheckArraySubclassIndexWrite(objType, indexType, valueType, setIndex))
             return valueType;
 
         // Handle string index on objects/interfaces

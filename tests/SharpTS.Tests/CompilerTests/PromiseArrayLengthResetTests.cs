@@ -7,10 +7,10 @@ namespace SharpTS.Tests.CompilerTests;
 
 public sealed class PromiseArrayLengthResetTests
 {
-    private const string Setup = """
+    private static string Setup(string access) => $$"""
         const one = Promise.resolve(1);
         const two = Promise.resolve(1);
-        function reset(log: Promise<number>[]) { log.length = 0; }
+        function reset(log: Promise<number>[]) { log{{access}} = 0; }
 
         """;
 
@@ -19,10 +19,12 @@ public sealed class PromiseArrayLengthResetTests
             i.Operand is MethodInfo { Name: nameof(List<object>.Clear) } method &&
             method.DeclaringType == typeof(List<object>));
 
-    [Fact]
-    public void ClearReusesTheSameArrayAndDoesNotExposeOldEntries()
+    [Theory]
+    [InlineData(".length")]
+    [InlineData("['length']")]
+    public void ClearReusesTheSameArrayAndDoesNotExposeOldEntries(string access)
     {
-        const string source = Setup + """
+        string source = Setup(access) + $$"""
             const log: Promise<number>[] = [one, two, one];
             const alias = log;
             reset(log);
@@ -33,7 +35,7 @@ public sealed class PromiseArrayLengthResetTests
             reset(alias);
             log.push(two);
             console.log(alias.length, alias[0] === two, alias[0] !== one);
-            function result(items: Promise<number>[]) { return items.length = 0; }
+            function result(items: Promise<number>[]) { return items{{access}} = 0; }
             console.log(result(log), alias.length);
             """;
         var assembly = Compile(source);
@@ -43,10 +45,12 @@ public sealed class PromiseArrayLengthResetTests
         Assert.Equal("true 0 false\nfalse true\n1 true true\n0 0\n", TestHarness.RunCompiledStandalone(source));
     }
 
-    [Fact]
-    public void SparseAndNonArrayReceiversUseOrdinaryAssignment()
+    [Theory]
+    [InlineData(".length")]
+    [InlineData("['length']")]
+    public void SparseAndNonArrayReceiversUseOrdinaryAssignment(string access)
     {
-        const string source = Setup + """
+        string source = Setup(access) + """
             const sparse: Promise<number>[] = [one];
             sparse[1000001] = two;
             reset(sparse);
@@ -64,13 +68,17 @@ public sealed class PromiseArrayLengthResetTests
     }
 
     [Theory]
-    [InlineData("Object.freeze(log);")]
-    [InlineData("Object.seal(log);")]
-    [InlineData("Object.defineProperty(log, 'length', { writable: false });")]
-    [InlineData("Object.defineProperty(log, '1', { configurable: false });")]
-    public void ReadOnlyLengthOrElementsPreventDirectClear(string setup)
+    [InlineData("Object.freeze(log);", ".length")]
+    [InlineData("Object.seal(log);", ".length")]
+    [InlineData("Object.defineProperty(log, 'length', { writable: false });", ".length")]
+    [InlineData("Object.defineProperty(log, '1', { configurable: false });", ".length")]
+    [InlineData("Object.freeze(log);", "['length']")]
+    [InlineData("Object.seal(log);", "['length']")]
+    [InlineData("Object.defineProperty(log, 'length', { writable: false });", "['length']")]
+    [InlineData("Object.defineProperty(log, '1', { configurable: false });", "['length']")]
+    public void ReadOnlyLengthOrElementsPreventDirectClear(string setup, string access)
     {
-        string source = "\"use strict\";\n" + Setup + $$"""
+        string source = "\"use strict\";\n" + Setup(access) + $$"""
             const log: Promise<number>[] = [one, two];
             {{setup}}
             try { reset(log); } catch (e) { console.log("blocked"); }
@@ -80,10 +88,12 @@ public sealed class PromiseArrayLengthResetTests
         Assert.Equal("blocked\n2 true true\n", TestHarness.RunCompiledStandalone(source));
     }
 
-    [Fact]
-    public void ResetBetweenBatchesPreservesPendingReferencesAndReactionOrder()
+    [Theory]
+    [InlineData(".length")]
+    [InlineData("['length']")]
+    public void ResetBetweenBatchesPreservesPendingReferencesAndReactionOrder(string access)
     {
-        const string source = Setup + """
+        string source = Setup(access) + """
             let finish: any;
             const pending = new Promise<number>(resolve => { finish = resolve; });
             class Holder { p: Promise<number> = pending; }
