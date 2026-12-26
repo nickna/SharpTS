@@ -111,6 +111,7 @@ public partial class ILCompiler
         {
             null or Expr.Literal => true,
             Expr.Variable variable => variable.Name.Lexeme != name && variable.Name.Lexeme != counter,
+            Expr.Get { Optional: false, Object: Expr.Variable receiver } => Independent(receiver),
             Expr.Call call => SafeCall(call) && call.Arguments.TrueForAll(arg => arg is Expr.Literal),
             _ => false
         };
