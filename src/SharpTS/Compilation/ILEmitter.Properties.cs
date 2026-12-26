@@ -2069,6 +2069,14 @@ public partial class ILEmitter
         if (TryEmitDiscardedNumberArraySetIndex(si, discardResult: false))
             return;
 
+        // Evaluate the reference (receiver, then key) before the RHS. A
+        // dynamic key must keep its original value until PutValue converts it.
+        if (!IsNumericType(_ctx.TypeMap?.Get(si.Index)) || HasRawNumericValue(si.Index))
+        {
+            EmitGenericIndexWrite(si);
+            return;
+        }
+
         // Descriptor-driven fast path: when receiver is statically known to be an array,
         // emit direct List<T> access with auto-extension — skips runtime type dispatch,
         // index boxing, and Convert.ToInt32(object) overhead.
@@ -2083,6 +2091,8 @@ public partial class ILEmitter
                 var fallbackLabel = IL.DefineLabel();
                 var endLabel = IL.DefineLabel();
 
+                var receiver = SpillBoxed(si.Object);
+                var index = SpillIndex();
                 // Emit and coerce value
                 EmitExpression(si.Value);
                 if (h.Descriptor.Kind == ArrayElementsKind.Double) EnsureDouble();
@@ -2096,7 +2106,7 @@ public partial class ILEmitter
 
                 // Fast path: typed local is valid
                 IL.Emit(OpCodes.Ldloc, h.TypedLocal);
-                EmitExpressionAsDouble(si.Index);
+                IL.Emit(OpCodes.Ldloc, index);
                 IL.Emit(OpCodes.Conv_I4);
                 IL.Emit(OpCodes.Ldloc, typedValueLocal);
                 if (h.Descriptor.Kind == ArrayElementsKind.Double)
@@ -2120,10 +2130,9 @@ public partial class ILEmitter
                     IL.Emit(OpCodes.Box, h.Descriptor.GetElementType(_ctx.Types));
                 var fallbackValueLocal = IL.DeclareLocal(_ctx.Types.Object);
                 IL.Emit(OpCodes.Stloc, fallbackValueLocal);
-                EmitExpression(si.Object);
-                EmitBoxIfNeeded(si.Object);
-                EmitExpression(si.Index);
-                EmitBoxIfNeeded(si.Index);
+                IL.Emit(OpCodes.Ldloc, receiver);
+                IL.Emit(OpCodes.Ldloc, index);
+                IL.Emit(OpCodes.Box, _ctx.Types.Double);
                 IL.Emit(OpCodes.Ldloc, fallbackValueLocal);
                 if (_ctx.IsStrictMode)
                 {
@@ -2151,6 +2160,8 @@ public partial class ILEmitter
             var fallbackLabelNH = IL.DefineLabel();
             var endLabelNH = IL.DefineLabel();
 
+            var objLocal = SpillBoxed(si.Object);
+            var index = SpillIndex();
             // Emit and coerce value based on descriptor
             EmitExpression(si.Value);
             if (desc.Kind == ArrayElementsKind.Double) EnsureDouble();
@@ -2160,12 +2171,7 @@ public partial class ILEmitter
             var typedValueLocalNH = IL.DeclareLocal(desc.GetElementType(_ctx.Types));
             IL.Emit(OpCodes.Stloc, typedValueLocalNH);
 
-            EmitExpression(si.Object);
-            EnsureBoxed();
-
-            var objLocal = IL.DeclareLocal(_ctx.Types.Object);
-            IL.Emit(OpCodes.Dup);
-            IL.Emit(OpCodes.Stloc, objLocal);
+            IL.Emit(OpCodes.Ldloc, objLocal);
 
             // Typed fast path: isinst List<T> → direct SetArrayElement{Kind}
             if (desc.Kind != ArrayElementsKind.Object)
@@ -2177,7 +2183,7 @@ public partial class ILEmitter
 
                 IL.Emit(OpCodes.Ldloc, objLocal);
                 IL.Emit(OpCodes.Castclass, listType);
-                EmitExpressionAsDouble(si.Index);
+                IL.Emit(OpCodes.Ldloc, index);
                 IL.Emit(OpCodes.Conv_I4);
                 IL.Emit(OpCodes.Ldloc, typedValueLocalNH);
                 IL.Emit(OpCodes.Call, desc.GetSetArrayElementMethod(_ctx.Runtime!.ArrayOperations));
@@ -2203,7 +2209,7 @@ public partial class ILEmitter
                     IL.Emit(OpCodes.Brfalse, notTSArraySet);
                     IL.Emit(OpCodes.Ldloc, objLocal);
                     IL.Emit(OpCodes.Castclass, _ctx.Runtime!.ArrayStorage.Type);
-                    EmitExpressionAsDouble(si.Index);
+                    IL.Emit(OpCodes.Ldloc, index);
                     IL.Emit(OpCodes.Conv_I4);
                     IL.Emit(OpCodes.Ldloc, typedValueLocalNH);
                     IL.Emit(OpCodes.Callvirt, _ctx.Runtime!.ArrayStorage.SetDouble);
@@ -2221,16 +2227,24 @@ public partial class ILEmitter
                 var boxedValueLocal = IL.DeclareLocal(_ctx.Types.Object);
                 IL.Emit(OpCodes.Stloc, boxedValueLocal);
 
-                EmitSetIndexListObjectPath(si, objLocal, boxedValueLocal, fallbackLabelNH, endLabelNH);
+                EmitSetIndexListObjectPath(si, objLocal, index, boxedValueLocal, fallbackLabelNH, endLabelNH);
                 return;
             }
 
             // Object descriptor: go straight to List<object?> path
-            EmitSetIndexListObjectPath(si, objLocal, typedValueLocalNH, fallbackLabelNH, endLabelNH);
+            EmitSetIndexListObjectPath(si, objLocal, index, typedValueLocalNH, fallbackLabelNH, endLabelNH);
             return;
         }
 
         EmitGenericIndexWrite(si);
+
+        LocalBuilder SpillIndex()
+        {
+            var local = IL.DeclareLocal(_ctx.Types.Double);
+            EmitExpressionAsDouble(si.Index);
+            IL.Emit(OpCodes.Stloc, local);
+            return local;
+        }
     }
 
     private void EmitGenericIndexWrite(Expr.SetIndex si)
@@ -2454,7 +2468,7 @@ public partial class ILEmitter
     /// Stack: obj is on the stack (from the isinst result). objLocal and valueLocal are populated.
     /// </summary>
     private void EmitSetIndexListObjectPath(
-        Expr.SetIndex si, LocalBuilder objLocal, LocalBuilder valueLocal,
+        Expr.SetIndex si, LocalBuilder objLocal, LocalBuilder index, LocalBuilder valueLocal,
         Label fallbackLabel, Label endLabel)
     {
         // $Array first — since $Array inherits List<object?>, checking List
@@ -2468,7 +2482,7 @@ public partial class ILEmitter
 
         IL.Emit(OpCodes.Ldloc, objLocal);
         IL.Emit(OpCodes.Castclass, _ctx.Runtime!.ArrayStorage.Type);
-        EmitExpressionAsDouble(si.Index);
+        IL.Emit(OpCodes.Ldloc, index);
         IL.Emit(OpCodes.Conv_I8);
         IL.Emit(OpCodes.Ldloc, valueLocal);
         IL.Emit(OpCodes.Callvirt, _ctx.Runtime!.ArrayStorage.SetLong);
@@ -2498,7 +2512,7 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Castclass, _ctx.Types.ListOfObject);
 
         // List<object?>: SetArrayElement(list, index, value)
-        EmitExpressionAsDouble(si.Index);
+        IL.Emit(OpCodes.Ldloc, index);
         IL.Emit(OpCodes.Conv_I4);
         IL.Emit(OpCodes.Ldloc, valueLocal);
         IL.Emit(OpCodes.Call, _ctx.Runtime!.ArrayOperations.SetElement);
@@ -2507,7 +2521,10 @@ public partial class ILEmitter
 
         // Fallback: generic dispatch
         IL.MarkLabel(fallbackLabel);
-        var idxFallbackLocal = SpillBoxed(si.Index);
+        var idxFallbackLocal = IL.DeclareLocal(_ctx.Types.Object);
+        IL.Emit(OpCodes.Ldloc, index);
+        IL.Emit(OpCodes.Box, _ctx.Types.Double);
+        IL.Emit(OpCodes.Stloc, idxFallbackLocal);
         // RequireObjectCoercible (PutValue): a null/undefined base throws a guest
         // TypeError. Reached when a statically-typed receiver is null/undefined at
         // runtime (typed miss) — its value/index side effects have already run. (#733)
