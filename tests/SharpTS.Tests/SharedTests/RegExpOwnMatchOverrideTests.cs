@@ -53,4 +53,17 @@ public sealed class RegExpOwnMatchOverrideTests
     {
         Assert.Equal(expected, TestHarness.Run(source, ExecutionMode.Compiled));
     }
+
+    [Theory, ModeData]
+    public void FactoryCopiesOnlyRegExpWithNullMatcher(ExecutionMode mode)
+    {
+        const string source = """
+            const value: any = /b/gi;
+            console.log(RegExp(value) === value);
+            Object.defineProperty(value, Symbol.match, { value: null });
+            const copy: any = RegExp(value);
+            console.log(copy === value, copy instanceof RegExp, copy.source, copy.flags);
+            """;
+        Assert.Equal("true\nfalse true b gi\n", TestHarness.Run(source, mode));
+    }
 }

@@ -100,24 +100,87 @@ public class StringMethodRegexParamTests
         Assert.Equal("5\n", output);
     }
 
-    [Fact]
-    public void StringSearch_InterpretsNullMatchMarkerAsFalse()
+    [Theory, ModeData]
+    public void StringSearch_InterpretsNullMatchMarkerAsFalse(ExecutionMode mode)
     {
-        var output = TestHarness.RunInterpreted("""
+        var output = TestHarness.Run("""
             const needle: any = /abc/;
             const prototype: any = RegExp.prototype;
             const original = Object.getOwnPropertyDescriptor(prototype, Symbol.match)!;
+            const attempt = (search: () => boolean): any => {
+                try { return search(); }
+                catch (e) { return e instanceof TypeError ? "TypeError" : e; }
+            };
+            const searchAll = () => console.log(attempt(() => "/abc/".includes(needle)),
+                attempt(() => "/abc/".startsWith(needle)), attempt(() => "/abc/".endsWith(needle)));
             try {
                 Object.defineProperty(prototype, Symbol.match, { value: null });
-                console.log(needle[Symbol.match] === null, "/abc/".includes(needle));
+                console.log(needle[Symbol.match] === null);
+                searchAll();
                 Object.defineProperty(needle, Symbol.match, { value: undefined, configurable: true });
-                try { "/abc/".includes(needle); }
-                catch (e) { console.log(needle[Symbol.match] === undefined, e instanceof TypeError); }
-                Object.defineProperty(needle, Symbol.match, { value: null });
-                console.log(needle[Symbol.match] === null, "/abc/".includes(needle),
-                    "/abc/".startsWith(needle), "/abc/".endsWith(needle));
+                console.log(needle[Symbol.match] === undefined);
+                searchAll();
             } finally { Object.defineProperty(prototype, Symbol.match, original); }
-            """);
-        Assert.Equal("true true\ntrue true\ntrue true true true\n", output);
+            Object.defineProperty(needle, Symbol.match, { value: null });
+            console.log(needle[Symbol.match] === null);
+            searchAll();
+            """, mode);
+        Assert.Equal("true\ntrue true true\ntrue\nTypeError TypeError TypeError\ntrue\ntrue true true\n", output);
+    }
+
+    [Theory, ModeData]
+    public void ReplaceAll_NonGlobalRegex_ThrowsTypeError(ExecutionMode mode)
+    {
+        var output = TestHarness.Run("""
+            try { console.log("abcb".replaceAll(/b/, "x")); }
+            catch (e) { console.log(e instanceof TypeError); }
+            """, mode);
+        Assert.Equal("true\n", output);
+    }
+
+    [Theory, ModeData]
+    public void ReplaceAll_NonGlobalRegexWithNullMatchMarker_ReplacesOnce(ExecutionMode mode)
+    {
+        var output = TestHarness.Run("""
+            const regex: any = /b/;
+            Object.defineProperty(regex, Symbol.match, { value: null });
+            try { console.log("abcb".replaceAll(regex, "x")); }
+            catch (e) { console.log(e instanceof TypeError ? "TypeError" : e); }
+            """, mode);
+        Assert.Equal("axcb\n", output);
+    }
+
+    [Theory, ModeData]
+    public void ReplaceAll_RegexInheritingNullReplaceHook_SearchesForItsString(ExecutionMode mode)
+    {
+        var output = TestHarness.Run("""
+            const regex: any = /b/;
+            Object.defineProperty(regex, Symbol.match, { value: null });
+            const prototype: any = RegExp.prototype;
+            const original = prototype[Symbol.replace];
+            prototype[Symbol.replace] = null;
+            try {
+                console.log("abcb /b/".replaceAll(regex, "x"));
+                console.log("abcb /b/".replaceAll(regex, () => "x"));
+                console.log("abcb /b/g".replaceAll(/b/g, "x"));
+            } catch (e: any) { console.log(e.name); }
+            finally { prototype[Symbol.replace] = original; }
+            """, mode);
+        Assert.Equal("abcb x\nabcb x\nabcb x\n", output);
+    }
+
+    [Theory, ModeData]
+    public void ReplaceAll_RegExpLikeWithoutGlobalFlag_ThrowsBeforeReplaceHook(ExecutionMode mode)
+    {
+        var output = TestHarness.Run("""
+            const search: any = {
+                flags: "",
+                [Symbol.match]: true,
+                [Symbol.replace]() { console.log("hook"); return "replaced"; }
+            };
+            try { console.log("abcb".replaceAll(search, "x")); }
+            catch (e) { console.log(e instanceof TypeError); }
+            """, mode);
+        Assert.Equal("true\n", output);
     }
 }
