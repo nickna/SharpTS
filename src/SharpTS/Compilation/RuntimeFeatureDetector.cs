@@ -147,6 +147,7 @@ public sealed partial class RuntimeFeatureDetector
             UsesMap = false,
             UsesSet = false,
             UsesDynamicPropertyDescriptors = false,
+            UsesPropertyDeletion = false,
             UsesObjectIntegrityMutation = false,
             UsesClassPrototypeMutation = false,
             UsesDatePrototypeMutation = false,
@@ -1093,6 +1094,7 @@ public sealed partial class RuntimeFeatureDetector
                 break;
 
             case Expr.Get g:
+                if (g.Name.Lexeme == "deleteProperty") _set.UsesPropertyDeletion = true;
                 if (g.Name.Lexeme == "fromAsync")
                     _set.UsesArrayFromAsync = true;
                 _readsBufferBacking |= g.Name.Lexeme == "buffer";
@@ -1826,6 +1828,7 @@ public sealed partial class RuntimeFeatureDetector
                 VisitExpr(u.Right);
                 break;
             case Expr.Delete d:
+                _set.UsesPropertyDeletion = true;
                 if (d.Operand is Expr.Get deletedProperty)
                 {
                     MarkMutationTarget(deletedProperty.Object);

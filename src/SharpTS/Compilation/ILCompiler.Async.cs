@@ -1767,8 +1767,8 @@ public partial class ILCompiler
         bool isInstanceMethod = true, string? currentClassName = null, string? lexicalThisParameterName = null)
     {
         // Analyze async function to determine await points and hoisted variables
-        var analysis = AddAsyncReturnCompletionState(
-            _async.Analyzer.Analyze(method, preserveDebugBindings: EmitDebugSymbols));
+        var bodyAnalysis = _async.Analyzer.Analyze(method, preserveDebugBindings: EmitDebugSymbols);
+        var analysis = AddAsyncReturnCompletionState(bodyAnalysis);
         if (isInstanceMethod && (_classExprs.DefinitionMethods.ContainsKey(methodBuilder) || _classExprs.Builders.Values.Any(builder => ReferenceEquals(builder, methodBuilder.DeclaringType))))
             analysis = analysis with { UsesThis = true };
 
@@ -1777,7 +1777,12 @@ public partial class ILCompiler
 
         // Build state machine type. Use the MethodBuilder's (mangled) name, not method.Name.Lexeme: a
         // private method's lexeme is `#p`, whose `#` would land in the generated state-machine type name.
-        var smBuilder = new AsyncStateMachineBuilder(_moduleBuilder, _types, _async.StateMachineCounter++);
+        var smBuilder = new AsyncStateMachineBuilder(_moduleBuilder, _types, _async.StateMachineCounter++)
+        {
+            // Count explicit suspension points before the synthetic return.
+            NativeLocalTypes = bodyAnalysis.AwaitPoints is [{ AwaitExpr.Expression: Expr.Get }]
+                ? GetAsyncCounterFieldTypes(method, bodyAnalysis) : null
+        };
         ConfigureDebugStateMachineOwner(smBuilder, (TypeBuilder)methodBuilder.DeclaringType!, methodBuilder.Name);
         ConfigureDebugHoistedBindings(smBuilder, method.Parameters, method.Body, analysis.BlockScopeRenames);
         var hasAsyncArrows = analysis.AsyncArrows.Count > 0;

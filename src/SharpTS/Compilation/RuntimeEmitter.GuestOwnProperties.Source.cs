@@ -41,7 +41,19 @@ public partial class RuntimeEmitter
         if (_sourceDataDefinition is { } source)
         {
             loadReceiver(); il.Emit(OpCodes.Isinst, source.Contract); il.Emit(OpCodes.Brfalse, done);
-            if (!deleting)
+            // A descriptor can be installed through an indirect intrinsic. Once
+            // a source instance loses or overrides an existing field, keep all
+            // subsequent reads on the ordinary path. Initial definitions and
+            // normal field assignments do not invalidate this assumption.
+            if (own.InvalidatedFieldReads is { } invalidated)
+            {
+                var absent = il.DefineLabel();
+                loadReceiver(); loadKey(); il.Emit(OpCodes.Call, own.HasOwn); il.Emit(OpCodes.Brfalse, absent);
+                il.Emit(OpCodes.Ldc_I4_1); il.Emit(OpCodes.Volatile); il.Emit(OpCodes.Stsfld, invalidated);
+                if (!deleting) il.Emit(OpCodes.Br, done);
+                il.MarkLabel(absent);
+            }
+            else if (!deleting)
             {
                 loadReceiver(); loadKey(); il.Emit(OpCodes.Call, own.HasOwn); il.Emit(OpCodes.Brtrue, done);
             }
