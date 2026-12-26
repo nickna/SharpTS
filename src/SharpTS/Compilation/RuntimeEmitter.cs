@@ -942,6 +942,7 @@ public partial class RuntimeEmitter
                 )
             );
             EmitRegExpSymbolMatchAllProtocol(
+                moduleBuilder,
                 runtime.RegExps,
                 new RegExpSymbolMatchAllProtocolInputs(
                     runtime.DynamicConstruction.Value,
@@ -949,7 +950,6 @@ public partial class RuntimeEmitter
                     runtime.DescriptorStorage,
                     runtime.ObjectRead.Index,
                     runtime.ObjectRead.Property,
-                    runtime.IteratorHelpers.NormalizeToEnumerator,
                     runtime.NumericCoercion,
                     runtime.ObjectStorage,
                     runtime.ObjectWrite.Property,
