@@ -304,6 +304,42 @@ public class StringMatchAllTests
         Assert.Equal("2\n3\n4 false\ncreated 0\nthrew exec 1\nb 2\n", output);
     }
 
+    // Symbol.match is assigned: Object.defineProperty anywhere in a program turns the direct array path of for...of off.
+    private const string AssignedMarker = """
+        let calls = 0;
+        const matcher: any = { exec(): any { calls++; return calls <= 5 ? ["b"] : null; } };
+        function Species(): any { return matcher; }
+        const regex: any = /b/g;
+        regex[Symbol.match] = null;
+        regex.constructor = { [Symbol.species]: Species };
+
+        """;
+
+    [Fact]
+    public void MatchAll_CompiledCustomMatcher_ForOfCallsExecOncePerIteration()
+    {
+        var output = TestHarness.RunCompiled(AssignedMarker + """
+            for (const match of "abcb".matchAll(regex)) { console.log("call", match[0], calls); break; }
+            calls = 0;
+            const matches = "abcb".matchAll(regex);
+            for (const match of matches) { console.log("variable", match[0], calls); break; }
+            """);
+
+        Assert.Equal("call b 1\nvariable b 1\n", output);
+    }
+
+    [Fact]
+    public void MatchAll_CompiledCustomMatcher_NextNeedsNoAnnotation()
+    {
+        var output = TestHarness.RunCompiled(AssignedMarker + """
+            const matches = "abcb".matchAll(regex);
+            const first = matches.next();
+            console.log(first.value[0], first.done, calls);
+            """);
+
+        Assert.Equal("b false 1\n", output);
+    }
+
     [Theory, ModeData]
     public void MatchAll_GlobalMatcherWithReplacedExec_CallsIt(ExecutionMode mode)
     {
