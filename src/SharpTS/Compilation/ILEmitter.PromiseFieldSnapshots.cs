@@ -1,0 +1,135 @@
+using System.Reflection.Emit;
+using System.Runtime.InteropServices;
+using SharpTS.Parsing;
+
+namespace SharpTS.Compilation;
+
+public partial class ILEmitter
+{
+    // Only a dense, ordinary object array can be updated without guest
+    // dispatch. In particular, an arguments object or sparse tail can have
+    // a length independent of the list backing its indexed elements.
+    private LocalBuilder PreparePromiseSnapshot(Expr.SetIndex write, LocalBuilder count, LocalBuilder? first,
+        Label fallback)
+    {
+        var storage = _ctx.Runtime!.ArrayStorage;
+        var list = IL.DeclareLocal(_ctx.Types.ListOfObject);
+        IL.Emit(OpCodes.Ldloc, count);
+        IL.Emit(OpCodes.Ldc_I4, 1_000_000);
+        IL.Emit(OpCodes.Bgt, fallback);
+        EmitExpression(write.Object);
+        EnsureBoxed();
+        IL.Emit(OpCodes.Isinst, storage.Type);
+        IL.Emit(OpCodes.Stloc, list);
+        IL.Emit(OpCodes.Ldloc, list);
+        IL.Emit(OpCodes.Brfalse, fallback);
+        IL.Emit(OpCodes.Ldloc, list);
+        IL.Emit(OpCodes.Callvirt, _ctx.Types.GetMethodNoParams(_ctx.Types.Object, "GetType"));
+        IL.Emit(OpCodes.Ldtoken, storage.Type);
+        IL.Emit(OpCodes.Call, _ctx.Types.TypeGetTypeFromHandle);
+        IL.Emit(OpCodes.Bne_Un, fallback);
+        IL.Emit(OpCodes.Ldloc, list);
+        IL.Emit(OpCodes.Castclass, storage.Type);
+        IL.Emit(OpCodes.Callvirt, storage.IsNumericGetter);
+        IL.Emit(OpCodes.Brtrue, fallback);
+        IL.Emit(OpCodes.Ldloc, list);
+        IL.Emit(OpCodes.Castclass, storage.Type);
+        IL.Emit(OpCodes.Callvirt, storage.LongLengthGetter);
+        var length = _ctx.Types.GetProperty(list.LocalType, "Count").GetMethod!;
+        IL.Emit(OpCodes.Ldloc, list);
+        IL.Emit(OpCodes.Callvirt, length);
+        IL.Emit(OpCodes.Conv_I8);
+        IL.Emit(OpCodes.Bne_Un, fallback);
+
+        if (first != null)
+        {
+            // The second source binding can throw or fail its task guard.
+            // Make only the first element visible until it succeeds.
+            var overwrite = IL.DefineLabel();
+            var done = IL.DefineLabel();
+            IL.Emit(OpCodes.Ldloc, list);
+            IL.Emit(OpCodes.Callvirt, length);
+            IL.Emit(OpCodes.Brtrue, overwrite);
+            IL.Emit(OpCodes.Ldloc, list);
+            IL.Emit(OpCodes.Ldloc, count);
+            IL.Emit(OpCodes.Callvirt, _ctx.Types.GetMethod(list.LocalType, "EnsureCapacity", _ctx.Types.Int32));
+            IL.Emit(OpCodes.Pop);
+            IL.Emit(OpCodes.Ldloc, list);
+            IL.Emit(OpCodes.Ldloc, first);
+            IL.Emit(OpCodes.Callvirt, _ctx.Types.GetMethod(list.LocalType, "Add", _ctx.Types.Object));
+            IL.Emit(OpCodes.Br, done);
+            IL.MarkLabel(overwrite);
+            IL.Emit(OpCodes.Ldloc, list);
+            IL.Emit(OpCodes.Ldc_I4_0);
+            IL.Emit(OpCodes.Ldloc, first);
+            IL.Emit(OpCodes.Callvirt, _ctx.Types.GetMethod(list.LocalType, "set_Item", _ctx.Types.Int32, _ctx.Types.Object));
+            IL.MarkLabel(done);
+        }
+        return list;
+    }
+
+    // Keep the original references in every slot. Growing a short list is
+    // safe here, but a longer destination must retain its untouched suffix.
+    private void EmitPromiseSnapshot(LocalBuilder list, LocalBuilder count, LocalBuilder even, LocalBuilder? odd)
+    {
+        var ready = IL.DefineLabel();
+        IL.Emit(OpCodes.Ldloc, list);
+        IL.Emit(OpCodes.Callvirt, _ctx.Types.GetProperty(list.LocalType, "Count").GetMethod!);
+        IL.Emit(OpCodes.Ldloc, count);
+        IL.Emit(OpCodes.Bge, ready);
+        IL.Emit(OpCodes.Ldloc, list);
+        IL.Emit(OpCodes.Ldloc, count);
+        IL.Emit(OpCodes.Call, EmitGenerics.MakeGenericMethod(
+            typeof(CollectionsMarshal).GetMethod(nameof(CollectionsMarshal.SetCount))!, typeof(object)));
+        IL.MarkLabel(ready);
+        var span = IL.DeclareLocal(typeof(Span<object>));
+        IL.Emit(OpCodes.Ldloc, list);
+        IL.Emit(OpCodes.Call, ObjectListAsSpan);
+        IL.Emit(OpCodes.Stloc, span);
+        // Seed the first pair, then duplicate the completed prefix with
+        // the runtime's bulk reference copy (including GC write barriers).
+        // Every complete prefix is even, so a partial tail also starts even.
+        if (odd == null) Put(0, even);
+        Put(1, odd ?? even);
+        var size = IL.DeclareLocal(_ctx.Types.Int32);
+        var source = IL.DeclareLocal(span.LocalType);
+        var slice = typeof(Span<object>).GetMethod("Slice", [typeof(int), typeof(int)])!;
+        var next = IL.DefineLabel();
+        var test = IL.DefineLabel();
+        IL.Emit(OpCodes.Ldc_I4_2);
+        IL.Emit(OpCodes.Stloc, size);
+        IL.Emit(OpCodes.Br, test);
+        IL.MarkLabel(next);
+        IL.Emit(OpCodes.Ldloca, span);
+        IL.Emit(OpCodes.Ldc_I4_0);
+        IL.Emit(OpCodes.Ldloc, size);
+        IL.Emit(OpCodes.Ldloc, count);
+        IL.Emit(OpCodes.Ldloc, size);
+        IL.Emit(OpCodes.Sub);
+        IL.Emit(OpCodes.Call, _ctx.Types.GetMethod(_ctx.Types.Math, "Min", _ctx.Types.Int32, _ctx.Types.Int32));
+        IL.Emit(OpCodes.Call, slice);
+        IL.Emit(OpCodes.Stloc, source);
+        IL.Emit(OpCodes.Ldloca, source);
+        IL.Emit(OpCodes.Ldloca, span);
+        IL.Emit(OpCodes.Ldloc, size);
+        IL.Emit(OpCodes.Call, typeof(Span<object>).GetMethod("Slice", [typeof(int)])!);
+        IL.Emit(OpCodes.Call, typeof(Span<object>).GetMethod("CopyTo")!);
+        IL.Emit(OpCodes.Ldloc, size);
+        IL.Emit(OpCodes.Ldc_I4_1);
+        IL.Emit(OpCodes.Shl);
+        IL.Emit(OpCodes.Stloc, size);
+        IL.MarkLabel(test);
+        IL.Emit(OpCodes.Ldloc, size);
+        IL.Emit(OpCodes.Ldloc, count);
+        IL.Emit(OpCodes.Blt, next);
+
+        void Put(int index, LocalBuilder value)
+        {
+            IL.Emit(OpCodes.Ldloca, span);
+            IL.Emit(OpCodes.Ldc_I4, index);
+            IL.Emit(OpCodes.Call, typeof(Span<object>).GetProperty("Item")!.GetMethod!);
+            IL.Emit(OpCodes.Ldloc, value);
+            IL.Emit(OpCodes.Stind_Ref);
+        }
+    }
+}

@@ -15,6 +15,7 @@ public partial class CompilationContext
     public ClosureAnalyzer? ClosureAnalyzer { get; set; }
 
     internal IReadOnlyDictionary<FieldBuilder, BindingSymbol>? PromiseArrayBindings { get; init; }
+    internal PromiseObserverBindings? PromiseObservers { get; init; }
     internal PublishedPromiseArray? PublishedPromiseArray { get; init; }
 
     internal void EmitCapturedTopLevelLoad(ILGenerator il, FieldBuilder field)

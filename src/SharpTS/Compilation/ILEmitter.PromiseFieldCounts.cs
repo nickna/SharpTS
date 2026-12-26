@@ -59,6 +59,14 @@ public partial class ILEmitter
         if (plan.RequiresGuard && (invalidated == null || features.MayRedefineClassFields))
             return null;
 
+        if (body.Snapshot is { } snapshot &&
+            (!CanWriteArrayStorageDirectly || features.MayRedefineClassFields || features.UsesPropertyDeletion ||
+             snapshot.Object is not Expr.Variable output || types.Get(output) is not TypeInfo.Array { ElementType: TypeInfo.Promise } ||
+             types.GetConstInitializer(output.Name) is not Expr.ArrayLiteral ||
+             snapshot.Index is not Expr.Variable position || types.GetValueBinding(position.Name) is not { } counter ||
+             counter != types.GetValueBinding(induction.Name)))
+            return null;
+
         if (body.Copy is { } copy &&
             (types.IsConstBinding(copy.Name) || _ctx.LexicalInitializerTdzName == copy.Name.Lexeme ||
              GetPrivateLoopLocal(copy, copy.Name)?.LocalType != _ctx.Types.Object ||
@@ -74,7 +82,8 @@ public partial class ILEmitter
             {
                 if (store.Object is not Expr.Variable write || types.GetValueBinding(write.Name) is not { } binding ||
                     binding != types.GetValueBinding(read.Name) &&
-                    (!plan.RequiresGuard || types.Get(write) is not TypeInfo.Instance { ResolvedClassType: TypeInfo.Class writer } ||
+                    (body.Snapshot != null || body.Observer != null || !plan.RequiresGuard ||
+                     types.Get(write) is not TypeInfo.Instance { ResolvedClassType: TypeInfo.Class writer } ||
                      !ReferenceEquals(writer, cls)))
                     return null;
             }
@@ -103,12 +112,18 @@ public partial class ILEmitter
                 return null;
         }
 
-        return EmitGuardedFieldLoop(range, argument, boxed, total, reader, field, body, invalidated, even, odd);
+        PromiseObserver? observer = null;
+        if (body.Observer is { } call &&
+            (reader is not Expr.Variable sourceHolder || features.MayRedefineClassFields || features.UsesPropertyDeletion ||
+             (observer = BindPromiseObserver(call, sourceHolder, field, even, odd)) == null))
+            return null;
+
+        return EmitGuardedFieldLoop(range, argument, boxed, total, reader, field, body, invalidated, even, odd, observer);
     }
 
     private Label EmitGuardedFieldLoop(AscendingIntegerLoop range, int argument, bool boxed, LocalBuilder? total,
         Expr reader, GuestDataField field, PromiseFieldLoop body, FieldBuilder? invalidated,
-        Expr.Variable? even, Expr.Variable? odd)
+        Expr.Variable? even, Expr.Variable? odd, PromiseObserver? observer)
     {
         var fallback = IL.DefineLabel();
         var complete = _ctx.ILBuilder.DefineLabel("promise_field_complete");
@@ -141,6 +156,10 @@ public partial class ILEmitter
         if (total != null) EmitExactIntegerGuard(total, int.MinValue, int.MaxValue, fallback);
         EmitCancellationCheck();
 
+        // In out[i] = h.p the destination binding is evaluated first.
+        // With a preceding replacement it is evaluated after the first store.
+        var output = body.Snapshot is { } reads && even == null
+            ? PreparePromiseSnapshot(reads, trips, null, fallback) : null;
         var holder = IL.DeclareLocal(field.DeclaringType);
         var receiver = body.Store?.Object ?? reader;
         Load(receiver);
@@ -176,6 +195,14 @@ public partial class ILEmitter
             }
         }
 
+        if (observer != null)
+        {
+            EmitPromiseObserver(observer, holder, field, trips, even, odd, fallback);
+            IL.Emit(OpCodes.Br, complete);
+            IL.MarkLabel(fallback);
+            SetStackUnknown();
+            return complete;
+        }
         if (even == null)
         {
             IL.Emit(OpCodes.Ldloc, holder);
@@ -187,6 +214,8 @@ public partial class ILEmitter
         // reader is evaluated only after that write. On a mismatch the original
         // loop can repeat this identical write to a proven plain data slot.
         if (even != null) Write(value);
+        if (even != null && body.Snapshot is { } snapshot)
+            output = PreparePromiseSnapshot(snapshot, trips, odd != null ? value : null, fallback);
         LocalBuilder? target = null;
         if (body.Comparison?.Right is Expr.Variable expected)
         {
@@ -209,6 +238,7 @@ public partial class ILEmitter
         }
         else if (odd == null)
         {
+            if (output != null) EmitPromiseSnapshot(output, trips, value, null);
             AddMatches(value, trips);
         }
         else
@@ -225,6 +255,7 @@ public partial class ILEmitter
             IL.Emit(OpCodes.Brtrue, finish);
             Write(other);
             IL.MarkLabel(finish);
+            if (output != null) EmitPromiseSnapshot(output, trips, value, other);
             if (total != null)
             {
                 var pairs = IL.DeclareLocal(_ctx.Types.Int32);
