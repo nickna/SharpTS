@@ -38,20 +38,36 @@ internal static class CompactClassStorageAnalyzer
             .ToDictionary(statement => statement.Name.Lexeme, StringComparer.Ordinal);
         if (eligibleByName.Count == 0) return [];
 
-        bool analyzeReads = (declarations.AwaitedFields.Count != 0 || declarations.HasFieldComparison) &&
+        bool analyzeReads = declarations.FieldOperations.Count != 0 &&
             !features.UsesWithEnvironment && !features.UsesAliasedGlobalEvaluator;
         // An ordinary object-backed field stays installed across assignments
         // when the program cannot delete it or redefine its descriptor. The
         // emitter still checks the actual receiver and partial initialization.
         if (analyzeReads && !features.UsesPropertyDeletion)
         {
-            foreach (var read in declarations.AwaitedFields)
+            foreach (var operation in declarations.FieldOperations)
             {
-                if (typeMap.Get(read) is TypeInfo.Promise &&
-                    typeMap.Get(read.Object) is TypeInfo.Instance { ResolvedClassType: TypeInfo.Class cls } &&
-                    eligibleByName.TryGetValue(cls.Name, out var owner) &&
-                    owner.Fields.Find(f => !f.IsStatic && !f.IsDeclare && f.Name.Lexeme == read.Name.Lexeme) is { } field)
-                    features.PromiseFieldReads[read] = (field, RequiresGuard: true);
+                var (receiver, member) = operation switch
+                {
+                    Expr.Get get => (get.Object, get.Name),
+                    Expr.Set set => (set.Object, set.Name),
+                    Expr.Call { Callee: Expr.Get method } => (method.Object, method.Name),
+                    _ => (null, null)
+                };
+                if (receiver is not (Expr.Variable or Expr.This) || member == null ||
+                    typeMap.Get(receiver) is not TypeInfo.Instance { ResolvedClassType: TypeInfo.Class cls } ||
+                    !eligibleByName.TryGetValue(cls.Name, out var owner))
+                    continue;
+                if (operation is Expr.Call)
+                {
+                    if (features.NeedsDynamicMethodLookup(member.Lexeme) ||
+                        owner.Methods.Find(m => m.Name.Lexeme == member.Lexeme) is not { } method ||
+                        PrivatePromiseFieldAnalyzer.ReturnedField(method) is not { } name)
+                        continue;
+                    member = name;
+                }
+                if (owner.Fields.Find(f => !f.IsStatic && !f.IsDeclare && f.Name.Lexeme == member.Lexeme) is { } field)
+                    features.PromiseFieldReads[operation] = (field, RequiresGuard: true);
             }
         }
 
@@ -173,22 +189,21 @@ internal static class CompactClassStorageAnalyzer
         public Dictionary<string, List<Stmt.Class>> Classes { get; } =
             new(StringComparer.Ordinal);
         public HashSet<string> ExportedNames { get; } = new(StringComparer.Ordinal);
-        public List<Expr.Get> AwaitedFields { get; } = [];
-        public bool HasFieldComparison { get; private set; }
+        public List<Expr> FieldOperations { get; } = [];
 
-        protected override void VisitBinary(Expr.Binary expression)
+        protected override void VisitFor(Stmt.For statement)
         {
-            if (!HasFieldComparison && expression.Operator.Type is TokenType.EQUAL_EQUAL_EQUAL or TokenType.BANG_EQUAL_EQUAL &&
-                expression.Right is Expr.Variable && expression.Left is Expr.Get or Expr.Call { Callee: Expr.Get } &&
-                types.Get(expression.Left) is TypeInfo.Promise)
-                HasFieldComparison = true;
-            base.VisitBinary(expression);
+            if (PromiseFieldLoop.Match(statement) is { Operation: var operation } &&
+                types.Get(operation) is TypeInfo.Promise)
+                FieldOperations.Add(operation);
+            base.VisitFor(statement);
         }
 
         protected override void VisitAwait(Expr.Await expression)
         {
-            if (expression.Expression is Expr.Get { Object: Expr.Variable or Expr.This, Optional: false } read)
-                AwaitedFields.Add(read);
+            if (expression.Expression is Expr.Get { Object: Expr.Variable or Expr.This, Optional: false } read &&
+                types.Get(read) is TypeInfo.Promise)
+                FieldOperations.Add(read);
             base.VisitAwait(expression);
         }
 

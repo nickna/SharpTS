@@ -943,13 +943,15 @@ public partial class ILEmitter
         public long? TripCount => (long?)FixedLimit - From;
     }
 
-    private LocalBuilder? GetPrivateLoopLocal(Expr.Variable variable)
+    private LocalBuilder? GetPrivateLoopLocal(Expr.Variable variable) => GetPrivateLoopLocal(variable, variable.Name);
+
+    private LocalBuilder? GetPrivateLoopLocal(Expr reference, Token token)
     {
-        string name = variable.Name.Lexeme;
+        string name = token.Lexeme;
         return !_ctx.HasLoopBodyBindingAccess(name) && !_ctx.CellBindingLocals.ContainsKey(name) &&
             !_ctx.TryGetParameter(name, out _) && !_evalVarBindings.ContainsKey(name) &&
-            _ctx.TypeMap is { } types && types.GetValueBinding(variable.Name) is { } symbol &&
-            _ctx.ClosureAnalyzer?.IsUncapturedFunctionBinding(variable, symbol, types) == true
+            _ctx.TypeMap is { } types && types.GetValueBinding(token) is { } symbol &&
+            _ctx.ClosureAnalyzer?.IsUncapturedFunctionBinding(reference, symbol, types) == true
                 ? _ctx.Locals.GetLocal(name) : null;
     }
 
@@ -1082,7 +1084,7 @@ public partial class ILEmitter
                 ?? EmitGuardedCallbackSum(f, ascending)
                 ?? EmitGuardedJsonRecordSum(f, ascending)
                 ?? EmitExposedPromiseScan(f, ascending)
-                ?? EmitPromiseFieldCount(f, ascending)
+                ?? EmitPromiseFieldLoop(f, ascending)
                 ?? EmitGuardedModularSum(f, ascending)
                 ?? EmitGuardedAtomicIncrementLoop(f, ascending)
                 ?? EmitGuardedRemainderReduction(f, ascending?.TripCount)

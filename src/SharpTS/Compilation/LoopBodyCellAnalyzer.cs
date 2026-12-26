@@ -557,7 +557,12 @@ internal sealed class LoopBodyCellAnalyzer : AstVisitorBase
         }
         Reference(expr.Name.Lexeme);
     }
-    protected override void VisitAssign(Expr.Assign expr) { Reference(expr.Name.Lexeme); base.VisitAssign(expr); }
+    protected override void VisitAssign(Expr.Assign expr)
+    {
+        if (VisibleBinding(expr.Name.Lexeme) is { } binding) _variableBindings[expr] = binding;
+        Reference(expr.Name.Lexeme);
+        base.VisitAssign(expr);
+    }
     protected override void VisitCompoundAssign(Expr.CompoundAssign expr)
     {
         if (VisibleBinding(expr.Name.Lexeme) is { } binding) _variableBindings[expr] = binding;

@@ -79,7 +79,7 @@ internal sealed class PrivatePromiseFieldAnalyzer(
 
     // Only a direct, parameterless return of an instance field is transparent.
     // The receiver and its constructor must still pass the full escape check.
-    private static Token? ReturnedField(Stmt.Function method) =>
+    internal static Token? ReturnedField(Stmt.Function method) =>
         method is { IsStatic: false, IsAsync: false, IsGenerator: false, IsDeclare: false,
             Name.Lexeme: not "constructor", Parameters: [], Body: [Stmt.Return {
                 Value: Expr.Get { Object: Expr.This, Optional: false, Defaulted: false } read }] }
