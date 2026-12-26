@@ -184,6 +184,8 @@ public sealed class RuntimeFeatureSet
     internal HashSet<string>? DeletedPropertyNames { get; set; }
     internal bool UsesPropertyDeletion => DeletedPropertyNames is not { Count: 0 };
     internal HashSet<string> AssignedMemberNames { get; } = new(StringComparer.Ordinal);
+    internal bool UsesComputedClassMemberWrites { get; set; }
+    internal bool MayAssignMethod(string name) => UsesComputedClassMemberWrites || AssignedMemberNames.Contains(name);
     internal bool UsesIndirectPropertyDefinition { get; set; }
     internal bool MayRedefineClassFields =>
         UsesDynamicPropertyDescriptors || UsesObjectIntegrityMutation || UsesIndirectPropertyDefinition;

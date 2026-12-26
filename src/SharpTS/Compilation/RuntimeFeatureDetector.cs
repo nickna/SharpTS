@@ -1385,6 +1385,8 @@ public sealed partial class RuntimeFeatureDetector
                     _set.AssignedMemberNames.Add(setIndexMember);
                     MarkGlobalPropertyMutation(si.Object, setIndexMember);
                 }
+                else if (si.Index is not Expr.Literal && CouldReplaceClassMember(si.Object))
+                    _set.UsesComputedClassMemberWrites = true;
                 if (si.Index is Expr.Literal { Value: string methodName }
                         ? CouldTargetClassMethod(si.Object, methodName)
                         : IsClassInstance(si.Object))
@@ -1502,7 +1504,11 @@ public sealed partial class RuntimeFeatureDetector
                         Object: Expr.Variable { Name.Lexeme: "Object" },
                         Name.Lexeme: "assign" or "defineProperty" or "defineProperties"
                     })
+                {
+                    if (CouldReplaceClassMember(c.Arguments[0]))
+                        _set.UsesComputedClassMemberWrites = true;
                     MarkMutationTarget(c.Arguments[0]);
+                }
                 if (c.Arguments.Count > 0 && c.Callee is Expr.Get
                     {
                         Object: Expr.Variable { Name.Lexeme: "Reflect" },
@@ -2477,6 +2483,12 @@ public sealed partial class RuntimeFeatureDetector
         if (IsRegExpPrototype(initializer))
             _regExpPrototypeAliases.Add(name);
     }
+
+    // An untyped alias can write to an instance or its prototype without
+    // identifying either the class or the overwritten method at compile time.
+    private bool CouldReplaceClassMember(Expr receiver) =>
+        receiver is Expr.Get { Name.Lexeme: "prototype" } ||
+        _typeMap?.Get(receiver) is null or TypeInfo.Instance or TypeInfo.Any or TypeInfo.Unknown;
 
     private bool CouldTargetClassMethod(Expr receiver, string methodName) =>
         _typeMap?.Get(receiver) is TypeInfo.Instance instance
