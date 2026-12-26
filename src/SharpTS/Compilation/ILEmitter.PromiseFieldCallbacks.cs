@@ -8,10 +8,10 @@ public partial class ILEmitter
 {
     // Only the callback binding and the receiver are invariant. The callback
     // can observe every store and change the value read on the next trip.
-    private void EmitPromiseFieldCallbackLoop(int parameter, Expr.Call call, Expr.Variable reader,
+    private LocalBuilder? EmitPromiseFieldCallbackLoop(int parameter, Expr.Call call, Expr.Variable reader,
         LocalBuilder holder, GuestDataField field,
         LocalBuilder trips, Expr.Variable? even, Expr.Variable? odd, FieldBuilder? invalidated,
-        LocalBuilder counter, Label fallback, Label complete)
+        LocalBuilder counter, Label fallback, Label complete, Label append)
     {
         var runtime = _ctx.Runtime!;
         var functions = runtime.FunctionValues;
@@ -22,6 +22,48 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Stloc, wrapper);
         IL.Emit(OpCodes.Ldloc, wrapper);
         IL.Emit(OpCodes.Brfalse, fallback);
+        LocalBuilder? log = null;
+        if (CanWriteArrayStorageDirectly && _ctx.PromiseObservers is { Appends.Count: > 0 } bindings)
+        {
+            // These closures have no guest effects except the append. A
+            // matching method alone cannot identify a particular capture.
+            log = IL.DeclareLocal(_ctx.Types.ListOfObject);
+            var ordinary = IL.DefineLabel();
+            // Bound generated code even for programs containing many
+            // different logging closures. Other targets use normal calls.
+            foreach (var plan in bindings.Appends.Take(4))
+            {
+                var next = IL.DefineLabel();
+                var target = IL.DeclareLocal(plan.Environment.DeclaringType!);
+                var environment = IL.DeclareLocal(plan.Environment.FieldType);
+                IL.Emit(OpCodes.Ldloc, wrapper);
+                IL.Emit(OpCodes.Call, functions.GetTarget);
+                IL.Emit(OpCodes.Isinst, target.LocalType);
+                IL.Emit(OpCodes.Stloc, target);
+                IL.Emit(OpCodes.Ldloc, target);
+                IL.Emit(OpCodes.Brfalse, next);
+                CheckMethod(plan.Invoke, bindings, next);
+                IL.Emit(OpCodes.Ldloc, target);
+                IL.Emit(OpCodes.Ldfld, plan.Environment);
+                IL.Emit(OpCodes.Stloc, environment);
+                IL.Emit(OpCodes.Ldloc, environment);
+                IL.Emit(OpCodes.Brfalse, ordinary);
+                if (plan.Initialized != null)
+                {
+                    IL.Emit(OpCodes.Ldloc, environment);
+                    IL.Emit(OpCodes.Ldfld, plan.Initialized);
+                    IL.Emit(OpCodes.Brfalse, ordinary);
+                }
+                IL.Emit(OpCodes.Ldloc, environment);
+                IL.Emit(OpCodes.Ldfld, plan.Array);
+                var dense = CheckPromiseArrayStorage(ordinary);
+                IL.Emit(OpCodes.Ldloc, dense);
+                IL.Emit(OpCodes.Stloc, log);
+                IL.Emit(OpCodes.Br, append);
+                IL.MarkLabel(next);
+            }
+            IL.MarkLabel(ordinary);
+        }
         LocalBuilder? repeatable = null;
         if (_ctx.PromiseObservers is { } known && call.Callee is Expr.Variable callee &&
             _ctx.TypeMap!.GetValueBinding(callee.Name) is { } symbol &&
@@ -89,6 +131,8 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Ldloc, prior);
         IL.Emit(OpCodes.Stsfld, functions.CurrentThisField);
         IL.EndExceptionBlock();
+        IL.Emit(OpCodes.Br, complete);
+        return log;
 
         void CheckMethod(MethodBuilder method, PromiseObserverBindings bindings, Label miss)
         {

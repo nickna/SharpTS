@@ -102,15 +102,24 @@ public partial class ILEmitter
 
     // Keep the original references in every slot. Growing a short list is
     // safe here, but a longer destination must retain its untouched suffix.
-    private void EmitPromiseSnapshot(LocalBuilder list, LocalBuilder count, LocalBuilder even, LocalBuilder? odd)
+    private void EmitPromiseSnapshot(LocalBuilder list, LocalBuilder count, LocalBuilder even, LocalBuilder? odd,
+        LocalBuilder? offset)
     {
         var ready = IL.DefineLabel();
+        if (offset == null)
+        {
+            IL.Emit(OpCodes.Ldloc, list);
+            IL.Emit(OpCodes.Callvirt, _ctx.Types.GetProperty(list.LocalType, "Count").GetMethod!);
+            IL.Emit(OpCodes.Ldloc, count);
+            IL.Emit(OpCodes.Bge, ready);
+        }
         IL.Emit(OpCodes.Ldloc, list);
-        IL.Emit(OpCodes.Callvirt, _ctx.Types.GetProperty(list.LocalType, "Count").GetMethod!);
         IL.Emit(OpCodes.Ldloc, count);
-        IL.Emit(OpCodes.Bge, ready);
-        IL.Emit(OpCodes.Ldloc, list);
-        IL.Emit(OpCodes.Ldloc, count);
+        if (offset != null)
+        {
+            IL.Emit(OpCodes.Ldloc, offset);
+            IL.Emit(OpCodes.Add);
+        }
         IL.Emit(OpCodes.Call, EmitGenerics.MakeGenericMethod(
             typeof(CollectionsMarshal).GetMethod(nameof(CollectionsMarshal.SetCount))!, typeof(object)));
         IL.MarkLabel(ready);
@@ -118,6 +127,13 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Ldloc, list);
         IL.Emit(OpCodes.Call, ObjectListAsSpan);
         IL.Emit(OpCodes.Stloc, span);
+        if (offset != null)
+        {
+            IL.Emit(OpCodes.Ldloca, span);
+            IL.Emit(OpCodes.Ldloc, offset);
+            IL.Emit(OpCodes.Call, typeof(Span<object>).GetMethod("Slice", [typeof(int)])!);
+            IL.Emit(OpCodes.Stloc, span);
+        }
         // Seed the first pair, then duplicate the completed prefix with
         // the runtime's bulk reference copy (including GC write barriers).
         // Every complete prefix is even, so a partial tail also starts even.

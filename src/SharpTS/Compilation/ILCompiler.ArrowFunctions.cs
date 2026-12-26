@@ -2189,6 +2189,10 @@ public partial class ILCompiler
 
         ctx.UseOwnedCapturedParameterStorage = true;
 
+        if (displayClass != null && sumTarget == null && environmentParamTypes is [var inputType] &&
+            inputType == _types.Object && ctx.Runtime?.FunctionValues.GetPromiseFieldCallback != null)
+            _promiseObservers.RegisterAppend(ctx, arrow, method);
+
         if (arrow.ExpressionBody != null)
         {
             ctx.NumericPromiseArithmetic = arrowReturnType == _types.Double

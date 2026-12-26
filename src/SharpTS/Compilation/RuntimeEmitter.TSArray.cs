@@ -34,7 +34,7 @@ public partial class RuntimeEmitter
         MethodInfo SparseSetItem,
         MethodInfo ListCountGetter,
         MethodInfo ListAdd,
-        MethodInfo ListRemoveAt,
+        MethodInfo ListRemoveRange,
         MethodInfo ListGetItem,
         MethodInfo ListSetItem);
 
@@ -46,12 +46,12 @@ public partial class RuntimeEmitter
         var sparseSetItem = _types.GetMethod(sparseType, "set_Item", [_types.UInt32, _types.Object])!;
         var listCountGetter = _types.GetProperty(_types.ListOfObject, "Count").GetGetMethod()!;
         var listAdd = _types.GetMethod(_types.ListOfObject, "Add", [_types.Object])!;
-        var listRemoveAt = _types.GetMethod(_types.ListOfObject, "RemoveAt", [_types.Int32])!;
+        var listRemoveRange = _types.GetMethod(_types.ListOfObject, "RemoveRange", [_types.Int32, _types.Int32])!;
         var listGetItem = _types.GetMethod(_types.ListOfObject, "get_Item", [_types.Int32])!;
         var listSetItem = _types.GetMethod(_types.ListOfObject, "set_Item", [_types.Int32, _types.Object])!;
         return new ArrayCollectionMethods(
             sparseTryGetValue, sparseCountGetter, sparseRemove, sparseSetItem,
-            listCountGetter, listAdd, listRemoveAt, listGetItem, listSetItem);
+            listCountGetter, listAdd, listRemoveRange, listGetItem, listSetItem);
     }
 
     private void EmitTSArrayClass(ModuleBuilder moduleBuilder, EmittedRuntime runtime)
@@ -2552,8 +2552,7 @@ public partial class RuntimeEmitter
         var padLoopHead = il.DefineLabel();
         var padLoopExit = il.DefineLabel();
         var truncateSparseDoneLabel = il.DefineLabel();
-        var truncateDenseLoopHead = il.DefineLabel();
-        var truncateDenseLoopExit = il.DefineLabel();
+        var denseTruncated = il.DefineLabel();
         var truncateForLoopHead = il.DefineLabel();
         var truncateForLoopBody = il.DefineLabel();
         var truncateForLoopNext = il.DefineLabel();
@@ -2789,23 +2788,26 @@ public partial class RuntimeEmitter
 
         il.MarkLabel(sparseCheckSkipLabel);
 
-        // while (_dense.Count > newLength) _dense.RemoveAt(_dense.Count - 1);
-        il.MarkLabel(truncateDenseLoopHead);
+        // Descriptor handling above established the effective length.
+        // Clear the dense suffix once, retaining the capacity for reuse.
+        // A remaining sparse tail can still put newLength above Int32.MaxValue.
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Callvirt, construction.Methods.ListCountGetter);
         il.Emit(OpCodes.Conv_I8);
         il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Ble, truncateDenseLoopExit);
+        il.Emit(OpCodes.Ble, denseTruncated);
 
         il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Conv_I4);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Callvirt, construction.Methods.ListCountGetter);
-        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Conv_I4);
         il.Emit(OpCodes.Sub);
-        il.Emit(OpCodes.Callvirt, construction.Methods.ListRemoveAt);
-        il.Emit(OpCodes.Br, truncateDenseLoopHead);
+        il.Emit(OpCodes.Callvirt, construction.Methods.ListRemoveRange);
 
-        il.MarkLabel(truncateDenseLoopExit);
+        il.MarkLabel(denseTruncated);
 
         // _length = newLength; TryCollapseSparse(); return;
         il.Emit(OpCodes.Ldarg_0);

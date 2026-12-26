@@ -205,14 +205,28 @@ public partial class ILEmitter
             }
         }
 
+        LocalBuilder? offset = null;
         if (callback >= 0)
         {
-            EmitPromiseFieldCallbackLoop(callback, body.Observer!, (Expr.Variable)reader, holder, field, trips,
-                even, odd, invalidated, range.Counter, fallback, complete);
-            IL.Emit(OpCodes.Br, complete);
-            IL.MarkLabel(fallback);
-            SetStackUnknown();
-            return complete;
+            var append = IL.DefineLabel();
+            output = EmitPromiseFieldCallbackLoop(callback, body.Observer!, (Expr.Variable)reader, holder, field,
+                trips, even, odd, invalidated, range.Counter, fallback, complete, append);
+            IL.MarkLabel(append);
+            if (output == null)
+            {
+                IL.MarkLabel(fallback);
+                SetStackUnknown();
+                return complete;
+            }
+            offset = IL.DeclareLocal(_ctx.Types.Int32);
+            IL.Emit(OpCodes.Ldloc, output);
+            IL.Emit(OpCodes.Callvirt, _ctx.Types.GetProperty(output.LocalType, "Count").GetMethod!);
+            IL.Emit(OpCodes.Stloc, offset);
+            IL.Emit(OpCodes.Ldloc, trips);
+            IL.Emit(OpCodes.Ldc_I4, 1_000_000);
+            IL.Emit(OpCodes.Ldloc, offset);
+            IL.Emit(OpCodes.Sub);
+            IL.Emit(OpCodes.Bgt, fallback);
         }
         if (observer != null)
         {
@@ -233,6 +247,14 @@ public partial class ILEmitter
         // reader is evaluated only after that write. On a mismatch the original
         // loop can repeat this identical write to a proven plain data slot.
         if (even != null) Write(value);
+        if (offset != null && odd != null)
+        {
+            // The second lexical load can throw. Publish the first entry
+            // now, then resume at index 1 on a failed second value guard.
+            IL.Emit(OpCodes.Ldloc, output!);
+            IL.Emit(OpCodes.Ldloc, value);
+            IL.Emit(OpCodes.Callvirt, _ctx.Types.GetMethod(output!.LocalType, "Add", _ctx.Types.Object));
+        }
         if (even != null && body.Snapshot is { } snapshot)
             output = PreparePromiseSnapshot(snapshot, trips, odd != null ? value : null, fallback);
         LocalBuilder? target = null;
@@ -257,7 +279,7 @@ public partial class ILEmitter
         }
         else if (odd == null)
         {
-            if (output != null) EmitPromiseSnapshot(output, trips, value, null);
+            if (output != null) EmitPromiseSnapshot(output, trips, value, null, offset);
             AddMatches(value, trips);
         }
         else
@@ -274,7 +296,7 @@ public partial class ILEmitter
             IL.Emit(OpCodes.Brtrue, finish);
             Write(other);
             IL.MarkLabel(finish);
-            if (output != null) EmitPromiseSnapshot(output, trips, value, other);
+            if (output != null) EmitPromiseSnapshot(output, trips, value, other, offset);
             if (total != null)
             {
                 var pairs = IL.DeclareLocal(_ctx.Types.Int32);
