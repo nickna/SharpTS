@@ -21,10 +21,12 @@ public sealed class ReplacedPromiseMemberTests
     [InlineData("alias[key()]")]
     [InlineData("(Holder.prototype as any)[key()]")]
     [InlineData("(Holder as any)[prototypeKey()][key()]")]
+    [InlineData("ctor[prototypeKey()][key()]")]
     [InlineData("Holder.prototype.read")]
     public void TypedCallUsesReplacementAndOriginalThis(string member)
     {
         string source = Setup + $$"""
+            const ctor: any = Holder;
             function key() { return "read"; }
             function prototypeKey() { return "prototype"; }
             function count(n: number) {
@@ -46,6 +48,7 @@ public sealed class ReplacedPromiseMemberTests
     [InlineData("Object.assign(alias, { read: replacement });")]
     [InlineData("const copy = Object.assign; copy(alias, { read: replacement });")]
     [InlineData("const copy = Object[operation()]; copy(alias, { read: replacement });")]
+    [InlineData("const obj: any = Object; obj[operation()](alias, { read: replacement });")]
     [InlineData("alias.read &&= replacement;")]
     [InlineData("alias[key()] &&= replacement;")]
     [InlineData("Object.defineProperty(alias, key(), { value: replacement, configurable: true });")]

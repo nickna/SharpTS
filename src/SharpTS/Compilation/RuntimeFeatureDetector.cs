@@ -76,6 +76,8 @@ public sealed partial class RuntimeFeatureDetector
     private bool _hasPossibleGlobalObjectSource;
     private bool _readsBufferBacking;
     private bool _hasComputedIntlCandidate;
+    private bool _hasOpaqueMemberRead;
+    private bool _hasEscapedDescriptorOwner;
 
     public RuntimeFeatureDetector() : this(nativeClassBodiesOnly: false) { }
 
@@ -179,6 +181,14 @@ public sealed partial class RuntimeFeatureDetector
         CollectCanonicalCompactRecordShapes(statements);
         foreach (var stmt in statements)
             VisitStmt(stmt);
+        // An unknown indexed read alone (e.g. a dictionary lookup) says
+        // nothing about writes. Combine the two facts after visiting all
+        // statements so it does not matter in which order aliases appear.
+        if (_hasOpaqueMemberRead)
+        {
+            if (_hasEscapedDescriptorOwner) _set.UsesComputedClassMemberWrites = true;
+            if (_set.UsesComputedClassMemberWrites) _set.UsesClassPrototypeMutation = true;
+        }
         if (!_set.UsesIntl && _hasPossibleGlobalObjectSource && _hasComputedIntlCandidate)
         {
             // Resolve global receivers and captured aliases using binding identities.
@@ -1082,6 +1092,8 @@ public sealed partial class RuntimeFeatureDetector
                 _set.UsesNewTarget = true;
                 break;
             case Expr.Variable v:
+                if (_constructorReceiverReads == 0 && v.Name.Lexeme is "Object" or "Reflect")
+                    _hasEscapedDescriptorOwner = true;
                 if (_constructorReceiverReads == 0 && IsDateConstructor(v))
                     _set.UsesDateConstructorMutation = true;
                 if (_constructorReceiverReads == 0 && (IsPromiseConstructor(v) || IsReflectObject(v)))
@@ -1316,10 +1328,19 @@ public sealed partial class RuntimeFeatureDetector
                     _set.UsesPromisePrototypeMutation = true;
                 // Opaque keys can select a constructor or descriptor mutator.
                 _set.UsesObjectDefinitionRuntime = true;
-                if (gi.Index is Expr.Literal { Value: "prototype" or "__proto__" or "setPrototypeOf" } ||
-                    gi.Index is not Expr.Literal &&
-                    _typeMap?.Get(ExpressionUnwrapper.Unwrap(gi.Object)) is TypeInfo.Class or TypeInfo.MutableClass)
+                if (gi.Index is Expr.Literal { Value: "prototype" or "__proto__" or "setPrototypeOf" })
                     _set.UsesClassPrototypeMutation = true;
+                else if (gi.Index is not Expr.Literal &&
+                    _typeMap?.Get(gi.Index) is not (TypeInfo.NumberLiteral or TypeInfo.Primitive { Type: TokenType.TYPE_NUMBER }))
+                {
+                    // A computed key can expose a prototype or extract a method
+                    // writer such as Object.assign through an untyped alias.
+                    var owner = _typeMap?.Get(ExpressionUnwrapper.Unwrap(gi.Object));
+                    if (owner is TypeInfo.Class or TypeInfo.MutableClass)
+                        _set.UsesClassPrototypeMutation = true;
+                    if (owner is null or TypeInfo.Any or TypeInfo.Unknown)
+                        _hasOpaqueMemberRead = true;
+                }
                 if (gi.Index is Expr.Literal { Value: string arrayMember }
                         ? IsArrayMethodValueName(arrayMember)
                         : gi.Index is not Expr.Literal)
@@ -2491,7 +2512,8 @@ public sealed partial class RuntimeFeatureDetector
             _set.AssignedMemberNames.Add(name);
             MarkGlobalPropertyMutation(receiver, name);
         }
-        else if (index is not Expr.Literal && _typeMap?.Get(receiver) is not (TypeInfo.Array or TypeInfo.Tuple))
+        else if (index is not Expr.Literal &&
+            _typeMap?.Get(receiver) is not (TypeInfo.Array or TypeInfo.Tuple or TypeInfo.TypedArray))
             _set.UsesComputedClassMemberWrites = true;
     }
 
