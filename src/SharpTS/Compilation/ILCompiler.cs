@@ -2253,6 +2253,9 @@ public partial class ILCompiler
 
         RegisterLiftableBlockScopedVars(statements, key, modulePath, declaredNameCounts, ref moduleVars, ref moduleFields);
         RegisterPromiseArrayBindings(statements, moduleFields);
+        if (!_hosted && !_nativeAotProjectOutput && !EmitDebugSymbols && moduleFields != null &&
+            _runtime is { Promise: not null, Vm: null })
+            _promiseObservers.Register(statements, _typeMap, _stableSelfCallFunctions, moduleFields);
 
         static TValue GetOrCreate<TValue>(Dictionary<string, TValue> dict, string k)
             where TValue : new()
