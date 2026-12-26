@@ -3501,7 +3501,7 @@ public abstract partial class ExpressionEmitterBase : IEmitterContext
         EmitDynamicPropertyReadFromStack(read);
     }
 
-    protected void EmitDynamicPropertyReadFromStack(Expr.Get g)
+    protected virtual void EmitDynamicPropertyReadFromStack(Expr.Get g)
     {
         if (g.Optional)
         {

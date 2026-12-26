@@ -28,7 +28,8 @@ public sealed class RuntimeFeatureSet
     internal Dictionary<Stmt.Const, ProjectedRecordListPlan> ProjectedRecordLists { get; } = new(ReferenceEqualityComparer.Instance);
     internal Dictionary<Expr.Call, TypeSystem.ObjectConsumerInfo> IndexedObjectConsumers { get; } = new(ReferenceEqualityComparer.Instance);
     internal Dictionary<Expr.Call, List<Expr>> NumericRestSpreadArguments { get; } = new(ReferenceEqualityComparer.Instance);
-    internal Dictionary<Expr.Get, Stmt.Field> PrivatePromiseFieldReads { get; } = new(ReferenceEqualityComparer.Instance);
+    internal Dictionary<Expr.Get, (Stmt.Field Source, bool RequiresGuard)> PromiseFieldReads { get; } =
+        new(ReferenceEqualityComparer.Instance);
     /// <summary>
     /// Closed record shapes reachable from a direct, one-argument
     /// <c>JSON.stringify</c> call. Object-literal emission uses this allow-list
@@ -177,6 +178,15 @@ public sealed class RuntimeFeatureSet
     // Object/Reflect descriptor APIs can install indexed accessors on arrays.
     // Such programs must not use backing-list-only indexed-read fast paths.
     public bool UsesDynamicPropertyDescriptors { get; set; } = true;
+    // Null means that a computed key or an indirect operation can remove
+    // any field. Named deletes need not affect unrelated class layouts.
+    internal HashSet<string>? DeletedPropertyNames { get; set; }
+    internal bool UsesPropertyDeletion => DeletedPropertyNames is not { Count: 0 };
+    internal bool UsesIndirectPropertyDefinition { get; set; }
+    internal bool MayReplaceClassField(string? name = null) => UsesUserClasses &&
+        (UsesDynamicPropertyDescriptors || UsesObjectIntegrityMutation || UsesIndirectPropertyDefinition ||
+         (name == null ? UsesPropertyDeletion : DeletedPropertyNames?.Contains(name) != false));
+
     // Object.freeze/seal/preventExtensions (or an opaque route to those intrinsics)
     // can populate the emitted runtime's object-integrity tables. Direct typed
     // class setters may omit that table probe only while this is false.

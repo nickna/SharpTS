@@ -6,10 +6,12 @@ namespace SharpTS.Compilation;
 
 public abstract partial class AsyncFunctionMoveNextEmitter
 {
-    protected override void EmitDynamicPropertyRead(Expr.Get read)
+    protected override void EmitDynamicPropertyReadFromStack(Expr.Get read)
     {
+        var invalidated = Ctx.Runtime?.GuestOwnProperties?.InvalidatedFieldReads;
         if (Ctx.RuntimeFeatures is not { } features || Ctx.StaticDirectEvalStatements is { Count: > 0 } ||
-            !features.PrivatePromiseFieldReads.TryGetValue(read, out var source) ||
+            !features.PromiseFieldReads.TryGetValue(read, out var plan) ||
+            (plan.RequiresGuard && invalidated == null) ||
             Ctx.TypeMap?.Get(read.Object) is not TypeInfo.Instance instance ||
             Ctx.TypeMapper.IsDynamicClassInstance(instance) ||
             instance.ResolvedClassType is not TypeInfo.Class cls ||
@@ -17,22 +19,26 @@ public abstract partial class AsyncFunctionMoveNextEmitter
             owner.IsGenericType || Ctx.ClassRegistry is not { } registry ||
             registry.NativeOwnProperties?.ContainsOwner(owner) == true ||
             !registry.TryGetOwnGuestDataField(owner, read.Name.Lexeme, out var field) ||
-            !ReferenceEquals(field.Source, source) || field.NativeType != Types.Object || field.NativeGetter == null ||
+            !ReferenceEquals(field.Source, plan.Source) || field.NativeType != Types.Object || field.NativeGetter == null ||
             registry.HasOwnGuestAccessorBarrier(owner, read.Name.Lexeme))
         {
-            base.EmitDynamicPropertyRead(read);
+            base.EmitDynamicPropertyReadFromStack(read);
             return;
         }
 
         // Load the current value on every visit, including after suspension.
         // Keep the original receiver for a failed guard (e.g. an early call
         // before initialization) so normal nullish/TDZ checks still apply.
-        EmitExpression(read.Object);
-        EnsureBoxed();
         var saved = IL.DeclareLocal(Types.Object);
         var fallback = IL.DefineLabel();
         var done = IL.DefineLabel();
         IL.Emit(OpCodes.Stloc, saved);
+        if (plan.RequiresGuard)
+        {
+            IL.Emit(OpCodes.Volatile);
+            IL.Emit(OpCodes.Ldsfld, invalidated!);
+            IL.Emit(OpCodes.Brtrue, fallback);
+        }
         IL.Emit(OpCodes.Ldloc, saved);
         IL.Emit(OpCodes.Brfalse, fallback);
         IL.Emit(OpCodes.Ldloc, saved);
@@ -43,10 +49,18 @@ public abstract partial class AsyncFunctionMoveNextEmitter
         IL.Emit(OpCodes.Ldloc, saved);
         IL.Emit(OpCodes.Castclass, owner);
         IL.Emit(OpCodes.Callvirt, field.NativeGetter);
-        IL.Emit(OpCodes.Br, done);
+        if (plan.RequiresGuard)
+        {
+            // A constructor can expose 'this' before the initializer has run.
+            // CLR null cannot distinguish an absent field from an assigned null.
+            IL.Emit(OpCodes.Dup);
+            IL.Emit(OpCodes.Brtrue, done);
+            IL.Emit(OpCodes.Pop);
+        }
+        else IL.Emit(OpCodes.Br, done);
         IL.MarkLabel(fallback);
         IL.Emit(OpCodes.Ldloc, saved);
-        EmitDynamicPropertyReadFromStack(read);
+        base.EmitDynamicPropertyReadFromStack(read);
         IL.MarkLabel(done);
     }
 }

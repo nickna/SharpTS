@@ -32,16 +32,38 @@ internal static class CompactClassStorageAnalyzer
         var eligibleByName = declarations.Classes
             .Where(pair => pair.Value.Count == 1)
             .Select(pair => pair.Value[0])
-            .Where(IsLayoutCandidate)
+            .Where(HasSimpleShape)
             .Where(statement => !typeMapper.IsDynamicClassInstance(typeMap.GetClassType(statement)))
             .Where(statement => !declarations.ExportedNames.Contains(statement.Name.Lexeme))
             .ToDictionary(statement => statement.Name.Lexeme, StringComparer.Ordinal);
-        if (eligibleByName.Count == 0)
-            return [];
+        if (eligibleByName.Count == 0) return [];
 
-        // Reuse the class-shape checks without broadening compact storage to
-        // captured objects. Only programs awaiting fields need the extra pass.
-        if (declarations.AwaitsField && !features.UsesWithEnvironment && !features.UsesAliasedGlobalEvaluator)
+        bool analyzeAwaits = declarations.AwaitedFields.Count != 0 &&
+            !features.UsesWithEnvironment && !features.UsesAliasedGlobalEvaluator;
+        // An ordinary object-backed field stays installed across assignments
+        // when the program cannot delete it or redefine its descriptor. The
+        // emitter still checks the actual receiver and partial initialization.
+        if (analyzeAwaits && !features.UsesPropertyDeletion)
+        {
+            foreach (var read in declarations.AwaitedFields)
+            {
+                if (typeMap.Get(read) is TypeInfo.Promise &&
+                    typeMap.Get(read.Object) is TypeInfo.Instance { ResolvedClassType: TypeInfo.Class cls } &&
+                    eligibleByName.TryGetValue(cls.Name, out var owner) &&
+                    owner.Fields.Find(f => !f.IsStatic && !f.IsDeclare && f.Name.Lexeme == read.Name.Lexeme) is { } field)
+                    features.PromiseFieldReads[read] = (field, RequiresGuard: true);
+            }
+        }
+
+        // Compact storage and private binding proofs require the stronger
+        // guarantee that no initializer or method can leak the receiver.
+        foreach (var (name, owner) in eligibleByName)
+            if (!HasSafeReceiverUse(owner)) eligibleByName.Remove(name);
+        if (eligibleByName.Count == 0) return [];
+
+        // A private binding also allows alias reads and can remain safe in
+        // programs that delete unrelated properties.
+        if (analyzeAwaits)
             PrivatePromiseFieldAnalyzer.Analyze(program, typeMap, features, eligibleByName, declarations.ExportedNames);
 
         var visitor = new UsageVisitor(typeMap, eligibleByName);
@@ -58,11 +80,16 @@ internal static class CompactClassStorageAnalyzer
         return new HashSet<Stmt.Class>(
             eligibleByName.Values
                 .Where(statement => visitor.AllocationCounts.GetValueOrDefault(statement) > 0)
-                .Where(statement => !visitor.UnsafeClasses.Contains(statement)),
+                .Where(statement => !visitor.UnsafeClasses.Contains(statement))
+                // A delete can run through an earlier closure, a static block
+                // or another class's initializer outside the local-use walk.
+                // Keep the own-property ledger for potentially affected fields.
+                .Where(statement => !statement.Fields.Any(field =>
+                    !field.IsStatic && features.MayReplaceClassField(field.Name.Lexeme))),
             ReferenceEqualityComparer.Instance);
     }
 
-    private static bool IsLayoutCandidate(Stmt.Class statement) =>
+    private static bool HasSimpleShape(Stmt.Class statement) =>
         statement.SuperclassExpr is null
         && !ILCompiler.ClassConstructorMayReplace(statement.Methods)
         && statement.TypeParams is null or { Count: 0 }
@@ -79,8 +106,7 @@ internal static class CompactClassStorageAnalyzer
             && (method.Decorators is null or { Count: 0 }))
         && (statement.Accessors?.All(accessor =>
             accessor.ComputedKey is null
-            && (accessor.Decorators is null or { Count: 0 })) ?? true)
-        && HasSafeReceiverUse(statement);
+            && (accessor.Decorators is null or { Count: 0 })) ?? true);
 
     private static bool HasSafeReceiverUse(Stmt.Class statement)
     {
@@ -147,12 +173,12 @@ internal static class CompactClassStorageAnalyzer
         public Dictionary<string, List<Stmt.Class>> Classes { get; } =
             new(StringComparer.Ordinal);
         public HashSet<string> ExportedNames { get; } = new(StringComparer.Ordinal);
-        public bool AwaitsField { get; private set; }
+        public List<Expr.Get> AwaitedFields { get; } = [];
 
         protected override void VisitAwait(Expr.Await expression)
         {
-            if (expression.Expression is Expr.Get { Object: Expr.Variable, Optional: false })
-                AwaitsField = true;
+            if (expression.Expression is Expr.Get { Object: Expr.Variable or Expr.This, Optional: false } read)
+                AwaitedFields.Add(read);
             base.VisitAwait(expression);
         }
 

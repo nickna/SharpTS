@@ -45,6 +45,9 @@ public partial class RuntimeEmitter
 
         var operations = EmitTypeDefinitions.DefineType(module, "$GuestOwnPropertyState",
             TypeAttributes.NotPublic | TypeAttributes.Abstract | TypeAttributes.Sealed, _types.Object);
+        var invalidated = _features.MayReplaceClassField() || _features.PromiseFieldReads.Values.Any(read => read.RequiresGuard)
+            ? operations.DefineField("InvalidatedFieldReads", _types.Boolean, FieldAttributes.Assembly | FieldAttributes.Static)
+            : null;
         MethodBuilder Operation(string name, Type result, params Type[] parameters) => operations.DefineMethod(name,
             MethodAttributes.Assembly | MethodAttributes.Static, result, parameters);
         var commitDefinition = Operation("CommitDefinition", _types.Void, _types.Object, _types.Object, _types.Object, _types.Boolean);
@@ -132,7 +135,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.DictionaryObjectObject, "TryGetValue", _types.Object, _types.Object.MakeByRefType())); il.Emit(OpCodes.Pop);
         il.MarkLabel(activeDone); il.Emit(OpCodes.Ldloc, identity); il.Emit(OpCodes.Ret);
         return new(contract, descriptor, keys, prototype, isReceiver, descriptorType, _types.Object, _types.ListOfObject, _types.Boolean,
-            state, operations, declarations, order, getState);
+            state, operations, declarations, order, getState) { InvalidatedFieldReads = invalidated };
     }
 
     private void EmitGuestOwnPropertySnapshot(EmittedGuestOwnPropertyRuntime runtime, MethodInfo normalize)
