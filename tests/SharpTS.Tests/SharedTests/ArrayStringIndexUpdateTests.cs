@@ -5,6 +5,47 @@ namespace SharpTS.Tests.SharedTests;
 
 public sealed class ArrayStringIndexUpdateTests
 {
+    [Theory, ModeData]
+    public void LengthWritesKeepElementIdentityAndEvaluateComputedKeysOnce(ExecutionMode mode)
+    {
+        const string source = """
+            const p = Promise.resolve(1);
+            const log: Promise<number>[] = [p];
+            log["length"] = 0;
+            console.log(log.length);
+            log["0"] = p;
+            const key = "length";
+            const size: number = log[key] += 1;
+            console.log(size, log[0] === p, 1 in log);
+            function lengthKey(): "length" { console.log("key"); return key; }
+            log[lengthKey()] = 0;
+            const grown: number = log["length"] ||= 2;
+            console.log(grown, log.length, 0 in log);
+            """;
+        Assert.Equal("0\n2 true false\nkey\n2 2 false\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void PrimitiveLocalsKeepNamedPropertySemantics(ExecutionMode mode)
+    {
+        const string source = """
+            function read() {
+                const flags: boolean[] = [];
+                flags.push(true);
+                return flags["length"];
+            }
+            function truncate() {
+                const values: number[] = [];
+                values.push(7);
+                const key = "length";
+                values[key] = 0;
+                return values.length;
+            }
+            console.log(read(), truncate());
+            """;
+        Assert.Equal("1 0\n", TestHarness.Run(source, mode));
+    }
+
     [Theory]
     [InlineData(ExecutionMode.Interpreted)]
     [InlineData(ExecutionMode.Compiled)]

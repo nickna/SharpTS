@@ -238,11 +238,9 @@ public static class ArrayLocalPromotionAnalyzer
 
         protected override void VisitGetIndex(Expr.GetIndex expr)
         {
-            if (expr.Object is Expr.Variable queueIndex && !IsNumberExpression(expr.Index))
-                QueueIncompatible.Add((_scope, queueIndex.Name.Lexeme));
-            // `x[i]` read — permitted when receiver is a bare variable. Record the
-            // element kind and visit only the index (NOT the receiver variable).
-            if (expr.Object is Expr.Variable v && !expr.Optional)
+            // Promoted lists only implement numeric element access. A computed
+            // property such as x["length"] needs the ordinary array receiver.
+            if (expr.Object is Expr.Variable v && !expr.Optional && IsNumberExpression(expr.Index))
                 NotePermittedReceiver(v);
             else
                 Visit(expr.Object);
@@ -251,8 +249,8 @@ public static class ArrayLocalPromotionAnalyzer
 
         protected override void VisitSetIndex(Expr.SetIndex expr)
         {
-            // `x[i] = v` write — permitted receiver; visit index and value only.
-            if (expr.Object is Expr.Variable v)
+            // Only numeric element writes can use the typed list setter.
+            if (expr.Object is Expr.Variable v && IsNumberExpression(expr.Index))
             {
                 // Only bounded literal writes are admitted by the initial queue
                 // representation. Other writes retain the existing array lowering.
