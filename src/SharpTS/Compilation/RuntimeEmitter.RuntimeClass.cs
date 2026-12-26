@@ -1599,6 +1599,7 @@ public partial class RuntimeEmitter
                 runtime.Reflect.Assignment,
                 runtime.ReflectedMethods.FindMethod,
                 runtime.SymbolAccessors,
+                runtime.NumericCoercion.ToNumber,
                 runtime.FunctionValues.Type,
                 runtime.Sentinels.UndefinedType,
                 NativeProxyRejection: runtime.ReflectedMethods.NativeProxyRejection,
