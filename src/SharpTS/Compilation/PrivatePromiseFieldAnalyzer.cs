@@ -15,7 +15,7 @@ internal sealed class PrivatePromiseFieldAnalyzer(
         public Stmt.Class Owner { get; } = owner;
         public BindingSymbol Constructor { get; } = constructor;
         public HashSet<Token> Uses { get; } = new(ReferenceEqualityComparer.Instance) { name };
-        public Dictionary<Expr.Get, Stmt.Field> Reads { get; } = new(ReferenceEqualityComparer.Instance);
+        public Dictionary<Expr, Stmt.Field> Reads { get; } = new(ReferenceEqualityComparer.Instance);
     }
 
     private readonly Dictionary<BindingSymbol, Receiver> _instances = [];
@@ -70,11 +70,20 @@ internal sealed class PrivatePromiseFieldAnalyzer(
     // Do not let the constructor or an initializer publish 'this' indirectly,
     // including through a computed callee or a nested class expression.
     private static bool IsSimpleConstruction(Stmt.Class owner) =>
-        owner.Methods.Count == 0 && owner.Accessors is not { Count: > 0 } &&
+        owner.Methods.TrueForAll(method => ReturnedField(method) != null) &&
+        owner.Accessors is not { Count: > 0 } &&
         owner.StaticInitializers is not { Count: > 0 } &&
         owner.Fields.TrueForAll(f => f.Initializer is null or Expr.Variable or Expr.Literal ||
             f.Initializer is Expr.Call { Callee: Expr.Get { Object: Expr.Variable }, Arguments: var args } &&
             args.TrueForAll(a => a is Expr.Variable or Expr.Literal));
+
+    // Only a direct, parameterless return of an instance field is transparent.
+    // The receiver and its constructor must still pass the full escape check.
+    private static Token? ReturnedField(Stmt.Function method) =>
+        method is { IsStatic: false, IsAsync: false, IsGenerator: false, IsDeclare: false,
+            Name.Lexeme: not "constructor", Parameters: [], Body: [Stmt.Return {
+                Value: Expr.Get { Object: Expr.This, Optional: false, Defaulted: false } read }] }
+            ? read.Name : null;
 
     protected override void VisitAwait(Expr.Await expr)
     {
@@ -105,9 +114,16 @@ internal sealed class PrivatePromiseFieldAnalyzer(
     {
         if (expr is Expr.Get { Optional: false } read && types.Get(read) is TypeInfo.Promise)
             Track(read.Object, read.Name, read);
+        else if (expr is Expr.Call { Optional: false, Arguments: [], Callee: Expr.Get {
+                     Optional: false, Object: Expr.Variable receiver } callee } &&
+                 types.Get(expr) is TypeInfo.Promise && types.GetValueBinding(receiver.Name) is { } binding &&
+                 _instances.TryGetValue(binding, out var instance) &&
+                 instance.Owner.Methods.Find(m => m.Name.Lexeme == callee.Name.Lexeme) is { } method &&
+                 ReturnedField(method) is { } name)
+            Track(receiver, name, expr);
     }
 
-    private void Track(Expr obj, Token name, Expr.Get? read)
+    private void Track(Expr obj, Token name, Expr? read)
     {
         if (obj is not Expr.Variable receiver || types.GetValueBinding(receiver.Name) is not { } binding ||
             !_instances.TryGetValue(binding, out var instance) ||

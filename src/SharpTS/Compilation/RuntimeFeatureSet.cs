@@ -28,7 +28,8 @@ public sealed class RuntimeFeatureSet
     internal Dictionary<Stmt.Const, ProjectedRecordListPlan> ProjectedRecordLists { get; } = new(ReferenceEqualityComparer.Instance);
     internal Dictionary<Expr.Call, TypeSystem.ObjectConsumerInfo> IndexedObjectConsumers { get; } = new(ReferenceEqualityComparer.Instance);
     internal Dictionary<Expr.Call, List<Expr>> NumericRestSpreadArguments { get; } = new(ReferenceEqualityComparer.Instance);
-    internal Dictionary<Expr.Get, (Stmt.Field Source, bool RequiresGuard)> PromiseFieldReads { get; } =
+    // The key is a field access or a proven transparent field-returning call.
+    internal Dictionary<Expr, (Stmt.Field Source, bool RequiresGuard)> PromiseFieldReads { get; } =
         new(ReferenceEqualityComparer.Instance);
     /// <summary>
     /// Closed record shapes reachable from a direct, one-argument
@@ -182,10 +183,12 @@ public sealed class RuntimeFeatureSet
     // any field. Named deletes need not affect unrelated class layouts.
     internal HashSet<string>? DeletedPropertyNames { get; set; }
     internal bool UsesPropertyDeletion => DeletedPropertyNames is not { Count: 0 };
+    internal HashSet<string> AssignedMemberNames { get; } = new(StringComparer.Ordinal);
     internal bool UsesIndirectPropertyDefinition { get; set; }
+    internal bool MayRedefineClassFields =>
+        UsesDynamicPropertyDescriptors || UsesObjectIntegrityMutation || UsesIndirectPropertyDefinition;
     internal bool MayReplaceClassField(string? name = null) => UsesUserClasses &&
-        (UsesDynamicPropertyDescriptors || UsesObjectIntegrityMutation || UsesIndirectPropertyDefinition ||
-         (name == null ? UsesPropertyDeletion : DeletedPropertyNames?.Contains(name) != false));
+        (MayRedefineClassFields || (name == null ? UsesPropertyDeletion : DeletedPropertyNames?.Contains(name) != false));
 
     // Object.freeze/seal/preventExtensions (or an opaque route to those intrinsics)
     // can populate the emitted runtime's object-integrity tables. Direct typed
