@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using System.Reflection.Emit;
 
@@ -7,6 +8,7 @@ public partial class RuntimeEmitter
 {
     // Depths 0..2 are expanded. Keep their ancestors in a stack local and
     // allocate the reference-number table only when a back edge is found.
+    [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicFields)]
     private static readonly Type InspectionPathType =
         typeof(ValueTuple<object, object, object, Dictionary<object, string>>);
 
