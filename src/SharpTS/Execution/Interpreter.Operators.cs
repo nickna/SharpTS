@@ -1083,7 +1083,7 @@ public partial class Interpreter
             return "[object Arguments]";
         if (value is SharpTSArray array)
             return ArrayBuiltIns.ToJsString(this, array);
-        if (value is ISharpTSCallable or SharpTSGlobalThis or SharpTSRegExp or SharpTSInstance)
+        if (value is ISharpTSCallable or SharpTSGlobalThis or SharpTSRegExp or SharpTSInstance or SharpTSPromise)
         {
             var primitive = TryCallExoticToPrimitive(value, PrimitiveHint.String, out var exotic)
                 ? exotic : OrdinaryToPrimitiveObject(value, PrimitiveHint.String);

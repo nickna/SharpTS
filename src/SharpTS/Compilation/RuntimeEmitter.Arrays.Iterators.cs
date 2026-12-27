@@ -67,30 +67,41 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Stloc, rcvrLocal);
         il.MarkLabel(haveReceiver);
 
-        var isLazyTrue = il.DefineLabel();
-        var doneLabel = il.DefineLabel();
         il.Emit(OpCodes.Ldloc, rcvrLocal);
-        il.Emit(OpCodes.Isinst, _types.DictionaryStringObject);
-        il.Emit(OpCodes.Brtrue, isLazyTrue);
-        il.Emit(OpCodes.Ldloc, rcvrLocal);
-        il.Emit(OpCodes.Isinst, runtime.ObjectStorage.Type);
-        il.Emit(OpCodes.Brtrue, isLazyTrue);
-        il.Emit(OpCodes.Ldloc, rcvrLocal);
-        il.Emit(OpCodes.Isinst, runtime.Records.MarkerInterface);
-        il.Emit(OpCodes.Brtrue, isLazyTrue);
-        il.Emit(OpCodes.Ldloc, rcvrLocal);
-        il.Emit(OpCodes.Isinst, runtime.ArrayStorage.Type);
-        il.Emit(OpCodes.Brtrue, isLazyTrue);
-        il.Emit(OpCodes.Ldloc, rcvrLocal);
-        il.Emit(OpCodes.Isinst, _types.ListOfObject);
-        il.Emit(OpCodes.Brtrue, isLazyTrue);
-        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Call, runtime.ArrayOperations.UsesLiveElements);
         il.Emit(OpCodes.Stloc, isLazyLocal);
-        il.Emit(OpCodes.Br, doneLabel);
-        il.MarkLabel(isLazyTrue);
-        il.Emit(OpCodes.Ldc_I4_1);
-        il.Emit(OpCodes.Stloc, isLazyLocal);
-        il.MarkLabel(doneLabel);
+    }
+
+    // These checks run once per array operation. Share their emitted IL
+    // across the iterator, search and mutation helpers.
+    private void EmitArrayMethodGuards(TypeBuilder type, EmittedRuntime runtime)
+    {
+        runtime.ArrayOperations.UsesLiveElements = TypeTest("UsesLiveElements",
+            [_types.ListOfObject, _types.DictionaryStringObject, runtime.ObjectStorage.Type, runtime.Records.MarkerInterface]);
+        runtime.ArrayOperations.IsArrayCallback = TypeTest("IsArrayCallback",
+            [runtime.FunctionPrototypes.Type, runtime.FunctionValues.Type, runtime.FunctionBindings.BoundType,
+             runtime.FunctionBindings.BindType, runtime.FunctionBindings.CallType, runtime.FunctionBindings.ApplyType,
+             _types.Type]);
+
+        MethodBuilder TypeTest(string name, Type[] types)
+        {
+            var method = type.DefineMethod(name, MethodAttributes.Private | MethodAttributes.Static,
+                _types.Boolean, [_types.Object]);
+            var il = method.GetILGenerator();
+            var match = il.DefineLabel();
+            foreach (var candidate in types)
+            {
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Isinst, candidate);
+                il.Emit(OpCodes.Brtrue_S, match);
+            }
+            il.Emit(OpCodes.Ldc_I4_0);
+            il.Emit(OpCodes.Ret);
+            il.MarkLabel(match);
+            il.Emit(OpCodes.Ldc_I4_1);
+            il.Emit(OpCodes.Ret);
+            return method;
+        }
     }
 
     /// <summary>
@@ -153,35 +164,9 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Isinst, runtime.Sentinels.UndefinedType);
         il.Emit(OpCodes.Brtrue, allowUndefined ? okLabel : throwLabel);
 
-        // Positive callable check: $TSFunction / $BoundTSFunction / Function*
-        // wrappers pass; anything else (bool, double, string, dict, list, …)
-        // throws TypeError. ECMA-262 IsCallable returns true only for
-        // function-like values; tests like `arr.every(true)` rely on the throw.
         il.Emit(loadOp);
-        il.Emit(OpCodes.Isinst, runtime.FunctionPrototypes.Type);
+        il.Emit(OpCodes.Call, runtime.ArrayOperations.IsArrayCallback);
         il.Emit(OpCodes.Brtrue, okLabel);
-        il.Emit(loadOp);
-        il.Emit(OpCodes.Isinst, runtime.FunctionValues.Type);
-        il.Emit(OpCodes.Brtrue, okLabel);
-        il.Emit(loadOp);
-        il.Emit(OpCodes.Isinst, runtime.FunctionBindings.BoundType);
-        il.Emit(OpCodes.Brtrue, okLabel);
-        il.Emit(loadOp);
-        il.Emit(OpCodes.Isinst, runtime.FunctionBindings.BindType);
-        il.Emit(OpCodes.Brtrue, okLabel);
-        il.Emit(loadOp);
-        il.Emit(OpCodes.Isinst, runtime.FunctionBindings.CallType);
-        il.Emit(OpCodes.Brtrue, okLabel);
-        il.Emit(loadOp);
-        il.Emit(OpCodes.Isinst, runtime.FunctionBindings.ApplyType);
-        il.Emit(OpCodes.Brtrue, okLabel);
-        // Built-in constructors are represented by System.Type and InvokeValue
-        // supports their call form (String, Number, Object, Array, ...).
-        il.Emit(loadOp);
-        il.Emit(OpCodes.Isinst, _types.Type);
-        il.Emit(OpCodes.Brtrue, okLabel);
-        // Default: not a recognized function-like → throw.
-        il.Emit(OpCodes.Br, throwLabel);
 
         il.MarkLabel(throwLabel);
         // Build a real $TypeError instance + wrap in .NET Exception via CreateException
@@ -397,7 +382,12 @@ public partial class RuntimeEmitter
         else
             EmitLoadElementUnholed(il, indexLocal, runtime, isLazyLocal);
         il.Emit(OpCodes.Stelem_Ref);
+        EmitInvokeArrayCallbackAtIndex(il, runtime, argsLocal, indexLocal, skipIndexBoxLocal);
+    }
 
+    private void EmitInvokeArrayCallbackAtIndex(ILGenerator il, EmittedRuntime runtime,
+        LocalBuilder argsLocal, LocalBuilder indexLocal, LocalBuilder skipIndexBoxLocal)
+    {
         // args[1] = (double)i — but skip the box+store entirely when the
         // callback is a unary arrow (skipIndexBoxLocal=true). The args[1]
         // slot stays at whatever it was last (or null on first iter), but
@@ -426,7 +416,136 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Call, runtime.Invocation.Method);
     }
 
-    private void EmitArrayMap(TypeBuilder typeBuilder, EmittedRuntime runtime)
+    // Prototype calls can supply a dense length placeholder as arg0. Check
+    // the original receiver, which also becomes the callback's third argument.
+    private void EmitSparseIterationDispatch(ILGenerator il, EmittedRuntime runtime,
+        MethodBuilder? sparseIteration, bool map, LocalBuilder? receiver = null)
+    {
+        if (sparseIteration == null) return;
+        var storage = runtime.ArrayStorage;
+        var dense = il.DefineLabel();
+        var array = il.DeclareLocal(storage.Type);
+        var length = il.DeclareLocal(_types.Int64);
+        if (receiver == null) il.Emit(OpCodes.Ldarg_0);
+        else il.Emit(OpCodes.Ldloc, receiver);
+        il.Emit(OpCodes.Isinst, storage.Type);
+        il.Emit(OpCodes.Stloc, array);
+        il.Emit(OpCodes.Ldloc, array);
+        il.Emit(OpCodes.Brfalse, dense);
+        il.Emit(OpCodes.Ldloc, array);
+        il.Emit(OpCodes.Callvirt, storage.NonListLength);
+        il.Emit(OpCodes.Stloc, length);
+        il.Emit(OpCodes.Ldloc, length);
+        il.Emit(OpCodes.Brfalse, dense);
+
+        il.Emit(OpCodes.Ldloc, array);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(map ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Ldloc, length);
+        il.Emit(OpCodes.Call, sparseIteration);
+        if (!map) il.Emit(OpCodes.Pop);
+        il.Emit(OpCodes.Ret);
+        il.MarkLabel(dense);
+    }
+
+    // Snapshot the length only. A callback can delete, add or redefine a
+    // future index, so discover the next live element after each invocation.
+    private MethodBuilder EmitSparseArrayIteration(TypeBuilder typeBuilder, EmittedRuntime runtime)
+    {
+        var storage = runtime.ArrayStorage;
+        var method = typeBuilder.DefineMethod("IterateSparseArray",
+            MethodAttributes.Private | MethodAttributes.Static, storage.Type,
+            [storage.Type, _types.Object, _types.Boolean, _types.Int64]);
+        var il = method.GetILGenerator();
+        var array = il.DeclareLocal(storage.Type);
+        var result = il.DeclareLocal(storage.Type);
+        var index = il.DeclareLocal(_types.Int64);
+        var key = il.DeclareLocal(_types.String);
+        var element = il.DeclareLocal(_types.Object);
+        var value = il.DeclareLocal(_types.Object);
+        var callbackType = typeof(Func<object, object>);
+        var direct = il.DeclareLocal(callbackType);
+        var prepareCallback = il.DefineLabel();
+        var next = il.DefineLabel();
+        var invoke = il.DefineLabel();
+        var invoked = il.DefineLabel();
+        var advance = il.DefineLabel();
+        var done = il.DefineLabel();
+
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Stloc, array);
+        // Only map creates a result. Set its full length before writing
+        // any elements to preserve trailing holes without padding the list.
+        il.Emit(OpCodes.Ldarg_2);
+        il.Emit(OpCodes.Brfalse, prepareCallback);
+        il.Emit(OpCodes.Newobj, _types.GetDefaultConstructor(_types.ListOfObject));
+        il.Emit(OpCodes.Newobj, storage.Ctor);
+        il.Emit(OpCodes.Stloc, result);
+        il.Emit(OpCodes.Ldloc, result);
+        il.Emit(OpCodes.Ldarg_3);
+        il.Emit(OpCodes.Callvirt, storage.SetLength);
+
+        il.MarkLabel(prepareCallback);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Isinst, callbackType);
+        il.Emit(OpCodes.Stloc, direct);
+        il.Emit(OpCodes.Ldloc, direct);
+        il.Emit(OpCodes.Brtrue, next);
+        EmitInitCallbackArgs(il, runtime.ArrayOperations, out var args);
+        EmitDetectSkipIndexBox(il, runtime, out var skipIndexBox);
+
+        il.MarkLabel(next);
+        EmitAdvanceSparseIndex(il, runtime, array, index);
+        il.Emit(OpCodes.Ldloc, index);
+        il.Emit(OpCodes.Ldarg_3);
+        il.Emit(OpCodes.Bge, done);
+        il.Emit(OpCodes.Ldloca, index);
+        il.Emit(OpCodes.Call, _types.GetMethodNoParams(_types.Int64, "ToString"));
+        il.Emit(OpCodes.Stloc, key);
+        il.Emit(OpCodes.Ldloc, array);
+        il.Emit(OpCodes.Ldloc, key);
+        il.Emit(OpCodes.Call, runtime.ArrayOperations.HasArrayLikeProperty);
+        il.Emit(OpCodes.Brfalse, advance);
+        il.Emit(OpCodes.Ldloc, array);
+        il.Emit(OpCodes.Ldloc, key);
+        il.Emit(OpCodes.Call, runtime.ObjectRead.Property);
+        il.Emit(OpCodes.Stloc, element);
+
+        il.Emit(OpCodes.Ldloc, direct);
+        il.Emit(OpCodes.Brfalse, invoke);
+        il.Emit(OpCodes.Ldloc, direct);
+        il.Emit(OpCodes.Ldloc, element);
+        il.Emit(OpCodes.Callvirt, callbackType.GetMethod("Invoke")!);
+        il.Emit(OpCodes.Br, invoked);
+        il.MarkLabel(invoke);
+        il.Emit(OpCodes.Ldloc, args);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Ldloc, element);
+        il.Emit(OpCodes.Stelem_Ref);
+        EmitInvokeArrayCallbackAtIndex(il, runtime, args, index, skipIndexBox);
+        il.MarkLabel(invoked);
+        il.Emit(OpCodes.Stloc, value);
+        il.Emit(OpCodes.Ldloc, result);
+        il.Emit(OpCodes.Brfalse, advance);
+        il.Emit(OpCodes.Ldloc, result);
+        il.Emit(OpCodes.Ldloc, index);
+        il.Emit(OpCodes.Ldloc, value);
+        il.Emit(OpCodes.Callvirt, storage.SetLong);
+
+        il.MarkLabel(advance);
+        il.Emit(OpCodes.Ldloc, index);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Conv_I8);
+        il.Emit(OpCodes.Add);
+        il.Emit(OpCodes.Stloc, index);
+        il.Emit(OpCodes.Br, next);
+        il.MarkLabel(done);
+        il.Emit(OpCodes.Ldloc, result);
+        il.Emit(OpCodes.Ret);
+        return method;
+    }
+
+    private void EmitArrayMap(TypeBuilder typeBuilder, EmittedRuntime runtime, MethodBuilder? sparseIteration)
     {
         var method = typeBuilder.DefineMethod(
             "ArrayMap",
@@ -441,7 +560,8 @@ public partial class RuntimeEmitter
 
         // Hoist the lazy check once at entry so per-element loads branch on
         // a stack-resident bool instead of re-reading the thread-static.
-        EmitHoistedLazyCheck(il, runtime, out var isLazyLocal, out _);
+        EmitHoistedLazyCheck(il, runtime, out var isLazyLocal, out var receiver);
+        EmitSparseIterationDispatch(il, runtime, sparseIteration, map: true, receiver);
         EmitInitCallbackArgs(il, runtime.ArrayOperations, out var argsLocal);
         EmitDetectSkipIndexBox(il, runtime, out var skipIndexBoxLocal);
 
@@ -531,7 +651,7 @@ public partial class RuntimeEmitter
     ///
     /// Holes preserved as <c>$ArrayHole.Instance</c> per ECMA-262 23.1.3.19.
     /// </summary>
-    private void EmitArrayMapDirect(TypeBuilder typeBuilder, EmittedRuntime runtime)
+    private void EmitArrayMapDirect(TypeBuilder typeBuilder, EmittedRuntime runtime, MethodBuilder? sparseIteration)
     {
         var funcObjectObject = typeof(Func<object, object>);
         var method = typeBuilder.DefineMethod(
@@ -543,6 +663,7 @@ public partial class RuntimeEmitter
         runtime.ArrayOperations.MapDirect = method;
 
         var il = method.GetILGenerator();
+        EmitSparseIterationDispatch(il, runtime, sparseIteration, map: true);
 
         var listCountGetter = _types.GetProperty(_types.ListOfObject, "Count").GetGetMethod()!;
         var listIndexerGetter = _types.GetProperty(_types.ListOfObject, "Item").GetGetMethod()!;
@@ -770,7 +891,7 @@ public partial class RuntimeEmitter
     /// site is responsible for pushing Ldnull to balance the expression
     /// stack (matches the existing slow path's <c>Ldnull</c>).
     /// </summary>
-    private void EmitArrayForEachDirect(TypeBuilder typeBuilder, EmittedRuntime runtime)
+    private void EmitArrayForEachDirect(TypeBuilder typeBuilder, EmittedRuntime runtime, MethodBuilder? sparseIteration)
     {
         var funcObjectObject = typeof(Func<object, object>);
         var method = typeBuilder.DefineMethod(
@@ -782,6 +903,7 @@ public partial class RuntimeEmitter
         runtime.ArrayOperations.ForEachDirect = method;
 
         var il = method.GetILGenerator();
+        EmitSparseIterationDispatch(il, runtime, sparseIteration, map: false);
         var listCountGetter = _types.GetProperty(_types.ListOfObject, "Count").GetGetMethod()!;
         var listIndexerGetter = _types.GetProperty(_types.ListOfObject, "Item").GetGetMethod()!;
         var funcInvoke = funcObjectObject.GetMethod("Invoke")!;
@@ -1351,7 +1473,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ret);
     }
 
-    private void EmitArrayForEach(TypeBuilder typeBuilder, EmittedRuntime runtime)
+    private void EmitArrayForEach(TypeBuilder typeBuilder, EmittedRuntime runtime, MethodBuilder? sparseIteration)
     {
         var method = typeBuilder.DefineMethod(
             "ArrayForEach",
@@ -1364,7 +1486,8 @@ public partial class RuntimeEmitter
         var il = method.GetILGenerator();
         EmitThrowIfCallbackNotCallable(il, runtime, 1, "Array.prototype.forEach");
 
-        EmitHoistedLazyCheck(il, runtime, out var isLazyLocal, out _);
+        EmitHoistedLazyCheck(il, runtime, out var isLazyLocal, out var receiver);
+        EmitSparseIterationDispatch(il, runtime, sparseIteration, map: false, receiver);
         EmitInitCallbackArgs(il, runtime.ArrayOperations, out var argsLocal);
         EmitDetectSkipIndexBox(il, runtime, out var skipIndexBoxLocal);
 

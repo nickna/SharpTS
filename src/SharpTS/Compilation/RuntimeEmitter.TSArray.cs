@@ -17,6 +17,8 @@ public partial class RuntimeEmitter
     // Construction metadata lives only while this $Array type is emitted.
     private sealed record ArrayConstruction(
         Type SparseType,
+        ConstructorBuilder SparseConstructor,
+        FieldBuilder SparseIndices,
         ArrayCollectionMethods Methods,
         FieldBuilder Sparse,
         FieldBuilder Length,
@@ -87,7 +89,15 @@ public partial class RuntimeEmitter
         runtime.ArrayStorage.Type = typeBuilder;
 
         // Sparse-aware fields. Dense boxed elements live in the inherited List.
-        var sparseField = typeBuilder.DefineField("_sparse", sparseType, FieldAttributes.Private);
+        // Keep the optional sorted index on the sparse tail. Dense arrays
+        // pay no additional per-instance storage for sparse enumeration.
+        var tail = EmitTypeDefinitions.DefineType(moduleBuilder, "$SparseElements",
+            TypeAttributes.NotPublic | TypeAttributes.Sealed, sparseType);
+        var tailCtor = tail.DefineDefaultConstructor(MethodAttributes.Public);
+        var indices = tail.DefineField("Indices", _types.MakeGenericType(_types.ListOpen, _types.UInt32),
+            FieldAttributes.Assembly);
+        tail.CreateType();
+        var sparseField = typeBuilder.DefineField("_sparse", tail, FieldAttributes.Private);
         var lengthField = typeBuilder.DefineField("_length", _types.Int64, FieldAttributes.Private);
         var isFrozenField = typeBuilder.DefineField("_isFrozen", _types.Boolean, FieldAttributes.Private);
         var isSealedField = typeBuilder.DefineField("_isSealed", _types.Boolean, FieldAttributes.Private);
@@ -101,7 +111,7 @@ public partial class RuntimeEmitter
         var numCountField = typeBuilder.DefineField("_numCount", _types.Int32, FieldAttributes.Private);
         var isNumericField = typeBuilder.DefineField("_isNumeric", _types.Boolean, FieldAttributes.Private);
         var construction = new ArrayConstruction(
-            sparseType, methods, sparseField, lengthField, isFrozenField, isSealedField,
+            sparseType, tailCtor, indices, methods, sparseField, lengthField, isFrozenField, isSealedField,
             nonExtensibleField, numStoreField, numCountField, isNumericField);
 
         // Define the deopt method up front (body emitted in
@@ -161,6 +171,8 @@ public partial class RuntimeEmitter
         EmitTSArraySet(construction, typeBuilder, runtime.ArrayStorage);
 
         EmitTSArrayHasIndex(construction, typeBuilder, runtime.ArrayStorage, syncLength);
+        EmitNonListLength(construction, typeBuilder, runtime.ArrayStorage);
+        EmitNextPresentIndex(construction, typeBuilder, runtime.ArrayStorage);
         EmitTSArrayGetRaw(construction, typeBuilder, runtime, getCore, syncLength);
         EmitTSArrayGetLong(construction, typeBuilder, runtime, getCore, syncLength);
         EmitTSArraySetLong(construction, typeBuilder, runtime, setCoreWithExtend, syncLength);
@@ -2182,7 +2194,7 @@ public partial class RuntimeEmitter
         // _sparse = new Dictionary<uint,object?> { [(uint)index] = value };
         // _length = index + 1;
         il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Newobj, _types.GetConstructor(construction.SparseType, Type.EmptyTypes)!);
+        il.Emit(OpCodes.Newobj, construction.SparseConstructor);
         il.Emit(OpCodes.Stfld, construction.Sparse);
 
         il.Emit(OpCodes.Ldarg_0);
@@ -2845,6 +2857,7 @@ public partial class RuntimeEmitter
         // _sparse.Remove(key);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldfld, construction.Sparse);
+        EmitInvalidateSparseIndices(il, construction);
         il.Emit(OpCodes.Ldloc, keyLocal);
         il.Emit(OpCodes.Callvirt, construction.Methods.SparseRemove);
         il.Emit(OpCodes.Pop);
@@ -2980,7 +2993,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Brtrue, hasSparseLabel);
 
         il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Newobj, _types.GetConstructor(construction.SparseType, Type.EmptyTypes)!);
+        il.Emit(OpCodes.Newobj, construction.SparseConstructor);
         il.Emit(OpCodes.Stfld, construction.Sparse);
 
         il.MarkLabel(hasSparseLabel);
@@ -3093,6 +3106,7 @@ public partial class RuntimeEmitter
 
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldfld, construction.Sparse);
+        EmitInvalidateSparseIndices(il, construction);
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Conv_U4);
         il.Emit(OpCodes.Callvirt, construction.Methods.SparseRemove);

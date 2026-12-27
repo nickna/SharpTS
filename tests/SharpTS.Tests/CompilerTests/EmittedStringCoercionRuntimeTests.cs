@@ -152,7 +152,7 @@ public class EmittedStringCoercionRuntimeTests
             runtime.Errors.CreateException, runtime.Errors.TypeErrorConstructor, null
         ]);
         typeof(RuntimeEmitter).GetMethod("EmitToJsString", privateInstance)!.Invoke(emitter,
-            [helper, coercion, runtime.ArrayStorage, runtime.ArrayOperations, peers, includeRegExp ? runtime.RegExps.RequireImplementation().Type : null]);
+            [helper, coercion, runtime.ArrayStorage, runtime.ArrayOperations, peers, includeRegExp ? runtime.RegExps.RequireImplementation().Type : null, null]);
         helper.CreateType();
         using var bytes = Save(runtime);
         Verify(bytes);

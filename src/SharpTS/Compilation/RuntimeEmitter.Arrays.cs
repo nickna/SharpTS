@@ -540,7 +540,11 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldloc, listLocal);
         il.Emit(OpCodes.Brfalse, reflectionLabel);
 
-        // Return indices as strings: Enumerable.Range(0, list.Count).Select(i => (object?)i.ToString()).ToList()
+        // Enumerating keys runs no guest code. An ordinary array needs
+        // neither per-slot descriptor lookups nor a final sort.
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Call, inputs.DescriptorStorage.HasPropertyDescriptors);
+        il.Emit(OpCodes.Stloc, hasDescriptorsLocal);
         il.Emit(OpCodes.Newobj, _types.GetConstructor(listType, Type.EmptyTypes)!);
         il.Emit(OpCodes.Stloc, resultLocal);
         il.Emit(OpCodes.Ldc_I4_0);
@@ -571,11 +575,15 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldloca, indexLocal);
         il.Emit(OpCodes.Call, _types.GetMethod(_types.Int32, "ToString", Type.EmptyTypes)!);
         il.Emit(OpCodes.Stloc, listKeyLocal);
+        var addListKey = il.DefineLabel();
+        il.Emit(OpCodes.Ldloc, hasDescriptorsLocal);
+        il.Emit(OpCodes.Brfalse, addListKey);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldloc, listKeyLocal);
         il.Emit(OpCodes.Call, inputs.DescriptorStorage.GetPropertyDescriptor);
         il.Emit(OpCodes.Brtrue, listLoopSkip);
 
+        il.MarkLabel(addListKey);
         il.Emit(OpCodes.Ldloc, resultLocal);
         il.Emit(OpCodes.Ldloc, listKeyLocal);
         il.Emit(OpCodes.Callvirt, _types.GetMethod(listType, "Add")!);
@@ -589,8 +597,16 @@ public partial class RuntimeEmitter
 
         il.MarkLabel(listLoopEnd);
 
+        EmitAppendSparseArrayKeys(il, inputs.ArrayStorage, inputs.DescriptorStorage, resultLocal);
+        var appendDescriptors = il.DefineLabel();
+        il.Emit(OpCodes.Ldloc, hasDescriptorsLocal);
+        il.Emit(OpCodes.Brtrue, appendDescriptors);
+        il.Emit(OpCodes.Ldloc, resultLocal);
+        il.Emit(OpCodes.Ret);
+
         // Append enumerable PDS keys, including any indices skipped above
         // and named or accessor properties with no backing slot.
+        il.MarkLabel(appendDescriptors);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldnull);
         il.Emit(OpCodes.Ldloc, resultLocal);
@@ -1284,6 +1300,8 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Castclass, _types.ListOfObject);
         il.Emit(OpCodes.Callvirt, _types.GetPropertyGetter(_types.ListOfObject, "Count"));
         il.Emit(OpCodes.Blt, listLoopStart);
+
+        EmitAppendSparseArrayKeys(il, inputs.ArrayStorage, inputs.DescriptorStorage, namesLocal);
 
         // Arguments own keys, including length when present, come from PDS.
         var skipListLength = il.DefineLabel();

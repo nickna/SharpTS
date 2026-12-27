@@ -21,7 +21,13 @@ public sealed class SharpTSPromisePrototype : ISharpTSMutableBuiltIn
     /// </summary>
     public static readonly SharpTSPromisePrototype Instance = new();
 
-    internal SharpTSPromisePrototype() { }
+    internal SharpTSPromisePrototype()
+    {
+        SymbolProperties.DefineProperty(SharpTSSymbol.ToStringTag,
+            new SharpTSPropertyDescriptor("Promise", writable: false, enumerable: false, configurable: true));
+    }
+
+    internal SharpTSObject SymbolProperties { get; } = new([]);
 
     internal ISharpTSCallable? RealmConstructor { get; init; }
 

@@ -268,6 +268,26 @@ public class SharpTSArray : ITypeCategorized, IReadOnlyList<object?>
     /// <summary>int-indexed HasIndex — widens to long.</summary>
     public bool HasIndex(int index) => HasIndex((long)index);
 
+    // Called at a missing index, after checking for inherited indexed
+    // properties. Recompute after a conversion can mutate the sparse tail.
+    internal long NextSparseDataIndex(long start, long limit)
+    {
+        if (GetType() != typeof(SharpTSArray) || start < _dense.Count || _numericStore is not null
+            || _indexAccessors is { Count: > 0 } || _descriptors is { Count: > 0 })
+            return start;
+        if (_sparse is null || start >= _length) return limit;
+        // Probe nearby positions first. Scanning all keys for every short
+        // gap in a nearly full tail would make join quadratic.
+        long end = Math.Min(limit, start + _sparse.Count);
+        for (long index = start + 1; index <= end; index++)
+            if (_sparse.ContainsKey((uint)index)) return index;
+        if (end == limit) return limit;
+        long next = limit;
+        foreach (uint key in _sparse.Keys)
+            if (key >= start && key < next) next = key;
+        return next;
+    }
+
     /// <summary>
     /// Reads a present indexed data property in one storage probe. Returns
     /// false for holes, out-of-range indices, and indexed accessors so callers
@@ -772,13 +792,12 @@ public class SharpTSArray : ITypeCategorized, IReadOnlyList<object?>
     }
 
     /// <summary>
-    /// If the sparse dictionary is no longer needed (empty OR fully covered by
-    /// the dense prefix), release it. Called after operations that shrink length.
+    /// Even an empty dictionary represents trailing holes until the dense
+    /// prefix covers the remaining length.
     /// </summary>
     private void TryCollapseSparse()
     {
-        if (_sparse == null) return;
-        if (_sparse.Count == 0 || _length <= _dense.Count)
+        if (_sparse != null && _length <= _dense.Count)
             _sparse = null;
     }
 

@@ -1126,6 +1126,7 @@ public partial class RuntimeEmitter
         DeclareArrayLikeMaterializeForIteration(typeBuilder, runtime.ArrayOperations);
         DeclareLoadArrayLikeElement(typeBuilder, runtime.ArrayOperations);
         DeclareHasArrayLikeProperty(typeBuilder, runtime.ArrayOperations);
+        EmitArrayMethodGuards(typeBuilder, runtime);
         // Promise combinators are emitted before the iterator wrapper, but
         // their normalization path consumes arbitrary iterables. Reserve the
         // method token now and fill its body in EmitIteratorMethodsAdvanced.
@@ -1505,7 +1506,8 @@ public partial class RuntimeEmitter
                 runtime.DescriptorStorage.DescriptorGetter.GetGetMethod()!,
                 runtime.DescriptorStorage.DescriptorSetter.GetGetMethod()!, runtime.DescriptorStorage.DescriptorValue.GetGetMethod()!,
                 runtime.DescriptorStorage.HasPrototypeEntry, runtime.DescriptorStorage.GetPrototype, runtime.Errors.CreateException, runtime.Errors.TypeErrorConstructor, runtime.Vm),
-            runtime.RegExps.Implementation is not null ? runtime.RegExps.RequireImplementation().Type : null);
+            runtime.RegExps.Implementation is not null ? runtime.RegExps.RequireImplementation().Type : null,
+            runtime.Promise?.Type);
         // StringFromValue (String(x) call form) wraps ToJsString with the
         // §22.1.1.1 Symbol exemption; emit right after it.
         EmitStringFromValue(runtime.StringCoercion, runtime.Symbols.Type);
@@ -2794,6 +2796,7 @@ public partial class RuntimeEmitter
             new ExpandCallArgsInputs(runtime.Symbols, runtime.IteratorCollection.ToList)
         );
         runtime.CallArguments.CompleteEmission();
+        EmitNextArrayCandidate(typeBuilder, runtime);
         EmitArrayPop(typeBuilder, runtime);
         EmitArrayPopProto(typeBuilder, runtime);
         EmitArrayShift(typeBuilder, runtime);
@@ -2808,15 +2811,16 @@ public partial class RuntimeEmitter
         EmitArrayUnshiftNumber(typeBuilder, runtime);
         EmitArraySlice(typeBuilder, runtime);
         // Array callback methods must come after InvokeValue and IsTruthy
-        EmitArrayMap(typeBuilder, runtime);
-        EmitArrayMapDirect(typeBuilder, runtime);
+        var sparseIteration = NeedsArrayPrototypeAdapters ? EmitSparseArrayIteration(typeBuilder, runtime) : null;
+        EmitArrayMap(typeBuilder, runtime, sparseIteration);
+        EmitArrayMapDirect(typeBuilder, runtime, sparseIteration);
         EmitArrayMapDouble(typeBuilder, runtime.ArrayOperations);
         EmitArrayFilterDouble(typeBuilder, runtime.ArrayOperations);
         EmitArrayFilter(typeBuilder, runtime);
         EmitArrayFilterDirect(typeBuilder, runtime);
         EmitArrayFilterDirectBool(typeBuilder, runtime);
-        EmitArrayForEach(typeBuilder, runtime);
-        EmitArrayForEachDirect(typeBuilder, runtime);
+        EmitArrayForEach(typeBuilder, runtime, sparseIteration);
+        EmitArrayForEachDirect(typeBuilder, runtime, sparseIteration);
         EmitArrayPush(typeBuilder, runtime);
         EmitArrayPushTyped(typeBuilder, runtime.ArrayOperations, ArrayElements.Double);
         EmitArrayPushTyped(typeBuilder, runtime.ArrayOperations, ArrayElements.Bool);

@@ -711,7 +711,7 @@ public partial class RuntimeEmitter
         EmittedArrayStorageRuntime arrays,
         EmittedArrayOperationsRuntime arrayOperations,
         StringCoercionInputs peers,
-        Type? regExpType)
+        Type? regExpType, Type? promiseType)
     {
         // Signature forward-declared by DefineRuntimeClassPhase1 so $RegExp's
         // Symbol.* helpers (which emit before $Runtime's body) can bind to
@@ -908,6 +908,21 @@ public partial class RuntimeEmitter
         // instance resolves toString/valueOf through its generated GetProperty,
         // yielding the user override or "[object Object]" when neither exists.
         var isObjectLikeLabel = il.DefineLabel();
+        // Both Promise representations use the live guest conversion hooks.
+        // Preserve the original receiver, including for a pending Promise.
+        LocalBuilder? promise = null;
+        if (promiseType != null)
+        {
+            promise = il.DeclareLocal(_types.Object);
+            foreach (var type in new[] { _types.TaskOfObject, promiseType })
+            {
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Isinst, type);
+                il.Emit(OpCodes.Stloc, promise);
+                il.Emit(OpCodes.Ldloc, promise);
+                il.Emit(OpCodes.Brtrue, isObjectLikeLabel);
+            }
+        }
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Isinst, _types.DictionaryStringObject);
         il.Emit(OpCodes.Brtrue, isObjectLikeLabel);
@@ -944,13 +959,24 @@ public partial class RuntimeEmitter
         var symDictForToPrimLocal = il.DeclareLocal(_types.DictionaryObjectObject);
         var toPrimFnLocal = il.DeclareLocal(_types.Object);
         var descriptorValueReadyLabel = il.DefineLabel();
-        if (regExpType is not null)
+        if (regExpType is not null || promise != null)
         {
             // A replacement prototype can also supply @@toPrimitive.
             var ownSymbolLookup = il.DefineLabel();
-            il.Emit(OpCodes.Ldarg_0);
-            il.Emit(OpCodes.Isinst, regExpType);
-            il.Emit(OpCodes.Brfalse, ownSymbolLookup);
+            var inheritedLookup = il.DefineLabel();
+            if (promise != null)
+            {
+                il.Emit(OpCodes.Ldloc, promise);
+                il.Emit(OpCodes.Brtrue, inheritedLookup);
+            }
+            if (regExpType != null)
+            {
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Isinst, regExpType);
+                il.Emit(OpCodes.Brtrue, inheritedLookup);
+            }
+            il.Emit(OpCodes.Br, ownSymbolLookup);
+            il.MarkLabel(inheritedLookup);
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Ldsfld, peers.SymbolToPrimitive);
             il.Emit(OpCodes.Ldarg_0);
@@ -1087,6 +1113,11 @@ public partial class RuntimeEmitter
         // natural string repr (`new Object(true).valueOf()` gives wrapper, not true).
         var primValLocal = il.DeclareLocal(_types.Object);
         var notBoxedLabel = il.DefineLabel();
+        if (promise != null)
+        {
+            il.Emit(OpCodes.Ldloc, promise);
+            il.Emit(OpCodes.Brtrue, notBoxedLabel);
+        }
         if (regExpType is not null)
         {
             il.Emit(OpCodes.Ldarg_0);
@@ -1152,7 +1183,21 @@ public partial class RuntimeEmitter
             var fnLocal = il.DeclareLocal(_types.Object);
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Ldstr, name);
+            // The Promise member dispatcher exposes only its own built-ins.
+            // Reflect.get also walks Promise.prototype and Object.prototype.
+            var direct = il.DefineLabel();
+            var loaded = il.DefineLabel();
+            if (promise != null)
+            {
+                il.Emit(OpCodes.Ldloc, promise);
+                il.Emit(OpCodes.Brfalse, direct);
+                il.Emit(OpCodes.Ldloc, promise);
+                il.Emit(OpCodes.Call, peers.ReflectGet);
+                il.Emit(OpCodes.Br, loaded);
+            }
+            il.MarkLabel(direct);
             il.Emit(OpCodes.Call, peers.GetProperty);
+            il.MarkLabel(loaded);
             il.Emit(OpCodes.Stloc, fnLocal);
             il.Emit(OpCodes.Ldloc, fnLocal);
             il.Emit(OpCodes.Brfalse, afterLabel);

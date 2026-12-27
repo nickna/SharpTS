@@ -205,6 +205,20 @@ public sealed class EmittedArrayStorageRuntime
         internal set => SetHandle(ref _hasIndex, value);
     }
 
+    private MethodBuilder? _nonListLength;
+    public MethodBuilder NonListLength
+    {
+        get => Require(_nonListLength);
+        internal set => SetHandle(ref _nonListLength, value);
+    }
+
+    private MethodBuilder? _nextPresentIndex;
+    public MethodBuilder NextPresentIndex
+    {
+        get => Require(_nextPresentIndex);
+        internal set => SetHandle(ref _nextPresentIndex, value);
+    }
+
     private MethodBuilder? _getLong;
     public MethodBuilder GetLong
     {
@@ -447,6 +461,8 @@ public sealed class EmittedArrayStorageRuntime
         _ = LengthGetter;
         _ = HasIndex;
         _ = GetLong;
+        _ = NextPresentIndex;
+        _ = NonListLength;
         _ = SetLong;
         _ = SetStrictLong;
         _ = SetLength;

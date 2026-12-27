@@ -34,6 +34,18 @@ public partial class RuntimeEmitter
             Type.EmptyTypes);
     }
 
+    // These programs can invoke array callbacks through ordinary calls,
+    // method values or opaque dispatch via the built-in prototypes.
+    private bool NeedsArrayPrototypeAdapters => _emitHosted
+        || _features.UsesVm
+        || _features.UsesArrayReceiverScopes
+        || _features.UsesArrayPrototypeMutation
+        || _features.UsesDynamicPropertyDescriptors
+        || _features.UsesReflect
+        || _features.UsesObjectIntegrityMutation
+        || _features.UsesClassPrototypeMutation
+        || _features.UsesSourceExecution;
+
     private void EmitArrayPrototypePopulate(TypeBuilder typeBuilder, EmittedRuntime runtime)
     {
         if (_features.UsesArrayReceiverScopes)
@@ -127,15 +139,7 @@ public partial class RuntimeEmitter
         // Callback/search function values need adapters when property lookup or
         // reflection can expose them. Simple programs retain the compact raw
         // wiring; opaque Object/Reflect/eval routes conservatively keep adapters.
-        bool usesPrototypeAdapters = _emitHosted
-            || _features.UsesVm
-            || _features.UsesArrayReceiverScopes
-            || _features.UsesArrayPrototypeMutation
-            || _features.UsesDynamicPropertyDescriptors
-            || _features.UsesReflect
-            || _features.UsesObjectIntegrityMutation
-            || _features.UsesClassPrototypeMutation
-            || _features.UsesSourceExecution;
+        bool usesPrototypeAdapters = NeedsArrayPrototypeAdapters;
 
         void WireCallback(string jsName, MethodBuilder helper, bool isReducer = false, bool shortCircuits = false)
             => Wire(jsName, usesPrototypeAdapters
