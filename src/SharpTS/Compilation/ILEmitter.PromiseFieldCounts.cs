@@ -190,6 +190,20 @@ public partial class ILEmitter
             IL.Emit(OpCodes.Ldtoken, holder.LocalType);
             IL.Emit(OpCodes.Call, _ctx.Types.TypeGetTypeFromHandle);
             IL.Emit(OpCodes.Bne_Un, fallback);
+            if (_ctx.RuntimeFeatures!.UsesClassPrototypeMutation)
+            {
+                // The prototype shares its CLR carrier with instances. Require
+                // an initialized own data field before reusing the callback loop.
+                IL.Emit(OpCodes.Ldloc, holder);
+                IL.Emit(OpCodes.Call, _ctx.Runtime!.ClassPrototypes.IsPrototype);
+                IL.Emit(OpCodes.Brtrue, fallback);
+                IL.Emit(OpCodes.Ldloc, holder);
+                IL.Emit(OpCodes.Ldstr, field.SourceName);
+                IL.Emit(OpCodes.Call, _ctx.Runtime.GuestOwnProperties!.ActiveSourceField);
+                IL.Emit(OpCodes.Ldstr, ILCompiler.NativeOwnFieldIdentity(field));
+                IL.Emit(OpCodes.Call, _ctx.Types.GetMethod(_ctx.Types.Object, "Equals", _ctx.Types.Object, _ctx.Types.Object));
+                IL.Emit(OpCodes.Brfalse, fallback);
+            }
             if (body.Operation is Expr.Call { Callee: Expr.Get method })
             {
                 IL.Emit(OpCodes.Ldloc, holder);

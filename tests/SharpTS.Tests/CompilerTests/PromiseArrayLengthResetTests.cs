@@ -291,6 +291,124 @@ public sealed class PromiseArrayLengthResetTests
     }
 
     [Fact]
+    public void LengthOnlyAliasCanReplacePush()
+    {
+        const string source = """
+            const log: Promise<number>[] = [];
+            function reset(items: {length: number}, key: "length") { items[key] = 0; }
+            reset(log, "push" as any);
+            try { log.push(Promise.resolve(1)); } catch (e) { console.log(e instanceof TypeError); }
+            console.log(log.length, typeof log.push);
+            """;
+        Assert.True(UsesClear(Compile(source), "reset"));
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("true\n0 number\n", TestHarness.RunCompiledStandalone(source));
+    }
+
+    [Fact]
+    public void GenericResetRechecksTheActualKey()
+    {
+        const string source = """
+            const p = Promise.resolve(5);
+            const log: Promise<number>[] = [p];
+            function reset<T extends Promise<number>[]>(items: T, key: "length") { return items[key] = 0; }
+            console.log(reset(log, "length"), log.length);
+            log.push(p);
+            reset(log, "push" as any);
+            try { log.push(p); } catch(e) { console.log(e instanceof TypeError); }
+            console.log(log.length, log[0] === p);
+            """;
+        Assert.True(UsesClear(Compile(source), "reset"));
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("0 0\ntrue\n1 true\n", TestHarness.RunCompiledStandalone(source));
+    }
+
+    [Fact]
+    public void MixedArrayUnionHonorsStructuralLengthSetters()
+    {
+        const string source = """
+            const p = Promise.resolve(1);
+            const log: Promise<number>[] = [p];
+            class Sink {
+                count = 4;
+                get length(): number { console.log("get"); return this.count; }
+                set length(v: number) { console.log("set", v, this.count); this.count = v + 2; }
+            }
+            function reset(target: Promise<number>[] | { length: number }, key: "length") {
+                return target[key] = 0;
+            }
+            const sink = new Sink();
+            console.log(reset(sink, "length"), sink.length);
+            const plain = { length: 5, saved: p };
+            console.log(reset(plain, "length"), plain.length, plain.saved === p);
+            console.log(reset(log, "length"), log.length, 0 in log);
+            """;
+        Assert.True(UsesClear(Compile(source), "reset"));
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("set 0 4\nget\n0 2\n0 0 true\n0 0 false\n", TestHarness.RunCompiledStandalone(source));
+    }
+
+    [Fact]
+    public void DynamicResetKeepsPendingIdentityAndCoercionOrder()
+    {
+        const string source = """
+            let settle: any;
+            const p = new Promise<number>(resolve => { settle = resolve; });
+            const q = Promise.resolve(1);
+            const log: Promise<number>[] = [p, q, p];
+            const saved = log[2];
+            const alias: any = log;
+            saved.then(v => console.log("early", v));
+            const key: any = { toString() {
+                console.log("key");
+                p.then(v => console.log("key then", v));
+                return "length";
+            } };
+            function value() {
+                console.log("rhs");
+                queueMicrotask(() => console.log("tick", log.length, log[0] === saved));
+                settle(1);
+                return 0;
+            }
+            function reset(target: any) { target[key] = value(); }
+            reset(alias);
+            console.log(log.length, saved === p, saved !== q);
+            log.push(saved);
+            alias[0].then((v: number) => console.log("late", v));
+            """;
+        Assert.True(UsesClear(Compile(source), "reset"));
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("rhs\nkey\n0 true true\ntick 1 true\nearly 1\nkey then 1\nlate 1\n", TestHarness.RunCompiledStandalone(source));
+    }
+
+    [Fact]
+    public void DynamicRefillResolvesTheMethodBeforeItsArgument()
+    {
+        const string source = """
+            const p = Promise.resolve(7);
+            function append(target: any, key: "length") {
+                target[key] = 0;
+                target.push(argument());
+            }
+            function argument() { console.log("arg"); return p; }
+            const sink: any = {
+                set length(x: number) { console.log("length", x); },
+                get push() {
+                    console.log("method");
+                    return function(value: Promise<number>) { console.log(this === sink, value === p); };
+                }
+            };
+            append(sink, "length");
+            const items = [p];
+            append(items, "length");
+            console.log(items.length, items[0] === p);
+            """;
+        Assert.True(UsesClear(Compile(source), "append"));
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("length 0\nmethod\narg\ntrue true\narg\n1 true\n", TestHarness.RunCompiledStandalone(source));
+    }
+
+    [Fact]
     public void ComputedLengthUsesTheOriginalReceiverEvenWhenTheKeyRebindsIt()
     {
         const string source = """

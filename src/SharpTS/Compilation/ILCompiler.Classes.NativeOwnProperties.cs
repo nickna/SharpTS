@@ -10,7 +10,7 @@ public partial class ILCompiler
     private readonly Dictionary<TypeBuilder, (MethodBuilder Read, MethodBuilder Keys, MethodBuilder Prototype, FieldBuilder InitialPrototype)>
         _nativeOwnAdapters = new(ReferenceEqualityComparer.Instance);
 
-    private static string NativeOwnFieldIdentity(GuestDataField field) => field.DeclaringType.FullName + "\0" + field.SourceName;
+    internal static string NativeOwnFieldIdentity(GuestDataField field) => field.DeclaringType.FullName + "\0" + field.SourceName;
 
     private Label EmitNativeOwnReceiverGuard(ILGenerator il)
     {

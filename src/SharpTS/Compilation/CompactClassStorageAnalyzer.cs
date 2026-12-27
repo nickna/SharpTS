@@ -22,10 +22,13 @@ internal static class CompactClassStorageAnalyzer
         if (typeMap is null
             || features?.UsesDynamicPropertyDescriptors != false
             || features.UsesObjectIntegrityMutation
-            || features.UsesClassPrototypeMutation)
+            || features.UsesClassPrototypeMutation && !features.GuardPromiseArrayPush)
             return [];
 
-        var declarations = new DeclarationCollector(typeMap);
+        // An opaque alias write can put class prototypes in play. Only
+        // direct field callbacks check for the active own field at runtime.
+        bool callbacksOnly = features.UsesClassPrototypeMutation;
+        var declarations = new DeclarationCollector(typeMap, callbacksOnly);
         foreach (var statement in program)
             declarations.Visit(statement);
 
@@ -79,6 +82,8 @@ internal static class CompactClassStorageAnalyzer
                     features.PromiseFieldReads[operation] = (field, RequiresGuard: true);
             }
         }
+
+        if (callbacksOnly) return [];
 
         // Compact storage and private binding proofs require the stronger
         // guarantee that no initializer or method can leak the receiver.
@@ -202,7 +207,7 @@ internal static class CompactClassStorageAnalyzer
         }
     }
 
-    private sealed class DeclarationCollector(TypeMap types) : AstVisitorBase
+    private sealed class DeclarationCollector(TypeMap types, bool callbacksOnly) : AstVisitorBase
     {
         private int _namespaceDepth;
 
@@ -224,6 +229,7 @@ internal static class CompactClassStorageAnalyzer
         protected override void VisitFor(Stmt.For statement)
         {
             if (PromiseFieldLoop.Match(statement) is { Operation: var operation } loop &&
+                (!callbacksOnly || operation is Expr.Get && loop.Observer != null) &&
                 types.Get(operation) is TypeInfo.Promise)
             {
                 FieldOperations.Add(operation);
@@ -236,7 +242,7 @@ internal static class CompactClassStorageAnalyzer
 
         protected override void VisitAwait(Expr.Await expression)
         {
-            if (expression.Expression is Expr.Get { Object: Expr.Variable or Expr.This, Optional: false } read &&
+            if (!callbacksOnly && expression.Expression is Expr.Get { Object: Expr.Variable or Expr.This, Optional: false } read &&
                 types.Get(read) is TypeInfo.Promise)
                 FieldOperations.Add(read);
             base.VisitAwait(expression);

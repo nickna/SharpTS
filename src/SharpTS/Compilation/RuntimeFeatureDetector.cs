@@ -2693,17 +2693,41 @@ public sealed partial class RuntimeFeatureDetector
     internal static bool IsComputedPromiseReset(Expr.SetIndex write, TypeMap? types)
     {
         if (types == null || write.Index is Expr.Literal ||
-            types.Get(write.Index) is TypeInfo.NumberLiteral or TypeInfo.Primitive { Type: TokenType.TYPE_NUMBER })
+            types.Get(write.Index) is TypeInfo.NumberLiteral or TypeInfo.Primitive { Type: TokenType.TYPE_NUMBER }
+                or TypeInfo.Symbol or TypeInfo.UniqueSymbol)
             return false;
 
-        if (types.Get(write.Object) is not TypeInfo.Array { ElementType: TypeInfo.Promise } &&
-            types.Get(ExpressionUnwrapper.Unwrap(write.Object)) is not TypeInfo.Array { ElementType: TypeInfo.Promise })
+        var target = ExpressionUnwrapper.Unwrap(write.Object);
+        if (target is Expr.Super or Expr.Variable { Name.Lexeme: "globalThis" } ||
+            !IsArrayView(types.Get(write.Object)) && !IsArrayView(types.Get(target)))
             return false;
 
         return write.Value is Expr.Literal literal
             ? literal.Value is 0d
-            : types.Get(write.Value) is TypeInfo.NumberLiteral or TypeInfo.Primitive { Type: TokenType.TYPE_NUMBER } or TypeInfo.Any;
+            : CouldBeZero(types.Get(write.Value));
+
+        static bool CouldBeZero(TypeInfo? type) => type switch
+        {
+            TypeInfo.NumberLiteral or TypeInfo.Primitive { Type: TokenType.TYPE_NUMBER } or TypeInfo.Any => true,
+            TypeInfo.Union union => union.Types.Any(CouldBeZero),
+            TypeInfo.TypeParameter parameter => CouldBeZero(parameter.Constraint),
+            _ => false
+        };
     }
+
+    // A structural view exposing only length still aliases the whole array.
+    // Its computed key can replace push even when the annotation says "length".
+    // This is only a candidate filter. Direct operations guard the actual array.
+    internal static bool IsArrayView(TypeInfo? type) => type switch
+    {
+        TypeInfo.Array or TypeInfo.Tuple or TypeInfo.Any or TypeInfo.Unknown or TypeInfo.Object => true,
+        TypeInfo.Record record => record.Fields.ContainsKey("length") || record.Fields.Keys.Any(IsArrayMutatorName),
+        TypeInfo.Interface itf => itf.GetAllMembers().Any(m => m.Key == "length" || IsArrayMutatorName(m.Key)),
+        TypeInfo.TypeParameter parameter => parameter.Constraint == null || IsArrayView(parameter.Constraint),
+        TypeInfo.Intersection intersection => intersection.Types.Any(IsArrayView),
+        TypeInfo.Union union => union.Types.Any(IsArrayView),
+        _ => false
+    };
 
     private bool CouldTargetArray(Expr expr)
     {
@@ -2715,7 +2739,7 @@ public sealed partial class RuntimeFeatureDetector
         {
             // An object alias can be asserted back to an array. Keep the
             // evidence from either side of a cast when checking method writes.
-            if (_typeMap?.Get(expr) is TypeInfo.Array) return true;
+            if (_typeMap?.Get(expr) is { } type && IsArrayView(type)) return true;
             switch (expr)
             {
                 case Expr.Grouping grouping:
@@ -2735,18 +2759,7 @@ public sealed partial class RuntimeFeatureDetector
             break;
         }
 
-        return CouldBeArray(_typeMap?.Get(expr));
-
-        static bool CouldBeArray(TypeInfo? type) => type switch
-        {
-            null or TypeInfo.Array or TypeInfo.Tuple or TypeInfo.Any or TypeInfo.Unknown or TypeInfo.Object => true,
-            // An array can be viewed structurally through just its methods.
-            TypeInfo.Record record => record.Fields.Keys.Any(IsArrayMutatorName),
-            TypeInfo.Interface itf => itf.GetAllMembers().Any(member => IsArrayMutatorName(member.Key)),
-            TypeInfo.Intersection intersection => intersection.Types.Any(CouldBeArray),
-            TypeInfo.Union union => union.Types.Any(CouldBeArray),
-            _ => false
-        };
+        return _typeMap?.Get(expr) is null;
     }
 
     private void MarkStableDiscardedArrayPushLiteral(Expr expression)

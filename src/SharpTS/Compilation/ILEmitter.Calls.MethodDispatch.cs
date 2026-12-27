@@ -142,15 +142,16 @@ public partial class ILEmitter
             } || HasOptionalLink(methodGet.Object))
             return false;
 
-        // Only a statically known Array gets the guarded intrinsic. `any`,
-        // unions, tuples, imported live values, and method aliases keep normal
-        // property/call dispatch. Descriptor and prototype-chain APIs globally
-        // disable this path; the emitted helper repeats receiver-local guards
-        // for sparse and subclassed arrays before appending directly.
+        // A widened view can still hold a Promise array. The guarded path
+        // resolves the actual method before evaluating the argument and
+        // checks storage afterwards. Other receivers retain normal dispatch.
         TypeSystem.TypeInfo? receiverType = _ctx.TypeMap?.Get(methodGet.Object);
-        if (receiverType is TypeSystem.TypeInfo.Array { ElementType: TypeSystem.TypeInfo.Promise } &&
+        if (_ctx.Runtime?.ObjectWrite.InvalidatedArrayPush is { } invalidated &&
             arguments[0] is not Expr.Spread &&
-            _ctx.Runtime?.ObjectWrite.InvalidatedArrayPush is { } invalidated)
+            (receiverType is TypeSystem.TypeInfo.Array { ElementType: TypeSystem.TypeInfo.Promise } ||
+                RuntimeFeatureDetector.IsArrayView(receiverType) &&
+                _ctx.TypeMap?.Get(arguments[0]) is TypeSystem.TypeInfo.Promise &&
+                ExpressionUnwrapper.Unwrap(methodGet.Object) is not (Expr.Super or Expr.Variable { Name.Lexeme: "globalThis" })))
         {
             EmitGuardedPromiseArrayPush(methodGet.Object, arguments, invalidated);
             return true;
