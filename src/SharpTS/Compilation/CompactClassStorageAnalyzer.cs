@@ -86,6 +86,17 @@ internal static class CompactClassStorageAnalyzer
             if (!HasSafeReceiverUse(owner)) eligibleByName.Remove(name);
         if (eligibleByName.Count == 0) return [];
 
+        // These classes have no base, decorators, computed fields or escapes
+        // during initialization. An exact instance can call its own getter
+        // when guest code cannot shadow or replace that accessor.
+        if (!features.MayRedefineClassFields && !features.UsesPropertyDeletion &&
+            !features.UsesWithEnvironment && !features.UsesAliasedGlobalEvaluator)
+        {
+            foreach (var owner in eligibleByName.Values)
+                if (owner.Accessors is { Count: > 0 } && typeMap.GetClassType(owner) is { } type)
+                    features.PromiseArrayGetterOwners.Add(type.Core.DeclarationId);
+        }
+
         // A private binding also allows alias reads and can remain safe in
         // programs that delete unrelated properties.
         if (analyzeReads)

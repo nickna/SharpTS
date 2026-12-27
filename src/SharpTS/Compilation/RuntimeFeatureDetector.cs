@@ -1464,8 +1464,7 @@ public sealed partial class RuntimeFeatureDetector
                     _set.UsesArrayPrototypeMutation = true;
                 else if (CouldWriteArrayMethod(si.Object, si.Index))
                 {
-                    if (si is { Object: Expr.Variable, Index: not Expr.Literal, Value: Expr.Literal { Value: 0d } } &&
-                        _typeMap?.Get(si.Object) is TypeInfo.Array { ElementType: TypeInfo.Promise })
+                    if (IsComputedPromiseReset(si, _typeMap))
                         _hasComputedPromiseReset = true;
                     else
                         _set.UsesArrayPrototypeMutation = true;
@@ -2689,6 +2688,23 @@ public sealed partial class RuntimeFeatureDetector
             || GlobalEvaluatorProvenanceAnalysis.CouldBePropertyKey(key, _typeMap, "unshift");
     }
 
+    // Keep reset recognition and guarded push invalidation in sync. Type
+    // assertions disappear at runtime, including (log as any)[key] = size.
+    internal static bool IsComputedPromiseReset(Expr.SetIndex write, TypeMap? types)
+    {
+        if (types == null || write.Index is Expr.Literal ||
+            types.Get(write.Index) is TypeInfo.NumberLiteral or TypeInfo.Primitive { Type: TokenType.TYPE_NUMBER })
+            return false;
+
+        if (types.Get(write.Object) is not TypeInfo.Array { ElementType: TypeInfo.Promise } &&
+            types.Get(ExpressionUnwrapper.Unwrap(write.Object)) is not TypeInfo.Array { ElementType: TypeInfo.Promise })
+            return false;
+
+        return write.Value is Expr.Literal literal
+            ? literal.Value is 0d
+            : types.Get(write.Value) is TypeInfo.NumberLiteral or TypeInfo.Primitive { Type: TokenType.TYPE_NUMBER } or TypeInfo.Any;
+    }
+
     private bool CouldTargetArray(Expr expr)
     {
         // Preserve the useful static type through casts commonly used to mutate a
@@ -2697,6 +2713,9 @@ public sealed partial class RuntimeFeatureDetector
         // construct a detector without a TypeMap.
         while (true)
         {
+            // An object alias can be asserted back to an array. Keep the
+            // evidence from either side of a cast when checking method writes.
+            if (_typeMap?.Get(expr) is TypeInfo.Array) return true;
             switch (expr)
             {
                 case Expr.Grouping grouping:
@@ -2720,7 +2739,7 @@ public sealed partial class RuntimeFeatureDetector
 
         static bool CouldBeArray(TypeInfo? type) => type switch
         {
-            null or TypeInfo.Array or TypeInfo.Tuple or TypeInfo.Any or TypeInfo.Unknown => true,
+            null or TypeInfo.Array or TypeInfo.Tuple or TypeInfo.Any or TypeInfo.Unknown or TypeInfo.Object => true,
             // An array can be viewed structurally through just its methods.
             TypeInfo.Record record => record.Fields.Keys.Any(IsArrayMutatorName),
             TypeInfo.Interface itf => itf.GetAllMembers().Any(member => IsArrayMutatorName(member.Key)),

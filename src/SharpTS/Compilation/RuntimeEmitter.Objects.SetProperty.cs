@@ -1592,7 +1592,8 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Ret);
             il.MarkLabel(lengthWritableLabel);
 
-            EmitArrayLengthAssignment(il, inputs.ArrayStorage, inputs.NumericCoercion.ToNumber, inputs.Errors);
+            EmitArrayLengthAssignment(il, inputs.ArrayStorage, inputs.DescriptorStorage,
+                inputs.NumericCoercion.ToNumber, inputs.Errors);
 
             il.MarkLabel(notLengthLabel);
             // Other named writes on arrays go to PDS as data descriptors.
@@ -2717,14 +2718,22 @@ public partial class RuntimeEmitter
     // Both property setters have already checked that this array length is
     // writable. Validate the requested length before changing any elements.
     private void EmitArrayLengthAssignment(ILGenerator il, EmittedArrayStorageRuntime storage,
-        MethodInfo toNumber, EmittedErrorRuntime errors, Label? reject = null)
+        EmittedDescriptorStorageRuntime descriptors, MethodInfo toNumber, EmittedErrorRuntime errors,
+        Label? reject = null)
     {
         var numeric = il.DeclareLocal(_types.Double);
         var requested = il.DeclareLocal(_types.Int64);
+        var coerce = il.DefineLabel();
         var valid = il.DefineLabel();
         var invalid = il.DefineLabel();
+        var checkLength = il.DefineLabel();
+
+        // A primitive number cannot run guest code during either conversion.
         il.Emit(OpCodes.Ldarg_2);
-        il.Emit(OpCodes.Call, toNumber);
+        il.Emit(OpCodes.Isinst, _types.Double);
+        il.Emit(OpCodes.Brfalse, coerce);
+        il.Emit(OpCodes.Ldarg_2);
+        il.Emit(OpCodes.Unbox_Any, _types.Double);
         il.Emit(OpCodes.Stloc, numeric);
         il.Emit(OpCodes.Ldloc, numeric);
         il.Emit(OpCodes.Call, _types.GetMethod(_types.Double, "IsFinite", [_types.Double])!);
@@ -2744,11 +2753,27 @@ public partial class RuntimeEmitter
         il.MarkLabel(invalid);
         GuestErrorEmitter.ThrowError(il, errors.CreateException, errors.RangeErrorConstructor, "Invalid array length");
 
+        il.MarkLabel(coerce);
+        var value = il.DeclareLocal(_types.Object);
+        il.Emit(OpCodes.Ldarg_2);
+        il.Emit(OpCodes.Stloc, value);
+        var length = EmitCoerceArrayLength(il, value, toNumber, invalid);
+        il.Emit(OpCodes.Ldloc, length);
+        il.Emit(OpCodes.Conv_I8);
+        il.Emit(OpCodes.Stloc, requested);
+
+        // Coercion may have frozen the array or made length read-only.
+        // A newly locked length can still be redefined to its current value.
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldstr, "length");
+        il.Emit(OpCodes.Call, descriptors.IsWritable);
+        il.Emit(OpCodes.Brfalse, checkLength);
         il.MarkLabel(valid);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Castclass, storage.Type);
         il.Emit(OpCodes.Ldloc, requested);
         il.Emit(OpCodes.Callvirt, storage.SetLength);
+        il.MarkLabel(checkLength);
         if (reject is { } failed)
         {
             // A non-configurable index may stop truncation after higher
@@ -3341,7 +3366,8 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Isinst, inputs.ArrayStorage.Type);
             il.Emit(OpCodes.Brfalse, arrayDoStoreLabel);
-            EmitArrayLengthAssignment(il, inputs.ArrayStorage, inputs.ToNumber, inputs.Errors, arrayRejectLabel);
+            EmitArrayLengthAssignment(il, inputs.ArrayStorage, inputs.DescriptorStorage,
+                inputs.ToNumber, inputs.Errors, arrayRejectLabel);
             il.MarkLabel(checkArrayExtensibility);
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Ldarg_1);

@@ -139,7 +139,7 @@ public partial class ILEmitter
                     Name.Lexeme: "push"
                 } methodGet,
                 Arguments: { Count: 1 } arguments
-            })
+            } || HasOptionalLink(methodGet.Object))
             return false;
 
         // Only a statically known Array gets the guarded intrinsic. `any`,
@@ -149,10 +149,10 @@ public partial class ILEmitter
         // for sparse and subclassed arrays before appending directly.
         TypeSystem.TypeInfo? receiverType = _ctx.TypeMap?.Get(methodGet.Object);
         if (receiverType is TypeSystem.TypeInfo.Array { ElementType: TypeSystem.TypeInfo.Promise } &&
-            methodGet.Object is Expr.Variable log && arguments[0] is not Expr.Spread &&
+            arguments[0] is not Expr.Spread &&
             _ctx.Runtime?.ObjectWrite.InvalidatedArrayPush is { } invalidated)
         {
-            EmitGuardedPromiseArrayPush(log, arguments, invalidated);
+            EmitGuardedPromiseArrayPush(methodGet.Object, arguments, invalidated);
             return true;
         }
         if (receiverType is not TypeSystem.TypeInfo.Array

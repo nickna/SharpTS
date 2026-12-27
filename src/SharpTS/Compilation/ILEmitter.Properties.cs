@@ -304,7 +304,7 @@ public partial class ILEmitter
 
         // Try direct getter dispatch for known class instance types
         TypeInfo? objType = _ctx.TypeMap?.Get(g.Object);
-        if (TryEmitDirectGetterCall(g.Object, objType, g.Name.Lexeme))
+        if (!g.Optional && TryEmitDirectGetterCall(g, objType))
             return;
 
         // Keep all specialized property routing above (flattened rest,
@@ -1541,10 +1541,38 @@ public partial class ILEmitter
         // globalThis sentinel (#735). The optional `o?.[k]` case returned early above.
         var idxRecvLocal = SpillBoxed(gi.Object);
         var idxKeyLocal = SpillBoxed(gi.Index);
+        var done = IL.DefineLabel();
+        if (_ctx.RuntimeFeatures is { GuardPromiseArrayPush: true } &&
+            _ctx.TypeMap?.Get(gi.Object) is TypeInfo.Array { ElementType: TypeInfo.Array { ElementType: TypeInfo.Promise } } &&
+            IsNumericType(_ctx.TypeMap.Get(gi.Index)))
+        {
+            // A computed reset disables ordinary array intrinsics. An actual
+            // present element of a dense nested array still wins over any
+            // prototype property. Preserve the raw key for every other case.
+            var fallback = IL.DefineLabel();
+            var index = IL.DeclareLocal(_ctx.Types.Int64);
+            IL.Emit(OpCodes.Ldloc, idxKeyLocal);
+            IL.Emit(OpCodes.Isinst, _ctx.Types.Double);
+            IL.Emit(OpCodes.Brfalse, fallback);
+            IL.Emit(OpCodes.Ldloc, idxKeyLocal);
+            IL.Emit(OpCodes.Unbox_Any, _ctx.Types.Double);
+            IL.Emit(OpCodes.Dup);
+            IL.Emit(OpCodes.Conv_I8);
+            IL.Emit(OpCodes.Stloc, index);
+            IL.Emit(OpCodes.Ldloc, index);
+            IL.Emit(OpCodes.Conv_R8);
+            IL.Emit(OpCodes.Bne_Un, fallback);
+            IL.Emit(OpCodes.Ldloc, idxRecvLocal);
+            var list = CheckPromiseArrayStorage(fallback);
+            EmitPresentObjectElement(list, index, fallback, done);
+            IL.MarkLabel(fallback);
+        }
         EmitThrowIfUndefinedIndexReceiver(idxRecvLocal, idxKeyLocal);
         IL.Emit(OpCodes.Ldloc, idxRecvLocal);
         IL.Emit(OpCodes.Ldloc, idxKeyLocal);
         IL.Emit(OpCodes.Call, _ctx.Runtime!.ObjectRead.Index);
+        IL.MarkLabel(done);
+        SetStackUnknown();
     }
 
     private bool TryEmitFlattenedNumericRestIndex(Expr.GetIndex expression)
@@ -1779,6 +1807,16 @@ public partial class ILEmitter
         }
         else
             IL.Emit(OpCodes.Brfalse, fallback);
+        EmitPresentObjectElement(list, index, fallback, done);
+        IL.MarkLabel(fallback);
+        EmitGenericIndexRead(read);
+        IL.MarkLabel(done);
+        SetStackUnknown();
+        return true;
+    }
+
+    private void EmitPresentObjectElement(LocalBuilder list, LocalBuilder index, Label fallback, Label done)
+    {
         IL.Emit(OpCodes.Ldloc, index);
         IL.Emit(OpCodes.Ldloc, list);
         IL.Emit(OpCodes.Callvirt, _ctx.Types.GetProperty(list.LocalType, "Count").GetGetMethod()!);
@@ -1792,12 +1830,6 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Ldsfld, _ctx.Runtime!.ArrayStorage.HoleInstance);
         IL.Emit(OpCodes.Bne_Un, done);
         IL.Emit(OpCodes.Pop);
-
-        IL.MarkLabel(fallback);
-        EmitGenericIndexRead(read);
-        IL.MarkLabel(done);
-        SetStackUnknown();
-        return true;
     }
 
     // Direct storage writes cannot observe frozen or inherited properties.
@@ -2073,13 +2105,8 @@ public partial class ILEmitter
         // dynamic key must keep its original value until PutValue converts it.
         if (!IsNumericType(_ctx.TypeMap?.Get(si.Index)) || HasRawNumericValue(si.Index))
         {
-            if (si.Index is not Expr.Literal && TryEmitPromiseArrayClear(si))
-            {
-                // Assignment returns the RHS, even on a rejected sloppy write.
-                IL.Emit(OpCodes.Ldc_R8, 0d);
-                SetStackType(StackType.Double);
+            if (si.Index is not Expr.Literal && TryEmitPromiseArrayClear(si, discardResult: false))
                 return;
-            }
             EmitGenericIndexWrite(si);
             return;
         }
@@ -2559,8 +2586,10 @@ public partial class ILEmitter
     /// Try to emit a direct getter call for known class instance types.
     /// Returns true if direct dispatch was emitted, false to fall back to runtime dispatch.
     /// </summary>
-    private bool TryEmitDirectGetterCall(Expr receiver, TypeInfo? receiverType, string propertyName)
+    private bool TryEmitDirectGetterCall(Expr.Get read, TypeInfo? receiverType)
     {
+        var receiver = read.Object;
+        string propertyName = read.Name.Lexeme;
         // Resolve TypeParameter constraints (e.g., T extends Animal → Instance(Animal))
         if (receiverType is TypeInfo.TypeParameter { Constraint: TypeInfo.Instance } tp)
             receiverType = tp.Constraint;
@@ -2626,14 +2655,22 @@ public partial class ILEmitter
             }
         }
 
-        // CLR virtual dispatch inherits getter and setter methods independently.
-        // A runtime subclass can instead mask this entire accessor with only a
-        // setter, even when the receiver's static type names the base class.
-        if (_ctx.ClassRegistry?.IsSourceInstanceGetter(getterBuilder) == true)
-            return false;
-
         // Get the class type builder to cast the receiver
         if (!_ctx.Classes.TryGetValue(className, out var classType))
+            return false;
+
+        // CLR dispatch inherits getters and setters independently. A subclass
+        // with only a setter masks the entire guest accessor, so even a nominal
+        // receiver needs an exact type check before calling a source getter.
+        bool sourceGetter = _ctx.ClassRegistry.IsSourceInstanceGetter(getterBuilder);
+        if (sourceGetter && (GuardClassMethodPrototype ||
+            _ctx.TypeMap?.Get(read) is not TypeInfo.Array { ElementType: TypeInfo.Promise } ||
+            instance.ResolvedClassType is not TypeInfo.Class cls ||
+            _ctx.RuntimeFeatures?.PromiseArrayGetterOwners.Contains(cls.Core.DeclarationId) != true ||
+            _ctx.RuntimeFeatures.NeedsDynamicMethodLookup(propertyName) ||
+            getterBuilder.DeclaringType != classType ||
+            _ctx.ClassRegistry.GetSourceInstanceGetterName(getterBuilder) != propertyName ||
+            _ctx.ClassRegistry.TryGetOwnGuestDataField(classType, propertyName, out _)))
             return false;
 
         // Generic classes need instantiated tokens (Stack<!T>), only expressible inside
@@ -2643,7 +2680,7 @@ public partial class ILEmitter
             return false;
 
         bool mayObservePrototype = _ctx.RuntimeFeatures?.UsesClassPrototypeMutation != false;
-        if (invalidated == null && !mayObservePrototype && HasNominalClassCarrier(receiver))
+        if (!sourceGetter && invalidated == null && !mayObservePrototype && HasNominalClassCarrier(receiver))
         {
             if (receiver is Expr.This && _ctx.GuardedNumericFields?.Contains(propertyName) == true)
             {
@@ -2693,8 +2730,20 @@ public partial class ILEmitter
             IL.Emit(OpCodes.Brtrue, guestProperty);
         }
         IL.Emit(OpCodes.Ldloc, savedReceiver);
-        IL.Emit(OpCodes.Isinst, castType);
-        IL.Emit(OpCodes.Brtrue, nominal);
+        if (sourceGetter)
+        {
+            IL.Emit(OpCodes.Brfalse, guestProperty);
+            IL.Emit(OpCodes.Ldloc, savedReceiver);
+            IL.Emit(OpCodes.Callvirt, _ctx.Types.GetMethodNoParams(_ctx.Types.Object, "GetType"));
+            IL.Emit(OpCodes.Ldtoken, castType);
+            IL.Emit(OpCodes.Call, _ctx.Types.TypeGetTypeFromHandle);
+            IL.Emit(OpCodes.Beq, nominal);
+        }
+        else
+        {
+            IL.Emit(OpCodes.Isinst, castType);
+            IL.Emit(OpCodes.Brtrue, nominal);
+        }
         IL.MarkLabel(guestProperty);
         EmitThrowIfReceiverUndefined(savedReceiver, propertyName);
         IL.Emit(OpCodes.Ldloc, savedReceiver);

@@ -439,18 +439,9 @@ public partial class ILEmitter
         // default parameter supplied with null through an any alias. Capture the
         // actual emitted representation without converting either operand. Both
         // GetValues must run once, left to right, before loose-equality coercion.
-        LocalBuilder Capture(Expr operand)
-        {
-            EmitExpression(operand);
-            bool nativeNumber = StackType == StackType.Double;
-            if (!nativeNumber) EnsureBoxed();
-            var local = IL.DeclareLocal(nativeNumber ? _ctx.Types.Double : _ctx.Types.Object);
-            IL.Emit(OpCodes.Stloc, local);
-            return local;
-        }
         var identityDone = isStrict ? EmitPromiseIdentityComparison(b) : null;
-        var left = Capture(b.Left);
-        var right = Capture(b.Right);
+        var left = SpillNumberOrObject(b.Left);
+        var right = SpillNumberOrObject(b.Right);
         bool leftNumber = left.LocalType == _ctx.Types.Double;
         bool rightNumber = right.LocalType == _ctx.Types.Double;
         bool nativeComparison = (leftNumber && rightNumber) || (isStrict && (leftNumber != rightNumber));
@@ -3741,6 +3732,16 @@ public partial class ILEmitter
         var leftType = _ctx.TypeMap.Get(b.Left);
         var rightType = _ctx.TypeMap.Get(b.Right);
         return IsNumericTypeInfo(leftType) && IsNumericTypeInfo(rightType);
+    }
+
+    private LocalBuilder SpillNumberOrObject(Expr operand)
+    {
+        EmitExpression(operand);
+        bool nativeNumber = StackType == StackType.Double;
+        if (!nativeNumber) EnsureBoxed();
+        var local = IL.DeclareLocal(nativeNumber ? _ctx.Types.Double : _ctx.Types.Object);
+        IL.Emit(OpCodes.Stloc, local);
+        return local;
     }
 
     private void EmitMixedNumericStrictEquality(LocalBuilder numberLocal, LocalBuilder boxedLocal)
