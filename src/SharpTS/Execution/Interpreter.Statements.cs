@@ -1982,6 +1982,8 @@ public partial class Interpreter
 
     internal ExecutionResult VisitSequence(Stmt.Sequence seq)
     {
+        if (TryExecuteFixedArrayBinding(seq)) return ExecutionResult.Success();
+
         // Execute in current scope (no new environment)
         var completion = ExecutionResult.Success();
         foreach (var s in seq.Statements)
