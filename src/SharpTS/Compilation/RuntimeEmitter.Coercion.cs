@@ -126,7 +126,7 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Pop);
             il.Emit(OpCodes.Ldarg_1);
             il.Emit(OpCodes.Brfalse, ordinary);
-            EmitTryInspectPromise(il, inspectPromise, nested: false);
+            EmitTryInspectPromise(il, inspectPromise, OpCodes.Ldc_I4_0);
             il.MarkLabel(ordinary);
         }
 
@@ -697,9 +697,19 @@ public partial class RuntimeEmitter
         Type objectType,
         Type hasFieldsType,
         MethodInfo createException,
-        ConstructorInfo typeErrorCtor)
+        ConstructorInfo typeErrorCtor,
+        Type? promiseType)
     {
         var il = coercion.StringifyCoerce.GetILGenerator();
+
+        var scalar = il.DefineLabel();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Isinst, _types.String);
+        il.Emit(OpCodes.Dup);
+        il.Emit(OpCodes.Brfalse, scalar);
+        il.Emit(OpCodes.Ret);
+        il.MarkLabel(scalar);
+        il.Emit(OpCodes.Pop);
 
         // if (value is $TSSymbol) throw TypeError
         var notSymbolLabel = il.DefineLabel();
@@ -722,6 +732,8 @@ public partial class RuntimeEmitter
         // $TSFunction don't implement it, so they keep Stringify's path (#931).
         // Primitive values stay on the cheap Stringify path.
         var objectLikeLabel = il.DefineLabel();
+        if (promiseType != null)
+            EmitBranchIfPromiseOperand(il, promiseType, objectLikeLabel);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Isinst, objectType);
         il.Emit(OpCodes.Brtrue, objectLikeLabel);
@@ -755,7 +767,7 @@ public partial class RuntimeEmitter
         EmittedArrayStorageRuntime arrays,
         EmittedArrayOperationsRuntime arrayOperations,
         StringCoercionInputs peers,
-        Type? regExpType, Type? promiseType)
+        Type? regExpType, EmittedPromiseRuntime? promises)
     {
         // Signature forward-declared by DefineRuntimeClassPhase1 so $RegExp's
         // Symbol.* helpers (which emit before $Runtime's body) can bind to
@@ -763,6 +775,7 @@ public partial class RuntimeEmitter
         var method = (MethodBuilder)coercion.ToJsString;
         var il = method.GetILGenerator();
         var fallbackLabel = il.DefineLabel();
+        EmitPlainPromiseString(il, promises);
 
         // number[] unboxing: the `is List<object>` array branch below joins the base
         // list directly, so a numeric-mode $Array (empty base list) must materialize first.
@@ -955,10 +968,10 @@ public partial class RuntimeEmitter
         // Both Promise representations use the live guest conversion hooks.
         // Preserve the original receiver, including for a pending Promise.
         LocalBuilder? promise = null;
-        if (promiseType != null)
+        if (promises != null)
         {
             promise = il.DeclareLocal(_types.Object);
-            foreach (var type in new[] { _types.TaskOfObject, promiseType })
+            foreach (var type in new[] { _types.TaskOfObject, promises.Type })
             {
                 il.Emit(OpCodes.Ldarg_0);
                 il.Emit(OpCodes.Isinst, type);
@@ -1350,6 +1363,92 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ret);
     }
 
+    // Only bypass lookup in closed programs with no observable writes to
+    // hooks, tags, or the Promise and Object prototype chains.
+    private bool CanUseIntrinsicPromiseHooks =>
+        !_emitHosted && !_features.UsesVm && !_features.UsesSourceExecution &&
+        !_features.UsesCjsRequire && !_features.UsesDynamicImport && !_features.UsesWithEnvironment &&
+        !_features.UsesOpaqueMemberWrites && !_features.UsesPropertyDeletion && !_features.MayRedefineClassFields &&
+        !_features.UsesComputedClassMemberWrites && !_features.UsesClassPrototypeMutation &&
+        !_features.UsesPromisePrototypeMutation && !_features.UsesReflect && !_features.UsesProxy &&
+        !_features.UsesArrayFromAsync && !_features.AssignedMemberNames.Contains("toJSON") &&
+        !_features.AssignedMemberNames.Contains("toString") && !_features.AssignedMemberNames.Contains("valueOf");
+
+    // Legacy Object methods can be borrowed by computed name. An accessor
+    // or prototype change through them can affect every raw Promise.
+    private void EmitInvalidatePromiseHooks(ILGenerator il, FieldInfo? flag)
+    {
+        if (flag == null || !CanUseIntrinsicPromiseHooks) return;
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Volatile);
+        il.Emit(OpCodes.Stsfld, flag);
+    }
+
+    // Guard raw tasks again at run time in case a host API added metadata.
+    private void EmitPlainPromise(ILGenerator il, EmittedPromiseRuntime? promise, Action load, Action emit)
+    {
+        if (promise == null || !CanUseIntrinsicPromiseHooks) return;
+
+        var ordinary = il.DefineLabel();
+        load();
+        il.Emit(OpCodes.Isinst, _types.TaskOfObject);
+        il.Emit(OpCodes.Brfalse, ordinary);
+        il.Emit(OpCodes.Volatile);
+        il.Emit(OpCodes.Ldsfld, promise.MayHaveTaskMetadata);
+        il.Emit(OpCodes.Brtrue, ordinary);
+        emit();
+        il.MarkLabel(ordinary);
+    }
+
+    private void EmitPlainPromiseString(ILGenerator il, EmittedPromiseRuntime? promise) =>
+        EmitPlainPromise(il, promise, () => il.Emit(OpCodes.Ldarg_0), () =>
+        {
+            il.Emit(OpCodes.Ldstr, "[object Promise]");
+            il.Emit(OpCodes.Ret);
+        });
+
+    private void EmitBranchIfPromiseOperand(ILGenerator il, Type promiseType, Label target)
+    {
+        foreach (var type in new[] { _types.TaskOfObject, promiseType })
+        {
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Isinst, type);
+            il.Emit(OpCodes.Brtrue, target);
+        }
+    }
+
+    // Addition chooses between concatenation and numeric addition only after
+    // both operands have produced primitives. Keep comparison helpers separate
+    // so they don't see a "default" hint in place of their own "number" hint.
+    private void EmitAddPrimitive(MethodBuilder method, MethodInfo unwrap, EmittedPromiseRuntime promises, AbstractNumberInputs peers)
+    {
+        var il = method.GetILGenerator();
+        var scalar = il.DefineLabel();
+        var promise = il.DefineLabel();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Isinst, _types.String);
+        il.Emit(OpCodes.Brtrue, scalar);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Isinst, _types.Double);
+        il.Emit(OpCodes.Brtrue, scalar);
+        EmitPlainPromiseString(il, promises);
+        EmitBranchIfPromiseOperand(il, promises.Type, promise);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Call, unwrap);
+        il.Emit(OpCodes.Ret);
+        il.MarkLabel(scalar);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ret);
+
+        il.MarkLabel(promise);
+        var value = il.DeclareLocal(_types.Object);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Stloc, value);
+        EmitObjectToPrimitive(il, peers, value, "default");
+        il.Emit(OpCodes.Ldloc, value);
+        il.Emit(OpCodes.Ret);
+    }
+
     private void EmitNumericToPrimitive(ILGenerator il, AbstractNumberInputs peers, LocalBuilder argLocal)
     {
         var done = il.DefineLabel();
@@ -1383,6 +1482,15 @@ public partial class RuntimeEmitter
         // packed numeric elements before the protocol walk, as ToJsString does,
         // while retaining the same receiver for every hook and accessor.
         EmitDeoptIfNumericArrayStorage(il, peers.ArrayStorage, () => il.Emit(OpCodes.Ldloc, argLocal));
+        EmitObjectToPrimitive(il, peers, argLocal, "number");
+        il.MarkLabel(done);
+    }
+
+    // Number and default-hint Promise conversion both try valueOf first
+    // and use ordinary [[Get]] for inherited properties and accessors.
+    private void EmitObjectToPrimitive(ILGenerator il, AbstractNumberInputs peers, LocalBuilder argLocal, string hint)
+    {
+        var stringEquality = _types.StringOpEquality;
 
         // A successful conversion accepts every primitive, including null and
         // undefined, while every object representation (arrays and functions
@@ -1451,7 +1559,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Newarr, _types.Object);
         il.Emit(OpCodes.Dup);
         il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Ldstr, "number");
+        il.Emit(OpCodes.Ldstr, hint);
         il.Emit(OpCodes.Stelem_Ref);
         il.Emit(OpCodes.Call, peers.InvokeMethodValue);
         il.Emit(OpCodes.Stloc, result);
@@ -1492,7 +1600,6 @@ public partial class RuntimeEmitter
         il.MarkLabel(converted);
         il.Emit(OpCodes.Ldloc, result);
         il.Emit(OpCodes.Stloc, argLocal);
-        il.MarkLabel(done);
     }
 
     private void EmitToNumeric(TypeBuilder typeBuilder, EmittedNumericCoercionRuntime numeric,

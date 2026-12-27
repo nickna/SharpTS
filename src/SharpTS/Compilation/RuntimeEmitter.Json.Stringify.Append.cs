@@ -24,6 +24,7 @@ public partial class RuntimeEmitter
         EmittedStringCoercionRuntime StringCoercion,
         TypeBuilder TSFunctionType,
         MethodBuilder TSObjectMergeEnumerable,
+        EmittedPromiseRuntime? Promise,
         Type? TSRegExpType,
         TypeBuilder TSSymbolType,
         ConstructorBuilder TSTypeErrorCtor,
@@ -200,7 +201,7 @@ public partial class RuntimeEmitter
         var arrayLabel = il.DefineLabel();
         var objectLabel = il.DefineLabel();
         var classLabel = il.DefineLabel();
-        var regexpLabel = il.DefineLabel();
+        var emptyObjectLabel = il.DefineLabel();
         var falseLabel = il.DefineLabel();
         var dispatchLabel = il.DefineLabel();
 
@@ -221,8 +222,6 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldloc, valueLocal);
         il.Emit(OpCodes.Isinst, inputs.UndefinedType);
         il.Emit(OpCodes.Brtrue, falseLabel);
-        il.Emit(OpCodes.Ldloc, valueLocal);
-        il.Emit(OpCodes.Brfalse, dispatchLabel);
 
         EmitToJsonCheck(
             il,
@@ -237,7 +236,8 @@ public partial class RuntimeEmitter
             ),
             keyArgIndex: 3,
             keyIndexArgIndex: 4,
-            keyIsIndexArgIndex: 5
+            keyIsIndexArgIndex: 5,
+            append: (dispatchLabel, inputs.Promise, emptyObjectLabel)
         );
 
         il.Emit(OpCodes.Ldloc, valueLocal);
@@ -309,11 +309,10 @@ public partial class RuntimeEmitter
         {
             il.Emit(OpCodes.Ldloc, valueLocal);
             il.Emit(OpCodes.Isinst, inputs.TSRegExpType);
-            il.Emit(OpCodes.Brtrue, regexpLabel);
+            il.Emit(OpCodes.Brtrue, emptyObjectLabel);
         }
-        il.Emit(OpCodes.Ldloc, valueLocal);
-        il.Emit(OpCodes.Isinst, inputs.IHasFieldsInterface);
-        il.Emit(OpCodes.Brtrue, classLabel);
+        EmitJsonObjectCheck(il, valueLocal, classLabel, inputs.IHasFieldsInterface, inputs.Promise,
+            (inputs.DescriptorStorage.HasPropertyDescriptors, emptyObjectLabel));
         il.Emit(OpCodes.Br, nullLabel);
 
         il.MarkLabel(rawJsonLabel);
@@ -379,7 +378,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Stloc, allowPooledKeysLocal);
         il.Emit(OpCodes.Br, objectLabel);
 
-        il.MarkLabel(regexpLabel);
+        il.MarkLabel(emptyObjectLabel);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldstr, "{}");
         EmitStringBuilderAppendString(il);

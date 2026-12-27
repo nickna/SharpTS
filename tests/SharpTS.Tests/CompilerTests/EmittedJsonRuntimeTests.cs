@@ -202,6 +202,16 @@ public class EmittedJsonRuntimeTests
         Assert.Equal(true, Call(type, json.IsRawJson.Name, raw));
         Assert.Equal(false, Call(type, json.IsRawJson.Name, value));
         Assert.Equal("123", Call(type, json.Stringify.Name, raw));
+        if (runtime.Promise is { } promise)
+        {
+            var pending = new TaskCompletionSource<object>();
+            var wrapper = Activator.CreateInstance(assembly.GetType(promise.Type.Name)!, pending.Task);
+            Assert.Equal("{}", Call(type, json.Stringify.Name, wrapper));
+            Assert.Equal("{}", Call(type, json.StringifyFull.Name, pending.Task, null, 2d));
+            pending.SetResult(42d);
+            Assert.Equal("{}", Call(type, json.Stringify.Name, pending.Task));
+            Assert.Equal("{}", Call(type, json.StringifyFull.Name, wrapper, null, 2d));
+        }
         if (runtime.RegExps.Implementation?.Type is { } regexp)
         {
             var saved = assembly.GetType(regexp.Name)!;

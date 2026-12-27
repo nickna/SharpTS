@@ -80,7 +80,6 @@ public partial class RuntimeEmitter
     );
 
     private readonly record struct AddInputs(
-        EmittedBoxedPrimitiveRuntime BoxedPrimitives,
         EmittedErrorRuntime Errors,
         EmittedNumericCoercionRuntime NumericCoercion,
         EmittedStringCoercionRuntime StringCoercion,
@@ -1711,17 +1710,17 @@ public partial class RuntimeEmitter
         il.MarkLabel(coerce);
 
         // ECMA-262 §13.10.1 step 1-2: ToPrimitive both operands (default hint)
-        // before the string-vs-numeric branch. UnwrapIfBoxed handles boxed
+        // before the string-vs-numeric branch. AddPrimitive handles boxed
         // primitives and the observable valueOf/toString conversion for plain
         // objects (`new String("x") + "y"` → "xy" instead of
         // "[object Object]y").
         var leftLocal = il.DeclareLocal(_types.Object);
         var rightLocal = il.DeclareLocal(_types.Object);
         il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Call, inputs.BoxedPrimitives.UnwrapIfBoxed);
+        il.Emit(OpCodes.Call, operators.AddPrimitive);
         il.Emit(OpCodes.Stloc, leftLocal);
         il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Call, inputs.BoxedPrimitives.UnwrapIfBoxed);
+        il.Emit(OpCodes.Call, operators.AddPrimitive);
         il.Emit(OpCodes.Stloc, rightLocal);
 
         // if (left is string || right is string) string concat

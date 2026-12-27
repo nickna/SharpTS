@@ -96,6 +96,51 @@ public sealed class DiscardedTopLevelPromiseTests : IDisposable
     }
 
     [Theory, ModeData]
+    public void StoredInitialRejectionReportsTheOriginalPromiseAfterMicrotasks(ExecutionMode mode)
+    {
+        const string source = """
+            const p = Promise.reject("bad");
+            process.on("unhandledRejection", (e: any, v: any) => console.log("unhandled", e, v === p));
+            console.log(p);
+            queueMicrotask(() => console.log("tick", p));
+            """;
+        Assert.Equal("Promise { <rejected> 'bad' }\n" +
+            "tick Promise { <rejected> 'bad' }\nunhandled bad true\n",
+            TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void StoredPendingPromiseReportsOnceAcrossAliases(ExecutionMode mode)
+    {
+        const string source = """
+            let fail: any;
+            const p = new Promise((_, reject) => { fail = reject; });
+            const alias = p;
+            fail("first");
+            const q = Promise.reject("second");
+            process.on("unhandledRejection", (e: any, v: any) => console.log(e, v === p, v === alias, v === q));
+            queueMicrotask(() => console.log("tick"));
+            """;
+        Assert.Equal("tick\nfirst true true false\nsecond false false true\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void ForwardingAdoptionAndSameTurnCatchConsumeStoredRejections(ExecutionMode mode)
+    {
+        const string source = """
+            const p = Promise.reject("first");
+            const forwarded = p.then();
+            const handled = Promise.reject("second");
+            const adopted = Promise.reject("third");
+            const reaction = Promise.resolve(1).then(() => adopted);
+            process.on("unhandledRejection", (e: any, v: any) =>
+                console.log(e, v === forwarded, v === reaction));
+            queueMicrotask(() => queueMicrotask(() => handled.catch(e => console.log("caught", e))));
+            """;
+        Assert.Equal("caught second\nfirst true false\nthird false true\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
     public void InspectingAnUnhandledReactionDoesNotMarkItHandled(ExecutionMode mode)
     {
         const string source = """

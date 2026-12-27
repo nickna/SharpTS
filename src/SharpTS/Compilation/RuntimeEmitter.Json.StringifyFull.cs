@@ -27,6 +27,7 @@ public partial class RuntimeEmitter
         MethodBuilder TSFunctionInvokeWithThis,
         TypeBuilder TSFunctionType,
         MethodBuilder TSObjectMergeEnumerable,
+        EmittedPromiseRuntime? Promise,
         Type? TSRegExpType,
         TypeBuilder TSSymbolType,
         ConstructorBuilder TSTypeErrorCtor,
@@ -62,6 +63,7 @@ public partial class RuntimeEmitter
         MethodBuilder TSFunctionInvokeWithThis,
         TypeBuilder TSFunctionType,
         MethodBuilder TSObjectMergeEnumerable,
+        EmittedPromiseRuntime? Promise,
         Type? TSRegExpType,
         TypeBuilder TSSymbolType,
         ConstructorBuilder TSTypeErrorCtor,
@@ -147,6 +149,7 @@ public partial class RuntimeEmitter
                 inputs.TSFunctionInvokeWithThis,
                 inputs.TSFunctionType,
                 inputs.TSObjectMergeEnumerable,
+                inputs.Promise,
                 inputs.TSRegExpType,
                 inputs.TSSymbolType,
                 inputs.TSTypeErrorCtor,
@@ -719,13 +722,7 @@ public partial class RuntimeEmitter
             il.MarkLabel(notRegExpLabel);
         }
 
-        // Check for emitted $Object instance
-        EmitIsClassInstanceCheck(
-            il,
-            valueLocal,
-            classInstanceLabel,
-            new IsClassInstanceCheckInputs(inputs.IHasFieldsInterface)
-        );
+        EmitJsonObjectCheck(il, valueLocal, classInstanceLabel, inputs.IHasFieldsInterface, inputs.Promise);
 
         // Default: return "null"
         il.MarkLabel(nullLabel);
@@ -1506,6 +1503,16 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Br, loopStart);
 
         il.MarkLabel(loopEnd);
+
+        // Empty objects, including those with only omitted properties, have
+        // no internal whitespace even when a gap was requested.
+        var nonempty = il.DefineLabel();
+        il.Emit(OpCodes.Ldloc, firstLocal);
+        il.Emit(OpCodes.Brfalse, nonempty);
+        il.Emit(OpCodes.Ldstr, "{}");
+        il.Emit(OpCodes.Stloc, returnValueLocal);
+        il.Emit(OpCodes.Leave, cleanupDone);
+        il.MarkLabel(nonempty);
 
         // sb.Append(close);
         il.Emit(OpCodes.Ldloc, sbLocal);

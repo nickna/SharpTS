@@ -3687,7 +3687,7 @@ public partial class Interpreter
 
         AssignSelectedVariable(selected, assign.Name, value);
 
-        ObserveDiscardedReactionResult(value);
+        ObservePromiseResult(value);
         return value;
     }
 

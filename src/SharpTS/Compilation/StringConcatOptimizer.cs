@@ -48,23 +48,12 @@ public static class StringConcatOptimizer
         if (parts.Count < MinPartsForOptimization)
             return false;
 
-        // Check if this looks like a string concatenation (at least one string literal)
-        bool hasStringLiteral = false;
-        foreach (var part in parts)
-        {
-            if (part is Expr.Literal { Value: string })
-            {
-                hasStringLiteral = true;
-                break;
-            }
-            if (part is Expr.TemplateLiteral)
-            {
-                hasStringLiteral = true;
-                break;
-            }
-        }
-
-        return hasStringLiteral;
+        // Every addition must already be a concatenation. A later literal
+        // cannot make an earlier pair of numeric conversion results strings.
+        // A literal on the right is also safe because evaluating it cannot
+        // observe the left operand's conversion. A template on the right can.
+        return parts[0] is Expr.Literal { Value: string } or Expr.TemplateLiteral ||
+               parts[1] is Expr.Literal { Value: string };
     }
 
     /// <summary>
@@ -76,8 +65,8 @@ public static class StringConcatOptimizer
         {
             // Recurse into left side first (left-associative)
             FlattenPlusChain(binary.Left, parts);
-            // Then add right side
-            FlattenPlusChain(binary.Right, parts);
+            // Preserve any nested addition on the right as one operand.
+            parts.Add(binary.Right);
         }
         else
         {

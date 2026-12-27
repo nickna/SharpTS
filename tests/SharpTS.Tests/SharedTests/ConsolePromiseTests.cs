@@ -159,18 +159,62 @@ public sealed class ConsolePromiseTests
     }
 
     [Theory, ModeData]
-    public void BoundsInspectionOfAPromiseReferencingItselfThroughItsResult(ExecutionMode mode)
+    public void NumbersReferencesToAPromiseThroughItsResult(ExecutionMode mode)
     {
         const string source = """
             const result: any = {};
             const p = Promise.resolve(result);
             result.p = p;
             console.log(p);
+            console.dir(p);
             console.log(result.p === p);
             """;
-        var output = TestHarness.Run(source, mode);
-        Assert.Contains("Promise { { p: ", output);
-        Assert.EndsWith("\ntrue\n", output);
+        if (mode == ExecutionMode.Compiled) Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        const string display = "<ref *1> Promise { { p: [Circular *1] } }\n";
+        Assert.Equal(display + display + "true\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void NumbersOnlyActiveAncestorsInFirstCycleOrder(ExecutionMode mode)
+    {
+        const string source = """
+            const value: any = {};
+            const p = Promise.resolve(value);
+            value.self = value;
+            value.p = p;
+            console.log(p);
+            const a: any[] = [];
+            const q = Promise.resolve(a);
+            a.push(q, q);
+            console.log(q);
+            const child = { x: 2 };
+            console.log(Promise.resolve([child, child]));
+            const deep: any = {};
+            const r = Promise.resolve({ deep });
+            deep.r = r;
+            console.log(r);
+            """;
+        Assert.Equal("<ref *2> Promise { <ref *1> { self: [Circular *1], p: [Circular *2] } }\n" +
+            "<ref *1> Promise { [ [Circular *1], [Circular *1] ] }\n" +
+            "Promise { [ { x: 2 }, { x: 2 } ] }\n" +
+            "<ref *1> Promise { { deep: { r: [Circular *1] } } }\n",
+            TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void RejectedCyclesKeepTheOriginalReasonAndReactionOrder(ExecutionMode mode)
+    {
+        const string source = """
+            const reason: any = {};
+            const p = Promise.reject(reason);
+            reason.p = p;
+            queueMicrotask(() => console.log("first"));
+            const result = p.catch((r: any) => console.log("caught", r === reason, r.p === p));
+            console.log(p);
+            queueMicrotask(() => console.log("last"));
+            """;
+        Assert.Equal("<ref *1> Promise { <rejected> { p: [Circular *1] } }\nfirst\ncaught true true\nlast\n",
+            TestHarness.Run(source, mode));
     }
 
     [Theory, ModeData]

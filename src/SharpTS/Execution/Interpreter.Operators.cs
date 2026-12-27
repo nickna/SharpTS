@@ -929,10 +929,9 @@ public partial class Interpreter
             return OrdinaryToPrimitiveObject(array, hint);
         }
 
-        // No conversion hook resolved: globalThis, callables and instances
-        // threw TypeError here before the hook-first rework (OrdinaryToPrimitive's
-        // exhausted-hooks arm); keep that observable behavior.
-        if (value is SharpTSGlobalThis or ISharpTSCallable or SharpTSInstance)
+        // A Promise whose prototype was removed or whose conversion methods
+        // returned objects must not fall back to its diagnostic representation.
+        if (value is SharpTSGlobalThis or ISharpTSCallable or SharpTSInstance or SharpTSPromise)
             throw new ThrowException(new SharpTSTypeError(
                 "Cannot convert object to primitive value"));
         if (value is not SharpTSObject) return value;

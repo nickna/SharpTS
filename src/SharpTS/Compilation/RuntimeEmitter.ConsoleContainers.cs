@@ -65,16 +65,17 @@ public partial class RuntimeEmitter
     }
 
     private MethodBuilder EmitInspectSettlementContainer(TypeBuilder type, EmittedRuntime runtime,
-        MethodBuilder inspectValue, MethodBuilder accessor, bool isArray)
+        MethodBuilder inspectValue, MethodBuilder accessor, MethodBuilder reference, bool isArray)
     {
         var method = type.DefineMethod(isArray ? "InspectSettlementArray" : "InspectSettlementObject",
-            MethodAttributes.Private | MethodAttributes.Static, _types.String, [_types.Object, _types.Int32]);
+            MethodAttributes.Private | MethodAttributes.Static, _types.String, [_types.Object, _types.Int32, InspectionPathType.MakeByRefType()]);
         var il = method.GetILGenerator();
         var entries = il.DeclareLocal(_types.ListOfString);
         var key = il.DeclareLocal(_types.String);
         var start = il.DefineLabel();
         var haveEntries = il.DefineLabel();
         var concat = _types.GetMethod(_types.String, "Concat", _types.String, _types.String, _types.String);
+        EmitEnterInspection(il, reference);
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Ldc_I4_2);
         il.Emit(OpCodes.Ble, start);
@@ -100,6 +101,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Call, _types.GetMethod(_types.String, "Join", _types.String, _types.IEnumerableOfString));
         il.Emit(OpCodes.Ldstr, isArray ? " ]" : " }");
         il.Emit(OpCodes.Call, concat);
+        EmitInspectionPrefix(il, reference);
         il.Emit(OpCodes.Ret);
         return method;
 
@@ -122,6 +124,7 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Ldarg_1);
             il.Emit(OpCodes.Ldc_I4_1);
             il.Emit(OpCodes.Add);
+            il.Emit(OpCodes.Ldarg_2);
             il.Emit(OpCodes.Call, inspectValue);
             il.MarkLabel(ready);
             if (!isArray) il.Emit(OpCodes.Call, concat);

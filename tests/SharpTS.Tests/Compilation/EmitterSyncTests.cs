@@ -126,7 +126,6 @@ public class EmitterSyncTests
             "EmitGetPrivate",       // Private field access in async context
             "EmitSetPrivate",       // Private field assignment in async context
             "EmitNullishCoalescing", // Nullish coalescing with await-safe evaluation
-            "EmitTemplateLiteral",  // Template literals with await-safe temp storage
             "EmitTaggedTemplateLiteral", // Tagged template literals in async context
             // --- Closure mutation sharing ---
             "EmitVariable",         // Route captured function locals through function DC (+ #766 rename)

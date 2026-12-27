@@ -6,11 +6,15 @@ namespace SharpTS.Compilation;
 public partial class RuntimeEmitter
 {
     // Null means the caller should continue its ordinary display path.
-    private static void EmitTryInspectPromise(ILGenerator il, MethodBuilder inspectPromise, bool nested)
+    private static void EmitTryInspectPromise(ILGenerator il, MethodBuilder inspectPromise, OpCode loadDepth, bool continuePath = false)
     {
         var ordinary = il.DefineLabel();
         il.Emit(OpCodes.Ldarg_0);
-        il.Emit(nested ? OpCodes.Ldarg_2 : OpCodes.Ldc_I4_0);
+        il.Emit(loadDepth);
+        if (continuePath)
+            il.Emit(OpCodes.Ldarg_2);
+        else
+            il.Emit(OpCodes.Ldloca, il.DeclareLocal(InspectionPathType));
         il.Emit(OpCodes.Call, inspectPromise);
         il.Emit(OpCodes.Dup);
         il.Emit(OpCodes.Brfalse, ordinary);
@@ -22,6 +26,7 @@ public partial class RuntimeEmitter
     private void EmitInspectPromise(TypeBuilder type, MethodBuilder method, EmittedRuntime runtime)
     {
         var promise = runtime.RequirePromise();
+        var reference = EmitInspectionReference(type);
         var il = method.GetILGenerator();
         var task = il.DeclareLocal(_types.TaskOfObject);
         var status = il.DeclareLocal(typeof(TaskStatus));
@@ -54,6 +59,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Callvirt, promise.TaskGetter);
         il.Emit(OpCodes.Stloc, task);
         il.MarkLabel(inspect);
+        EmitEnterInspection(il, reference);
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Ldc_I4_2);
         il.Emit(OpCodes.Ble, withinDepth);
@@ -104,9 +110,11 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Ldc_I4_1);
         il.Emit(OpCodes.Add);
-        il.Emit(OpCodes.Call, EmitInspectSettlement(type, runtime));
+        il.Emit(OpCodes.Ldarg_2);
+        il.Emit(OpCodes.Call, EmitInspectSettlement(type, runtime, method, reference));
         il.Emit(OpCodes.Ldstr, " }");
         il.Emit(OpCodes.Call, _types.GetMethod(_types.String, "Concat", _types.String, _types.String, _types.String));
+        EmitInspectionPrefix(il, reference);
         il.Emit(OpCodes.Ret);
     }
 
@@ -203,10 +211,11 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ret);
     }
 
-    private MethodBuilder EmitInspectSettlement(TypeBuilder type, EmittedRuntime runtime)
+    private MethodBuilder EmitInspectSettlement(TypeBuilder type, EmittedRuntime runtime,
+        MethodBuilder inspectPromise, MethodBuilder reference)
     {
         var method = type.DefineMethod("InspectSettlement", MethodAttributes.Private | MethodAttributes.Static,
-            _types.String, [_types.Object, _types.Int32]);
+            _types.String, [_types.Object, _types.Int32, InspectionPathType.MakeByRefType()]);
         var il = method.GetILGenerator();
         var number = il.DefineLabel();
         var scalar = il.DefineLabel();
@@ -241,8 +250,8 @@ public partial class RuntimeEmitter
         // container could invoke a guest accessor or conversion hook.
         il.MarkLabel(inspect);
         var accessor = EmitInspectionAccessor(type, runtime);
-        var array = EmitInspectSettlementContainer(type, runtime, method, accessor, isArray: true);
-        var obj = EmitInspectSettlementContainer(type, runtime, method, accessor, isArray: false);
+        var array = EmitInspectSettlementContainer(type, runtime, method, accessor, reference, isArray: true);
+        var obj = EmitInspectSettlementContainer(type, runtime, method, accessor, reference, isArray: false);
         foreach (var (kind, formatter) in new[] {
             (runtime.ArrayStorage.Type, array), (runtime.ObjectStorage.Type, obj), (_types.DictionaryStringObject, obj) })
         {
@@ -252,12 +261,14 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Brfalse, next);
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Ldarg_2);
             il.Emit(OpCodes.Call, formatter);
             il.Emit(OpCodes.Ret);
             il.MarkLabel(next);
         }
 
-        // Carry depth across nested Promises.
+        // Keep the same path across nested Promises.
+        EmitTryInspectPromise(il, inspectPromise, OpCodes.Ldarg_1, continuePath: true);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldc_I4_3);
         il.Emit(OpCodes.Ldarg_1);

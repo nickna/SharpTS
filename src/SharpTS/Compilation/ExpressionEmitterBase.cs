@@ -1424,9 +1424,8 @@ public abstract partial class ExpressionEmitterBase : IEmitterContext
     }
 
     /// <summary>
-    /// Emits a template literal. Default uses two-phase pattern (eval to temps, then build string)
-    /// which is safe across await/yield boundaries.
-    /// ILEmitter overrides with array-based ConcatTemplate approach.
+    /// Coerces each substitution before evaluating the next one, spilling
+    /// the converted strings across any intervening await or yield.
     /// </summary>
     protected virtual void EmitTemplateLiteral(Expr.TemplateLiteral tl)
     {
@@ -1437,22 +1436,21 @@ public abstract partial class ExpressionEmitterBase : IEmitterContext
             return;
         }
 
-        // Phase 1: Evaluate all expressions to temps (awaits/yields happen here).
-        // SpillBoxed registers each temp so an await in a later interpolation persists
-        // the earlier ones across the suspension (#400).
         var exprTemps = new List<LocalBuilder>();
-        for (int i = 0; i < tl.Expressions.Count; i++)
-            exprTemps.Add(SpillBoxed(tl.Expressions[i]));
+        foreach (var expression in tl.Expressions)
+        {
+            EmitExpression(expression);
+            EnsureBoxed();
+            IL.Emit(OpCodes.Call, Ctx.Runtime!.StringCoercion.StringifyCoerce);
+            exprTemps.Add(_helpers.SpillStoreObject());
+        }
 
-        // Phase 2: Build string from temps (no awaits, stack safe)
         IL.Emit(OpCodes.Ldstr, tl.Strings[0]);
 
         for (int i = 0; i < exprTemps.Count; i++)
         {
             IL.Emit(OpCodes.Ldloc, exprTemps[i]);
-            // StringifyCoerce: interpolation is an implicit ToString coercion —
-            // Symbol parts throw TypeError (ECMA-262 §7.1.17).
-            IL.Emit(OpCodes.Call, Ctx.Runtime!.StringCoercion.StringifyCoerce);
+            IL.Emit(OpCodes.Castclass, Types.String);
             IL.Emit(OpCodes.Call, Types.StringConcat2);
 
             if (i + 1 < tl.Strings.Count)

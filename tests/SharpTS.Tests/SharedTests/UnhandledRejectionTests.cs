@@ -137,6 +137,30 @@ public class UnhandledRejectionTests
     }
 
     [Fact]
+    public void StoredListenerResultsAreReportedOnceUnlessCaptured()
+    {
+        var (stdout, stderr, flagged) = RunModuleCapturingStderr("""
+            import { EventEmitter } from "events";
+            const events = new EventEmitter();
+            const captured = new EventEmitter({ captureRejections: true });
+            const first = Promise.reject("uncaught");
+            const second = Promise.reject("captured");
+            events.on("tick", () => first);
+            captured.on("tick", () => second);
+            captured.on("error", reason => console.log(reason));
+            events.emit("tick");
+            events.emit("tick");
+            captured.emit("tick");
+            """);
+
+        Assert.Equal("captured\n", stdout);
+        Assert.Single(stderr.Split('\n'), line => line.Contains("Unhandled promise rejection", StringComparison.Ordinal));
+        Assert.Contains("uncaught", stderr);
+        Assert.DoesNotContain("captured", stderr);
+        Assert.True(flagged);
+    }
+
+    [Fact]
     public void AsyncTimerCallback_Success_IsNotReported()
     {
         var (stdout, stderr, flagged) = RunCapturingStderr("""

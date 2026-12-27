@@ -67,7 +67,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Brtrue, delegateLabel);
 
         // Default: return value.ToString() ?? "undefined"
-        if (inspectPromise != null) EmitTryInspectPromise(il, inspectPromise, nested: true);
+        if (inspectPromise != null) EmitTryInspectPromise(il, inspectPromise, OpCodes.Ldarg_2);
         il.Emit(OpCodes.Br, defaultLabel);
 
         // return "null"

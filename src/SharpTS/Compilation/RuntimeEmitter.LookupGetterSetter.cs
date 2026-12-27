@@ -16,7 +16,8 @@ public partial class RuntimeEmitter
         TypeBuilder TSFunctionType,
         FieldInfo UndefinedInstance,
         Type UndefinedType,
-        Type FunctionPrototypeType
+        Type FunctionPrototypeType,
+        FieldInfo? TaskMetadataFlag
     );
 
     private readonly record struct AccessorHelperInputs(
@@ -25,7 +26,8 @@ public partial class RuntimeEmitter
         EmittedObjectDescriptorRuntime ObjectDescriptors,
         TypeBuilder TSFunctionType,
         FieldInfo UndefinedInstance,
-        Type FunctionPrototypeType
+        Type FunctionPrototypeType,
+        FieldInfo? TaskMetadataFlag
     );
 
     private readonly record struct LookupAccessorHelperInputs(
@@ -93,7 +95,8 @@ public partial class RuntimeEmitter
                 inputs.ObjectDescriptors,
                 inputs.TSFunctionType,
                 inputs.UndefinedInstance,
-                inputs.FunctionPrototypeType
+                inputs.FunctionPrototypeType,
+                inputs.TaskMetadataFlag
             ),
             isGetter: true
         );
@@ -105,7 +108,8 @@ public partial class RuntimeEmitter
                 inputs.ObjectDescriptors,
                 inputs.TSFunctionType,
                 inputs.UndefinedInstance,
-                inputs.FunctionPrototypeType
+                inputs.FunctionPrototypeType,
+                inputs.TaskMetadataFlag
             ),
             isGetter: false
         );
@@ -131,6 +135,7 @@ public partial class RuntimeEmitter
         method.DefineParameter(3, ParameterAttributes.None, "fn");
 
         var il = method.GetILGenerator();
+        EmitInvalidatePromiseHooks(il, inputs.TaskMetadataFlag);
         var descDictLocal = il.DeclareLocal(_types.DictionaryStringObject);
         var setItem = _types.GetMethod(_types.DictionaryStringObject, "set_Item",
             _types.String, _types.Object);

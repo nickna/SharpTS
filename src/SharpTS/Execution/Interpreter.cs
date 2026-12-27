@@ -815,8 +815,7 @@ public partial class Interpreter : IDisposable
                 WaitForPromise(promise);
             return;
         }
-        if (promise.IsNativeReactionResult || (_waitForTopLevelPromises && !promise.SuppressImplicitTopLevelWait))
-            ObserveNativeReactionSettlement(promise);
+        ObservePromiseResult(promise);
     }
 
     /// <summary>

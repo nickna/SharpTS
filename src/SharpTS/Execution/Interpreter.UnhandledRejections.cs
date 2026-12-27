@@ -6,22 +6,16 @@ using SharpTS.Runtime.Types;
 namespace SharpTS.Execution;
 
 /// <summary>
-/// Unhandled-rejection reporting for guest callbacks invoked by built-in code (#228),
-/// wired to the process 'unhandledRejection' / 'rejectionHandled' events (#1080).
+/// Unhandled-rejection reporting for stored and discarded guest promises (#4408)
+/// and callbacks invoked by built-in code (#228), wired to the process
+/// 'unhandledRejection' / 'rejectionHandled' events (#1080).
 /// </summary>
 /// <remarks>
-/// When C# built-in code invokes a guest callback (timer callbacks, fs/dns/crypto
-/// completion callbacks, EventEmitter listeners, http server callbacks), the
-/// callback's return value is discarded — there is no guest-visible promise that
-/// anyone could attach a rejection handler to. If the callback is async and
-/// rejects, the rejection used to vanish completely: no output, no exit-code
-/// signal, and any event-loop Refs the callback would have released stayed
-/// leaked (the silent-hang symptom behind #207). These helpers give every such
-/// invocation site Node's default behavior: report the rejection on stderr and
-/// make the process exit nonzero — unless a process 'unhandledRejection'
-/// listener is installed, which (like Node) suppresses the default and receives
-/// (reason, promise) instead. A later .catch()/.then(_, onRejected) on a
-/// reported promise fires 'rejectionHandled'.
+/// A callback may return a promise also retained in a binding. Check once at
+/// the end of the job, after guest code has had a chance to attach handlers.
+/// A process 'unhandledRejection' listener receives (reason, promise) and
+/// suppresses the default stderr diagnostic and nonzero exit. A later catch
+/// or rejection handler on a reported promise fires 'rejectionHandled'.
 /// </remarks>
 public partial class Interpreter
 {
@@ -51,32 +45,29 @@ public partial class Interpreter
 
     /// <summary>
     /// Observes a guest-callback result that the built-in caller is about to
-    /// discard. If it is a promise (or raw task) that rejects, the rejection is
-    /// reported as unhandled — synchronously if already faulted, otherwise via a
-    /// continuation when it settles. Non-promise results are ignored.
+    /// discard. A guest promise may also be stored or returned from more than
+    /// one callback. Use the same observer and checkpoint as for bindings.
     /// </summary>
     public void ObserveDiscardedCallbackResult(object? result)
     {
-        SharpTSPromise? promise = result as SharpTSPromise;
-        Task<object?>? task = result switch
+        if (result is SharpTSPromise promise)
         {
-            SharpTSPromise p => p.Task,
-            Task<object?> t => t,
-            _ => null,
-        };
-        if (task == null) return;
+            ObservePromiseSettlement(promise);
+            return;
+        }
+        if (result is not Task<object?> task) return;
 
         if (task.IsCompleted)
         {
             if (task.IsFaulted)
             {
-                ReportUnhandledRejection(task.Exception!.InnerException ?? task.Exception!, promise);
+                ReportUnhandledRejection(task.Exception!.InnerException ?? task.Exception!);
             }
             return;
         }
 
         task.ContinueWith(
-            t => ReportUnhandledRejection(t.Exception!.InnerException ?? t.Exception!, promise),
+            t => ReportUnhandledRejection(t.Exception!.InnerException ?? t.Exception!),
             CancellationToken.None,
             TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
             TaskScheduler.Default);
@@ -104,20 +95,26 @@ public partial class Interpreter
         }
     }
 
-    private void ObserveDiscardedReactionResult(RuntimeValue result)
+    private void ObservePromiseResult(RuntimeValue result)
     {
         if (result.TryAsObject<SharpTSPromise>(out var promise))
-            ObserveDiscardedReactionResult(promise);
+            ObservePromiseResult(promise);
     }
 
-    private void ObserveDiscardedReactionResult(object? result)
+    private void ObservePromiseResult(SharpTSPromise promise)
     {
-        if (result is not SharpTSPromise { IsNativeReactionResult: true } promise) return;
-        ObserveNativeReactionSettlement(promise);
+        // A binding can retain an initial rejection just as easily as the
+        // result of then/catch/finally. Respect the host's ordinary opt-out.
+        if (promise.IsNativeReactionResult || (_waitForTopLevelPromises && !promise.SuppressImplicitTopLevelWait))
+            ObservePromiseSettlement(promise);
     }
 
-    private void ObserveNativeReactionSettlement(SharpTSPromise promise)
+    private void ObservePromiseSettlement(SharpTSPromise promise)
     {
+        // Fulfilled promises need no tracking. Aliases share the same observer
+        // even while pending, so publication never duplicates a report.
+        if (promise.Task.IsCompletedSuccessfully || promise.HasRejectionObserver || promise.IsRejectionHandled) return;
+        promise.HasRejectionObserver = true;
         if (promise.Task.IsCompleted)
         {
             if (promise.Task.IsFaulted) QueueDiscardedRejectionReport(promise);
@@ -128,26 +125,24 @@ public partial class Interpreter
 
     private void ObservePendingSettlement(SharpTSPromise promise)
     {
-        // Observation does not consume the guest result or keep a pending promise alive.
-        // Existing actual consumers decide handled state at the owner checkpoint.
-        RegisterNativeTaskContinuation(promise.Task, () =>
-        {
-            if (promise.Task.IsFaulted) QueueDiscardedRejectionReport(promise);
-        });
+        // Publish in rejection order. Posting this observer as a reaction would
+        // let a later Promise.reject overtake an earlier executor rejection.
+        // Only queue work here; guest code runs at the owner checkpoint.
+        _ = promise.Task.ContinueWith(
+            _ => QueueDiscardedRejectionReport(promise), CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
     }
 
     private void QueueDiscardedRejectionReport(SharpTSPromise promise)
     {
-        var exception = promise.Task.Exception!.InnerException ?? promise.Task.Exception!;
+        if (promise.IsRejectionHandled) return;
         // A handler installed by another Promise job in this turn still counts.
         EnqueueAfterPromiseCheckpoint(() =>
         {
-            // The whole script job can attach a consumer before this checkpoint.
-            // Repeated discarded references must not deliver the same rejection twice.
-            if (promise.IsRejectionHandled || promise.HasReportedDiscardedRejection
-                || _reportedRejections.TryGetValue(promise, out _)) return;
-            promise.HasReportedDiscardedRejection = true;
-            ReportUnhandledRejection(exception, promise, deliverOnCurrentCheckpoint: true);
+            if (promise.IsRejectionHandled) return;
+            var exception = promise.Task.Exception!;
+            ReportUnhandledRejection(exception.InnerException ?? exception, promise, deliverOnCurrentCheckpoint: true);
         });
     }
 

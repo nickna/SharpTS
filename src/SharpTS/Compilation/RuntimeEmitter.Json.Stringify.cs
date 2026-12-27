@@ -46,6 +46,7 @@ public partial class RuntimeEmitter
         EmittedStringCoercionRuntime StringCoercion,
         TypeBuilder TSFunctionType,
         MethodBuilder TSObjectMergeEnumerable,
+        EmittedPromiseRuntime? Promise,
         Type? TSRegExpType,
         TypeBuilder TSSymbolType,
         ConstructorBuilder TSTypeErrorCtor,
@@ -77,6 +78,7 @@ public partial class RuntimeEmitter
         EmittedStringCoercionRuntime StringCoercion,
         TypeBuilder TSFunctionType,
         MethodBuilder TSObjectMergeEnumerable,
+        EmittedPromiseRuntime? Promise,
         Type? TSRegExpType,
         TypeBuilder TSSymbolType,
         ConstructorBuilder TSTypeErrorCtor,
@@ -102,8 +104,6 @@ public partial class RuntimeEmitter
         MethodBuilder TypeOf,
         Type UndefinedType
     );
-
-    private readonly record struct IsClassInstanceCheckInputs(Type IHasFieldsInterface);
 
     private readonly record struct FormatNumberInputs(EmittedNumberRuntime Numbers);
 
@@ -979,6 +979,7 @@ public partial class RuntimeEmitter
                 inputs.StringCoercion,
                 inputs.TSFunctionType,
                 inputs.TSObjectMergeEnumerable,
+                inputs.Promise,
                 inputs.TSRegExpType,
                 inputs.TSSymbolType,
                 inputs.TSTypeErrorCtor,
@@ -1006,6 +1007,7 @@ public partial class RuntimeEmitter
                 inputs.StringCoercion,
                 inputs.TSFunctionType,
                 inputs.TSObjectMergeEnumerable,
+                inputs.Promise,
                 inputs.TSRegExpType,
                 inputs.TSSymbolType,
                 inputs.TSTypeErrorCtor,
@@ -1024,6 +1026,11 @@ public partial class RuntimeEmitter
         json.Stringify = method;
 
         var il = method.GetILGenerator();
+        EmitPlainPromise(il, inputs.Promise, () => il.Emit(OpCodes.Ldarg_0), () =>
+        {
+            il.Emit(OpCodes.Ldstr, "{}");
+            il.Emit(OpCodes.Ret);
+        });
 
         // One root-owned builder spans the complete recursive walk. It remains
         // rented through toJSON/reentrant calls and is returned on every abrupt
@@ -1280,13 +1287,7 @@ public partial class RuntimeEmitter
             il.MarkLabel(notRegExpLabel);
         }
 
-        // Check if it's an emitted $Object instance
-        EmitIsClassInstanceCheck(
-            il,
-            valueLocal,
-            classInstanceLabel,
-            new IsClassInstanceCheckInputs(inputs.IHasFieldsInterface)
-        );
+        EmitJsonObjectCheck(il, valueLocal, classInstanceLabel, inputs.IHasFieldsInterface, inputs.Promise);
 
         // Default: return "null"
         il.MarkLabel(nullLabel);
@@ -1408,19 +1409,22 @@ public partial class RuntimeEmitter
 
     private void EmitToJsonCheck(ILGenerator il, LocalBuilder valueLocal, EmittedJsonImplementation json, ToJsonCheckInputs inputs,
         string? key = null, int? keyArgIndex = null, LocalBuilder? keyLocal = null,
-        int? keyIndexArgIndex = null, int? keyIsIndexArgIndex = null)
+        int? keyIndexArgIndex = null, int? keyIsIndexArgIndex = null,
+        (Label Scalar, EmittedPromiseRuntime? Promise, Label Empty)? append = null)
     {
         var doneLabel = il.DefineLabel();
 
         // SerializeJSONProperty only performs Get(value, "toJSON") for
-        // Objects and BigInt primitives. Other primitive values skip this step.
+        // Objects and BigInt primitives. Without a replacer, ordinary JSON
+        // scalars can go directly to the compact writer's property prefix.
+        var scalar = append?.Scalar ?? doneLabel;
         il.Emit(OpCodes.Ldloc, valueLocal);
-        il.Emit(OpCodes.Brfalse, doneLabel);
+        il.Emit(OpCodes.Brfalse, scalar);
         foreach (var primitiveType in new[] { _types.Boolean, _types.Double, _types.String })
         {
             il.Emit(OpCodes.Ldloc, valueLocal);
             il.Emit(OpCodes.Isinst, primitiveType);
-            il.Emit(OpCodes.Brtrue, doneLabel);
+            il.Emit(OpCodes.Brtrue, scalar);
         }
         il.Emit(OpCodes.Ldloc, valueLocal);
         il.Emit(OpCodes.Isinst, inputs.TSSymbolType);
@@ -1442,6 +1446,15 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Call, json.GetDictionaryToJson!);
         il.Emit(OpCodes.Br, toJsonLookupDone);
         il.MarkLabel(genericToJsonLookup);
+        if (append is { } writer)
+        {
+            // Scalars and ordinary dictionaries never need the Promise guard.
+            EmitPlainPromise(il, writer.Promise, () => il.Emit(OpCodes.Ldloc, valueLocal), () =>
+            {
+                EmitAppendJsonPropertyPrefix(il, json);
+                il.Emit(OpCodes.Br, writer.Empty);
+            });
+        }
         il.Emit(OpCodes.Ldloc, valueLocal);
         il.Emit(OpCodes.Ldstr, "toJSON");
         il.Emit(OpCodes.Call, inputs.GetProperty);
@@ -1492,11 +1505,37 @@ public partial class RuntimeEmitter
         il.MarkLabel(doneLabel);
     }
 
-    private void EmitIsClassInstanceCheck(ILGenerator il, LocalBuilder valueLocal, Label classInstanceLabel, IsClassInstanceCheckInputs inputs)
+    private void EmitJsonObjectCheck(ILGenerator il, LocalBuilder value, Label objectLabel,
+        Type hasFields, EmittedPromiseRuntime? promise, (MethodInfo HasDescriptors, Label Empty)? append = null)
     {
-        il.Emit(OpCodes.Ldloc, valueLocal);
-        il.Emit(OpCodes.Isinst, inputs.IHasFieldsInterface);
-        il.Emit(OpCodes.Brtrue, classInstanceLabel);
+        // Use the original holder for GetKeys/GetProperty. This covers both
+        // Promise carriers without reading the task's state or result.
+        BranchIf(hasFields, objectLabel);
+        if (promise is null) return;
+
+        // In the compact writer, toJSON has already run and there is no
+        // replacer list. A plain task cannot own keys outside the descriptor
+        // store, so avoid allocating an empty key snapshot on every visit.
+        var task = append is null ? objectLabel : il.DefineLabel();
+        BranchIf(_types.TaskOfObject, task);
+        BranchIf(promise.Type, objectLabel);
+        if (append is not { } writer) return;
+
+        var other = il.DefineLabel();
+        il.Emit(OpCodes.Br, other);
+        il.MarkLabel(task);
+        il.Emit(OpCodes.Ldloc, value);
+        il.Emit(OpCodes.Call, writer.HasDescriptors);
+        il.Emit(OpCodes.Brtrue, objectLabel);
+        il.Emit(OpCodes.Br, writer.Empty);
+        il.MarkLabel(other);
+
+        void BranchIf(Type type, Label target)
+        {
+            il.Emit(OpCodes.Ldloc, value);
+            il.Emit(OpCodes.Isinst, type);
+            il.Emit(OpCodes.Brtrue, target);
+        }
     }
 
     private void EmitFormatNumber(ILGenerator il, LocalBuilder valueLocal, FormatNumberInputs inputs)

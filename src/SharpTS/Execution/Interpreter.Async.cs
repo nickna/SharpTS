@@ -734,7 +734,7 @@ public partial class Interpreter
         if (varStmt.IsVar && varStmt.Initializer is null && target.IsDefinedLocally(varStmt.Name.Lexeme))
             return ExecutionResult.Success();
         target.DefineRV(varStmt.Name.Lexeme, value);
-        ObserveDiscardedReactionResult(value);
+        ObservePromiseResult(value);
         return ExecutionResult.Success();
     }
 
@@ -742,7 +742,7 @@ public partial class Interpreter
     {
         RuntimeValue constValue = await EvaluateVariableInitializerCore(_asyncContext, constStmt.Initializer, constStmt.Name);
         _environment.DefineRV(constStmt.Name.Lexeme, constValue);
-        ObserveDiscardedReactionResult(constValue);
+        ObservePromiseResult(constValue);
         return ExecutionResult.Success();
     }
 
@@ -837,7 +837,7 @@ public partial class Interpreter
             : await EvaluateAsync(assign.Value);
         AssignSelectedVariable(selected, assign.Name, rv);
 
-        ObserveDiscardedReactionResult(rv);
+        ObservePromiseResult(rv);
         return rv;
     }
 
@@ -867,12 +867,9 @@ public partial class Interpreter
 
     private async Task<RuntimeValue> EvaluateTemplateLiteralAsync(Expr.TemplateLiteral template)
     {
-        var evaluatedExprs = new List<object?>();
+        var evaluatedExprs = new List<string>(template.Expressions.Count);
         foreach (var expr in template.Expressions)
-        {
-            // ToPrimitive (string hint) so boxed wrappers render their primitive (#708).
-            evaluatedExprs.Add(ToPrimitive((await EvaluateAsync(expr)).ToObject(), PrimitiveHint.String));
-        }
+            evaluatedExprs.Add(TemplateSubstitution((await EvaluateAsync(expr)).ToObject()));
         return RuntimeValue.FromString(BuildTemplateLiteralString(template.Strings, evaluatedExprs));
     }
 
