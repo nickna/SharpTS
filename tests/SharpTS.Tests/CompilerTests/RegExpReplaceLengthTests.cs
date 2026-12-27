@@ -33,17 +33,25 @@ public sealed class RegExpReplaceLengthTests
         Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
         var method = FindFunction(Compile(source), "maskedSize");
         Assert.True(UsesLengthScan(method));
+        // Keep reflection setup and return-value boxing outside the allocation
+        // window. Measure steady-state calls to the emitted scan itself.
+        var maskedSize = method.CreateDelegate<Func<string, double>>();
         long Measure(int size)
         {
-            object[] arguments = [string.Concat(Enumerable.Repeat("a12345b6", size))];
+            string input = string.Concat(Enumerable.Repeat("a12345b6", size));
             double expected = size * 4 + 1;
             for (int i = 0; i < 5; i++)
-                Assert.Equal(expected, method.Invoke(null, arguments));
-            long before = GC.GetAllocatedBytesForCurrentThread();
-            object? result = method.Invoke(null, arguments);
-            long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
-            Assert.Equal(expected, result);
-            return bytes;
+                Assert.Equal(expected, maskedSize(input));
+            Span<long> samples = stackalloc long[5];
+            for (int i = 0; i < samples.Length; i++)
+            {
+                long before = GC.GetAllocatedBytesForCurrentThread();
+                double result = maskedSize(input);
+                samples[i] = GC.GetAllocatedBytesForCurrentThread() - before;
+                Assert.Equal(expected, result);
+            }
+            samples.Sort();
+            return samples[samples.Length / 2];
         }
         long small = Measure(1_000);
         long large = Measure(10_000);
