@@ -611,6 +611,25 @@ public partial class RuntimeEmitter
             return;
         }
 
+        // Even an opaque legacy accessor call can install a setter on an
+        // array or its built-in prototypes. Ordinary class field initialization
+        // uses this helper too and must leave unrelated array guards intact.
+        var invalidate = il.DefineLabel();
+        var unchanged = il.DefineLabel();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Isinst, inputs.ArrayStorage.Type);
+        il.Emit(OpCodes.Brtrue, invalidate);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldsfld, inputs.ArrayOperations.PrototypeField);
+        il.Emit(OpCodes.Beq, invalidate);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldsfld, inputs.ObjectPrototypes.Prototype);
+        il.Emit(OpCodes.Bne_Un, unchanged);
+        il.MarkLabel(invalidate);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Stsfld, inputs.ArrayStorage.MayHaveCustomProperties);
+        il.MarkLabel(unchanged);
+
         // Emit standalone property descriptor creation and registration
         // This avoids any runtime dependency on SharpTS.dll
 

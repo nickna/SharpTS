@@ -228,6 +228,8 @@ public sealed class RuntimeFeatureSet
     // array append unsafe. The discarded-result push fast path requires this false.
     public bool UsesArrayPrototypeMutation { get; set; } = true;
     internal bool GuardPromiseArrayPush { get; set; }
+    internal Dictionary<Expr.SetIndex, Expr.Variable> ImmediateArrayResetKeys { get; } =
+        new(ReferenceEqualityComparer.Instance);
     // An array-typed parameter can receive an ordinary object via any.
     // Only a checked array may ignore such an object's own push method.
     internal bool HasObjectLiteralPush { get; set; }

@@ -26,6 +26,8 @@ public sealed partial class RuntimeFeatureDetector
 {
     private readonly RuntimeFeatureSet _set;
     private bool _hasComputedPromiseReset;
+    private readonly HashSet<BindingSymbol> _plainParameters = [];
+    private readonly HashSet<BindingSymbol> _constantArrayViews = [];
     private readonly bool _nativeClassBodiesOnly;
     private readonly HashSet<string> _sourceFunctions = new(StringComparer.Ordinal);
     private readonly HashSet<string> _evalAliases = new(StringComparer.Ordinal) { "eval" };
@@ -859,7 +861,7 @@ public sealed partial class RuntimeFeatureDetector
                 break;
 
             case Stmt.Block block:
-                foreach (var s in block.Statements) VisitStmt(s);
+                VisitStatementList(block.Statements);
                 break;
 
             case Stmt.Expression es:
@@ -887,6 +889,8 @@ public sealed partial class RuntimeFeatureDetector
                 break;
 
             case Stmt.Const cst:
+                if (_typeMap?.GetValueBinding(cst.Name) is { } arrayBinding && IsArrayView(_typeMap.Get(cst.Initializer)))
+                    _constantArrayViews.Add(arrayBinding);
                 if (IsPossibleEval(cst.Initializer)) _evalAliases.Add(cst.Name.Lexeme);
                 TrackGlobalObjectAlias(cst.Name.Lexeme, cst.Initializer);
                 TrackNumberAlias(cst.Name.Lexeme, cst.Initializer);
@@ -936,7 +940,10 @@ public sealed partial class RuntimeFeatureDetector
                 foreach (var p in fn.Parameters)
                     if (p.DefaultValue is not null) VisitExpr(p.DefaultValue);
                 if (fn.Body is not null)
-                    foreach (var s in fn.Body) VisitStmt(s);
+                {
+                    TrackPlainParameters(fn.Parameters);
+                    VisitStatementList(fn.Body);
+                }
                 break;
 
             case Stmt.Class cls:
@@ -2044,9 +2051,10 @@ public sealed partial class RuntimeFeatureDetector
                 }
                 foreach (var ap in af.Parameters)
                     if (ap.DefaultValue is not null) VisitExpr(ap.DefaultValue);
+                TrackPlainParameters(af.Parameters);
                 if (af.ExpressionBody is not null) VisitExpr(af.ExpressionBody);
                 if (af.BlockBody is not null)
-                    foreach (var s in af.BlockBody) VisitStmt(s);
+                    VisitStatementList(af.BlockBody);
                 break;
 
             case Expr.TemplateLiteral tl:
@@ -2686,6 +2694,37 @@ public sealed partial class RuntimeFeatureDetector
         return GlobalEvaluatorProvenanceAnalysis.CouldBePropertyKey(key, _typeMap, "push")
             || GlobalEvaluatorProvenanceAnalysis.CouldBePropertyKey(key, _typeMap, "shift")
             || GlobalEvaluatorProvenanceAnalysis.CouldBePropertyKey(key, _typeMap, "unshift");
+    }
+
+    private void TrackPlainParameters(List<Stmt.Parameter> parameters)
+    {
+        // A destructuring initializer can run a nested function before a
+        // later parameter is initialized, even without a top-level default.
+        if (_typeMap == null || parameters.Any(p => p.DefaultValue != null || p.HasBindingExpressions)) return;
+        foreach (var p in parameters)
+            if (_typeMap.GetValueBinding(p.Name) is { } binding)
+                _plainParameters.Add(binding);
+    }
+
+    private void VisitStatementList(List<Stmt> statements)
+    {
+        for (int i = 0; i < statements.Count; i++)
+        {
+            VisitStmt(statements[i]);
+            // Only a constant receiver and an initialized parameter read can
+            // separate the store from this reset. In particular, never move
+            // a computed key call or a potentially throwing lexical read.
+            if (i == 0 || _typeMap == null ||
+                statements[i] is not Stmt.Expression { Expr: Expr.SetIndex
+                    { Object: Expr.Variable target, Index: Expr.Variable key, Value: Expr.Literal { Value: 0d } } reset } ||
+                statements[i - 1] is not Stmt.Expression { Expr: Expr.SetIndex { Object: Expr.Variable source } write } ||
+                !IsComputedPromiseReset(reset, _typeMap) ||
+                _typeMap.GetValueBinding(target.Name) is not { } receiver || !_constantArrayViews.Contains(receiver) ||
+                _typeMap.GetValueBinding(source.Name) != receiver ||
+                _typeMap.GetValueBinding(key.Name) is not { } parameter || !_plainParameters.Contains(parameter))
+                continue;
+            _set.ImmediateArrayResetKeys[write] = key;
+        }
     }
 
     // Keep reset recognition and guarded push invalidation in sync. Type

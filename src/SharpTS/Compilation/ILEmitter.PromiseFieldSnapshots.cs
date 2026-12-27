@@ -7,9 +7,9 @@ namespace SharpTS.Compilation;
 
 public partial class ILEmitter
 {
-    // Only a dense, ordinary object array can be updated without guest
-    // dispatch. In particular, an arguments object or sparse tail can have
-    // a length independent of the list backing its indexed elements.
+    // Only a dense, ordinary object array supports direct List operations.
+    // Arguments objects and sparse tails can have a length independent of
+    // the list backing their indexed elements.
     private LocalBuilder PreparePromiseSnapshot(Expr.SetIndex write, LocalBuilder count, LocalBuilder? first,
         Label fallback)
     {
@@ -48,12 +48,14 @@ public partial class ILEmitter
         return list;
     }
 
-    private LocalBuilder CheckPromiseArrayStorage(Label fallback)
+    private LocalBuilder CheckBoxedArray(Label fallback)
     {
         var storage = _ctx.Runtime!.ArrayStorage;
-        var list = IL.DeclareLocal(_ctx.Types.ListOfObject);
+        var list = IL.DeclareLocal(storage.Type);
         IL.Emit(OpCodes.Isinst, storage.Type);
         IL.Emit(OpCodes.Stloc, list);
+        IL.Emit(OpCodes.Ldsfld, storage.MayHaveCustomProperties);
+        IL.Emit(OpCodes.Brtrue, fallback);
         IL.Emit(OpCodes.Ldloc, list);
         IL.Emit(OpCodes.Brfalse, fallback);
         IL.Emit(OpCodes.Ldloc, list);
@@ -62,11 +64,19 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Call, _ctx.Types.TypeGetTypeFromHandle);
         IL.Emit(OpCodes.Bne_Un, fallback);
         IL.Emit(OpCodes.Ldloc, list);
-        IL.Emit(OpCodes.Castclass, storage.Type);
         IL.Emit(OpCodes.Callvirt, storage.IsNumericGetter);
         IL.Emit(OpCodes.Brtrue, fallback);
-        IL.Emit(OpCodes.Ldloc, list);
-        IL.Emit(OpCodes.Castclass, storage.Type);
+        return list;
+    }
+
+    private LocalBuilder CheckPromiseArrayStorage(Label fallback)
+    {
+        var storage = _ctx.Runtime!.ArrayStorage;
+        var array = CheckBoxedArray(fallback);
+        var list = IL.DeclareLocal(_ctx.Types.ListOfObject);
+        IL.Emit(OpCodes.Ldloc, array);
+        IL.Emit(OpCodes.Stloc, list);
+        IL.Emit(OpCodes.Ldloc, array);
         IL.Emit(OpCodes.Callvirt, storage.LongLengthGetter);
         var length = _ctx.Types.GetProperty(list.LocalType, "Count").GetMethod!;
         IL.Emit(OpCodes.Ldloc, list);
@@ -74,6 +84,53 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Conv_I8);
         IL.Emit(OpCodes.Bne_Un, fallback);
         return list;
+    }
+
+    // A computed reset forces generic indexed writes even for the Promise
+    // stores that refill the array. The guarded push flag rules out other
+    // prototype and descriptor changes, and catches opaque writes at runtime.
+    private Label? TryEmitPromiseElementWrite(Expr.SetIndex write, LocalBuilder receiver,
+        LocalBuilder index, LocalBuilder value)
+    {
+        if (_ctx.Runtime?.ObjectWrite.InvalidatedArrayPush is not { } invalidated ||
+            _ctx.TypeMap is not { } types || types.Get(write.Value) is not TypeInfo.Promise ||
+            types.Get(write.Index) is not (TypeInfo.NumberLiteral or TypeInfo.Primitive { Type: TokenType.TYPE_NUMBER }) ||
+            !RuntimeFeatureDetector.IsArrayView(types.Get(write.Object)))
+            return null;
+
+        var fallback = IL.DefineLabel();
+        var done = IL.DefineLabel();
+        IL.Emit(OpCodes.Ldsfld, invalidated);
+        IL.Emit(OpCodes.Brtrue, fallback);
+        // Check the actual key after evaluating the RHS. Fractional numbers,
+        // negatives and 2^32 - 1 are named properties, not elements.
+        var position = CheckIntegralIndex(index, fallback);
+        IL.Emit(OpCodes.Ldloc, position);
+        IL.Emit(OpCodes.Ldc_I8, (long)uint.MaxValue);
+        IL.Emit(OpCodes.Bge_Un, fallback);
+
+        IL.Emit(OpCodes.Ldloc, receiver);
+        var array = CheckBoxedArray(fallback);
+        // All operands have run. For a plain element immediately discarded
+        // by a full reset, avoid creating either holes or a sparse dictionary.
+        // The reset itself still runs and clears every previous entry.
+        if (_ctx.RuntimeFeatures is { UsesWithEnvironment: false } features &&
+            features.ImmediateArrayResetKeys.TryGetValue(write, out var key))
+        {
+            var rawKey = SpillBoxed(key);
+            IL.Emit(OpCodes.Ldloc, rawKey);
+            IL.Emit(OpCodes.Isinst, _ctx.Types.String);
+            IL.Emit(OpCodes.Ldstr, "length");
+            IL.Emit(OpCodes.Call, _ctx.Types.StringOpEquality);
+            IL.Emit(OpCodes.Brtrue, done);
+        }
+        IL.Emit(OpCodes.Ldloc, array);
+        IL.Emit(OpCodes.Ldloc, position);
+        IL.Emit(OpCodes.Ldloc, value);
+        IL.Emit(OpCodes.Call, _ctx.Runtime.ArrayStorage.SetBoxedElement);
+        IL.Emit(OpCodes.Br, done);
+        IL.MarkLabel(fallback);
+        return done;
     }
 
     private bool TryEmitPromiseArrayClear(Expr expression, bool discardResult = true)
@@ -107,9 +164,7 @@ public partial class ILEmitter
         return true;
     }
 
-    // Reusing a log starts with length = 0. An ordinary dense
-    // array derives its length from Count. Clear releases the references
-    // while retaining capacity. Other representations need normal PutValue.
+    // A full reset can discard both the dense prefix and the sparse tail.
     private void EmitPromiseArrayClear(Expr log, Expr? key, Expr? value, bool discardResult)
     {
         var fallback = IL.DefineLabel();
@@ -147,9 +202,9 @@ public partial class ILEmitter
             IL.Emit(OpCodes.Bne_Un, fallback);
         }
         IL.Emit(OpCodes.Ldloc, receiver);
-        var list = CheckPromiseArrayStorage(fallback);
-        IL.Emit(OpCodes.Ldloc, list);
-        IL.Emit(OpCodes.Callvirt, _ctx.Types.GetMethodNoParams(list.LocalType, "Clear"));
+        var array = CheckBoxedArray(fallback);
+        IL.Emit(OpCodes.Ldloc, array);
+        IL.Emit(OpCodes.Call, _ctx.Runtime!.ArrayStorage.ClearBoxedElements);
         IL.Emit(OpCodes.Br, done);
         IL.MarkLabel(fallback);
         if (!IsNullPlaceholderGlobal(log))
@@ -185,6 +240,8 @@ public partial class ILEmitter
         // Resolve push before the argument. A typed parameter can receive
         // a proxy, ordinary object or subclass through an unchecked caller.
         IL.Emit(OpCodes.Ldsfld, invalidated);
+        IL.Emit(OpCodes.Brtrue, ordinary);
+        IL.Emit(OpCodes.Ldsfld, _ctx.Runtime!.ArrayStorage.MayHaveCustomProperties);
         IL.Emit(OpCodes.Brtrue, ordinary);
         IL.Emit(OpCodes.Ldloc, receiver);
         IL.Emit(OpCodes.Brfalse, ordinary);

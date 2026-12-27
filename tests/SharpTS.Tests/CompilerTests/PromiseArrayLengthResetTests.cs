@@ -16,8 +16,7 @@ public sealed class PromiseArrayLengthResetTests
 
     private static bool UsesClear(Assembly assembly, string name) =>
         ReadInstructions(FindFunction(assembly, name)).Any(i =>
-            i.Operand is MethodInfo { Name: nameof(List<object>.Clear) } method &&
-            method.DeclaringType == typeof(List<object>));
+            i.Operand is MethodInfo { Name: "ClearBoxedElements", DeclaringType.Name: "$Array" });
 
     [Theory]
     [InlineData(".length")]
@@ -409,6 +408,161 @@ public sealed class PromiseArrayLengthResetTests
     }
 
     [Fact]
+    public void SparseResetRetainsPendingPromiseIdentityAndReactionOrder()
+    {
+        const string source = """
+            let resolve: any;
+            const p = new Promise<number>(r => { resolve = r; });
+            const q = Promise.resolve(7);
+            const log: Promise<number>[] = [p, q];
+            const alias = log;
+            log[1000001] = p;
+            const kept = alias[1000001];
+            kept.then(v => console.log("first", v));
+            function key(): "length" {
+                alias[0].then(v => console.log("second", v));
+                queueMicrotask(() => console.log("tick", log.length, log[0] === kept, 1000001 in log));
+                return "length";
+            }
+            function rhs(): number { resolve(7); return 0; }
+            function reset() { log[key()] = rhs(); }
+            reset();
+            console.log(alias.length, kept === p, kept !== q, 1000001 in alias);
+            alias.push(kept);
+            log[0].then(v => console.log("late", v));
+            """;
+        Assert.True(UsesClear(Compile(source), "reset"));
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("0 true true false\ntick 1 true false\nfirst 7\nsecond 7\nlate 7\n", TestHarness.RunCompiledStandalone(source));
+    }
+
+    [Fact]
+    public void NonConfigurableSparseIndexStopsTruncationWithoutReadingAccessors()
+    {
+        const string source = """
+            "use strict";
+            const p = Promise.resolve(3);
+            const q = Promise.resolve(3);
+            const log: Promise<number>[] = [p, q];
+            log[4096] = q;
+            log[8192] = p;
+            log[1000000] = q;
+            Object.defineProperty(log, "8192", { configurable: false });
+            let reads = 0;
+            Object.defineProperty(log, "1234567", { get() { reads++; return p; }, configurable: true });
+            function reset(key: "length") { log[key] = 0; }
+            try { reset("length"); } catch (e) { console.log(e instanceof TypeError); }
+            console.log(log.length, reads, log[0] === p, log[4096] === q, log[8192] === p);
+            console.log(1000000 in log, 1234567 in log);
+            console.log(log.push(q), log[8193] === q);
+            """;
+        Assert.False(UsesClear(Compile(source), "reset"));
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("true\n8193 0 true true true\nfalse false\n8194 true\n", TestHarness.RunCompiledStandalone(source));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1000001)]
+    public void ComputedLegacySetterRunsAndIsRemovedOnReset(int index)
+    {
+        string source = $$"""
+            const p = Promise.resolve(1);
+            const log: Promise<number>[] = [p];
+            function reset(key: "length") { log[key] = 0; }
+            function install(name: string) {
+                (log as any)[name]("{{index}}", (v: any) => console.log("setter", v === p));
+            }
+            install("__defineSetter__");
+            log[{{index}}] = p;
+            reset("length");
+            console.log(log.length, {{index}} in log);
+            """;
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("setter true\n0 false\n", TestHarness.RunCompiledStandalone(source));
+    }
+
+    [Fact]
+    public void SparseWritesRespectArrayIndexBoundsAndPreserveNamedProperties()
+    {
+        const string source = """
+            const p: Promise<number> = Promise.resolve(1);
+            const q = Promise.resolve(1);
+            const log: Promise<number>[] = [q];
+            function write(index: number) { return log[index] = p; }
+            function reset(key: "length") { log[key] = 0; }
+            write(-1);
+            write(1.5);
+            write(4294967295);
+            console.log(log.length, log[0] === q);
+            console.log(write(4294967294) === p, log.length, log[4294967294] === p);
+            reset("length");
+            console.log(log.length, 0 in log, 4294967294 in log);
+            console.log(log[-1] === p, log[1.5] === p, log[4294967295] === p);
+            log.push(q);
+            console.log(log.length, log[0] === q);
+            """;
+        var assembly = Compile(source);
+        Assert.True(UsesClear(assembly, "reset"));
+        Assert.Contains(ReadInstructions(FindFunction(assembly, "write")), i =>
+            i.Operand is MethodInfo { Name: "SetBoxedElement", DeclaringType.Name: "$Array" });
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("1 true\ntrue 4294967295 true\n0 false false\ntrue true true\n1 true\n",
+            TestHarness.RunCompiledStandalone(source));
+    }
+
+    [Fact]
+    public void ImmediateResetStillEvaluatesTheStoreAndHonorsUnexpectedKeys()
+    {
+        const string source = """
+            const p: Promise<number> = Promise.resolve(1);
+            const q: Promise<number> = Promise.resolve(1);
+            const log: Promise<number>[] = [q];
+            let calls = 0;
+            function item(): Promise<number> { calls++; return p; }
+            function cycle(key: "length", pos: number) {
+                log[pos] = item();
+                log[key] = 0;
+                console.log(calls, log.length, log[pos] === p, pos in log);
+            }
+            cycle("length", 64);
+            cycle("length", 4294967295);
+            cycle({ toString() {
+                console.log("before", log.length, log[1000001] === p, log[1000001] !== q);
+                return "length";
+            } } as any, 1000001);
+            cycle("tag" as any, 1023);
+            """;
+        var assembly = Compile(source);
+        Assert.True(UsesClear(assembly, "cycle"));
+        Assert.Contains(ReadInstructions(FindFunction(assembly, "cycle")), i =>
+            i.Operand is MethodInfo { Name: "SetBoxedElement", DeclaringType.Name: "$Array" });
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("1 0 false false\n2 0 true true\nbefore 1000002 true true\n3 0 false false\n4 1024 true true\n", TestHarness.RunCompiledStandalone(source));
+    }
+
+    [Fact]
+    public void ImmediateResetUsesTheKeyAfterTheStoredPromiseIsEvaluated()
+    {
+        const string source = """
+            const p: Promise<number> = Promise.resolve(9);
+            const log: Promise<number>[] = [];
+            function run(key: "length") {
+                function next(): Promise<number> {
+                    key = "seen" as any;
+                    return p;
+                }
+                log[1025] = next();
+                log[key] = 0;
+                console.log(log.length, log[1025] === p, (log as any).seen);
+            }
+            run("length");
+            """;
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("1026 true 0\n", TestHarness.RunCompiledStandalone(source));
+    }
+
+    [Fact]
     public void ComputedLengthUsesTheOriginalReceiverEvenWhenTheKeyRebindsIt()
     {
         const string source = """
@@ -463,7 +617,7 @@ public sealed class PromiseArrayLengthResetTests
     [InlineData(".length")]
     [InlineData("['length']")]
     [InlineData("[lengthKey()]")]
-    public void SparseAndNonArrayReceiversUseOrdinaryAssignment(string access)
+    public void ResetClearsSparseEntriesAndHonorsNonArraySetters(string access)
     {
         string source = Setup(access) + """
             function lengthKey(): "length" { return "length"; }

@@ -1532,6 +1532,23 @@ public partial class ILEmitter
         EmitGenericIndexRead(gi);
     }
 
+    private LocalBuilder CheckIntegralIndex(LocalBuilder index, Label fallback)
+    {
+        var position = IL.DeclareLocal(_ctx.Types.Int64);
+        IL.Emit(OpCodes.Ldloc, index);
+        IL.Emit(OpCodes.Isinst, _ctx.Types.Double);
+        IL.Emit(OpCodes.Brfalse, fallback);
+        IL.Emit(OpCodes.Ldloc, index);
+        IL.Emit(OpCodes.Unbox_Any, _ctx.Types.Double);
+        IL.Emit(OpCodes.Dup);
+        IL.Emit(OpCodes.Conv_I8);
+        IL.Emit(OpCodes.Stloc, position);
+        IL.Emit(OpCodes.Ldloc, position);
+        IL.Emit(OpCodes.Conv_R8);
+        IL.Emit(OpCodes.Bne_Un, fallback);
+        return position;
+    }
+
     private void EmitGenericIndexRead(Expr.GetIndex gi)
     {
         // Generic dynamic bracket read. Spill both operands so the
@@ -1550,18 +1567,7 @@ public partial class ILEmitter
             // present element of a dense nested array still wins over any
             // prototype property. Preserve the raw key for every other case.
             var fallback = IL.DefineLabel();
-            var index = IL.DeclareLocal(_ctx.Types.Int64);
-            IL.Emit(OpCodes.Ldloc, idxKeyLocal);
-            IL.Emit(OpCodes.Isinst, _ctx.Types.Double);
-            IL.Emit(OpCodes.Brfalse, fallback);
-            IL.Emit(OpCodes.Ldloc, idxKeyLocal);
-            IL.Emit(OpCodes.Unbox_Any, _ctx.Types.Double);
-            IL.Emit(OpCodes.Dup);
-            IL.Emit(OpCodes.Conv_I8);
-            IL.Emit(OpCodes.Stloc, index);
-            IL.Emit(OpCodes.Ldloc, index);
-            IL.Emit(OpCodes.Conv_R8);
-            IL.Emit(OpCodes.Bne_Un, fallback);
+            var index = CheckIntegralIndex(idxKeyLocal, fallback);
             IL.Emit(OpCodes.Ldloc, idxRecvLocal);
             var list = CheckPromiseArrayStorage(fallback);
             EmitPresentObjectElement(list, index, fallback, done);
@@ -2299,6 +2305,8 @@ public partial class ILEmitter
         var valueLocalGeneric = IL.DeclareLocal(_ctx.Types.Object);
         IL.Emit(OpCodes.Stloc, valueLocalGeneric);
 
+        var stored = TryEmitPromiseElementWrite(si, objLocalGeneric, idxLocalGeneric, valueLocalGeneric);
+
         // RequireObjectCoercible (PutValue): a null/undefined base throws a guest
         // TypeError ("Cannot set properties of undefined|null (setting 'X')") (#733).
         // Null-placeholder globals (e.g. `process`) are exempt.
@@ -2319,6 +2327,7 @@ public partial class ILEmitter
             IL.Emit(OpCodes.Call, _ctx.Runtime!.ObjectWrite.Index);
         }
 
+        if (stored is { } done) IL.MarkLabel(done);
         IL.Emit(OpCodes.Ldloc, valueLocalGeneric);
         SetStackUnknown();
     }
