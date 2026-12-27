@@ -950,12 +950,39 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldstr, "value");
         il.Emit(OpCodes.Call, inputs.GetProperty);
         il.Emit(OpCodes.Stloc, lenValLocal);
+        var rangeErrLabel = il.DefineLabel();
+        var newLenLocal = EmitCoerceArrayLength(il, lenValLocal, inputs.NumericCoercion.ToNumber, rangeErrLabel);
+        // Stash box(newLen) for the synth-dict override below.
+        il.Emit(OpCodes.Ldloc, newLenLocal);
+        il.Emit(OpCodes.Box, _types.Double);
+        il.Emit(OpCodes.Stloc, coercedLenLocal);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Stloc, lenWasCoercedLocal);
+        il.Emit(OpCodes.Br, skipArrayLenCheck);
+        il.MarkLabel(rangeErrLabel);
+        GuestErrorEmitter.ThrowError(il, inputs.Errors.CreateException, inputs.Errors.RangeErrorConstructor, "Invalid array length");
+        il.MarkLabel(skipArrayLenCheck);
+
+        return (lenWasCoercedLocal, lenValLocal, coercedLenLocal);
+
+        void LoadDescriptor()
+        {
+            if (convertedDescriptor is null) il.Emit(OpCodes.Ldarg_2);
+            else il.Emit(OpCodes.Ldloc, convertedDescriptor);
+        }
+    }
+
+    // ArraySetLength converts the same value twice for both assignment and
+    // defineProperty. Either conversion may run guest code or throw.
+    private LocalBuilder EmitCoerceArrayLength(
+        ILGenerator il, LocalBuilder lenValLocal, MethodInfo toNumber, Label rangeErrLabel)
+    {
         // First coercion (ToUint32's inner ToNumber) — valueOf call #1.
         var lenNumLocal = il.DeclareLocal(_types.Double);
         var newLenLocal = il.DeclareLocal(_types.Double);
         var numberLenLocal = il.DeclareLocal(_types.Double);
         il.Emit(OpCodes.Ldloc, lenValLocal);
-        il.Emit(OpCodes.Call, inputs.NumericCoercion.ToNumber);
+        il.Emit(OpCodes.Call, toNumber);
         il.Emit(OpCodes.Stloc, lenNumLocal);
         // newLen = ToUint32(lenNum): NaN/±Inf → 0; else truncate, fmod 2^32,
         // normalize into [0, 2^32).
@@ -991,32 +1018,14 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Stloc, newLenLocal);
         // Second coercion — valueOf call #2.
         il.Emit(OpCodes.Ldloc, lenValLocal);
-        il.Emit(OpCodes.Call, inputs.NumericCoercion.ToNumber);
+        il.Emit(OpCodes.Call, toNumber);
         il.Emit(OpCodes.Stloc, numberLenLocal);
         // SameValueZero(newLen, numberLen) — Bne_Un branches on unordered,
         // so a NaN numberLen lands at rangeErr; ±0 compare equal.
-        var rangeErrLabel = il.DefineLabel();
         il.Emit(OpCodes.Ldloc, newLenLocal);
         il.Emit(OpCodes.Ldloc, numberLenLocal);
         il.Emit(OpCodes.Bne_Un, rangeErrLabel);
-        // Stash box(newLen) for the synth-dict override below.
-        il.Emit(OpCodes.Ldloc, newLenLocal);
-        il.Emit(OpCodes.Box, _types.Double);
-        il.Emit(OpCodes.Stloc, coercedLenLocal);
-        il.Emit(OpCodes.Ldc_I4_1);
-        il.Emit(OpCodes.Stloc, lenWasCoercedLocal);
-        il.Emit(OpCodes.Br, skipArrayLenCheck);
-        il.MarkLabel(rangeErrLabel);
-        GuestErrorEmitter.ThrowError(il, inputs.Errors.CreateException, inputs.Errors.RangeErrorConstructor, "Invalid array length");
-        il.MarkLabel(skipArrayLenCheck);
-
-        return (lenWasCoercedLocal, lenValLocal, coercedLenLocal);
-
-        void LoadDescriptor()
-        {
-            if (convertedDescriptor is null) il.Emit(OpCodes.Ldarg_2);
-            else il.Emit(OpCodes.Ldloc, convertedDescriptor);
-        }
+        return newLenLocal;
     }
 
     // The input is an already-converted partial record. Copying its data
