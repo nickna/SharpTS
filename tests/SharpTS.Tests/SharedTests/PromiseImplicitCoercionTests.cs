@@ -121,18 +121,74 @@ public sealed class PromiseImplicitCoercionTests
         Assert.Equal("[object Promise] {}\ncalled\ncalled\ncustom xcustom\n", TestHarness.Run(source, mode));
     }
 
-    [Fact]
-    public void CompiledBorrowedPrototypeSetterInvalidatesInheritedHooks()
+    [Theory, ModeData]
+    public void BorrowedPrototypeSetterInvalidatesInheritedHooks(ExecutionMode mode)
     {
+        // Access the prototype only through the borrowed getter. An explicit
+        // Promise.prototype reference disables the compiled fast path up front.
         const string source = """
             const p: any = Promise.resolve(42);
             const get: any = ({} as any).__lookupGetter__("__proto__");
             const set: any = ({} as any).__lookupSetter__("__proto__");
+            const prototype: any = get.call(p);
+            const original = get.call(prototype);
+            const parent = {
+                get owner() { return this; },
+                toString() { return this === p ? "custom" : "other"; },
+                toJSON() { return this === p ? "live" : "other"; }
+            };
+            const before = p.then((n: number) => console.log("first", n));
             console.log(String(p), JSON.stringify(p));
-            set.call(get.call(p), { toString() { return "custom"; }, toJSON() { return "live"; } });
+            set.call(get.call(p), parent);
             console.log(String(p), "x" + p, JSON.stringify(p));
+            console.log(p.owner === p, prototype.owner === prototype);
+            console.log(get.call(p) === prototype, get.call(prototype) === parent);
+            queueMicrotask(() => console.log("tick", Promise.resolve(p) === p));
+            const after = p.then((n: number) => console.log("last", n));
+            set.call(prototype, original);
+            console.log(String(p), get.call(prototype) === original);
             """;
-        Assert.Equal("[object Promise] {}\ncustom xcustom \"live\"\n", TestHarness.Run(source, ExecutionMode.Compiled));
+        Assert.Equal("[object Promise] {}\ncustom xcustom \"live\"\ntrue true\ntrue true\n" +
+            "[object Promise] true\nfirst 42\ntick true\nlast 42\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void DotAndIndexPrototypeWritesHonorTheInheritedSetter(ExecutionMode mode)
+    {
+        const string source = """
+            const p: any = Promise.resolve(42);
+            const proto: any = Promise.prototype;
+            const parent = { toString() { return "direct"; } };
+            proto.__proto__ = parent;
+            console.log(Object.getPrototypeOf(proto) === parent, Object.hasOwn(proto, "__proto__"), String(p));
+            const key: string = "__proto__";
+            proto[key] = Object.prototype;
+            console.log(Reflect.getPrototypeOf(proto) === Object.prototype, proto.__proto__ === Object.prototype, String(p));
+            """;
+        Assert.Equal("true false direct\ntrue true [object Promise]\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void PrototypeMutationRespectsCyclesImmutableRootsAndExtensibility(ExecutionMode mode)
+    {
+        const string source = """
+            const p: any = Promise.resolve(1);
+            const proto: any = Object.getPrototypeOf(p);
+            const set: any = ({} as any).__lookupSetter__("__proto__");
+            console.log(Reflect.getPrototypeOf(p) === Promise.prototype, Reflect.getPrototypeOf(proto) === Object.prototype);
+            try { set.call(Object.prototype, {}); } catch(e) { console.log(e instanceof TypeError); }
+            try { set.call(proto, p); } catch(e) { console.log(e instanceof TypeError); }
+            const parent: any = {};
+            set.call(proto, parent);
+            console.log(Reflect.setPrototypeOf(parent, proto));
+            set.call(proto, null);
+            console.log(Object.getPrototypeOf(proto) === null, typeof p.toString);
+            Object.preventExtensions(proto);
+            console.log(Reflect.setPrototypeOf(proto, null), Reflect.setPrototypeOf(proto, {}));
+            try { set.call(proto, Object.prototype); } catch(e) { console.log(e instanceof TypeError); }
+            """;
+        Assert.Equal("true true\ntrue\ntrue\nfalse\ntrue undefined\ntrue false\ntrue\n",
+            TestHarness.Run(source, mode));
     }
 
     [Theory, ModeData]

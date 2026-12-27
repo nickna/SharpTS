@@ -15,7 +15,7 @@ public partial class Interpreter
         {
             if (property.IsSpread)
             {
-                var source = (await context.EvaluateExprAsync(property.Value)).ToObject();
+                var source = PublishLiteralValue((await context.EvaluateExprAsync(property.Value)).ToObject());
                 Dictionary<string, object?> strings = [];
                 var symbols = ApplySpreadToFields(source, strings, null);
                 foreach (var pair in strings)
@@ -28,6 +28,7 @@ public partial class Interpreter
             if (property.IsPrototypeSetter)
             {
                 var prototype = await context.EvaluateExprAsync(property.Value);
+                ObservePromiseResult(prototype);
                 if (prototype.Kind is ValueKind.Null or ValueKind.Object)
                 {
                     result.Prototype = prototype.ToObject();
@@ -40,7 +41,7 @@ public partial class Interpreter
             {
                 Expr.ObjectPropertyKind.Getter => CreateAccessorFunction(property.Value),
                 Expr.ObjectPropertyKind.Setter => CreateSetterFunction(property.Value, property.SetterParam!),
-                _ => (await context.EvaluateExprAsync(property.Value)).ToObject(),
+                _ => PublishLiteralValue((await context.EvaluateExprAsync(property.Value)).ToObject()),
             };
             DefineLiteralProperty(result, key, property.Kind, value);
         }

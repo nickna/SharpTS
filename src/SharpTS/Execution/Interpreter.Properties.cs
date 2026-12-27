@@ -1817,7 +1817,7 @@ public partial class Interpreter
 
         // Promise data methods and getters come from the live descriptor chain.
         // Member invocation supplies this; reading a method preserves its identity.
-        if (obj is SharpTSPromise)
+        if (obj is SharpTSPromise or SharpTSPromisePrototype)
             return RuntimeValue.FromBoxed(GetPropertyValue(obj, memberName));
 
         // Number primitives inherit from this realm's mutable Number.prototype.
@@ -2885,7 +2885,7 @@ public partial class Interpreter
             }
         }
 
-        if (obj is SharpTSPromise)
+        if (obj is SharpTSPromise or SharpTSPromisePrototype)
             return GetPropertyValue(obj, memberName);
 
         // Callable objects inherit guest-defined fields from this realm's
@@ -3055,7 +3055,7 @@ public partial class Interpreter
             return value;
         }
 
-        if (obj is ISharpTSOwnPropertyObject or SharpTSObjectPrototype
+        if (obj is ISharpTSOwnPropertyObject or SharpTSObjectPrototype or SharpTSPromisePrototype
             or SharpTSPromise { HasExplicitPrototype: true })
         {
             SetOwnPropertyObjectValue(obj, set.Name.Lexeme, value, strictMode);

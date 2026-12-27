@@ -80,6 +80,13 @@ public sealed class EmittedJsonImplementation
         internal set => SetHandle(ref _isRawJson, value);
     }
 
+    private MethodBuilder? _enterValue;
+    public MethodBuilder EnterValue
+    {
+        get => Require(_enterValue);
+        internal set => SetHandle(ref _enterValue, value);
+    }
+
     private MethodBuilder? _appendValue;
     public MethodBuilder AppendValue
     {
@@ -230,6 +237,7 @@ public sealed class EmittedJsonImplementation
         _ = RawJsonTextGetter;
         _ = RawJson;
         _ = IsRawJson;
+        _ = EnterValue;
         _ = AppendValue;
         _ = AppendNumber;
         _ = CanUseShape;

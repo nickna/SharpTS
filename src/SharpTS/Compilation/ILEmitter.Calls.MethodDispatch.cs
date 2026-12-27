@@ -753,6 +753,9 @@ public partial class ILEmitter
 
         // Call InvokeMethodValue(receiver, function, args) to bind 'this'
         IL.Emit(OpCodes.Call, _ctx.Runtime!.Invocation.Method);
+        // InvokeMethodValue returns object. A final string or null argument
+        // says nothing about the result (including a rejected Promise).
+        SetStackUnknown();
     }
 
     /// <summary>

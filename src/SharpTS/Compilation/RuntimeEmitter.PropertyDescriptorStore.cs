@@ -12,7 +12,7 @@ public partial class RuntimeEmitter
 {
     private readonly record struct DescriptorKeyInputs(
         Type FunctionType, MethodInfo GetMethodInfo, FieldInfo PropertyIdentityField, MethodInfo ForgetConstructorKey,
-        FieldInfo? TaskMetadataFlag);
+        FieldInfo? TaskMetadataFlag, FieldInfo? PromiseFieldsFlag);
 
     /// <summary>
     /// Emits all property descriptor types: $FrozenSealedState, $PrototypeInfo,
@@ -949,6 +949,27 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ret);
     }
 
+    // Console inspection must check both carrier types and both stores.
+    // Keep this separate from the await guard so symbol storage on a wrapper
+    // never deoptimizes awaiting unrelated tasks.
+    private void EmitMarkPromiseFields(ILGenerator il, FieldInfo? flag)
+    {
+        if (flag == null) return;
+        var mark = il.DefineLabel();
+        var done = il.DefineLabel();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Isinst, _types.TaskOfObject);
+        il.Emit(OpCodes.Brtrue, mark);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Isinst, flag.DeclaringType!);
+        il.Emit(OpCodes.Brfalse, done);
+        il.MarkLabel(mark);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Volatile);
+        il.Emit(OpCodes.Stsfld, flag);
+        il.MarkLabel(done);
+    }
+
     // Await can skip both weak-table probes until the first write to a
     // Task. Never reset this flag, even when a property is later deleted.
     private void EmitMarkTaskMetadata(ILGenerator il, FieldInfo? flag)
@@ -1113,6 +1134,7 @@ public partial class RuntimeEmitter
         EmitNormalizePDSKey(il, keys, keyLocal);
 
         EmitMarkTaskMetadata(il, keys.TaskMetadataFlag);
+        EmitMarkPromiseFields(il, keys.PromiseFieldsFlag);
         // var descriptors = _descriptors.GetOrCreateValue(key);
         il.Emit(OpCodes.Ldsfld, descriptorsField);
         il.Emit(OpCodes.Ldloc, keyLocal);

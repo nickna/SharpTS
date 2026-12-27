@@ -21,6 +21,9 @@ public partial class CompilationContext
     public Dictionary<string, MethodBuilder> Functions { get; }
 
     internal bool StablePromiseIntrinsics { get; set; }
+    // Only the static emitter that actually selected Task.FromResult can
+    // certify an initializer. Match the call's argument list by identity.
+    internal List<Expr>? FulfilledPromiseArguments { get; set; }
     internal PrivateNumericAwait? PrivateNumericAwait { get; set; }
     internal Func<Expr.Variable, (MethodBuilder Stub, MethodBuilder Prepare)?>? ResolveDirectAwait { get; set; }
     internal Func<CompilationContext, Expr.Variable, Expr.Literal?>? ResolvePureAsyncLiteral { get; set; }

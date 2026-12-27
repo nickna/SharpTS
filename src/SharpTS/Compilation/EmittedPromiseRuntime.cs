@@ -457,6 +457,13 @@ public sealed class EmittedPromiseRuntime
         internal set => Set(ref _mayHaveTaskMetadata, value);
     }
 
+    private FieldBuilder? _mayHavePromiseFields;
+    public FieldBuilder MayHavePromiseFields
+    {
+        get => Require(_mayHavePromiseFields);
+        internal set => Set(ref _mayHavePromiseFields, value);
+    }
+
     private MethodBuilder? _canEnqueueReaction;
     public MethodBuilder CanEnqueueReaction
     {
@@ -765,6 +772,7 @@ public sealed class EmittedPromiseRuntime
         _ = AwaitValueToTaskMethod;
         _ = PrepareAwait;
         _ = MayHaveTaskMetadata;
+        _ = MayHavePromiseFields;
         _ = CanEnqueueReaction;
         _ = RegisterReaction;
         _ = JobAwaiterType;

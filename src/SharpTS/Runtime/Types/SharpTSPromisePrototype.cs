@@ -31,6 +31,17 @@ public sealed class SharpTSPromisePrototype : ISharpTSMutableBuiltIn
 
     internal ISharpTSCallable? RealmConstructor { get; init; }
 
+    // An explicit null ends inheritance. An untouched prototype inherits
+    // Object.prototype from its defining realm, even when borrowed elsewhere.
+    internal bool HasExplicitPrototype { get; private set; }
+    internal object? ExplicitPrototype { get; private set; }
+
+    internal void SetExplicitPrototype(object? prototype)
+    {
+        ExplicitPrototype = prototype;
+        HasExplicitPrototype = true;
+    }
+
     private readonly PrototypePropertyOverlay _overlay = new(IsBuiltIn);
     private readonly Dictionary<string, ISharpTSCallable> _builtIns = [];
 

@@ -10,7 +10,8 @@ public partial class RuntimeEmitter
     /// Emits: private static Dictionary&lt;object, object?&gt; GetSymbolDict(object obj)
     /// Returns the symbol dictionary for an object from the ConditionalWeakTable.
     /// </summary>
-    private void EmitGetSymbolDict(TypeBuilder typeBuilder, EmittedSymbolRuntime symbols, FieldBuilder symbolStorageField)
+    private void EmitGetSymbolDict(TypeBuilder typeBuilder, EmittedSymbolRuntime symbols, FieldBuilder symbolStorageField,
+        FieldInfo? promiseFieldsFlag)
     {
         var symbolDictType = _types.DictionaryObjectObject;
         var symbolStorageType = _types.MakeGenericType(_types.ConditionalWeakTableOpen, _types.Object, symbolDictType);
@@ -26,6 +27,7 @@ public partial class RuntimeEmitter
         var il = method.GetILGenerator();
 
         // return _symbolStorage.GetOrCreateValue(obj);
+        EmitMarkPromiseFields(il, promiseFieldsFlag);
         il.Emit(OpCodes.Ldsfld, symbolStorageField);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Callvirt, _types.GetMethod(symbolStorageType, "GetOrCreateValue", [_types.Object])!);

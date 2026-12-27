@@ -983,7 +983,7 @@ public partial class RuntimeEmitter
         // Symbol-key arm can call IsSymbolMethod / GetSymbolDictMethod
         // (Object.prototype.hasOwnProperty must honor Symbol keys per
         // ECMA-262 §20.1.3.2 step 1's ToPropertyKey).
-        EmitGetSymbolDict(typeBuilder, runtime.Symbols, symbolStorageField);
+        EmitGetSymbolDict(typeBuilder, runtime.Symbols, symbolStorageField, runtime.Promise?.MayHavePromiseFields);
         if (promiseSpeciesInitializer is not null)
         {
             var initializer = promiseSpeciesInitializer.GetILGenerator();

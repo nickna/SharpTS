@@ -2821,6 +2821,8 @@ public static partial class ObjectBuiltIns
             => functionPrototype.ExplicitPrototype,
         SharpTSFunctionPrototype functionPrototype => functionPrototype.RealmObjectPrototype ?? interp?.GetObjectPrototype(),
         SharpTSArrayPrototype => interp?.GetObjectPrototype(),
+        SharpTSPromisePrototype { HasExplicitPrototype: true } promisePrototype
+            => promisePrototype.ExplicitPrototype,
         SharpTSPromisePrototype promisePrototype
             => (promisePrototype.RealmConstructor as SharpTSBuiltInConstructor)?.PromiseRealm?.ObjectPrototype
                 ?? interp?.GetObjectPrototype(),
@@ -3006,6 +3008,13 @@ public static partial class ObjectBuiltIns
                 obj.IsNullPrototype = proto is null;
                 return true;
 
+            case SharpTSPromisePrototype promisePrototype:
+                if (ReferenceEquals(PrototypeOf(interpreter, promisePrototype), proto)) return true;
+                if (!promisePrototype.SymbolProperties.IsExtensible || WouldCreatePrototypeCycle(interpreter, promisePrototype, proto))
+                    return false;
+                promisePrototype.SetExplicitPrototype(proto);
+                return true;
+
             case SharpTSPromise promise:
                 if (ReferenceEquals(PrototypeOf(interpreter, promise), proto)) return true;
                 if (!promise.IsExtensible) return false;
@@ -3086,6 +3095,7 @@ public static partial class ObjectBuiltIns
             {
                 SharpTSObject or SharpTSArray or SharpTSTypedArray or SharpTSClassPrototype or SharpTSInstance or SharpTSArrayGlobal or SharpTSClass or SharpTSPromise
                     or SharpTSFunctionPrototype or SharpTSNumberPrototype or SharpTSBooleanPrototype or SharpTSRegExp
+                    or SharpTSPromisePrototype
                     or SharpTSIteratorObject or SharpTSGenerator or SharpTSAsyncGenerator
                     or Dictionary<string, object?>
                     => PrototypeOf(interpreter, candidate),

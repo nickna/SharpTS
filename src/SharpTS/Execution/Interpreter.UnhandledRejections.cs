@@ -95,6 +95,14 @@ public partial class Interpreter
         }
     }
 
+    // Observe each value as the literal evaluates it. Looking at the container
+    // later could invoke getters, lose overwritten properties or reorder reports.
+    private object? PublishLiteralValue(object? value)
+    {
+        if (value is SharpTSPromise promise) ObservePromiseResult(promise);
+        return value;
+    }
+
     private void ObservePromiseResult(RuntimeValue result)
     {
         if (result.TryAsObject<SharpTSPromise>(out var promise))

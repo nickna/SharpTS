@@ -59,8 +59,7 @@ public partial class ILEmitter
             foreach (var element in a.Elements)
             {
                 IL.Emit(OpCodes.Dup);
-                EmitExpression(element);
-                EmitBoxIfNeeded(element);
+                EmitBoxedLiteralValue(element);
                 IL.Emit(OpCodes.Call, _ctx.Runtime.ArrayStorage.AppendRest);
             }
             SetStackUnknown();
@@ -84,8 +83,7 @@ public partial class ILEmitter
                 }
                 else
                 {
-                    EmitExpression(a.Elements[i]);
-                    EmitBoxIfNeeded(a.Elements[i]);
+                    EmitBoxedLiteralValue(a.Elements[i]);
                 }
                 IL.Emit(OpCodes.Stelem_Ref);
             }
@@ -123,8 +121,7 @@ public partial class ILEmitter
                     }
                     else
                     {
-                        EmitExpression(a.Elements[i]);
-                        EmitBoxIfNeeded(a.Elements[i]);
+                        EmitBoxedLiteralValue(a.Elements[i]);
                     }
                     IL.Emit(OpCodes.Stelem_Ref);
                     IL.Emit(OpCodes.Call, _ctx.Runtime!.ArrayOperations.Create);
@@ -257,8 +254,7 @@ public partial class ILEmitter
             {
                 IL.Emit(OpCodes.Dup);
                 EmitStaticPropertyKey(prop.Key!);
-                EmitExpression(prop.Value);
-                EmitBoxIfNeeded(prop.Value);
+                EmitBoxedLiteralValue(prop.Value);
                 IL.Emit(OpCodes.Callvirt, _ctx.Types.GetMethod(_ctx.Types.DictionaryStringObject, "set_Item", _ctx.Types.String, _ctx.Types.Object));
             }
         }
@@ -329,7 +325,7 @@ public partial class ILEmitter
                         continue;
                     }
                     // Spread: merge the object into target
-                    var spread = SpillBoxed(prop.Value);
+                    var spread = SpillLiteralValue(prop.Value);
                     EmitPropertyWriteOperation(() =>
                     {
                         IL.Emit(OpCodes.Ldloc, target);
@@ -341,7 +337,7 @@ public partial class ILEmitter
                 else
                 {
                     var key = SpillObjectLiteralKey(prop.Key!);
-                    var value = SpillBoxed(prop.Value);
+                    var value = SpillLiteralValue(prop.Value);
                     DefineData(key, value);
                 }
             }
@@ -494,11 +490,13 @@ public partial class ILEmitter
         for (int index = 0; index < literal.Properties.Count; index++)
         {
             var property = literal.Properties[index];
-            EmitExpression(property.Value);
             if (ctorParameters[index].ParameterType == _ctx.Types.Object)
-                EmitBoxIfNeeded(property.Value);
+                EmitBoxedLiteralValue(property.Value);
             else
+            {
+                EmitExpression(property.Value);
                 EmitConversionForParameter(property.Value, ctorParameters[index].ParameterType);
+            }
         }
         NativePrototypeFieldsLookup.EmitCarrierCreate(_ctx.Runtime!.NativePrototypeFields, IL, exactCtor);
         return true;

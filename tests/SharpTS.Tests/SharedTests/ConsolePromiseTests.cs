@@ -1,10 +1,107 @@
+using SharpTS.Runtime.BuiltIns;
 using SharpTS.Tests.Infrastructure;
 using Xunit;
 
 namespace SharpTS.Tests.SharedTests;
 
-public sealed class ConsolePromiseTests
+[Collection("ProcessLifecycleTests")]
+public sealed class ConsolePromiseTests : IDisposable
 {
+    public ConsolePromiseTests() => ProcessBuiltIns.ResetProcessState();
+    public void Dispose() => ProcessBuiltIns.ResetProcessState();
+
+    [Theory, ModeData]
+    public void DisplaysCurrentOwnFieldsWithoutChangingIdentityOrHandlingRejections(ExecutionMode mode)
+    {
+        const string source = """
+            const p: any = Promise.resolve(42);
+            p.memo = "ok";
+            console.log(p);
+            p.memo = "changed";
+            p.self = p;
+            console.dir(p);
+            delete p.memo;
+            delete p.self;
+            console.log(p);
+            const q: any = new Promise<number>(() => {});
+            q.field = { value: "hi" };
+            console.log(q);
+            const r: any = Promise.reject("bad");
+            r.status = false;
+            process.on("unhandledRejection", (e: any, v: any) => console.log("unhandled", e, v === r));
+            console.log(r);
+            queueMicrotask(() => console.log("tick"));
+            """;
+        if (mode == ExecutionMode.Compiled) Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("Promise { 42, memo: 'ok' }\n" +
+            "<ref *1> Promise { 42, memo: 'changed', self: [Circular *1] }\n" +
+            "Promise { 42 }\n" +
+            "Promise { <pending>, field: { value: 'hi' } }\n" +
+            "Promise { <rejected> 'bad', status: false }\ntick\nunhandled bad true\n",
+            TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void InspectsOwnAccessorsWithoutReadingThenOrHiddenFields(ExecutionMode mode)
+    {
+        const string source = """
+            const p: any = Promise.resolve(null);
+            let calls = 0;
+            Object.defineProperty(p, "then", { enumerable: true, get() { calls++; throw "read"; } });
+            Object.defineProperty(p, "x", { enumerable: true, set(v: any) { calls++; } });
+            Object.defineProperty(p, "y", {
+                enumerable: true, set(v: any) { calls++; }, get() { calls++; return 1; }
+            });
+            Object.defineProperty(p, "secret", { value: 2 });
+            console.log(p);
+            const r: any = Promise.resolve(undefined);
+            Object.defineProperty(r, Symbol("key"), { enumerable: true, get() { calls++; return 2; } });
+            console.log(r, calls);
+            """;
+        Assert.Equal("Promise { null, then: [Getter], x: [Setter], y: [Getter/Setter] }\n" +
+            "Promise { undefined, [Symbol(key)]: [Getter] } 0\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void DisplaysAbsentGettersAndSettersAsUndefined(ExecutionMode mode)
+    {
+        const string source = """
+            const obj: any = {};
+            Object.defineProperty(obj, "none", { get: undefined, enumerable: true });
+            const p: any = Promise.resolve(obj);
+            Object.defineProperty(p, "empty", { get: undefined, enumerable: true });
+            console.log(p);
+            const a: any[] = [1];
+            Object.defineProperty(a, "0", { get: undefined, enumerable: true });
+            console.log(Promise.resolve(a));
+            """;
+        Assert.Equal("Promise { { none: undefined }, empty: undefined }\n" +
+            "Promise { [ undefined ] }\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void OrdersAndQuotesOwnKeysAndTracksNestedBackReferences(ExecutionMode mode)
+    {
+        const string source = """
+            const p: any = Promise.resolve(true);
+            p[Symbol("tag")] = 8;
+            p["x y"] = "ok";
+            p[2] = true;
+            p[1] = null;
+            console.log(p);
+            const q: any = Promise.resolve("ok");
+            q.nested = { q };
+            console.log(q);
+            const value = { x: 1 };
+            const r: any = Promise.resolve(value);
+            r.again = value;
+            console.log(r);
+            """;
+        Assert.Equal("Promise { true, '1': null, '2': true, 'x y': 'ok', [Symbol(tag)]: 8 }\n" +
+            "<ref *1> Promise { 'ok', nested: { q: [Circular *1] } }\n" +
+            "Promise { { x: 1 }, again: { x: 1 } }\n", TestHarness.Run(source, mode));
+    }
+
     [Theory, ModeData]
     public void DisplaysPendingAndFulfilledPromisesWithoutWaiting(ExecutionMode mode)
     {

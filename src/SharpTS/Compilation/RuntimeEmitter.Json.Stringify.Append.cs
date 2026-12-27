@@ -186,7 +186,8 @@ public partial class RuntimeEmitter
                 _types.Int32,         // array index
                 _types.Boolean,       // key is array index
                 _types.Boolean,       // emit object-property prefix
-                _types.Boolean        // prefix needs comma
+                _types.Boolean,       // prefix needs comma
+                JsonPathType.MakeByRefType()
             ]);
         json.AppendValue = method;
 
@@ -266,6 +267,21 @@ public partial class RuntimeEmitter
                 inputs.StringCoercion
             )
         );
+        // Check the value returned by toJSON before enumerating any keys or
+        // materializing a proxy into a fresh dictionary.
+        il.Emit(OpCodes.Ldarg, 8);
+        il.Emit(OpCodes.Ldloc, valueLocal);
+        il.Emit(OpCodes.Ldarg_2);
+        il.Emit(OpCodes.Call, json.EnterValue);
+
+        // Ordinary containers cannot be BigInts or proxies. After unboxing,
+        // avoid reflecting on their runtime type names at every nesting level.
+        il.Emit(OpCodes.Ldloc, valueLocal);
+        il.Emit(OpCodes.Isinst, _types.DictionaryStringObject);
+        il.Emit(OpCodes.Brtrue, dispatchLabel);
+        il.Emit(OpCodes.Ldloc, valueLocal);
+        il.Emit(OpCodes.Isinst, _types.ListOfObject);
+        il.Emit(OpCodes.Brtrue, dispatchLabel);
         EmitBigIntCheck(il, valueLocal, new BigIntCheckInputs(inputs.CreateException, inputs.TSTypeErrorCtor));
 
         var notProxy = il.DefineLabel();
@@ -478,6 +494,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldc_I4_1);
         il.Emit(OpCodes.Ldc_I4_0);
         il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Ldarg, 8);
         il.Emit(OpCodes.Call, appendValue);
         il.Emit(OpCodes.Brtrue, appended);
         EmitAppendNullLiteral(il);
@@ -598,6 +615,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldloc, firstLocal);
         il.Emit(OpCodes.Ldc_I4_0);
         il.Emit(OpCodes.Ceq);
+        il.Emit(OpCodes.Ldarg, 8);
         il.Emit(OpCodes.Call, appendValue);
         il.Emit(OpCodes.Brfalse, omitted);
         il.Emit(OpCodes.Ldc_I4_0);

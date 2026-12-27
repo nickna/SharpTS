@@ -958,6 +958,7 @@ public partial class RuntimeEmitter
         );
         EmitJsonDictionaryKeyPool(typeBuilder, json);
         EmitJsonStringBuilderPool(typeBuilder, json);
+        json.EnterValue = EmitEnterJsonValue(typeBuilder, inputs.CreateException, inputs.TSTypeErrorCtor);
 
         // Then emit the main stringify helper
         _ = EmitJsonStringifyHelper(
@@ -1050,6 +1051,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldc_I4_0); // key is not an index
         il.Emit(OpCodes.Ldc_I4_0); // no object-property prefix
         il.Emit(OpCodes.Ldc_I4_0); // no comma
+        il.Emit(OpCodes.Ldloca, il.DeclareLocal(JsonPathType));
         il.Emit(OpCodes.Call, appendValue);
         il.Emit(OpCodes.Brfalse, undefinedRoot);
         il.Emit(OpCodes.Ldloc, builderLocal);
@@ -1106,7 +1108,7 @@ public partial class RuntimeEmitter
             "StringifyValue",
             MethodAttributes.Private | MethodAttributes.Static,
             _types.String,
-            [_types.Object, _types.Int32, _types.Int32, _types.String] // value, indent, depth, key
+            [_types.Object, _types.Int32, _types.Int32, _types.String, JsonPathType.MakeByRefType()]
         );
 
         var il = method.GetILGenerator();
@@ -1121,10 +1123,7 @@ public partial class RuntimeEmitter
         var dictLabel = il.DefineLabel();
         var classInstanceLabel = il.DefineLabel();
 
-        // Depth cap — recursive cycles (`a.self = a`) would otherwise recurse
-        // unbounded and stack-overflow. ECMA-262 requires TypeError; the cap is
-        // sized well above any legitimate nesting (512). Check is cheap; runs
-        // at every entry so the throw fires before another frame is pushed.
+        // Separate stack guard for excessively deep acyclic inputs.
         var depthOkLabel = il.DefineLabel();
         il.Emit(OpCodes.Ldarg_2);
         il.Emit(OpCodes.Ldc_I4, 512);
@@ -1232,6 +1231,11 @@ public partial class RuntimeEmitter
 
         // BigInt rejection occurs after toJSON and boxed-primitive unwrapping.
         EmitBigIntCheck(il, valueLocal, new BigIntCheckInputs(inputs.CreateException, inputs.TSTypeErrorCtor));
+
+        il.Emit(OpCodes.Ldarg, 4);
+        il.Emit(OpCodes.Ldloc, valueLocal);
+        il.Emit(OpCodes.Ldarg_2);
+        il.Emit(OpCodes.Call, json.EnterValue);
 
         // Proxy materialization (#92): if value is SharpTSProxy, dispatch its
         // [[OwnPropertyKeys]] / [[Get]] traps and substitute a Dictionary so the
@@ -1658,6 +1662,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Add);
         il.Emit(OpCodes.Ldloca, iLocal);
         il.Emit(OpCodes.Call, _types.GetMethodNoParams(_types.Int32, "ToString"));
+        il.Emit(OpCodes.Ldarg, 4);
         il.Emit(OpCodes.Call, stringifyMethod);
         il.Emit(OpCodes.Stloc, arrElemStrLocal);
         var arrElemNonNullLabel = il.DefineLabel();
@@ -1851,6 +1856,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldc_I4_1);
         il.Emit(OpCodes.Add);
         il.Emit(OpCodes.Ldloc, keyLocal);
+        il.Emit(OpCodes.Ldarg, 4);
         il.Emit(OpCodes.Call, stringifyMethod);
         il.Emit(OpCodes.Stloc, dictValStrLocal);
         il.Emit(OpCodes.Ldloc, dictValStrLocal);

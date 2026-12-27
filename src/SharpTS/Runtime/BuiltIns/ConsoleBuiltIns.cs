@@ -153,8 +153,45 @@ public static class ConsoleBuiltIns
             TaskStatus.Canceled => "Promise { <rejected> }",
             _ => "Promise { <pending> }"
         };
+        if (promise.ExistingOwnProperties is { } own)
+            text = AppendPromiseFields(own, text, depth, ref path);
         return path.Format(promise, text);
     }
+
+    // Read the Promise's own data and accessor slots without invoking guest
+    // code. The settlement and every property share the same inspection path.
+    private static string AppendPromiseFields(SharpTSObject own, string text, int depth, ref InspectionPath path)
+    {
+        StringBuilder? output = null;
+        foreach (string name in own.OwnEnumerableKeys())
+        {
+            string key = name == "__proto__" ? "['__proto__']"
+                : System.Text.RegularExpressions.Regex.IsMatch(name, @"\A[A-Za-z_][A-Za-z_0-9]*\z")
+                    ? name : InspectSettlement(name, depth + 1, ref path);
+            var item = own.IsAccessorProperty(name)
+                ? InspectAccessor(own.HasGetter(name), own.HasSetter(name))
+                : InspectSettlement(own.Fields[name], depth + 1, ref path);
+            Append(key, item);
+        }
+        foreach (var symbol in own.GetSymbolPropertyNames())
+        {
+            if (!own.IsOwnEnumerableProperty(symbol)) continue;
+            var item = own.TryGetSymbolAccessor(symbol, out var getter, out var setter)
+                ? InspectAccessor(getter != null, setter != null)
+                : InspectSettlement(own.GetBySymbol(symbol), depth + 1, ref path);
+            Append($"[{symbol}]", item);
+        }
+        return output == null ? text : output.Append(" }").ToString();
+
+        void Append(string key, string item)
+        {
+            output ??= new StringBuilder().Append(text, 0, text.Length - 2);
+            output.Append(", ").Append(key).Append(": ").Append(item);
+        }
+    }
+
+    private static string InspectAccessor(bool get, bool set)
+        => get ? set ? "[Getter/Setter]" : "[Getter]" : set ? "[Setter]" : "undefined";
 
     // A Promise can settle with a cyclic container. Bound traversal and read
     // stored values and accessor metadata without invoking getters or toString.
@@ -223,8 +260,6 @@ public static class ConsoleBuiltIns
         return Stringify(value);
 
         static string InspectHoles(long count) => count == 1 ? "<1 empty item>" : $"<{count} empty items>";
-        static string InspectAccessor(bool get, bool set)
-            => get ? set ? "[Getter/Setter]" : "[Getter]" : "[Setter]";
     }
 
     /// <summary>

@@ -356,6 +356,7 @@ public static class ReflectBuiltIns
                     return RuntimeValue.FromBoxed(ObjectBuiltIns.PrototypeOf(interpreter, target));
                 if (target is SharpTSProxy or ISharpTSGeneratorFunctionValue or SharpTSGenerator or SharpTSAsyncGenerator
                     or SharpTSClassPrototype or SharpTSArrayGlobal or SharpTSClass or SharpTSFunctionPrototype
+                    or SharpTSPromise or SharpTSPromisePrototype
                     or SharpTSArrayBuffer or SharpTSSharedArrayBuffer or SharpTSDomException or SharpTSRegExp)
                     return RuntimeValue.FromBoxed(ObjectBuiltIns.PrototypeOf(interpreter, target));
                 return RuntimeValue.FromBoxed(target switch

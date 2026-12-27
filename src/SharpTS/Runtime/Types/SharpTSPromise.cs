@@ -123,6 +123,8 @@ public class SharpTSPromise : ITypeCategorized, ISharpTSOwnPropertyObject
     internal bool HasOwnProperty(string name) => GetOwnPropertyDescriptor(name) is not null;
 
     // Enumerating a plain promise leaves its property store unallocated.
+    internal SharpTSObject? ExistingOwnProperties => _ownProperties;
+
     internal IEnumerable<string> OwnEnumerableKeys() => _ownProperties?.OwnEnumerableKeys() ?? [];
 
     internal bool DeletePropertyStrict(string name, bool strictMode)

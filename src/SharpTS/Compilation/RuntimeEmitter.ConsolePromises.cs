@@ -39,6 +39,8 @@ public partial class RuntimeEmitter
         var rejected = il.DefineLabel();
         var pending = il.DefineLabel();
         var display = il.DefineLabel();
+        var fields = il.DefineLabel();
+        var done = il.DefineLabel();
 
         // Both raw tasks (including async function results) and $Promise
         // wrappers expose a task without a guest property lookup.
@@ -82,10 +84,10 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldc_I4, (int)TaskStatus.Canceled);
         il.Emit(OpCodes.Bne_Un, pending);
         il.Emit(OpCodes.Ldstr, "Promise { <rejected> }");
-        il.Emit(OpCodes.Ret);
+        il.Emit(OpCodes.Br, fields);
         il.MarkLabel(pending);
         il.Emit(OpCodes.Ldstr, "Promise { <pending> }");
-        il.Emit(OpCodes.Ret);
+        il.Emit(OpCodes.Br, fields);
 
         il.MarkLabel(fulfilled);
         il.Emit(OpCodes.Ldstr, "Promise { ");
@@ -93,7 +95,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldloc, task);
         il.Emit(OpCodes.Callvirt, _types.GetPropertyGetter(_types.TaskOfObject, "Result"));
         il.Emit(OpCodes.Stloc, value);
-        EmitCommonFulfillment(il, type, runtime, value, display);
+        EmitCommonFulfillment(il, type, runtime, value, display, fields);
 
         il.MarkLabel(rejected);
         il.Emit(OpCodes.Ldstr, "Promise { <rejected> ");
@@ -111,9 +113,22 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldc_I4_1);
         il.Emit(OpCodes.Add);
         il.Emit(OpCodes.Ldarg_2);
-        il.Emit(OpCodes.Call, EmitInspectSettlement(type, runtime, method, reference));
+        var inspectSettlement = EmitInspectSettlement(type, runtime, method, reference);
+        il.Emit(OpCodes.Call, inspectSettlement);
         il.Emit(OpCodes.Ldstr, " }");
         il.Emit(OpCodes.Call, _types.GetMethod(_types.String, "Concat", _types.String, _types.String, _types.String));
+
+        // Even cached status strings may belong to a Promise with mutable
+        // fields. Attach them before deciding whether this node needs a ref.
+        il.MarkLabel(fields);
+        il.Emit(OpCodes.Volatile);
+        il.Emit(OpCodes.Ldsfld, promise.MayHavePromiseFields);
+        il.Emit(OpCodes.Brfalse, done);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Ldarg_2);
+        il.Emit(OpCodes.Call, EmitAppendPromiseFields(type, runtime, inspectSettlement));
+        il.MarkLabel(done);
         EmitInspectionPrefix(il, reference);
         il.Emit(OpCodes.Ret);
     }
@@ -121,13 +136,13 @@ public partial class RuntimeEmitter
     // Cache only immutable display text. A log still reads the current state
     // and result every time. No task, wrapper or guest object stays alive.
     private void EmitCommonFulfillment(ILGenerator il, TypeBuilder type, EmittedRuntime runtime,
-        LocalBuilder value, Label display)
+        LocalBuilder value, Label display, Label fields)
     {
         var present = il.DefineLabel();
         il.Emit(OpCodes.Ldloc, value);
         il.Emit(OpCodes.Brtrue, present);
         il.Emit(OpCodes.Ldstr, "Promise { null }");
-        il.Emit(OpCodes.Ret);
+        il.Emit(OpCodes.Br, fields);
         il.MarkLabel(present);
 
         var other = il.DefineLabel();
@@ -187,7 +202,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Stelem_Ref);
         il.MarkLabel(hit);
         il.Emit(OpCodes.Ldloc, text);
-        il.Emit(OpCodes.Ret);
+        il.Emit(OpCodes.Br, fields);
 
         il.MarkLabel(other);
         var boolean = il.DefineLabel();
@@ -195,7 +210,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Isinst, runtime.Sentinels.UndefinedType);
         il.Emit(OpCodes.Brfalse, boolean);
         il.Emit(OpCodes.Ldstr, "Promise { undefined }");
-        il.Emit(OpCodes.Ret);
+        il.Emit(OpCodes.Br, fields);
         il.MarkLabel(boolean);
         il.Emit(OpCodes.Ldloc, value);
         il.Emit(OpCodes.Isinst, _types.Boolean);
@@ -205,10 +220,10 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Unbox_Any, _types.Boolean);
         il.Emit(OpCodes.Brtrue, whenTrue);
         il.Emit(OpCodes.Ldstr, "Promise { false }");
-        il.Emit(OpCodes.Ret);
+        il.Emit(OpCodes.Br, fields);
         il.MarkLabel(whenTrue);
         il.Emit(OpCodes.Ldstr, "Promise { true }");
-        il.Emit(OpCodes.Ret);
+        il.Emit(OpCodes.Br, fields);
     }
 
     private MethodBuilder EmitInspectSettlement(TypeBuilder type, EmittedRuntime runtime,

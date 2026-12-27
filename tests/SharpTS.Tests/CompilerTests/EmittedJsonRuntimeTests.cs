@@ -51,7 +51,7 @@ public class EmittedJsonRuntimeTests
         var owner = new EmittedRuntime().Json;
         Assert.NotSame(owner, new EmittedRuntime().Json);
         Assert.Null(typeof(EmittedRuntime).GetProperty(nameof(EmittedRuntime.Json))!.SetMethod);
-        Assert.Equal(27, HandleNames.Count());
+        Assert.Equal(28, HandleNames.Count());
         Assert.Null(owner.Implementation);
         Assert.Throws<InvalidOperationException>(owner.RequireImplementation);
         Assert.Throws<InvalidOperationException>(owner.CompleteEmission);
