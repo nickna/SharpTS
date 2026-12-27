@@ -130,10 +130,10 @@ public partial class RuntimeEmitter
         runtime.Console.Error = method;
 
         var il = method.GetILGenerator();
-        // Console.Error.WriteLine(Stringify(value))
+        // Console.Error.WriteLine(Display(value))
         il.Emit(OpCodes.Call, _types.GetProperty(_types.Console, "Error").GetMethod!);
         il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Call, runtime.StringCoercion.Stringify);
+        il.Emit(OpCodes.Call, runtime.Console.Display);
         il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.TextWriter, "WriteLine", _types.String));
         il.Emit(OpCodes.Ret);
     }
@@ -177,10 +177,10 @@ public partial class RuntimeEmitter
         runtime.Console.Warn = method;
 
         var il = method.GetILGenerator();
-        // Console.Error.WriteLine(Stringify(value))
+        // Console.Error.WriteLine(Display(value))
         il.Emit(OpCodes.Call, _types.GetProperty(_types.Console, "Error").GetMethod!);
         il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Call, runtime.StringCoercion.Stringify);
+        il.Emit(OpCodes.Call, runtime.Console.Display);
         il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.TextWriter, "WriteLine", _types.String));
         il.Emit(OpCodes.Ret);
     }
@@ -754,7 +754,7 @@ public partial class RuntimeEmitter
         // defaultLabel: stringify and print
         il.MarkLabel(defaultLabel);
         il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Call, runtime.StringCoercion.Stringify);
+        il.Emit(OpCodes.Call, runtime.Console.Display);
         il.Emit(OpCodes.Call, _types.GetMethod(_types.Console, "WriteLine", _types.String));
 
         il.MarkLabel(endLabel);
@@ -813,7 +813,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Callvirt, _types.GetPropertyGetter(_types.ListOfObject, "Count"));
         il.Emit(OpCodes.Bge, loopEnd);
 
-        // Build output: $"| {i,7} | {Stringify(list[i]).PadRight(20)} |"
+        // Build output: $"| {i,7} | {Display(list[i]).PadRight(20)} |"
         il.Emit(OpCodes.Newobj, _types.GetConstructor(_types.StringBuilder, _types.EmptyTypes));
         il.Emit(OpCodes.Stloc, sbLocal);
 
@@ -838,12 +838,12 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.StringBuilder, "Append", _types.String));
         il.Emit(OpCodes.Pop);
 
-        // Append Stringify(list[i]) padded to 20 chars
+        // Append Display(list[i]) padded to 20 chars
         il.Emit(OpCodes.Ldloc, sbLocal);
         il.Emit(OpCodes.Ldloc, listLocal);
         il.Emit(OpCodes.Ldloc, indexLocal);
         il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.ListOfObject, "get_Item", _types.Int32));
-        il.Emit(OpCodes.Call, runtime.StringCoercion.Stringify);
+        il.Emit(OpCodes.Call, runtime.Console.Display);
         il.Emit(OpCodes.Ldc_I4, 20);
         il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.String, "PadRight", _types.Int32));
         il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.StringBuilder, "Append", _types.String));
@@ -931,7 +931,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Call, enumeratorType.GetMethod("MoveNext")!);
         il.Emit(OpCodes.Brfalse, loopEnd);
 
-        // Build output: $"| {key.PadRight(8)} | {Stringify(value).PadRight(20)} |"
+        // Build output: $"| {key.PadRight(8)} | {Display(value).PadRight(20)} |"
         il.Emit(OpCodes.Newobj, _types.GetConstructor(_types.StringBuilder, _types.EmptyTypes));
         il.Emit(OpCodes.Stloc, sbLocal);
 
@@ -960,11 +960,11 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.StringBuilder, "Append", _types.String));
         il.Emit(OpCodes.Pop);
 
-        // Append Stringify(value) padded to 20 chars
+        // Append Display(value) padded to 20 chars
         il.Emit(OpCodes.Ldloc, sbLocal);
         il.Emit(OpCodes.Ldloca, kvpLocal);
         il.Emit(OpCodes.Call, kvpType.GetProperty("Value")!.GetGetMethod()!);
-        il.Emit(OpCodes.Call, runtime.StringCoercion.Stringify);
+        il.Emit(OpCodes.Call, runtime.Console.Display);
         il.Emit(OpCodes.Ldc_I4, 20);
         il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.String, "PadRight", _types.Int32));
         il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.StringBuilder, "Append", _types.String));
@@ -1138,7 +1138,7 @@ public partial class RuntimeEmitter
 
         // Has message
         il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Call, runtime.StringCoercion.Stringify);
+        il.Emit(OpCodes.Call, runtime.Console.Display);
         il.Emit(OpCodes.Call, _types.GetMethod(_types.String, "Concat", _types.String, _types.String));
         il.Emit(OpCodes.Br, afterMessageLabel);
 
@@ -1260,12 +1260,12 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Call, _types.GetMethod(_types.Console, "WriteLine", _types.String));
         il.Emit(OpCodes.Ret);
 
-        // No format specifiers - call Stringify then prepend indent
-        // Console.WriteLine(GetConsoleIndent() + Stringify(value))
+        // No format specifiers - call Display then prepend indent
+        // Console.WriteLine(GetConsoleIndent() + Display(value))
         il.MarkLabel(noFormatLabel);
         il.Emit(OpCodes.Call, runtime.Console.GetIndent);
         il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Call, runtime.StringCoercion.Stringify);
+        il.Emit(OpCodes.Call, runtime.Console.Display);
         il.Emit(OpCodes.Call, _types.GetMethod(_types.String, "Concat", _types.String, _types.String));
         il.Emit(OpCodes.Call, _types.GetMethod(_types.Console, "WriteLine", _types.String));
         il.Emit(OpCodes.Ret);
@@ -1412,7 +1412,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Call, _types.GetMethod(_types.Console, "WriteLine", _types.String));
         il.Emit(OpCodes.Ret);
 
-        // No format specifiers: join with spaces using Stringify for JS-compatible output
+        // No format specifiers: join with spaces using Display for JS-compatible output
         // Console.WriteLine(GetConsoleIndent() + JoinWithStringify(" ", args, 0))
         il.MarkLabel(noFormatLabel);
         il.Emit(OpCodes.Call, console.GetIndent);
@@ -1426,7 +1426,7 @@ public partial class RuntimeEmitter
     }
 
     /// <summary>
-    /// Emits JoinWithStringify: joins array elements with separator using Stringify for JS-compatible output.
+    /// Emits JoinWithStringify: joins array elements with separator using Display for JS-compatible output.
     /// Signature: string JoinWithStringify(string separator, object[] args, int start)
     /// </summary>
     private void EmitJoinWithStringify(TypeBuilder typeBuilder, EmittedRuntime runtime)
@@ -1474,12 +1474,12 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Pop);
         il.MarkLabel(skipSeparator);
 
-        // result.Append(Stringify(args[i]))
+        // result.Append(Display(args[i]))
         il.Emit(OpCodes.Ldloc, resultLocal);
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Ldloc, indexLocal);
         il.Emit(OpCodes.Ldelem_Ref);
-        il.Emit(OpCodes.Call, runtime.StringCoercion.Stringify);
+        il.Emit(OpCodes.Call, runtime.Console.Display);
         il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.StringBuilder, "Append", _types.String));
         il.Emit(OpCodes.Pop);
 
@@ -1748,7 +1748,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldloc, argIndexLocal);
         il.Emit(OpCodes.Ldelem_Ref);
-        il.Emit(OpCodes.Call, runtime.StringCoercion.Stringify);
+        il.Emit(OpCodes.Call, runtime.Console.Display);
         il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.StringBuilder, "Append", _types.String));
         il.Emit(OpCodes.Pop);
         var afterS = il.DefineLabel();
@@ -1776,13 +1776,13 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Pop);
         il.Emit(OpCodes.Br, afterS);
 
-        // Handle %o/%O - object (same as Stringify)
+        // Handle %o/%O - object (same as Display)
         il.MarkLabel(handleO);
         il.Emit(OpCodes.Ldloc, resultLocal);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldloc, argIndexLocal);
         il.Emit(OpCodes.Ldelem_Ref);
-        il.Emit(OpCodes.Call, runtime.StringCoercion.Stringify);
+        il.Emit(OpCodes.Call, runtime.Console.Display);
         il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.StringBuilder, "Append", _types.String));
         il.Emit(OpCodes.Pop);
         il.Emit(OpCodes.Br, afterS);
@@ -1836,7 +1836,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Conv_I4);
         il.Emit(OpCodes.Bge, remainingEnd);
 
-        // Append " " + Stringify(args[currentArg])
+        // Append " " + Display(args[currentArg])
         il.Emit(OpCodes.Ldloc, resultLocal);
         il.Emit(OpCodes.Ldstr, " ");
         il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.StringBuilder, "Append", _types.String));
@@ -1846,7 +1846,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldloc, argIndexLocal);
         il.Emit(OpCodes.Ldelem_Ref);
-        il.Emit(OpCodes.Call, runtime.StringCoercion.Stringify);
+        il.Emit(OpCodes.Call, runtime.Console.Display);
         il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.StringBuilder, "Append", _types.String));
         il.Emit(OpCodes.Pop);
 

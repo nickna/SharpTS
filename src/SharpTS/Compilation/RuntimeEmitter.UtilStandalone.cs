@@ -11,14 +11,13 @@ namespace SharpTS.Compilation;
 /// the user program), which made the ~4.8k-line emitted twin — format,
 /// parseArgs, isDeepStrictEqual, types.*, promisify/callbackify/deprecate
 /// wrapper classes and their invocation-dispatch arms — dead IL in every
-/// compiled DLL. Only console.dir still consumes UtilInspectValue/Array/Object
-/// (2026-07 cleanup audit).
+/// compiled DLL. Console.dir and Promise display use the inspection helpers.
 /// </remarks>
 public partial class RuntimeEmitter
 {
-    private void EmitUtilStandaloneMethods(EmittedInspectionRuntime inspection)
+    private void EmitUtilStandaloneMethods(EmittedInspectionRuntime inspection, System.Reflection.Emit.MethodBuilder? inspectPromise)
     {
-        EmitUtilInspectValueBody(inspection);
+        EmitUtilInspectValueBody(inspection, inspectPromise);
         EmitUtilInspectArrayBody(inspection);
         EmitUtilInspectObjectBody(inspection);
     }

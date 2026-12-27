@@ -10,6 +10,13 @@ public sealed class EmittedConsoleRuntime
 
     public bool IsComplete { get; private set; }
 
+    private MethodBuilder? _display;
+    public MethodBuilder Display
+    {
+        get => Require(_display);
+        internal set => Set(ref _display, value);
+    }
+
     private MethodBuilder? _log;
     public MethodBuilder Log
     {
@@ -253,6 +260,7 @@ public sealed class EmittedConsoleRuntime
     internal void CompleteEmission()
     {
         EnsureMutable();
+        _ = Display;
         _ = Log;
         _ = LogMultiple;
         _ = JoinWithStringify;

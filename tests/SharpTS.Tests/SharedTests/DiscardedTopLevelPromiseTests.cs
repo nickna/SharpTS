@@ -96,6 +96,19 @@ public sealed class DiscardedTopLevelPromiseTests : IDisposable
     }
 
     [Theory, ModeData]
+    public void InspectingAnUnhandledReactionDoesNotMarkItHandled(ExecutionMode mode)
+    {
+        const string source = """
+            const p = Promise.resolve(1).then(() => { throw "bad"; });
+            process.on("unhandledRejection", (e: any, v: any) => console.log("unhandled", e, v === p));
+            queueMicrotask(() => console.log("tick", p));
+            """;
+        Assert.Equal("tick Promise { <rejected> 'bad' }\n" +
+            "unhandled bad true\n",
+            TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
     public void RejectionWaitsForHandlersInTheSameCheckpoint(ExecutionMode mode)
     {
         const string source = """

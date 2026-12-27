@@ -1120,7 +1120,7 @@ public static class PromiseBuiltIns
         => FunctionBuiltIns.CallWithThis(
             interpreter, capability.Reject, SharpTSUndefined.Instance, [reason]);
 
-    private static object? RejectionReason(Exception ex) => ex switch
+    internal static object? RejectionReason(Exception ex) => ex switch
     {
         Exceptions.ThrowException thrown => thrown.Value,
         SharpTSPromiseRejectedException rejected => rejected.Reason,

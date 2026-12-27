@@ -89,7 +89,7 @@ public class EmittedConsoleRuntimeTests
         var runtime = EmitRuntime(source, hosted);
         var console = runtime.Console;
         AssertFrozen(console);
-        Assert.Equal(32, Handles.Count());
+        Assert.Equal(33, Handles.Count());
         foreach (var property in Handles)
         {
             var member = Assert.IsAssignableFrom<MemberInfo>(property.GetValue(console));

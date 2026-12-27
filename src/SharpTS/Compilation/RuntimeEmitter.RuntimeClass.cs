@@ -834,7 +834,12 @@ public partial class RuntimeEmitter
 
         EmitFormatNumberMethod(typeBuilder, runtime.Numbers);
         EmitConcatStringInt64Method(typeBuilder, runtime.StringCoercion);
-        EmitStringify(typeBuilder, runtime.StringCoercion,
+        // Console formatting is emitted before both WrapException and the
+        // recursive inspector. Reserve the optional entry point here.
+        var inspectPromise = runtime.Promise is null ? null : typeBuilder.DefineMethod(
+            "InspectPromise", MethodAttributes.Private | MethodAttributes.Static,
+            _types.String, [_types.Object, _types.Int32]);
+        EmitStringify(typeBuilder, runtime.StringCoercion, runtime.Console, inspectPromise,
             runtime.ArrayStorage, runtime.Sentinels.UndefinedType, runtime.Numbers.Format, runtime.FunctionValues.Type, runtime.FunctionValues.InvokeWithThis);
         // EmitStringRaw is moved later in this method (after ToJsString/
         // ToNumber/GetProperty are emitted) so the spec-form String.raw can
@@ -3657,7 +3662,9 @@ public partial class RuntimeEmitter
         }
         // Util inspect helper bodies (console.dir depends on them; the rest of
         // the emitted util surface died when util moved to stdlib/node/util.ts).
-        EmitUtilStandaloneMethods(runtime.Inspection);
+        EmitUtilStandaloneMethods(runtime.Inspection, inspectPromise);
+        if (inspectPromise != null)
+            EmitInspectPromise(typeBuilder, inspectPromise, runtime);
         // Readline module methods — gated on UsesReadline (flag was already
         // detected via `import 'readline'` but the call site used to ignore it).
         if (_features.UsesReadline)

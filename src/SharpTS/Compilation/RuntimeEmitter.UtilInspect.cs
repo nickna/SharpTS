@@ -12,7 +12,7 @@ public partial class RuntimeEmitter
     /// <summary>
     /// Emits InspectValue: dispatches to appropriate handler based on type.
     /// </summary>
-    private void EmitUtilInspectValueBody(EmittedInspectionRuntime inspection)
+    private void EmitUtilInspectValueBody(EmittedInspectionRuntime inspection, MethodBuilder? inspectPromise)
     {
         var il = inspection.InspectValue.GetILGenerator();
 
@@ -67,6 +67,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Brtrue, delegateLabel);
 
         // Default: return value.ToString() ?? "undefined"
+        if (inspectPromise != null) EmitTryInspectPromise(il, inspectPromise, nested: true);
         il.Emit(OpCodes.Br, defaultLabel);
 
         // return "null"

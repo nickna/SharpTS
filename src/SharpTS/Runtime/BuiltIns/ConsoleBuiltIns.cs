@@ -80,6 +80,8 @@ public static class ConsoleBuiltIns
             return Compilation.RuntimeTypes.FormatNumber(d);
         }
         if (value is bool b) return b ? "true" : "false";
+        if (value is string text) return text;
+        if (value is SharpTSPromise promise) return InspectPromise(promise, 0);
         if (value is SharpTSArray arr)
         {
             return "[" + string.Join(", ", arr.Select(Stringify)) + "]";
@@ -98,6 +100,90 @@ public static class ConsoleBuiltIns
             return $"[{instance.GetClass().Name}]";
         }
         return value.ToString() ?? "null";
+    }
+
+    // Inspect one snapshot of the backing task. GetValueAsync would mark a
+    // rejection handled, and resolving the value again could invoke guest then.
+    private static string InspectPromise(SharpTSPromise promise, int depth)
+    {
+        if (depth > 2) return "[Promise]";
+        var task = promise.Task;
+        return task.Status switch
+        {
+            TaskStatus.RanToCompletion => $"Promise {{ {InspectSettlement(task.Result, depth + 1)} }}",
+            TaskStatus.Faulted => $"Promise {{ <rejected> {InspectSettlement(PromiseBuiltIns.RejectionReason(task.Exception!), depth + 1)} }}",
+            TaskStatus.Canceled => "Promise { <rejected> }",
+            _ => "Promise { <pending> }"
+        };
+    }
+
+    // A Promise can settle with a cyclic container. Bound traversal and read
+    // stored values and accessor metadata without invoking getters or toString.
+    private static string InspectSettlement(object? value, int depth)
+    {
+        if (value is string text)
+        {
+            var quote = text.Contains('\'') && !text.Contains('"') ? "\"" : "'";
+            return quote + text.Replace("\\", "\\\\").Replace(quote, "\\" + quote)
+                .Replace("\n", "\\n").Replace("\r", "\\r").Replace("\t", "\\t")
+                .Replace("\b", "\\b").Replace("\f", "\\f") + quote;
+        }
+        if (value is double d && d == 0 && double.IsNegative(d)) return "-0";
+        if (value is SharpTSPromise promise) return InspectPromise(promise, depth);
+        if (value is SharpTSObject obj)
+        {
+            if (depth > 2) return "[Object]";
+            var entries = new List<string>();
+            foreach (string key in obj.OwnEnumerableKeys())
+            {
+                var item = obj.IsAccessorProperty(key)
+                    ? InspectAccessor(obj.HasGetter(key), obj.HasSetter(key))
+                    : InspectSettlement(obj.Fields[key], depth + 1);
+                entries.Add($"{key}: {item}");
+            }
+            return entries.Count == 0 ? "{}" : "{ " + string.Join(", ", entries) + " }";
+        }
+        if (value is SharpTSArray array)
+        {
+            if (array.LongLength == 0) return "[]";
+            if (depth > 2) return "[Array]";
+            const int limit = 100;
+            var entries = new List<string>();
+            long next = 0;
+            // Read a packed prefix without materializing a numeric array.
+            while (next < limit && array.TryGetPresentDataIndex(next, out var data))
+            {
+                entries.Add(InspectSettlement(data, depth + 1));
+                next++;
+            }
+            if (next < limit && next < array.LongLength)
+            {
+                foreach (string key in array.OwnStringKeys())
+                {
+                    if (entries.Count >= limit || !PropertySemantics.TryGetArrayIndex(key, out uint index)) break;
+                    if (index < next) continue;
+                    if (index > next) entries.Add(InspectHoles(index - next));
+                    if (array.TryGetIndexAccessor(index, out var getter, out var setter))
+                        entries.Add(InspectAccessor(getter != null, setter != null));
+                    else if (array.TryGetPresentDataIndex(index, out var item))
+                        entries.Add(InspectSettlement(item, depth + 1));
+                    next = (long)index + 1;
+                }
+            }
+            if (array.LongLength > next)
+            {
+                long remaining = array.LongLength - next;
+                entries.Add(entries.Count >= limit
+                    ? $"... {remaining} more item{(remaining == 1 ? "" : "s")}"
+                    : InspectHoles(remaining));
+            }
+            return "[ " + string.Join(", ", entries) + " ]";
+        }
+        return Stringify(value);
+
+        static string InspectHoles(long count) => count == 1 ? "<1 empty item>" : $"<{count} empty items>";
+        static string InspectAccessor(bool get, bool set)
+            => get ? set ? "[Getter/Setter]" : "[Getter]" : "[Setter]";
     }
 
     /// <summary>
@@ -642,6 +728,7 @@ public static class ConsoleBuiltIns
         if (obj is string s) return $"'{s}'";
         if (obj is double d) return Stringify(d);
         if (obj is bool b) return b ? "true" : "false";
+        if (obj is SharpTSPromise promise) return InspectPromise(promise, depth);
 
         if (depth > maxDepth) return "[Object]";
 

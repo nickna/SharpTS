@@ -49,6 +49,7 @@ public partial class RuntimeEmitter
         EmittedVmRuntime? Vm = null);
 
     private void EmitStringify(TypeBuilder typeBuilder, EmittedStringCoercionRuntime coercion,
+        EmittedConsoleRuntime console, MethodBuilder? inspectPromise,
         EmittedArrayStorageRuntime arrays,
         Type undefinedType,
         MethodInfo formatNumber,
@@ -59,7 +60,31 @@ public partial class RuntimeEmitter
         // helper types that emit before $Runtime (notably $RegExp's
         // Symbol.* protocol methods) can call us. Just emit the body on
         // the existing MethodBuilder.
-        var method = (MethodBuilder)coercion.Stringify;
+        var method = coercion.Stringify;
+        if (inspectPromise == null)
+        {
+            console.Display = method;
+        }
+        else
+        {
+            // Keep inspection out of guest coercion. Carry the display
+            // flag through array and object recursion without ambient state.
+            method = typeBuilder.DefineMethod("StringifyCore", MethodAttributes.Private | MethodAttributes.Static,
+                _types.String, [_types.Object, _types.Boolean]);
+            console.Display = typeBuilder.DefineMethod("ConsoleDisplay", MethodAttributes.Public | MethodAttributes.Static,
+                _types.String, [_types.Object]);
+            Forward(coercion.Stringify, OpCodes.Ldc_I4_0);
+            Forward(console.Display, OpCodes.Ldc_I4_1);
+
+            void Forward(MethodBuilder entry, OpCode flag)
+            {
+                var body = entry.GetILGenerator();
+                body.Emit(OpCodes.Ldarg_0);
+                body.Emit(flag);
+                body.Emit(OpCodes.Call, method);
+                body.Emit(OpCodes.Ret);
+            }
+        }
 
         var il = method.GetILGenerator();
         var nullLabel = il.DefineLabel();
@@ -90,6 +115,23 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Isinst, _types.Double);
         il.Emit(OpCodes.Brtrue, doubleLabel);
+
+        if (inspectPromise != null)
+        {
+            var ordinary = il.DefineLabel();
+            var inspect = il.DefineLabel();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Isinst, _types.String);
+            il.Emit(OpCodes.Dup);
+            il.Emit(OpCodes.Brfalse, inspect);
+            il.Emit(OpCodes.Ret);
+            il.MarkLabel(inspect);
+            il.Emit(OpCodes.Pop);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Brfalse, ordinary);
+            EmitTryInspectPromise(il, inspectPromise, nested: false);
+            il.MarkLabel(ordinary);
+        }
 
         // if (value is List<object?>) return array string
         il.Emit(OpCodes.Ldarg_0);
@@ -211,6 +253,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldloc, listLocal);
         il.Emit(OpCodes.Ldloc, indexLocal);
         il.Emit(OpCodes.Callvirt, _types.GetProperty(_types.ListOfObject, "Item").GetGetMethod()!);
+        if (inspectPromise != null) il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Call, method); // Recursive call to Stringify
         il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.StringBuilder, "Append", _types.String));
         il.Emit(OpCodes.Pop);
@@ -356,6 +399,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldloc, dictSbLocal);
         il.Emit(OpCodes.Ldloca, kvpLocal);
         il.Emit(OpCodes.Call, _types.GetProperty(_types.KeyValuePairStringObject, "Value").GetGetMethod()!);
+        if (inspectPromise != null) il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Call, method); // Recursive call to this Stringify method
         il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.StringBuilder, "Append", _types.String));
         il.Emit(OpCodes.Pop);
