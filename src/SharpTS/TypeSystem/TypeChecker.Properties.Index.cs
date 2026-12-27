@@ -919,7 +919,7 @@ public partial class TypeChecker
             return;
         }
         // Both dot and bracket writes (including updates) pass through here.
-        if (receiver is TypeInfo.Array { IsReadonly: true } && IsArrayLengthKey(index))
+        if (receiver is TypeInfo.Array { IsReadonly: true } or TypeInfo.Tuple { IsReadonly: true } && IsArrayLengthKey(index))
             throw new TypeCheckException("Cannot assign to 'length' because it is a read-only property.",
                 TryGetExprLine(syntax) ?? _currentStatementLine, tsCode: "TS2540");
         if (receiver is not TypeInfo.Instance && receiver is not (TypeInfo.Class or TypeInfo.GenericClass or
@@ -976,6 +976,45 @@ public partial class TypeChecker
         if (!IsCompatible(TypeInfo.Primitive.Number, valueType))
             throw new TypeCheckException($" Cannot assign '{valueType}' to array 'length' (expected number).", tsCode: "TS2322");
         return valueType;
+    }
+
+    // A single known property on a union accepts the union of its write
+    // types. Every constituent must still expose a writable property.
+    private bool TryCheckArrayLengthAliasWrite(TypeInfo receiver, TypeInfo value, Expr.SetIndex write)
+    {
+        static TypeInfo Constraint(TypeInfo type) =>
+            type is TypeInfo.TypeParameter parameter ? ApparentTypeOf(parameter) ?? type : type;
+
+        receiver = Constraint(receiver);
+        if (receiver is TypeInfo.Array)
+        {
+            CheckArrayLengthValue(value);
+            return true;
+        }
+        if (receiver is not TypeInfo.Union union ||
+            !union.FlattenedTypes.Any(member => Constraint(member) is TypeInfo.Array))
+            return false;
+
+        var name = new Token(TokenType.IDENTIFIER, "length", null, TryGetExprLine(write.Index) ?? _currentStatementLine ?? 0);
+        TypeInfo target = TypeInfo.Primitive.Number;
+        foreach (var member in union.FlattenedTypes)
+        {
+            var type = Constraint(member);
+            // Array readonly checks ran in EnsureWritableClassIndex. Tuple
+            // lengths already fit the number contributed by the array.
+            if (type is TypeInfo.Array or TypeInfo.Tuple) continue;
+            var slot = IntersectionWriteMemberOf(type, name, enforceAccessibility: false,
+                new HashSet<TypeInfo>(ReferenceEqualityComparer.Instance));
+            if (slot == null)
+                throw new TypeCheckException($" Property 'length' does not exist on type '{member}'.", name.Line, tsCode: "TS7053");
+            if (slot.Readonly)
+                throw new TypeCheckException("Cannot assign to 'length' because it is a read-only property.", name.Line, tsCode: "TS2540");
+            target = CreateUnion(target, slot.Type);
+        }
+        if (!IsCompatible(target, value))
+            throw new TypeCheckException($" Cannot assign '{value}' to property 'length' of type '{target}'.",
+                TryGetExprLine(write.Value), tsCode: "TS2322");
+        return true;
     }
 
     // Return the read type for logical assignments. Plain assignments keep the RHS type.
@@ -1127,6 +1166,10 @@ public partial class TypeChecker
         // is independent metadata and therefore must be checked first.
         EnsureWritableInterfaceIndex(objType, indexType, setIndex.Index);
 
+        if (objType is TypeInfo.TypeParameter or TypeInfo.Union && IsArrayLengthKey(indexType) &&
+            TryCheckArrayLengthAliasWrite(objType, valueType, setIndex))
+            return valueType;
+
         // Writes through a type parameter are deliberately stricter than reads. Even when the
         // constraint makes a key readable, an instantiation can narrow the selected property's
         // type. TypeScript reports TS2322 for a key tied to T, TS2862 for a generic-only-read
@@ -1249,9 +1292,6 @@ public partial class TypeChecker
         // Handle Union types - verify assignment is valid for all union members
         if (objType is TypeInfo.Union union)
         {
-            if (IsArrayLengthKey(indexType) && union.FlattenedTypes.All(t => t is TypeInfo.Array))
-                return CheckArrayLengthValue(valueType);
-
             // Typed-array unions expose the union of their numeric element
             // types, as in TypeScript's number | bigint index signature.
             if (IsNumericConstructorIndex(indexType)

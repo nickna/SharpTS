@@ -7,6 +7,54 @@ namespace SharpTS.Tests.TypeCheckerTests;
 public sealed class ArrayLengthIndexTests
 {
     [Fact]
+    public void LengthWritesThroughArrayAliasesPreserveTheRhsType()
+    {
+        TestHarness.RunInterpreted("""
+            type Log = Promise<number>[];
+            interface Sink { length: number; }
+            function reset<T extends Log>(items: T, target: Log | Sink, key: "length") {
+                const first: 0 = (items[key] = 0);
+                const second: 0 = (target[key] = 0);
+            }
+            function generic<T extends Log | Sink, K extends "length">(items: T, key: K) {
+                items[key] = 0;
+            }
+            function mixed(items: Log | { length: string }, key: "length") {
+                items[key] = 0;
+                items[key] = "zero";
+            }
+            """);
+    }
+
+    [Theory]
+    [InlineData("T", "'zero'", "TS2322")]
+    [InlineData("T", "items[0]", "TS2322")]
+    [InlineData("T | { length: number }", "'zero'", "TS2322")]
+    [InlineData("string[] | { length: string }", "false", "TS2322")]
+    [InlineData("string[] | { readonly length: number }", "0", "TS2540")]
+    [InlineData("string[] | readonly [number]", "0", "TS2540")]
+    [InlineData("string[] | { other: number }", "0", "TS7053")]
+    public void KnownLengthRequiresAWritableMemberOnEachAlias(string receiver, string value, string code)
+    {
+        var error = Assert.ThrowsAny<TypeCheckException>(() => TestHarness.RunInterpreted($$"""
+            function reset<T extends Promise<number>[]>(items: {{receiver}}, key: "length") {
+                items[key] = {{value}};
+            }
+            """));
+        Assert.Equal(code, error.Diagnostic.TsCode);
+    }
+
+    [Theory]
+    [InlineData("T extends readonly string[]", "'length'", "TS2540")]
+    [InlineData("T extends string[], K extends keyof T", "K", "TS2322")]
+    public void ArrayConstraintsOnlyAdmitKnownWritableLengthKeys(string parameters, string key, string code)
+    {
+        var error = Assert.ThrowsAny<TypeCheckException>(() => TestHarness.RunInterpreted(
+            $"function reset<{parameters}>(items: T, key: {key}) {{ items[key] = 0; }}"));
+        Assert.Equal(code, error.Diagnostic.TsCode);
+    }
+
+    [Fact]
     public void KnownLengthKeysAcceptNumbersAndPreserveTheAssignedType()
     {
         TestHarness.RunInterpreted("""
