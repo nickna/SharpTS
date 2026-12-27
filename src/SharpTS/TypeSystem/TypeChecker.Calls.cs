@@ -629,13 +629,10 @@ public partial class TypeChecker
                     {
                         TypeInfo? parameterType = functionMember switch
                         {
-                            TypeInfo.Function function when argumentIndex < function.ParamTypes.Count =>
-                                function.ParamTypes[argumentIndex],
-                            TypeInfo.GenericFunction generic when argumentIndex < generic.ParamTypes.Count =>
-                                generic.ParamTypes[argumentIndex],
-                            TypeInfo.OverloadedFunction overloaded when
-                                argumentIndex < overloaded.Implementation.ParamTypes.Count =>
-                                overloaded.Implementation.ParamTypes[argumentIndex],
+                            TypeInfo.Function function => Parameter(function.ParamTypes, function.HasRestParam),
+                            TypeInfo.GenericFunction generic => Parameter(generic.ParamTypes, generic.HasRestParam),
+                            TypeInfo.OverloadedFunction { Implementation: var implementation } =>
+                                Parameter(implementation.ParamTypes, implementation.HasRestParam),
                             _ => null,
                         };
                         if (parameterType is not null && !IsCompatible(parameterType, argumentType))
@@ -643,6 +640,16 @@ public partial class TypeChecker
                                 $"Argument {argumentIndex + 1} is not accepted by every member of the callable union.",
                                 call.Paren.Line,
                                 tsCode: "TS2345");
+                    }
+
+                    TypeInfo? Parameter(List<TypeInfo> parameters, bool hasRest)
+                    {
+                        // Array.push and a structural push(item) can describe the
+                        // same call. Each ordinary rest argument is one element.
+                        if (hasRest && parameters.Count > 0 && argumentIndex >= parameters.Count - 1 &&
+                            parameters[^1] is TypeInfo.Array array)
+                            return call.Arguments[argumentIndex] is Expr.Spread ? array : array.ElementType;
+                        return argumentIndex < parameters.Count ? parameters[argumentIndex] : null;
                     }
                 }
 
