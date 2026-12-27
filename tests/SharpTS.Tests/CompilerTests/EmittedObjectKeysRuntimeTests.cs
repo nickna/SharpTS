@@ -52,6 +52,32 @@ public sealed class EmittedObjectKeysRuntimeTests
         Assert.Null(typeof(EmittedRuntime).GetProperty(nameof(EmittedRuntime.ObjectKeys))!.SetMethod);
     }
 
+    [Fact]
+    public void SmallNumericKeySnapshotsAllocateNoExtraSortingBuffers()
+    {
+        var assembly = StableNumericHotPathTests.Compile("function keys(o: any): string[] { return Object.keys(o); }");
+        var getKeys = assembly.GetType("$Runtime")!.GetMethod("GetKeys")!
+            .CreateDelegate<Func<object, List<object?>>>();
+        var numeric = new Dictionary<string, object?> { ["10"] = 0, ["first"] = 0, ["2"] = 0, ["1"] = 0 };
+        var ordinary = new Dictionary<string, object?> { ["a"] = 0, ["b"] = 0, ["c"] = 0, ["d"] = 0 };
+
+        long Measure(object target)
+        {
+            long start = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 1_000; i++)
+                getKeys(target);
+            return GC.GetAllocatedBytesForCurrentThread() - start;
+        }
+
+        Assert.Equal(new object?[] { "1", "2", "10", "first" }, getKeys(numeric));
+        Measure(ordinary);
+        Measure(numeric);
+        long baseline = Measure(ordinary);
+        long ordered = Measure(numeric);
+        Assert.True(ordered <= baseline + 4096,
+            $"1,000 snapshots allocated {ordered} bytes for numeric keys vs {baseline} for ordinary keys.");
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
