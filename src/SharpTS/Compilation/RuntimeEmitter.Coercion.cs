@@ -94,9 +94,6 @@ public partial class RuntimeEmitter
         var listLabel = il.DefineLabel();
         var endLabel = il.DefineLabel();
 
-        // number[] unboxing: materialize a numeric-mode $Array before the `is List<object>` branch reads it.
-        EmitDeoptArgIfNumericArrayStorage(il, arrays, 0);
-
         // if (value == null) return "null"
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Brfalse, nullLabel);
@@ -206,6 +203,9 @@ public partial class RuntimeEmitter
 
         // List case - format as "[elem1, elem2, ...]"
         il.MarkLabel(listLabel);
+        // Only the list path reads the boxed storage of a numeric $Array.
+        EmitDeoptArgIfNumericArrayStorage(il, arrays, 0);
+
         // Use StringBuilder to build the result
         var sbLocal = il.DeclareLocal(_types.StringBuilder);
         il.Emit(OpCodes.Newobj, _types.GetConstructor(_types.StringBuilder, _types.EmptyTypes));

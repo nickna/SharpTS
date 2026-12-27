@@ -1236,9 +1236,6 @@ public partial class RuntimeEmitter
         var il = method.GetILGenerator();
         var noFormatLabel = il.DefineLabel();
 
-        // number[] unboxing: materialize a numeric-mode $Array before any array-formatting reads its base list.
-        EmitDeoptArgIfNumericArray(il, runtime, 0);
-
         // Check if arg is a string with format specifiers
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Isinst, _types.String);
