@@ -64,6 +64,50 @@ public sealed class ArrayDestructuringIteratorCloseTests
     }
 
     [Theory, ModeData]
+    public void RepeatedBindingsUseTheLiveIteratorAndCaptureFreshLocals(ExecutionMode mode)
+    {
+        const string source = """
+            const pair: any = [1, 2];
+            const saved: (() => number)[] = [];
+            let reads = 0;
+            let closes = 0;
+            function source() { reads++; return pair; }
+            for (let i = 0; i < 3; i++) {
+                const [left, right] = source();
+                saved.push(() => left * 10 + right);
+                if (i === 0) pair[0] = 3;
+                if (i === 1) {
+                    pair[Symbol.iterator] = function*() {
+                        try { yield 6; yield 7; }
+                        finally { closes++; }
+                    };
+                }
+            }
+            console.log(saved[0](), saved[1](), saved[2](), reads, closes);
+            """;
+        Assert.Equal("12 32 67 3 1\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void LaterIteratorStepsSeeEarlierBindingsBeforeClose(ExecutionMode mode)
+    {
+        const string source = """
+            function run() {
+                const pair: any = [1, 2];
+                const log: number[] = [];
+                pair[Symbol.iterator] = function*() {
+                    try { yield 4; yield left + 1; }
+                    finally { log.push(right); }
+                };
+                const [left, right] = pair;
+                console.log(left, right, log.join(","));
+            }
+            run();
+            """;
+        Assert.Equal("4 5 5\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
     public void TypedParameterFallsBackToTheActualIterable(ExecutionMode mode)
     {
         const string source = """
