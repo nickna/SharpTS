@@ -85,8 +85,6 @@ public partial class RuntimeEmitter
             _types.ListOfObject
         );
         runtime.ArrayStorage.Type = typeBuilder;
-        runtime.ArrayStorage.MayHaveCustomProperties = typeBuilder.DefineField("_mayHaveCustomProperties",
-            _types.Boolean, FieldAttributes.Assembly | FieldAttributes.Static);
 
         // Sparse-aware fields. Dense boxed elements live in the inherited List.
         var sparseField = typeBuilder.DefineField("_sparse", sparseType, FieldAttributes.Private);
@@ -138,7 +136,10 @@ public partial class RuntimeEmitter
         var getCore = EmitTSArrayGetCore(construction, typeBuilder, runtime.ArrayStorage);
         var setCore = EmitTSArraySetCore(construction, typeBuilder, runtime);
         var setCoreWithExtend = EmitTSArraySetCoreWithExtend(construction, typeBuilder, runtime, setCore);
-        EmitTSArrayBoxedWrites(construction, typeBuilder, runtime.ArrayStorage, syncLength, setCoreWithExtend);
+        // Computed resets through erased array views can occur even without
+        // a Promise runtime. Guarded Promise appends also use the invalidator.
+        if (_features.UsesPropertyWrites || _features.UsesPromise)
+            EmitTSArrayBoxedWrites(construction, typeBuilder, runtime.ArrayStorage, syncLength, setCoreWithExtend);
         _ = materializeDense;  // reserved for M5 mutator emitters
 
         EmitTSArrayLongLengthProperty(construction, typeBuilder, runtime.ArrayStorage, syncLength);
@@ -1759,9 +1760,11 @@ public partial class RuntimeEmitter
         EmittedArrayStorageRuntime storage, MethodBuilder syncLength, MethodBuilder setCoreWithExtend)
     {
         const MethodAttributes attributes = MethodAttributes.Assembly | MethodAttributes.HideBySig;
-        storage.ClearBoxedElements = typeBuilder.DefineMethod("ClearBoxedElements", attributes,
+        var invalidated = typeBuilder.DefineField("_mayHaveCustomProperties",
+            _types.Boolean, FieldAttributes.Assembly | FieldAttributes.Static);
+        var clear = typeBuilder.DefineMethod("ClearBoxedElements", attributes,
             _types.Void, Type.EmptyTypes);
-        var il = storage.ClearBoxedElements.GetILGenerator();
+        var il = clear.GetILGenerator();
         // A zero length discards the entire sparse tail. Dropping the dictionary
         // also restores Count-based length tracking for subsequent dense pushes.
         il.Emit(OpCodes.Ldarg_0);
@@ -1775,9 +1778,10 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Stfld, construction.Length);
         il.Emit(OpCodes.Ret);
 
-        storage.SetBoxedElement = typeBuilder.DefineMethod("SetBoxedElement", attributes,
+        var set = typeBuilder.DefineMethod("SetBoxedElement", attributes,
             _types.Void, [_types.Int64, _types.Object]);
-        il = storage.SetBoxedElement.GetILGenerator();
+        storage.BoxedWrites = new(invalidated, clear, set);
+        il = set.GetILGenerator();
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Call, syncLength);
         il.Emit(OpCodes.Ldarg_0);

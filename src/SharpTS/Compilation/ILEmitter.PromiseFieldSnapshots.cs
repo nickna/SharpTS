@@ -54,8 +54,11 @@ public partial class ILEmitter
         var list = IL.DeclareLocal(storage.Type);
         IL.Emit(OpCodes.Isinst, storage.Type);
         IL.Emit(OpCodes.Stloc, list);
-        IL.Emit(OpCodes.Ldsfld, storage.MayHaveCustomProperties);
-        IL.Emit(OpCodes.Brtrue, fallback);
+        if (storage.BoxedWrites is { } writes)
+        {
+            IL.Emit(OpCodes.Ldsfld, writes.MayHaveCustomProperties);
+            IL.Emit(OpCodes.Brtrue, fallback);
+        }
         IL.Emit(OpCodes.Ldloc, list);
         IL.Emit(OpCodes.Brfalse, fallback);
         IL.Emit(OpCodes.Ldloc, list);
@@ -93,6 +96,7 @@ public partial class ILEmitter
         LocalBuilder index, LocalBuilder value)
     {
         if (_ctx.Runtime?.ObjectWrite.InvalidatedArrayPush is not { } invalidated ||
+            _ctx.Runtime.ArrayStorage.BoxedWrites is not { } writes ||
             _ctx.TypeMap is not { } types || types.Get(write.Value) is not TypeInfo.Promise ||
             types.Get(write.Index) is not (TypeInfo.NumberLiteral or TypeInfo.Primitive { Type: TokenType.TYPE_NUMBER }) ||
             !RuntimeFeatureDetector.IsArrayView(types.Get(write.Object)))
@@ -127,7 +131,7 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Ldloc, array);
         IL.Emit(OpCodes.Ldloc, position);
         IL.Emit(OpCodes.Ldloc, value);
-        IL.Emit(OpCodes.Call, _ctx.Runtime.ArrayStorage.SetBoxedElement);
+        IL.Emit(OpCodes.Call, writes.SetElement);
         IL.Emit(OpCodes.Br, done);
         IL.MarkLabel(fallback);
         return done;
@@ -157,6 +161,7 @@ public partial class ILEmitter
         // An ordinary array's length is an own property. Replacing a method
         // on its prototype cannot change length assignment.
         if (_ctx.RuntimeFeatures is not { MayRedefineClassFields: false } ||
+            _ctx.Runtime?.ArrayStorage.BoxedWrites == null ||
             (key == null && _ctx.TypeMap?.Get(log) is not TypeInfo.Array { ElementType: TypeInfo.Promise }))
             return false;
 
@@ -204,7 +209,7 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Ldloc, receiver);
         var array = CheckBoxedArray(fallback);
         IL.Emit(OpCodes.Ldloc, array);
-        IL.Emit(OpCodes.Call, _ctx.Runtime!.ArrayStorage.ClearBoxedElements);
+        IL.Emit(OpCodes.Call, _ctx.Runtime!.ArrayStorage.BoxedWrites!.Clear);
         IL.Emit(OpCodes.Br, done);
         IL.MarkLabel(fallback);
         if (!IsNullPlaceholderGlobal(log))
@@ -241,7 +246,7 @@ public partial class ILEmitter
         // a proxy, ordinary object or subclass through an unchecked caller.
         IL.Emit(OpCodes.Ldsfld, invalidated);
         IL.Emit(OpCodes.Brtrue, ordinary);
-        IL.Emit(OpCodes.Ldsfld, _ctx.Runtime!.ArrayStorage.MayHaveCustomProperties);
+        IL.Emit(OpCodes.Ldsfld, _ctx.Runtime!.ArrayStorage.BoxedWrites!.MayHaveCustomProperties);
         IL.Emit(OpCodes.Brtrue, ordinary);
         IL.Emit(OpCodes.Ldloc, receiver);
         IL.Emit(OpCodes.Brfalse, ordinary);

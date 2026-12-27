@@ -233,25 +233,15 @@ public sealed class EmittedArrayStorageRuntime
         internal set => SetHandle(ref _setLength, value);
     }
 
-    private FieldInfo? _mayHaveCustomProperties;
-    public FieldInfo MayHaveCustomProperties
-    {
-        get => Require(_mayHaveCustomProperties);
-        internal set => SetHandle(ref _mayHaveCustomProperties, value);
-    }
+    internal sealed record BoxedArrayWrites(
+        FieldInfo MayHaveCustomProperties, MethodBuilder Clear, MethodBuilder SetElement);
 
-    private MethodBuilder? _clearBoxedElements;
-    public MethodBuilder ClearBoxedElements
+    private BoxedArrayWrites? _boxedWrites;
+    [System.Diagnostics.CodeAnalysis.DisallowNull]
+    internal BoxedArrayWrites? BoxedWrites
     {
-        get => Require(_clearBoxedElements);
-        internal set => SetHandle(ref _clearBoxedElements, value);
-    }
-
-    private MethodBuilder? _setBoxedElement;
-    public MethodBuilder SetBoxedElement
-    {
-        get => Require(_setBoxedElement);
-        internal set => SetHandle(ref _setBoxedElement, value);
+        get => _boxedWrites;
+        set => SetHandle(ref _boxedWrites, value);
     }
 
     private MethodBuilder? _deleteAt;
@@ -460,9 +450,6 @@ public sealed class EmittedArrayStorageRuntime
         _ = SetLong;
         _ = SetStrictLong;
         _ = SetLength;
-        _ = ClearBoxedElements;
-        _ = MayHaveCustomProperties;
-        _ = SetBoxedElement;
         _ = DeleteAt;
         _ = CanGetDouble;
         _ = TryGetBoxedDouble;
