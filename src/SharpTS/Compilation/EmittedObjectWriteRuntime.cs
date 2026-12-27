@@ -10,6 +10,14 @@ public sealed class EmittedObjectWriteRuntime
     public bool IsComplete { get; private set; }
     private bool _propertyBodyEmitted;
 
+    private FieldBuilder? _invalidatedArrayPush;
+    [System.Diagnostics.CodeAnalysis.DisallowNull]
+    internal FieldBuilder? InvalidatedArrayPush
+    {
+        get => _invalidatedArrayPush;
+        set => SetHandle(ref _invalidatedArrayPush, value);
+    }
+
     private MethodBuilder? _property;
     public MethodBuilder Property
     {

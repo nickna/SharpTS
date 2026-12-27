@@ -25,6 +25,7 @@ namespace SharpTS.Compilation;
 public sealed partial class RuntimeFeatureDetector
 {
     private readonly RuntimeFeatureSet _set;
+    private bool _hasComputedPromiseReset;
     private readonly bool _nativeClassBodiesOnly;
     private readonly HashSet<string> _sourceFunctions = new(StringComparer.Ordinal);
     private readonly HashSet<string> _evalAliases = new(StringComparer.Ordinal) { "eval" };
@@ -181,6 +182,15 @@ public sealed partial class RuntimeFeatureDetector
         CollectCanonicalCompactRecordShapes(statements);
         foreach (var stmt in statements)
             VisitStmt(stmt);
+        // An unknown key might replace push. If these resets are the only
+        // risk, the emitted index setters can guard Promise appends at runtime.
+        // All other consumers still see a possible prototype mutation.
+        if (_hasComputedPromiseReset)
+        {
+            _set.GuardPromiseArrayPush = !_set.UsesArrayPrototypeMutation && !_set.MayRedefineClassFields &&
+                !_set.AssignedMemberNames.Contains("push");
+            _set.UsesArrayPrototypeMutation = true;
+        }
         // An unknown indexed read alone (e.g. a dictionary lookup) says
         // nothing about writes. Combine the two facts after visiting all
         // statements so it does not matter in which order aliases appear.
@@ -1450,10 +1460,16 @@ public sealed partial class RuntimeFeatureDetector
                 if (IsGlobalObject(si.Object)
                     && si.Index is Expr.Literal { Value: "parseInt" })
                     _set.UsesGlobalParseIntMutation = true;
-                if (IsArrayPrototype(si.Object)
-                    || CouldWriteArrayMethod(si.Object, si.Index)
-                    || si.Index is Expr.Literal { Value: "__proto__" })
+                if (IsArrayPrototype(si.Object) || si.Index is Expr.Literal { Value: "__proto__" })
                     _set.UsesArrayPrototypeMutation = true;
+                else if (CouldWriteArrayMethod(si.Object, si.Index))
+                {
+                    if (si is { Object: Expr.Variable, Index: not Expr.Literal, Value: Expr.Literal { Value: 0d } } &&
+                        _typeMap?.Get(si.Object) is TypeInfo.Array { ElementType: TypeInfo.Promise })
+                        _hasComputedPromiseReset = true;
+                    else
+                        _set.UsesArrayPrototypeMutation = true;
+                }
                 VisitExpr(si.Object);
                 VisitExpr(si.Index);
                 VisitExpr(si.Value);
@@ -2705,6 +2721,10 @@ public sealed partial class RuntimeFeatureDetector
         static bool CouldBeArray(TypeInfo? type) => type switch
         {
             null or TypeInfo.Array or TypeInfo.Tuple or TypeInfo.Any or TypeInfo.Unknown => true,
+            // An array can be viewed structurally through just its methods.
+            TypeInfo.Record record => record.Fields.Keys.Any(IsArrayMutatorName),
+            TypeInfo.Interface itf => itf.GetAllMembers().Any(member => IsArrayMutatorName(member.Key)),
+            TypeInfo.Intersection intersection => intersection.Types.Any(CouldBeArray),
             TypeInfo.Union union => union.Types.Any(CouldBeArray),
             _ => false
         };

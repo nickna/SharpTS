@@ -1,6 +1,7 @@
 using System.Reflection.Emit;
 using System.Runtime.InteropServices;
 using SharpTS.Parsing;
+using SharpTS.TypeSystem;
 
 namespace SharpTS.Compilation;
 
@@ -75,17 +76,56 @@ public partial class ILEmitter
         return list;
     }
 
-    // Reusing a log starts with a discarded length = 0. An ordinary dense
+    private bool TryEmitPromiseArrayClear(Expr expression)
+    {
+        Expr? key = null;
+        Expr.Variable log;
+        switch (expression)
+        {
+            case Expr.Set { Object: Expr.Variable receiver, Name.Lexeme: "length", Value: Expr.Literal { Value: 0d } }:
+                log = receiver;
+                break;
+            case Expr.SetIndex { Object: Expr.Variable receiver, Value: Expr.Literal { Value: 0d } } write:
+                log = receiver;
+                if (write.Index is not Expr.Literal { Value: "length" })
+                {
+                    if (write.Index is Expr.Literal || IsNumericType(_ctx.TypeMap?.Get(write.Index)))
+                        return false;
+                    key = write.Index;
+                }
+                break;
+            default:
+                return false;
+        }
+        // An ordinary array's length is an own property. Replacing a method
+        // on its prototype cannot change length assignment.
+        if (_ctx.RuntimeFeatures is not { MayRedefineClassFields: false } ||
+            _ctx.TypeMap?.Get(log) is not TypeInfo.Array { ElementType: TypeInfo.Promise })
+            return false;
+
+        EmitPromiseArrayClear(log, key);
+        return true;
+    }
+
+    // Reusing a log starts with length = 0. An ordinary dense
     // array derives its length from Count. Clear releases the references
     // while retaining capacity. Other representations need normal PutValue.
-    private void EmitPromiseArrayClear(Expr.Variable log)
+    private void EmitPromiseArrayClear(Expr.Variable log, Expr? key)
     {
         var fallback = IL.DefineLabel();
         var done = IL.DefineLabel();
-        var receiver = IL.DeclareLocal(_ctx.Types.Object);
-        EmitExpression(log);
-        EnsureBoxed();
-        IL.Emit(OpCodes.Stloc, receiver);
+        // Get the base before evaluating the key. A key can rebind the
+        // variable, change the representation, throw, or lie about its type.
+        var receiver = SpillBoxed(log);
+        var index = key == null ? null : SpillBoxed(key);
+        if (index != null)
+        {
+            IL.Emit(OpCodes.Ldloc, index);
+            IL.Emit(OpCodes.Isinst, _ctx.Types.String);
+            IL.Emit(OpCodes.Ldstr, "length");
+            IL.Emit(OpCodes.Call, _ctx.Types.StringOpEquality);
+            IL.Emit(OpCodes.Brfalse, fallback);
+        }
         IL.Emit(OpCodes.Ldloc, receiver);
         var list = CheckPromiseArrayStorage(fallback);
         IL.Emit(OpCodes.Ldloc, list);
@@ -93,12 +133,69 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Br, done);
         IL.MarkLabel(fallback);
         if (!IsNullPlaceholderGlobal(log))
-            EmitThrowIfReceiverUndefined(receiver, "length", isWrite: true);
+        {
+            if (index != null) EmitThrowIfUndefinedIndexReceiver(receiver, index, isWrite: true);
+            else EmitThrowIfReceiverUndefined(receiver, "length", isWrite: true);
+        }
         IL.Emit(OpCodes.Ldloc, receiver);
-        IL.Emit(OpCodes.Ldstr, "length");
+        if (index != null) IL.Emit(OpCodes.Ldloc, index);
+        else IL.Emit(OpCodes.Ldstr, "length");
         IL.Emit(OpCodes.Ldc_R8, 0d);
         IL.Emit(OpCodes.Box, _ctx.Types.Double);
-        EmitPropertyWrite(indexed: false);
+        EmitPropertyWrite(indexed: index != null);
+        IL.MarkLabel(done);
+        SetStackUnknown();
+    }
+
+    private void EmitGuardedPromiseArrayPush(Expr.Variable log, List<Expr> arguments, FieldBuilder invalidated)
+    {
+        var ordinary = IL.DefineLabel();
+        var evaluate = IL.DefineLabel();
+        var invoke = IL.DefineLabel();
+        var done = IL.DefineLabel();
+        var receiver = SpillBoxed(log);
+        var builtin = IL.DeclareLocal(_ctx.Types.Boolean);
+        var method = IL.DeclareLocal(_ctx.Types.Object);
+        // Resolve push before the argument. A typed parameter can receive
+        // a proxy, ordinary object or subclass through an unchecked caller.
+        IL.Emit(OpCodes.Ldsfld, invalidated);
+        IL.Emit(OpCodes.Brtrue, ordinary);
+        IL.Emit(OpCodes.Ldloc, receiver);
+        IL.Emit(OpCodes.Brfalse, ordinary);
+        IL.Emit(OpCodes.Ldloc, receiver);
+        IL.Emit(OpCodes.Callvirt, _ctx.Types.GetMethodNoParams(_ctx.Types.Object, "GetType"));
+        IL.Emit(OpCodes.Ldtoken, _ctx.Runtime!.ArrayStorage.Type);
+        IL.Emit(OpCodes.Call, _ctx.Types.TypeGetTypeFromHandle);
+        IL.Emit(OpCodes.Bne_Un, ordinary);
+        IL.Emit(OpCodes.Ldc_I4_1);
+        IL.Emit(OpCodes.Stloc, builtin);
+        IL.Emit(OpCodes.Br, evaluate);
+
+        IL.MarkLabel(ordinary);
+        EmitThrowIfReceiverUndefined(receiver, "push");
+        IL.Emit(OpCodes.Ldloc, receiver);
+        IL.Emit(OpCodes.Ldstr, "push");
+        IL.Emit(OpCodes.Call, _ctx.Runtime.ObjectRead.Property);
+        IL.Emit(OpCodes.Stloc, method);
+        IL.Emit(OpCodes.Ldc_I4_0);
+        IL.Emit(OpCodes.Stloc, builtin);
+
+        // The argument can replace push or change the array's representation.
+        // Use the saved method binding and check storage after evaluating it.
+        IL.MarkLabel(evaluate);
+        var value = SpillBoxed(arguments[0]);
+        IL.Emit(OpCodes.Ldloc, builtin);
+        IL.Emit(OpCodes.Brfalse, invoke);
+        IL.Emit(OpCodes.Ldloc, receiver);
+        IL.Emit(OpCodes.Ldloc, value);
+        EmitPromiseArrayPush();
+        IL.Emit(OpCodes.Br, done);
+        IL.MarkLabel(invoke);
+        IL.Emit(OpCodes.Ldloc, receiver);
+        IL.Emit(OpCodes.Ldloc, method);
+        EmitBoxedArgsArray(arguments, [value]);
+        IL.Emit(OpCodes.Call, _ctx.Runtime.Invocation.Method);
+        IL.Emit(OpCodes.Pop);
         IL.MarkLabel(done);
         SetStackUnknown();
     }

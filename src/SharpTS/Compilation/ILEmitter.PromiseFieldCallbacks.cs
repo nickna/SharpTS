@@ -23,11 +23,17 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Ldloc, wrapper);
         IL.Emit(OpCodes.Brfalse, fallback);
         LocalBuilder? log = null;
-        if (CanWriteArrayStorageDirectly && _ctx.PromiseObservers is { } bindings &&
+        var pushInvalidated = runtime.ObjectWrite.InvalidatedArrayPush;
+        if ((CanWriteArrayStorageDirectly || pushInvalidated != null) && _ctx.PromiseObservers is { } bindings &&
             (bindings.AppendContract != null || bindings.NamedAppends.Count != 0) &&
             !_ctx.RuntimeFeatures!.AssignedMemberNames.Contains("push"))
         {
             var ordinary = IL.DefineLabel();
+            if (pushInvalidated != null)
+            {
+                IL.Emit(OpCodes.Ldsfld, pushInvalidated);
+                IL.Emit(OpCodes.Brtrue, ordinary);
+            }
             var checkStorage = IL.DefineLabel();
             var target = IL.DeclareLocal(_ctx.Types.Object);
             IL.Emit(OpCodes.Ldloc, wrapper);

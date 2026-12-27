@@ -872,7 +872,7 @@ public abstract partial class ExpressionEmitterBase
     /// already-boxed locals (await-safe: the arguments were evaluated and spilled by the caller, so
     /// no suspension is re-emitted here); otherwise each argument expression is emitted inline.
     /// </summary>
-    private void EmitBoxedArgsArray(List<Expr> arguments, LocalBuilder[]? argLocals)
+    protected void EmitBoxedArgsArray(List<Expr> arguments, LocalBuilder[]? argLocals)
     {
         IL.Emit(OpCodes.Ldc_I4, arguments.Count);
         IL.Emit(OpCodes.Newarr, Types.Object);

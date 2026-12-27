@@ -226,6 +226,7 @@ public sealed class RuntimeFeatureSet
     // prototype-chain mutation API, or __proto__ access makes a backing-list-only
     // array append unsafe. The discarded-result push fast path requires this false.
     public bool UsesArrayPrototypeMutation { get; set; } = true;
+    internal bool GuardPromiseArrayPush { get; set; }
     // An array-typed parameter can receive an ordinary object via any.
     // Only a checked array may ignore such an object's own push method.
     internal bool HasObjectLiteralPush { get; set; }
