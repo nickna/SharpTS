@@ -46,6 +46,251 @@ public sealed class PromiseArrayLengthResetTests
     }
 
     [Fact]
+    public void ComputedResetEvaluatesGetterKeyAndRhsOnceInOrder()
+    {
+        const string source = """
+            const p = Promise.resolve(7);
+            const q = Promise.resolve(7);
+            const first = [p];
+            const second = [q];
+            class Holder {
+                log: Promise<number>[] = first;
+                get items(): Promise<number>[] { console.log("get", this.log === first); return this.log; }
+            }
+            const h = new Holder();
+            function key(): "length" { console.log("key"); h.log = second; return "length"; }
+            function zero() { console.log("rhs", first.length, h.log[0] === q); first.push(q); return 0; }
+            function reset() { return h.items[key()] = zero(); }
+            console.log(reset());
+            console.log(first.length, 0 in first, h.log.length, h.log[0] === q, p !== q);
+            """;
+        var assembly = Compile(source);
+        Assert.True(UsesClear(assembly, "reset"));
+        Assert.Contains(ReadInstructions(FindFunction(assembly, "reset")), i =>
+            i.Operand is MethodInfo { Name: "get_Items" });
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("get true\nkey\nrhs 1 true\n0\n0 false 1 true true\n", TestHarness.RunCompiledStandalone(source));
+    }
+
+    [Fact]
+    public void ComputedResetKeepsPendingReferencesAndReactionOrderAcrossIndexedReads()
+    {
+        const string source = """
+            let finish: any;
+            const p = new Promise<number>(resolve => { finish = resolve; });
+            const q = Promise.resolve(5);
+            const logs: Promise<number>[][] = [[p, p, q], [q]];
+            const saved = logs[0][1];
+            saved.then(v => console.log("early", v));
+            let at = 0;
+            function key(): "length" {
+                at++;
+                p.then(v => console.log("inside", v));
+                return "length";
+            }
+            function rhs(): number {
+                queueMicrotask(() => console.log("tick", logs[0].length, logs[0][0] === saved));
+                finish(5);
+                return 0;
+            }
+            function reset() { logs[at][key()] = rhs(); }
+            reset();
+            console.log(logs[0].length, logs[1].length, saved === p, saved !== q);
+            logs[0].push(p);
+            logs[0][0].then(v => console.log("late", v));
+            """;
+        Assert.True(UsesClear(Compile(source), "reset"));
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("0 1 true true\ntick 1 true\nearly 5\ninside 5\nlate 5\n", TestHarness.RunCompiledStandalone(source));
+    }
+
+    [Fact]
+    public void ComputedSizePreservesNegativeZeroAndRechecksStorageAfterEvaluation()
+    {
+        const string source = """
+            const p = Promise.resolve(2);
+            const log: Promise<number>[] = [p];
+            function size(): number { log[1000001] = p; return 0; }
+            function reset(k: "length", n: number) { return log[k] = n; }
+            function key(): "length" { return "length"; }
+            log[key()] = size();
+            console.log(log.length, 1000001 in log);
+            log.push(p);
+            console.log(reset("length", 3), log.length, 1 in log, log[0] === p);
+            try { reset("length", 0.5); } catch(e) { console.log(e instanceof RangeError); }
+            console.log(log.length, log[0] === p);
+            console.log(1 / reset("length", -0) === -Infinity, log.length);
+            """;
+        Assert.True(UsesClear(Compile(source), "reset"));
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("0 false\n3 3 false true\ntrue\n3 true\ntrue 0\n", TestHarness.RunCompiledStandalone(source));
+    }
+
+    [Theory]
+    [InlineData("Promise<number>[]")]
+    [InlineData("any")]
+    public void ObjectAliasCanReplacePush(string assertedType)
+    {
+        string source = $$"""
+            const p = Promise.resolve(1);
+            const log: Promise<number>[] = [];
+            const viaObject: object = log;
+            function write(k: "length") { (viaObject as {{assertedType}})[k] = 0; }
+            write("push" as any);
+            try { log.push(p); } catch(e) { console.log(e instanceof TypeError); }
+            console.log(log.length, typeof log.push);
+            """;
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("true\n0 number\n", TestHarness.RunCompiledStandalone(source));
+    }
+
+    [Fact]
+    public void OptionalRefillOnlyLooksUpPushAndEvaluatesItsArgumentOnANonNullHolder()
+    {
+        const string source = """
+            const p = Promise.resolve(7);
+            class Holder { log: Promise<number>[] = []; }
+            let calls = 0;
+            function next() { calls++; return p; }
+            function append(h: Holder, key: "length") {
+                const other: Promise<number>[] = [];
+                other[key] = 0;
+                h?.log.push(next());
+                h?.log!.push(next());
+            }
+            append(null as any, "length");
+            append(undefined as any, "length");
+            const holder = new Holder();
+            append(holder, "length");
+            console.log(calls, holder.log.length, holder.log[1] === p);
+            """;
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("2 2 true\n", TestHarness.RunCompiledStandalone(source));
+    }
+
+    [Fact]
+    public void ComputedWriteThroughAnyStillObservesAReplacedPush()
+    {
+        const string source = """
+            const p = Promise.resolve(7);
+            const log: Promise<number>[] = [p];
+            function reset(key: string, size: any) { return (log as any)[key] = size; }
+            console.log(reset("length", 0), log.length);
+            log.push(p);
+            const replacement = function(value: Promise<number>) {
+                console.log(this === log, value === p);
+            };
+            console.log(reset("push", replacement) === replacement);
+            log.push(p);
+            console.log(log.length, log[0] === p);
+            """;
+        Assert.True(UsesClear(Compile(source), "reset"));
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("0 0\ntrue\ntrue true\n1 true\n", TestHarness.RunCompiledStandalone(source));
+    }
+
+    [Fact]
+    public void ReceiverCallDefersKeyConversionUntilAfterEvaluatingTheRhs()
+    {
+        const string source = """
+            const p = Promise.resolve(1);
+            const log: Promise<number>[] = [p, p];
+            let name = "0";
+            const key: any = {toString() { console.log("convert", name); return name; }};
+            const value: any = {valueOf() { console.log("value"); return 0; }};
+            function target(): Promise<number>[] { console.log("base"); return log; }
+            function index(): "length" { console.log("index"); return key; }
+            function update(): number { console.log("rhs"); name = "length"; return 0; }
+            console.log(target()[index()] = update(), log.length);
+            log.push(p);
+            console.log((target()[index()] = value) === value, log.length);
+            """;
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("base\nindex\nrhs\nconvert length\n0 0\nbase\nindex\nconvert length\nvalue\nvalue\ntrue 0\n", TestHarness.RunCompiledStandalone(source));
+    }
+
+    [Fact]
+    public void PromiseArrayGetterUsesGuestLookupForSubclassesAndStructuralReceivers()
+    {
+        const string source = """
+            const p = Promise.resolve(7);
+            const log: Promise<number>[] = [p];
+            class Base {
+                get entries(): Promise<number>[] { console.log("base"); return log; }
+            }
+            class Sub extends Base { set entries(value: Promise<number>[]) { console.log("set"); } }
+            function reset(holder: Base, key: "length") { holder.entries[key] = 0; }
+            try { reset(new Sub(), "length"); } catch(e) { console.log(e instanceof TypeError); }
+            console.log(log[0] === p);
+            const obj: any = { get entries() { console.log("object"); return log; } };
+            reset(obj, "length");
+            console.log(log.length);
+            try { reset(null as any, "length"); } catch(e) { console.log(e instanceof TypeError); }
+            """;
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("true\ntrue\nobject\n0\ntrue\n", TestHarness.RunCompiledStandalone(source));
+    }
+
+    [Fact]
+    public void AnOwnDescriptorShadowsThePromiseArrayGetter()
+    {
+        const string source = """
+            const p = Promise.resolve(1);
+            const left = [p], right = [p];
+            class Holder { get entries(): Promise<number>[] { return left; } }
+            const h = new Holder();
+            Object.defineProperty(h, "entries", { get() { console.log("own"); return right; } });
+            function reset(k: "length") { h.entries[k] = 0; }
+            reset("length");
+            console.log(left.length, left[0] === p, right.length);
+            """;
+        Assert.False(UsesClear(Compile(source), "reset"));
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("own\n1 true 0\n", TestHarness.RunCompiledStandalone(source));
+    }
+
+    [Fact]
+    public void MissingAndNonIntegralOuterIndicesUseOrdinaryPropertyAccess()
+    {
+        const string source = """
+            const p = Promise.resolve(1);
+            const other = Promise.resolve(1);
+            const logs: Promise<number>[][] = [[p], [other]];
+            delete logs[1];
+            function reset(index: number, k: "length") { logs[index][k] = 0; }
+            for (const n of [1, -1, 0.25, 4294967296, NaN]) {
+                try { reset(n, "length"); } catch(e) { console.log(e instanceof TypeError); }
+            }
+            console.log(logs[0][0] === p, 1 in logs);
+            reset(0, "length");
+            console.log(logs[0].length);
+            """;
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("true\ntrue\ntrue\ntrue\ntrue\ntrue false\n0\n", TestHarness.RunCompiledStandalone(source));
+    }
+
+    [Fact]
+    public void GetterAndRhsExceptionsPreventTheReset()
+    {
+        const string source = """
+            const p = Promise.resolve(3);
+            const log = [p];
+            let calls = 0;
+            class Holder {
+                get entries(): Promise<number>[] { if (++calls === 2) throw "get"; return log; }
+            }
+            const h = new Holder();
+            function key(): "length" { console.log("key"); return "length"; }
+            function size() { console.log("rhs"); throw "value"; }
+            try { h.entries[key()] = size() as any; } catch (e) { console.log(e); }
+            try { h.entries[key()] = 0; } catch (e) { console.log(e); }
+            console.log(calls, log[0] === p);
+            """;
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("key\nrhs\nvalue\nget\n2 true\n", TestHarness.RunCompiledStandalone(source));
+    }
+
+    [Fact]
     public void ComputedLengthUsesTheOriginalReceiverEvenWhenTheKeyRebindsIt()
     {
         const string source = """

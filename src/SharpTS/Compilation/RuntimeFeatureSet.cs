@@ -32,6 +32,7 @@ public sealed class RuntimeFeatureSet
     internal Dictionary<Expr, (Stmt.Field Source, bool RequiresGuard)> PromiseFieldReads { get; } =
         new(ReferenceEqualityComparer.Instance);
     internal HashSet<string>? PromiseCallbackWrites { get; set; }
+    internal HashSet<int> PromiseArrayGetterOwners { get; } = [];
     internal bool UsesPromiseFieldCallback => PromiseCallbackWrites != null;
     /// <summary>
     /// Closed record shapes reachable from a direct, one-argument

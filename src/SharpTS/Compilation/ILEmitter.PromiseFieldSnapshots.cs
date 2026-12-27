@@ -76,23 +76,23 @@ public partial class ILEmitter
         return list;
     }
 
-    private bool TryEmitPromiseArrayClear(Expr expression)
+    private bool TryEmitPromiseArrayClear(Expr expression, bool discardResult = true)
     {
         Expr? key = null;
-        Expr.Variable log;
+        Expr? value = null;
+        Expr log;
         switch (expression)
         {
             case Expr.Set { Object: Expr.Variable receiver, Name.Lexeme: "length", Value: Expr.Literal { Value: 0d } }:
                 log = receiver;
                 break;
-            case Expr.SetIndex { Object: Expr.Variable receiver, Value: Expr.Literal { Value: 0d } } write:
+            case Expr.SetIndex { Object: Expr.Variable receiver, Index: Expr.Literal { Value: "length" }, Value: Expr.Literal { Value: 0d } }:
                 log = receiver;
-                if (write.Index is not Expr.Literal { Value: "length" })
-                {
-                    if (write.Index is Expr.Literal || IsNumericType(_ctx.TypeMap?.Get(write.Index)))
-                        return false;
-                    key = write.Index;
-                }
+                break;
+            case Expr.SetIndex write when RuntimeFeatureDetector.IsComputedPromiseReset(write, _ctx.TypeMap):
+                log = write.Object;
+                key = write.Index;
+                if (write.Value is not Expr.Literal) value = write.Value;
                 break;
             default:
                 return false;
@@ -100,24 +100,31 @@ public partial class ILEmitter
         // An ordinary array's length is an own property. Replacing a method
         // on its prototype cannot change length assignment.
         if (_ctx.RuntimeFeatures is not { MayRedefineClassFields: false } ||
-            _ctx.TypeMap?.Get(log) is not TypeInfo.Array { ElementType: TypeInfo.Promise })
+            (key == null && _ctx.TypeMap?.Get(log) is not TypeInfo.Array { ElementType: TypeInfo.Promise }))
             return false;
 
-        EmitPromiseArrayClear(log, key);
+        EmitPromiseArrayClear(log, key, value, discardResult);
         return true;
     }
 
     // Reusing a log starts with length = 0. An ordinary dense
     // array derives its length from Count. Clear releases the references
     // while retaining capacity. Other representations need normal PutValue.
-    private void EmitPromiseArrayClear(Expr.Variable log, Expr? key)
+    private void EmitPromiseArrayClear(Expr log, Expr? key, Expr? value, bool discardResult)
     {
         var fallback = IL.DefineLabel();
         var done = IL.DefineLabel();
-        // Get the base before evaluating the key. A key can rebind the
-        // variable, change the representation, throw, or lie about its type.
+        // Evaluate the reference and RHS exactly once before any checks.
+        // Either expression can change storage. Leave coercion to PutValue.
         var receiver = SpillBoxed(log);
         var index = key == null ? null : SpillBoxed(key);
+        var rhs = value == null ? null : SpillNumberOrObject(value);
+        bool native = rhs == null || rhs.LocalType == _ctx.Types.Double;
+        void LoadValue()
+        {
+            if (rhs == null) IL.Emit(OpCodes.Ldc_R8, 0d);
+            else IL.Emit(OpCodes.Ldloc, rhs);
+        }
         if (index != null)
         {
             IL.Emit(OpCodes.Ldloc, index);
@@ -125,6 +132,19 @@ public partial class ILEmitter
             IL.Emit(OpCodes.Ldstr, "length");
             IL.Emit(OpCodes.Call, _ctx.Types.StringOpEquality);
             IL.Emit(OpCodes.Brfalse, fallback);
+        }
+        if (rhs != null)
+        {
+            if (!native)
+            {
+                IL.Emit(OpCodes.Ldloc, rhs);
+                IL.Emit(OpCodes.Isinst, _ctx.Types.Double);
+                IL.Emit(OpCodes.Brfalse, fallback);
+            }
+            IL.Emit(OpCodes.Ldloc, rhs);
+            if (!native) IL.Emit(OpCodes.Unbox_Any, _ctx.Types.Double);
+            IL.Emit(OpCodes.Ldc_R8, 0d);
+            IL.Emit(OpCodes.Bne_Un, fallback);
         }
         IL.Emit(OpCodes.Ldloc, receiver);
         var list = CheckPromiseArrayStorage(fallback);
@@ -140,14 +160,20 @@ public partial class ILEmitter
         IL.Emit(OpCodes.Ldloc, receiver);
         if (index != null) IL.Emit(OpCodes.Ldloc, index);
         else IL.Emit(OpCodes.Ldstr, "length");
-        IL.Emit(OpCodes.Ldc_R8, 0d);
-        IL.Emit(OpCodes.Box, _ctx.Types.Double);
+        LoadValue();
+        if (native) IL.Emit(OpCodes.Box, _ctx.Types.Double);
         EmitPropertyWrite(indexed: index != null);
         IL.MarkLabel(done);
         SetStackUnknown();
+        if (!discardResult)
+        {
+            // Assignment returns the original RHS, including negative zero.
+            LoadValue();
+            if (native) SetStackType(StackType.Double);
+        }
     }
 
-    private void EmitGuardedPromiseArrayPush(Expr.Variable log, List<Expr> arguments, FieldBuilder invalidated)
+    private void EmitGuardedPromiseArrayPush(Expr log, List<Expr> arguments, FieldBuilder invalidated)
     {
         var ordinary = IL.DefineLabel();
         var evaluate = IL.DefineLabel();
