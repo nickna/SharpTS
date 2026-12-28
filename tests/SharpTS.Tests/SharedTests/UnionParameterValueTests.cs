@@ -61,6 +61,22 @@ public sealed class UnionParameterValueTests
             }
             console.log(same(value => new Holder(value).held));
             """, "true\n"];
+        yield return ["parameter-property", """
+            class Holder {
+                kept: number | string;
+                constructor(public held: number | string) { this.kept = held; }
+            }
+            const show = (holder: Holder): void =>
+                console.log(typeof holder.held, holder.held, typeof holder.kept, holder.kept);
+            show(new Holder(7));
+            show(new Holder("text"));
+            const inputs: (number | string)[] = [7, "text"];
+            for (const input of inputs) show(new Holder(input));
+            """, "number 7 number 7\nstring text string text\nnumber 7 number 7\nstring text string text\n"];
+        yield return ["parameter-property-any", Same + """
+            class Holder { constructor(public held: Buffer | number | string) { } }
+            console.log(same(value => new Holder(value).held));
+            """, "true\n"];
         yield return ["assigned-parameter", """
             class Writer {
                 static write(value: number | string): string { value = "other"; return typeof value + ":" + value; }
