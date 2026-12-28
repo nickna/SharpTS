@@ -11,6 +11,20 @@ public sealed class DiscardedTopLevelPromiseTests : IDisposable
     public void Dispose() => ProcessBuiltIns.ResetProcessState();
 
     [Theory, ModeData]
+    public void DestructuringObservesRejectionsProducedByElementGetters(ExecutionMode mode)
+    {
+        const string source = """
+            const values: any[] = [0, 0];
+            Object.defineProperty(values, "0", { get() { return Promise.reject("first"); } });
+            Object.defineProperty(values, "1", { get() { return Promise.reject("second"); } });
+            const [a, b] = values;
+            process.on("unhandledRejection", (reason: any, p: any) => console.log(reason, p === a));
+            queueMicrotask(() => b.catch((e: any) => console.log("caught", e)));
+            """;
+        Assert.Equal("caught second\nfirst true\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
     public void CallsStartImmediatelyButResumeAfterTheScript(ExecutionMode mode)
     {
         const string source = """
