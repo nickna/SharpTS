@@ -1261,21 +1261,27 @@ public class PromiseMethodTests
     }
 
     [Theory, ModeData]
-    public void ExecutorConstructor_ResolveWithUndefined(ExecutionMode mode)
+    public void ExecutorConstructor_OmittedArgumentsAreUndefined(ExecutionMode mode)
     {
         var source = """
             async function main(): Promise<void> {
-                let p = new Promise<void>((resolve, reject) => {
+                const p = new Promise<void>((resolve, reject) => {
                     resolve();
                 });
-                let result = await p;
-                console.log(result);
+                console.log(await p);
+                const q = new Promise<null>((resolve, reject) => { resolve(null); });
+                console.log((await q) === null);
+                try {
+                    await new Promise<void>((resolve, reject) => { reject(); });
+                } catch (reason) {
+                    console.log(reason === undefined);
+                }
             }
             main();
             """;
 
         var output = TestHarness.Run(source, mode);
-        Assert.Equal("null\n", output);
+        Assert.Equal("undefined\ntrue\ntrue\n", output);
     }
 
     [Theory, ModeData]
