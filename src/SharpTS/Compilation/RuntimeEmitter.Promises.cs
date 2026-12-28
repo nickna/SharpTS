@@ -15,7 +15,6 @@ internal class EmittedStateMachine
     public required FieldBuilder IterableField { get; init; }
     public required FieldBuilder ConstructorField { get; init; }
     public FieldBuilder? CapabilityField { get; init; }
-    public FieldBuilder? StablePrimitiveField { get; init; }
     public required FieldBuilder AwaiterField { get; init; }
     public required MethodBuilder MoveNextMethod { get; init; }
     public required Type BuilderType { get; init; }
@@ -374,7 +373,7 @@ public partial class RuntimeEmitter
             "NormalizePromiseList",
             MethodAttributes.Public | MethodAttributes.Static,
             _types.Object,
-            [_types.Object, _types.Object, _types.Object, _types.Int32, _types.Boolean]);
+            [_types.Object, _types.Object, _types.Object, _types.Int32]);
         runtime.RequirePromise().AdoptPromiseCombinatorResultMethod = typeBuilder.DefineMethod(
             "AdoptPromiseCombinatorResult",
             MethodAttributes.Public | MethodAttributes.Static,
@@ -386,7 +385,8 @@ public partial class RuntimeEmitter
             _types.Void,
             [_types.TaskOfObject, _types.Object]);
 
-        // Promise.all(iterable) - async state machine using Task.WhenAll
+        // Promise.all(iterable) - batch settled dense inputs in a single job.
+        // Other inputs must reject on the first unsuccessful reaction.
         var promiseAllSM = DefinePromiseAllStateMachine(moduleBuilder);
         var all = typeBuilder.DefineMethod(
             "PromiseAll",
@@ -395,7 +395,7 @@ public partial class RuntimeEmitter
             [_types.Object, _types.Object, _types.Object]
         );
         runtime.RequirePromise().All = all;
-        EmitPromiseAllWrapper(all.GetILGenerator(), promiseAllSM, runtime, stablePrimitive: false);
+        EmitPromiseAllWrapper(all.GetILGenerator(), promiseAllSM, runtime);
 
         var allPrimitive = typeBuilder.DefineMethod(
             "PromiseAllPrimitive",
@@ -408,7 +408,7 @@ public partial class RuntimeEmitter
         EmitCompletedPrimitivePromiseAll(
             allPrimitive.GetILGenerator(), runtime, primitiveAllSettlement);
         primitiveAllSettlement.Type.CreateType();
-        EmitPromiseAllMoveNext(promiseAllSM, runtime);
+        EmitPromiseAllMoveNext(promiseAllSM, runtime, DefinePromiseAllJoin(moduleBuilder));
         promiseAllSM.Type.CreateType();
 
         // Promise.race(iterable) - async state machine using Task.WhenAny

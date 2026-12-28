@@ -300,7 +300,7 @@ public sealed class EmittedPromiseRuntime
     }
 
     private MethodBuilder? _normalizePromiseListMethod;
-    /// <summary>$Runtime.NormalizePromiseList(object, object, object, int, bool) -> object — incrementally resolves and wires Promise combinator elements while preserving observable iterator order. Kind 3 is Promise.all; the final flag selects a compiler-proven stable primitive input.</summary>
+    /// <summary>$Runtime.NormalizePromiseList(object, object, object, int) -> object — incrementally resolves and wires Promise combinator elements in iterator order. Kind 3 allows a settled native Promise.all snapshot.</summary>
     public MethodBuilder NormalizePromiseListMethod
     {
         get => Require(_normalizePromiseListMethod);

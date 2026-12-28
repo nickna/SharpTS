@@ -80,7 +80,7 @@ public partial class RuntimeEmitter
 
     /// <summary>
     /// Emits NormalizePromiseList(object iterable, object constructor, object capability,
-    /// int kind, bool stablePrimitive) -> object:
+    /// int kind) -> object:
     /// materializes supported finite iterables and returns a list normalized through constructor C's
     /// current <c>resolve</c> method. The built-in path unwraps
     /// $Promise elements (including #242 subclasses) to their backing Task;
@@ -339,8 +339,11 @@ public partial class RuntimeEmitter
         // The overwhelmingly common Promise.all case is a dense intrinsic
         // array whose elements are already native promises. Preserve the own
         // `then` checks required by PerformPromiseAll, but keep the proven
-        // tasks in their final array shape so the state machine can hand them
-        // straight to Task.WhenAll without two intermediate List copies.
+        // tasks in their final array shape so the state machine can collect
+        // them directly without two intermediate List copies.
+        // Only batch inputs whose jobs can all be queued right now. A pending
+        // task (including one awaiting publication on the event loop) needs
+        // its own registration, interleaved with the other input reactions.
         var ordinaryListNormalizationLabel = il.DefineLabel();
         var fastTaskScanLoopLabel = il.DefineLabel();
         var fastTaskScanTSPromiseLabel = il.DefineLabel();
@@ -377,8 +380,14 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Stloc, resolvedElementLocal);
         il.Emit(OpCodes.Ldloc, resolvedElementLocal);
         il.Emit(OpCodes.Brfalse, fastTaskScanTSPromiseLabel);
-        il.Emit(OpCodes.Ldarg_S, 4);
-        il.Emit(OpCodes.Brtrue, fastTaskScanStoreLabel);
+        if (!_emitHosted && runtime.Vm is null && !_features.UsesPromisePrototypeMutation)
+        {
+            // Just as in PrepareAwait, a raw Task cannot have an own
+            // descriptor until the metadata store has seen a Task.
+            il.Emit(OpCodes.Volatile);
+            il.Emit(OpCodes.Ldsfld, runtime.RequirePromise().MayHaveTaskMetadata);
+            il.Emit(OpCodes.Brfalse, fastTaskScanStoreLabel);
+        }
         il.Emit(OpCodes.Ldloc, elementLocal);
         il.Emit(OpCodes.Ldstr, "then");
         il.Emit(OpCodes.Call, runtime.DescriptorStorage.GetPropertyDescriptor);
@@ -391,25 +400,31 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Stloc, resolvedElementLocal);
         il.Emit(OpCodes.Ldloc, resolvedElementLocal);
         il.Emit(OpCodes.Brfalse, ordinaryListNormalizationLabel);
-        var stableTSPromiseTaskLabel = il.DefineLabel();
-        il.Emit(OpCodes.Ldarg_S, 4);
-        il.Emit(OpCodes.Brtrue, stableTSPromiseTaskLabel);
         il.Emit(OpCodes.Ldloc, elementLocal);
         il.Emit(OpCodes.Ldstr, "then");
         il.Emit(OpCodes.Call, runtime.DescriptorStorage.GetPropertyDescriptor);
         il.Emit(OpCodes.Brtrue, ordinaryListNormalizationLabel);
-        il.MarkLabel(stableTSPromiseTaskLabel);
         il.Emit(OpCodes.Ldloc, resolvedElementLocal);
         il.Emit(OpCodes.Castclass, runtime.RequirePromise().Type);
         il.Emit(OpCodes.Callvirt, runtime.RequirePromise().TaskGetter);
         il.Emit(OpCodes.Stloc, resolvedElementLocal);
 
         il.MarkLabel(fastTaskScanStoreLabel);
+        il.Emit(OpCodes.Ldloc, resolvedElementLocal);
+        il.Emit(OpCodes.Castclass, _types.TaskOfObject);
+        il.Emit(OpCodes.Call, runtime.RequirePromise().CanEnqueueReaction);
+        il.Emit(OpCodes.Brfalse, ordinaryListNormalizationLabel);
         // The intrinsic then path consumes each input, including those after
         // an earlier fulfillment/rejection. Do not report its binding as unhandled.
+        var fulfilled = il.DefineLabel();
+        il.Emit(OpCodes.Ldloc, resolvedElementLocal);
+        il.Emit(OpCodes.Castclass, _types.TaskOfObject);
+        il.Emit(OpCodes.Callvirt, _types.GetPropertyGetter(_types.Task, "IsCompletedSuccessfully"));
+        il.Emit(OpCodes.Brtrue, fulfilled);
         il.Emit(OpCodes.Ldloc, resolvedElementLocal);
         il.Emit(OpCodes.Castclass, _types.TaskOfObject);
         il.Emit(OpCodes.Call, runtime.RequirePromise().NotifyPromiseRejectionHandler);
+        il.MarkLabel(fulfilled);
         il.Emit(OpCodes.Ldloc, taskArrayLocal);
         il.Emit(OpCodes.Ldloc, indexLocal);
         il.Emit(OpCodes.Ldloc, resolvedElementLocal);
@@ -459,9 +474,8 @@ public partial class RuntimeEmitter
         il.MarkLabel(haveResolvedElementLabel);
 
         // PerformPromiseAll/Race/AllSettled/Any invokes `then` for every
-        // resolved element. Preserve the established synchronous adoption
-        // path for ordinary thenables and intrinsic Tasks, but do not let the
-        // host Task fast path hide an own observable `then` override.
+        // resolved element. Register the reaction during iteration, without
+        // letting the host Task path hide an own observable `then` override.
         il.Emit(OpCodes.Ldloc, resultLocal);
         il.Emit(OpCodes.Ldloc, resolvedElementLocal);
         EmitNormalizeResolvedPromiseElement(il);
@@ -598,6 +612,16 @@ public partial class RuntimeEmitter
             targetIl.Emit(OpCodes.Stelem_Ref);
             targetIl.Emit(OpCodes.Call, runtime.Invocation.Method);
             targetIl.Emit(OpCodes.Stloc, resolvedElementLocal);
+        }
+
+        void EmitInputReaction(ILGenerator targetIl)
+        {
+            // Forward value/reason through the existing intrinsic reaction
+            // queue. PromiseThen also marks the original input handled. The
+            // intermediate task is private and never replaces a guest promise.
+            targetIl.Emit(OpCodes.Ldnull);
+            targetIl.Emit(OpCodes.Ldnull);
+            targetIl.Emit(OpCodes.Call, runtime.RequirePromise().Then);
         }
 
         void EmitNormalizeResolvedPromiseElement(ILGenerator targetIl)
@@ -778,17 +802,17 @@ public partial class RuntimeEmitter
             targetIl.Emit(OpCodes.Br, useOrdinaryCoercionLabel);
 
             targetIl.MarkLabel(ordinaryResolutionLabel);
-            targetIl.Emit(OpCodes.Ldloc, resolvedElementLocal);
-            targetIl.Emit(OpCodes.Ldstr, "then");
-            targetIl.Emit(OpCodes.Call, runtime.DescriptorStorage.GetPropertyDescriptor);
-            targetIl.Emit(OpCodes.Brfalse, useOrdinaryCoercionLabel);
+            var attachReaction = targetIl.DefineLabel();
             targetIl.Emit(OpCodes.Ldloc, resolvedElementLocal);
             targetIl.Emit(OpCodes.Call, runtime.RequirePromise().ResolveValueMethod);
-            targetIl.Emit(OpCodes.Br, normalizedLabel);
+            targetIl.Emit(OpCodes.Br, attachReaction);
             targetIl.MarkLabel(useOrdinaryCoercionLabel);
             targetIl.Emit(OpCodes.Ldloc, resolvedElementLocal);
             targetIl.Emit(OpCodes.Call, runtime.RequirePromise().CoerceAwaitableToTaskMethod);
-            targetIl.Emit(OpCodes.Br, normalizedLabel);
+            targetIl.MarkLabel(attachReaction);
+            EmitInputReaction(targetIl);
+            var reactionRegistered = targetIl.DefineLabel();
+            targetIl.Emit(OpCodes.Br, reactionRegistered);
 
             targetIl.MarkLabel(invokeObservableThenLabel);
             targetIl.Emit(OpCodes.Ldloc, resolvedElementLocal);
@@ -826,6 +850,7 @@ public partial class RuntimeEmitter
             targetIl.MarkLabel(notTask);
             targetIl.Emit(OpCodes.Pop);
             targetIl.MarkLabel(registered);
+            targetIl.MarkLabel(reactionRegistered);
         }
 
     }
