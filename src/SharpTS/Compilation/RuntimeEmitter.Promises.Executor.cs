@@ -79,7 +79,7 @@ public partial class RuntimeEmitter
     }
 
     /// <summary>
-    /// Emits NormalizePromiseList(object iterable, object constructor, object capability,
+    /// Emits NormalizePromiseList(object iterable, object constructor, ref object capability,
     /// int kind) -> object:
     /// materializes supported finite iterables and returns a list normalized through constructor C's
     /// current <c>resolve</c> method. The built-in path unwraps
@@ -121,9 +121,21 @@ public partial class RuntimeEmitter
                     .GetConstructor(Type.EmptyTypes)!);
             thenIl.Emit(OpCodes.Stloc, settledLocal);
 
+            // Promise.all supplies a shared reject and a private resolve
+            // element. A null root denotes a result slot, never a Promise
+            // resolution. Its value must be stored without reading "then".
+            var ordinary = thenIl.DefineLabel();
+            var created = thenIl.DefineLabel();
             thenIl.Emit(OpCodes.Ldloc, tcsLocal);
             thenIl.Emit(OpCodes.Ldloc, settledLocal);
+            thenIl.Emit(OpCodes.Ldarg_3);
+            thenIl.Emit(OpCodes.Brfalse, ordinary);
+            thenIl.Emit(OpCodes.Ldnull);
+            thenIl.Emit(OpCodes.Newobj, runtime.RequirePromise().ResolveCallbackWithRootCtor);
+            thenIl.Emit(OpCodes.Br, created);
+            thenIl.MarkLabel(ordinary);
             thenIl.Emit(OpCodes.Newobj, runtime.RequirePromise().ResolveCallbackCtor);
+            thenIl.MarkLabel(created);
             thenIl.Emit(OpCodes.Stloc, resolveLocal);
 
             thenIl.Emit(OpCodes.Ldloc, tcsLocal);
@@ -251,6 +263,14 @@ public partial class RuntimeEmitter
         var iteratorTypeLocal = il.DeclareLocal(_types.String);
         var exceptionLocal = il.DeclareLocal(_types.Exception);
 
+        // Keep the caller's capability distinct from the one an intrinsic
+        // Promise.all may materialize for an observable then. Native inputs
+        // continue to use ordinary input reactions on either side of it.
+        var suppliedCapability = il.DeclareLocal(_types.Object);
+        il.Emit(OpCodes.Ldarg_2);
+        il.Emit(OpCodes.Ldind_Ref);
+        il.Emit(OpCodes.Stloc, suppliedCapability);
+
         // Capture an observable C.resolve before iterator acquisition. The
         // intrinsic/inherited %Promise%.resolve path remains the compiler's
         // raw Task-preserving fast path; calling its value-form wrapper here
@@ -352,7 +372,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldarg_3);
         il.Emit(OpCodes.Ldc_I4_3);
         il.Emit(OpCodes.Bne_Un, ordinaryListNormalizationLabel);
-        il.Emit(OpCodes.Ldarg_2);
+        il.Emit(OpCodes.Ldloc, suppliedCapability);
         il.Emit(OpCodes.Brtrue, ordinaryListNormalizationLabel);
         il.Emit(OpCodes.Ldloc, invokeResolveLocal);
         il.Emit(OpCodes.Brtrue, ordinaryListNormalizationLabel);
@@ -641,7 +661,7 @@ public partial class RuntimeEmitter
             // iterable value. Preserve native Promise identity/overrides, but
             // wrap primitives and foreign thenables before invoking `then`.
             var capabilityResolutionReadyLabel = targetIl.DefineLabel();
-            targetIl.Emit(OpCodes.Ldarg_2);
+            targetIl.Emit(OpCodes.Ldloc, suppliedCapability);
             targetIl.Emit(OpCodes.Brfalse, capabilityResolutionReadyLabel);
             targetIl.Emit(OpCodes.Ldloc, invokeResolveLocal);
             targetIl.Emit(OpCodes.Brtrue, capabilityResolutionReadyLabel);
@@ -660,7 +680,7 @@ public partial class RuntimeEmitter
             // capability resolve/reject functions to every nextPromise.then.
             // Converting each element to a host Task would substitute fresh
             // resolving callbacks and violate observable callback identity.
-            targetIl.Emit(OpCodes.Ldarg_2);
+            targetIl.Emit(OpCodes.Ldloc, suppliedCapability);
             targetIl.Emit(OpCodes.Brfalse, ordinaryCapabilityLabel);
 
             // Promise.any likewise passes its result capability's Resolve
@@ -687,7 +707,7 @@ public partial class RuntimeEmitter
             targetIl.Emit(OpCodes.Ldloc, resultLocal);
             targetIl.Emit(OpCodes.Ldloc, resolvedElementLocal);
             targetIl.Emit(OpCodes.Ldloc, thenFunctionLocal);
-            targetIl.Emit(OpCodes.Ldarg_2);
+            targetIl.Emit(OpCodes.Ldloc, suppliedCapability);
             targetIl.Emit(OpCodes.Call, runtime.RequirePromise().GetPromiseCapabilityResolveMethod);
             targetIl.Emit(OpCodes.Ldnull);
             targetIl.Emit(OpCodes.Call, invokeThenMethod);
@@ -719,7 +739,7 @@ public partial class RuntimeEmitter
             targetIl.Emit(OpCodes.Ldloc, resolvedElementLocal);
             targetIl.Emit(OpCodes.Ldloc, thenFunctionLocal);
             targetIl.Emit(OpCodes.Ldnull);
-            targetIl.Emit(OpCodes.Ldarg_2);
+            targetIl.Emit(OpCodes.Ldloc, suppliedCapability);
             targetIl.Emit(OpCodes.Call, runtime.RequirePromise().GetPromiseCapabilityRejectMethod);
             targetIl.Emit(OpCodes.Call, invokeThenMethod);
             targetIl.Emit(OpCodes.Br, normalizedLabel);
@@ -746,12 +766,12 @@ public partial class RuntimeEmitter
             targetIl.Emit(OpCodes.Newarr, _types.Object);
             targetIl.Emit(OpCodes.Dup);
             targetIl.Emit(OpCodes.Ldc_I4_0);
-            targetIl.Emit(OpCodes.Ldarg_2);
+            targetIl.Emit(OpCodes.Ldloc, suppliedCapability);
             targetIl.Emit(OpCodes.Call, runtime.RequirePromise().GetPromiseCapabilityResolveMethod);
             targetIl.Emit(OpCodes.Stelem_Ref);
             targetIl.Emit(OpCodes.Dup);
             targetIl.Emit(OpCodes.Ldc_I4_1);
-            targetIl.Emit(OpCodes.Ldarg_2);
+            targetIl.Emit(OpCodes.Ldloc, suppliedCapability);
             targetIl.Emit(OpCodes.Call, runtime.RequirePromise().GetPromiseCapabilityRejectMethod);
             targetIl.Emit(OpCodes.Stelem_Ref);
             targetIl.Emit(OpCodes.Call, runtime.Invocation.Method);
@@ -831,7 +851,30 @@ public partial class RuntimeEmitter
             targetIl.Emit(OpCodes.Ldloc, resolvedElementLocal);
             targetIl.Emit(OpCodes.Ldloc, thenFunctionLocal);
             targetIl.Emit(OpCodes.Ldnull);
+            // An override can call reject immediately, even before iteration
+            // ends. All elements must receive the very same function so the
+            // first callback wins regardless of index or a later throw.
+            var privateReject = targetIl.DefineLabel();
+            var prepared = targetIl.DefineLabel();
+            var invoke = targetIl.DefineLabel();
+            targetIl.Emit(OpCodes.Ldarg_3);
+            targetIl.Emit(OpCodes.Ldc_I4_3);
+            targetIl.Emit(OpCodes.Bne_Un, privateReject);
+            targetIl.Emit(OpCodes.Ldarg_2);
+            targetIl.Emit(OpCodes.Ldind_Ref);
+            targetIl.Emit(OpCodes.Brtrue, prepared);
+            targetIl.Emit(OpCodes.Ldarg_2);
+            targetIl.Emit(OpCodes.Ldarg_1);
+            targetIl.Emit(OpCodes.Call, runtime.RequirePromise().PreparePromiseCapabilityMethod);
+            targetIl.Emit(OpCodes.Stind_Ref);
+            targetIl.MarkLabel(prepared);
+            targetIl.Emit(OpCodes.Ldarg_2);
+            targetIl.Emit(OpCodes.Ldind_Ref);
+            targetIl.Emit(OpCodes.Call, runtime.RequirePromise().GetPromiseCapabilityRejectMethod);
+            targetIl.Emit(OpCodes.Br, invoke);
+            targetIl.MarkLabel(privateReject);
             targetIl.Emit(OpCodes.Ldnull);
+            targetIl.MarkLabel(invoke);
             targetIl.Emit(OpCodes.Call, invokeThenMethod);
             targetIl.MarkLabel(normalizedLabel);
 
@@ -1356,7 +1399,7 @@ public partial class RuntimeEmitter
             var tcsLocal = il.DeclareLocal(typeof(TaskCompletionSource<object?>));
             var adoptedTaskLocal = il.DeclareLocal(_types.TaskOfObject);
 
-            // value = args.Length > 0 ? args[0] : null
+            // value = args.Length > 0 ? args[0] : undefined
             il.Emit(OpCodes.Ldarg_1);
             il.Emit(OpCodes.Ldlen);
             il.Emit(OpCodes.Conv_I4);
@@ -1369,7 +1412,7 @@ public partial class RuntimeEmitter
             var afterValueLabel = il.DefineLabel();
             il.Emit(OpCodes.Br, afterValueLabel);
             il.MarkLabel(notTaskLabel);
-            il.Emit(OpCodes.Ldnull);
+            il.Emit(OpCodes.Ldsfld, runtime.Sentinels.UndefinedInstance);
             il.Emit(OpCodes.Stloc, valueLocal);
             il.MarkLabel(afterValueLabel);
 
@@ -1408,6 +1451,13 @@ public partial class RuntimeEmitter
 
             il.MarkLabel(endLockLabel);
 
+            // A Promise.all resolve-element function has no public root.
+            // Even a Promise argument is the exact value of this result slot.
+            var storeValue = il.DefineLabel();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldfld, rootField);
+            il.Emit(OpCodes.Brfalse, storeValue);
+
             // Check the original public task before any observable `then` Get.
             // Only exact task identity counts: a distinct wrapper or foreign
             // promise retains its own resolving functions and ownership.
@@ -1445,24 +1495,23 @@ public partial class RuntimeEmitter
             // Worker fan-in resolves one primitive promise per worker, making
             // that generic path a material part of every round trip.
             var resolveObjectValueLabel = il.DefineLabel();
-            var resolvePrimitiveValueLabel = il.DefineLabel();
             il.Emit(OpCodes.Ldloc, valueLocal);
-            il.Emit(OpCodes.Brfalse, resolvePrimitiveValueLabel);
+            il.Emit(OpCodes.Brfalse, storeValue);
             il.Emit(OpCodes.Ldloc, valueLocal);
             il.Emit(OpCodes.Isinst, _types.Double);
-            il.Emit(OpCodes.Brtrue, resolvePrimitiveValueLabel);
+            il.Emit(OpCodes.Brtrue, storeValue);
             il.Emit(OpCodes.Ldloc, valueLocal);
             il.Emit(OpCodes.Isinst, _types.String);
-            il.Emit(OpCodes.Brtrue, resolvePrimitiveValueLabel);
+            il.Emit(OpCodes.Brtrue, storeValue);
             il.Emit(OpCodes.Ldloc, valueLocal);
             il.Emit(OpCodes.Isinst, _types.Boolean);
-            il.Emit(OpCodes.Brtrue, resolvePrimitiveValueLabel);
+            il.Emit(OpCodes.Brtrue, storeValue);
             il.Emit(OpCodes.Ldloc, valueLocal);
             il.Emit(OpCodes.Isinst, runtime.Sentinels.UndefinedType);
-            il.Emit(OpCodes.Brtrue, resolvePrimitiveValueLabel);
+            il.Emit(OpCodes.Brtrue, storeValue);
             il.Emit(OpCodes.Br, resolveObjectValueLabel);
 
-            il.MarkLabel(resolvePrimitiveValueLabel);
+            il.MarkLabel(storeValue);
             il.Emit(OpCodes.Ldloc, tcsLocal);
             il.Emit(OpCodes.Ldloc, valueLocal);
             il.Emit(OpCodes.Callvirt, _types.GetMethod(
@@ -1599,7 +1648,7 @@ public partial class RuntimeEmitter
             var reasonLocal = il.DeclareLocal(_types.Object);
             var tcsLocal = il.DeclareLocal(typeof(TaskCompletionSource<object?>));
 
-            // reason = args.Length > 0 ? args[0] : null
+            // reason = args.Length > 0 ? args[0] : undefined
             var noReasonLabel = il.DefineLabel();
             var afterReasonLabel = il.DefineLabel();
             il.Emit(OpCodes.Ldarg_1);
@@ -1613,7 +1662,7 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Stloc, reasonLocal);
             il.Emit(OpCodes.Br, afterReasonLabel);
             il.MarkLabel(noReasonLabel);
-            il.Emit(OpCodes.Ldnull);
+            il.Emit(OpCodes.Ldsfld, runtime.Sentinels.UndefinedInstance);
             il.Emit(OpCodes.Stloc, reasonLocal);
             il.MarkLabel(afterReasonLabel);
 

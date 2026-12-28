@@ -96,7 +96,7 @@ public partial class RuntimeEmitter
         FieldBuilder? constructorField = null, System.Action? emitConstructorValue = null,
         FieldBuilder? capabilityField = null, System.Action? emitCapabilityValue = null,
         MethodInfo? markNonAutoAwaitMethod = null,
-        MethodInfo? adoptResultMethod = null)
+        MethodInfo? adoptResultMethod = null, MethodInfo? adoptLazyCapability = null)
     {
         var smLocal = il.DeclareLocal(smType);
 
@@ -147,6 +147,28 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldflda, builderField);
         var taskGetter = _types.GetProperty(builderType, "Task", BindingFlags.Public | BindingFlags.Instance)!.GetGetMethod()!;
         il.Emit(OpCodes.Call, taskGetter);
+        var haveResult = il.DefineLabel();
+        if (adoptLazyCapability != null)
+        {
+            // Promise.all can expose its shared reject function during the
+            // synchronous iteration in Start. Only that path needs the actual
+            // capability instance. The caller owns any supplied capability.
+            var direct = il.DefineLabel();
+            il.Emit(OpCodes.Ldloca, smLocal);
+            il.Emit(OpCodes.Ldfld, capabilityField!);
+            il.Emit(OpCodes.Brfalse, direct);
+            emitCapabilityValue!();
+            il.Emit(OpCodes.Brtrue, direct);
+            var operation = il.DeclareLocal(_types.TaskOfObject);
+            il.Emit(OpCodes.Stloc, operation);
+            il.Emit(OpCodes.Ldloca, smLocal);
+            il.Emit(OpCodes.Ldfld, capabilityField!);
+            il.Emit(OpCodes.Ldloc, operation);
+            il.Emit(OpCodes.Call, adoptLazyCapability);
+            il.Emit(OpCodes.Castclass, _types.TaskOfObject);
+            il.Emit(OpCodes.Br, haveResult);
+            il.MarkLabel(direct);
+        }
         if (adoptResultMethod is not null)
         {
             // Only %Promise%'s resolving function assimilates the result array
@@ -172,6 +194,7 @@ public partial class RuntimeEmitter
             il.MarkLabel(adoptionDoneLabel);
             il.Emit(OpCodes.Ldloc, resultTaskLocal);
         }
+        il.MarkLabel(haveResult);
         if (markNonAutoAwaitMethod is not null)
         {
             il.Emit(OpCodes.Dup);
@@ -198,12 +221,12 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldfld, constructorField);
         if (capabilityField is null)
         {
-            il.Emit(OpCodes.Ldnull);
+            il.Emit(OpCodes.Ldloca, il.DeclareLocal(typeof(object)));
         }
         else
         {
             il.Emit(OpCodes.Ldarg_0);
-            il.Emit(OpCodes.Ldfld, capabilityField);
+            il.Emit(OpCodes.Ldflda, capabilityField);
         }
         il.Emit(OpCodes.Ldc_I4, combinatorKind);
         il.Emit(OpCodes.Call, runtime.RequirePromise().NormalizePromiseListMethod);

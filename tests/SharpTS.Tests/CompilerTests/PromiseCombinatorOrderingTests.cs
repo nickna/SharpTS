@@ -6,6 +6,83 @@ namespace SharpTS.Tests.CompilerTests;
 public sealed class PromiseCombinatorOrderingTests
 {
     [Fact]
+    public void OverridesReceiveOneRejectFunctionAndCanRejectDuringIteration()
+    {
+        const string source = """
+            let fail: any;
+            const a: any = Promise.resolve(1);
+            const b: any = Promise.resolve(2);
+            Object.defineProperty(a, "then", { value: (_: any, reject: any) => { fail = reject; } });
+            Object.defineProperty(b, "then", { value: (_: any, reject: any) => {
+                console.log(fail === reject);
+                reject("b");
+                fail("a");
+            } });
+            Promise.all([a, b]).catch(x => console.log(x));
+            queueMicrotask(() => console.log("tick"));
+            """;
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("true\nb\ntick\n", TestHarness.RunCompiledStandalone(source));
+    }
+
+    [Fact]
+    public void AnOverriddenThenStoresRawValuesOnceWithoutAssimilatingPromises()
+    {
+        const string source = """
+            let finish: any, fail: any;
+            const p: any = Promise.resolve(1);
+            const value = Promise.resolve(2);
+            Object.defineProperty(p, "then", { value: (a: any, b: any) => { finish = a; fail = b; } });
+            Promise.all([p]).then(x => console.log("ok", x[0] === value), e => console.log("bad", e));
+            finish(value);
+            finish(42);
+            fail("late");
+            queueMicrotask(() => console.log("tick"));
+            """;
+        Assert.Equal("ok true\ntick\n", TestHarness.RunCompiledStandalone(source));
+    }
+
+    [Fact]
+    public void OmittedCallbackArgumentsRemainDistinctFromNull()
+    {
+        const string source = """
+            const a: any = Promise.resolve(1);
+            const b: any = Promise.resolve(2);
+            const c: any = Promise.resolve(3);
+            Object.defineProperty(a, "then", { value: (ok: any) => ok() });
+            Object.defineProperty(b, "then", { value: (_: any, bad: any) => bad() });
+            Object.defineProperty(c, "then", { value: (ok: any) => ok(null) });
+            Promise.all([a, c]).then(x => console.log(x[0] === undefined, x[1] === null));
+            Promise.all([b]).catch(x => console.log(x === undefined));
+            """;
+        Assert.Equal("true true\ntrue\n", TestHarness.RunCompiledStandalone(source));
+    }
+
+    [Fact]
+    public void MixedOverridesKeepAbruptCompletionsAndNativeReactionOrder()
+    {
+        const string source = """
+            const p: any = Promise.resolve("ok");
+            const q: any = Promise.resolve("no");
+            Object.defineProperty(p, "then", { value: (resolve: any, reject: any) => {
+                resolve("ignored");
+                reject("oops");
+                throw "late";
+            } });
+            Object.defineProperty(q, "then", { value: (resolve: any) => resolve("v") });
+            const wait = new Promise<number>(done => queueMicrotask(() => done(2)));
+            Promise.all([p]).catch(x => console.log("bad", x));
+            Promise.all([q, wait, Promise.resolve(3)]).then(x => console.log("ok", x.join("-")));
+            Promise.all([Promise.reject("native"), q]).catch(x => console.log("bad", x));
+            queueMicrotask(() => {
+                console.log("tick");
+                queueMicrotask(() => console.log("tock"));
+            });
+            """;
+        Assert.Equal("bad oops\ntick\nbad native\ntock\nok v-2-3\n", TestHarness.RunCompiledStandalone(source));
+    }
+
+    [Fact]
     public void PrimitiveLoopOnlyNeedsAnInputJobForNonemptyResults()
     {
         const string source = """

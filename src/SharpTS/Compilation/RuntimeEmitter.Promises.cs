@@ -373,7 +373,7 @@ public partial class RuntimeEmitter
             "NormalizePromiseList",
             MethodAttributes.Public | MethodAttributes.Static,
             _types.Object,
-            [_types.Object, _types.Object, _types.Object, _types.Int32]);
+            [_types.Object, _types.Object, _types.Object.MakeByRefType(), _types.Int32]);
         runtime.RequirePromise().AdoptPromiseCombinatorResultMethod = typeBuilder.DefineMethod(
             "AdoptPromiseCombinatorResult",
             MethodAttributes.Public | MethodAttributes.Static,

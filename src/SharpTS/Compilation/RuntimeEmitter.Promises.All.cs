@@ -116,7 +116,8 @@ public partial class RuntimeEmitter
             }, sm.ConstructorField, () => il.Emit(OpCodes.Ldarg_1),
             sm.CapabilityField, () => il.Emit(OpCodes.Ldarg_2),
             markNonAutoAwaitMethod: runtime.RequirePromise().MarkNonAutoAwaitPromiseMethod,
-            adoptResultMethod: adoptResultMethod);
+            adoptResultMethod: adoptResultMethod,
+            adoptLazyCapability: runtime.RequirePromise().AdoptCompletedPromiseCapabilityMethod);
     }
 
     /// <summary>
