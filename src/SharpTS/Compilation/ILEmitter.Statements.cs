@@ -75,6 +75,12 @@ public partial class ILEmitter
 
     protected override void EmitConditionCheck(Expr condition)
     {
+        if (_literalScans?.TryGetValue(condition, out var scan) == true)
+        {
+            EmitLiteralCondition(condition, scan);
+            return;
+        }
+
         // A promoted boolean[] local is already a concrete List<bool>. In condition
         // position an out-of-range read and an in-range false element are both false,
         // so the value can stay unboxed across the bounds-check merge. The general
@@ -983,6 +989,12 @@ public partial class ILEmitter
     /// </summary>
     protected override void EmitFor(Stmt.For f)
     {
+        if (_ctx.RuntimeFeatures?.PromiseLiteralFills.TryGetValue(f, out var fill) == true)
+        {
+            EmitLiteralFill(fill);
+            return;
+        }
+
         var savedStringSnapshots = _stringScanSnapshots;
         _stringScanSnapshots = new(savedStringSnapshots);
         Stmt[] header = f.Initializer is { } initializer ? [initializer] : [];

@@ -2257,6 +2257,11 @@ public partial class ILCompiler
             _runtime is { Promise: not null, Vm: null })
         {
             _promiseObservers.Register(statements, _typeMap, _stableSelfCallFunctions, moduleFields);
+            if (_async.StablePromiseIntrinsics && _features is { UsesAliasedGlobalEvaluator: false,
+                UsesDynamicPropertyDescriptors: false, UsesObjectIntegrityMutation: false,
+                UsesArrayPrototypeMutation: false, UsesSourceExecution: false })
+                PromiseLiteralProjection.Register(statements, _typeMap, _features, declaration =>
+                    moduleFields.ContainsKey(declaration.Name.Lexeme) && !_liveModuleDeclarations.Contains(declaration));
             if (_runtime.FunctionValues.GetPromiseFieldCallback != null && _rawCallStorage != null)
                 _promiseObservers.RegisterArguments(_typeMap, _rawCallStorage);
         }
