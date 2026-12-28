@@ -1115,8 +1115,28 @@ public partial class RuntimeEmitter
         ThrowCodedError(body, runtime.Errors.TypeErrorConstructor,
             "The Buffer.concat totalLength must be a number", "ERR_INVALID_ARG_TYPE");
         body.MarkLabel(numeric);
+        var requested = body.DeclareLocal(_types.Double);
+        var outOfRange = body.DefineLabel();
+        var inRange = body.DefineLabel();
         body.Emit(OpCodes.Ldarg_1);
         body.Emit(OpCodes.Unbox_Any, _types.Double);
+        body.Emit(OpCodes.Stloc, requested);
+        // The unordered branches take NaN too.
+        body.Emit(OpCodes.Ldloc, requested);
+        body.Emit(OpCodes.Ldc_R8, 0.0);
+        body.Emit(OpCodes.Blt_Un, outOfRange);
+        body.Emit(OpCodes.Ldloc, requested);
+        body.Emit(OpCodes.Ldc_R8, (double)Array.MaxLength);
+        body.Emit(OpCodes.Bgt_Un, outOfRange);
+        body.Emit(OpCodes.Ldloc, requested);
+        body.Emit(OpCodes.Call, _types.GetMethod(_types.Math, "Floor", _types.Double));
+        body.Emit(OpCodes.Ldloc, requested);
+        body.Emit(OpCodes.Beq, inRange);
+        body.MarkLabel(outOfRange);
+        ThrowCodedError(body, runtime.Errors.RangeErrorConstructor,
+            "The Buffer.concat totalLength is out of range", "ERR_OUT_OF_RANGE");
+        body.MarkLabel(inRange);
+        body.Emit(OpCodes.Ldloc, requested);
         body.Emit(OpCodes.Conv_I4);
         body.Emit(OpCodes.Stloc, byteLength);
         body.Emit(OpCodes.Br, allocate);
