@@ -49,7 +49,7 @@ public sealed class SharpTSPromisePrototype : ISharpTSMutableBuiltIn
     public object? TryGetExtra(string name) => _overlay.GetProperty(name);
     public void SetExtra(string name, object? value) => _overlay.SetProperty(name, value);
     public bool DefineExtraProperty(string name, SharpTSPropertyDescriptor descriptor)
-        => _overlay.DefineProperty(name, descriptor);
+        => _overlay.DefinePropertyPreservingVirtualData(name, descriptor, GetMember);
     public SharpTSPropertyDescriptor? GetOwnPropertyDescriptor(string name)
         => _overlay.GetOwnPropertyDescriptor(name);
     public ISharpTSCallable? GetExtraGetter(string name) => _overlay.GetGetter(name);
