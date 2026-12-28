@@ -1172,6 +1172,27 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.ListOfObject, "Insert", _types.Int32, _types.Object));
     }
 
+    // Share the live property check across the intrinsic name inventories
+    // instead of emitting the same branch and list append for every name.
+    private MethodBuilder EmitAppendOwnName(TypeBuilder typeBuilder, MethodBuilder hasOwnProperty)
+    {
+        var method = typeBuilder.DefineMethod("AppendOwnName",
+            MethodAttributes.Private | MethodAttributes.Static, _types.Void,
+            [_types.Object, _types.ListOfObject, _types.String]);
+        var il = method.GetILGenerator();
+        var absent = il.DefineLabel();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldarg_2);
+        il.Emit(OpCodes.Call, hasOwnProperty);
+        il.Emit(OpCodes.Brfalse_S, absent);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Ldarg_2);
+        il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.ListOfObject, "Add", _types.Object));
+        il.MarkLabel(absent);
+        il.Emit(OpCodes.Ret);
+        return method;
+    }
+
     private void EmitGetOwnPropertyNames(
         TypeBuilder typeBuilder,
         EmittedObjectKeysRuntime objectKeys,
@@ -1438,18 +1459,13 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Callvirt, addToList);
         }
 
+        var appendOwnName = EmitAppendOwnName(typeBuilder, inputs.HasOwnProperty);
         void AddOwnName(string name)
         {
-            // Constructor inventories describe the initial intrinsic shape.
-            // Use the live own-property path so deletion and explicit
-            // recreation agree with hasOwn and own-descriptor lookup.
-            var absent = il.DefineLabel();
             il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldloc, namesLocal);
             il.Emit(OpCodes.Ldstr, name);
-            il.Emit(OpCodes.Call, inputs.HasOwnProperty);
-            il.Emit(OpCodes.Brfalse, absent);
-            AddName(name);
-            il.MarkLabel(absent);
+            il.Emit(OpCodes.Call, appendOwnName);
         }
 
         void AddInitialOwnName(string name)
@@ -1494,12 +1510,9 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Call, inputs.IsBuiltinDeleted);
         il.Emit(OpCodes.Brtrue_S, nextGlobalName);
         il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldloc, globalName);
-        il.Emit(OpCodes.Call, inputs.HasOwnProperty);
-        il.Emit(OpCodes.Brfalse_S, nextGlobalName);
         il.Emit(OpCodes.Ldloc, namesLocal);
         il.Emit(OpCodes.Ldloc, globalName);
-        il.Emit(OpCodes.Callvirt, addToList);
+        il.Emit(OpCodes.Call, appendOwnName);
 
         il.MarkLabel(nextGlobalName);
         il.Emit(OpCodes.Ldloc, globalNameIndex);
@@ -1520,16 +1533,8 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Isinst, inputs.OwnPrototype.FunctionValues.Type);
         il.Emit(OpCodes.Brfalse, notFunctionForNames);
-        foreach (var name in new[] { "length", "name" })
-        {
-            var recreated = il.DefineLabel();
-            il.Emit(OpCodes.Ldarg_0);
-            il.Emit(OpCodes.Ldstr, name);
-            il.Emit(OpCodes.Call, inputs.IsBuiltinDeleted);
-            il.Emit(OpCodes.Brtrue, recreated);
-            AddOwnName(name);
-            il.MarkLabel(recreated);
-        }
+        AddInitialOwnName("length");
+        AddInitialOwnName("name");
         var noIntrinsicPrototype = il.DefineLabel();
         EmitFunctionOwnPrototypeGuard(il, () => il.Emit(OpCodes.Ldarg_0), inputs.OwnPrototype, noIntrinsicPrototype);
         AddOwnName("prototype");
