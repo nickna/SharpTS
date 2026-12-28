@@ -26,6 +26,7 @@ public sealed class RuntimeFeatureSet
     internal bool UsesArrayConstructorMutation { get; set; }
     internal HashSet<Expr.ArrayLiteral> LocalRecordNumericArrays { get; } = new(ReferenceEqualityComparer.Instance);
     internal Dictionary<Stmt.Const, ProjectedRecordListPlan> ProjectedRecordLists { get; } = new(ReferenceEqualityComparer.Instance);
+    internal Dictionary<Stmt.For, PromiseLiteralProjection> PromiseLiteralFills { get; } = new(ReferenceEqualityComparer.Instance);
     internal Dictionary<Expr.Call, TypeSystem.ObjectConsumerInfo> IndexedObjectConsumers { get; } = new(ReferenceEqualityComparer.Instance);
     internal Dictionary<Expr.Call, List<Expr>> NumericRestSpreadArguments { get; } = new(ReferenceEqualityComparer.Instance);
     // The key is a field access or a proven transparent field-returning call.
@@ -153,6 +154,9 @@ public sealed class RuntimeFeatureSet
     // Emission-only reachability of ordinary property assignment, including
     // opaque keys. This does not prove anything about a receiver or descriptor.
     public bool UsesPropertyWrites { get; set; } = true;
+    // Include computed writes even on array-typed aliases. The key could
+    // be a conversion symbol and the receiver could be a cast Promise.
+    internal bool UsesOpaqueMemberWrites { get; set; } = true;
     public bool UsesDate { get; set; } = true;              // new Date(), Date.now(), Date.X
     public bool UsesRegExp { get; set; } = true;            // /pattern/ or new RegExp()
     public bool UsesBuffer { get; set; } = true;            // Buffer.from(), new Buffer() — also implied by crypto/fs/zlib/http/fetch/dgram
@@ -228,6 +232,8 @@ public sealed class RuntimeFeatureSet
     // array append unsafe. The discarded-result push fast path requires this false.
     public bool UsesArrayPrototypeMutation { get; set; } = true;
     internal bool GuardPromiseArrayPush { get; set; }
+    internal Dictionary<Expr.SetIndex, Expr.Variable> ImmediateArrayResetKeys { get; } =
+        new(ReferenceEqualityComparer.Instance);
     // An array-typed parameter can receive an ordinary object via any.
     // Only a checked array may ignore such an object's own push method.
     internal bool HasObjectLiteralPush { get; set; }

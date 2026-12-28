@@ -2285,7 +2285,7 @@ public partial class Interpreter
             if (varStmt.Initializer is not null)
                 WriteGlobalObjectVariable(target.VmGlobalObject ?? GlobalThis, varStmt.Name.Lexeme,
                     value, _environment.IsStrictMode);
-            ObserveDiscardedReactionResult(value);
+            ObservePromiseResult(value);
             return ExecutionResult.Success();
         }
         if (varStmt.IsVar && varStmt.Initializer is null && target.IsDefinedLocally(varStmt.Name.Lexeme))
@@ -2295,7 +2295,7 @@ public partial class Interpreter
         // bindings were registered at instantiation and already wrote through.
         if (varStmt.IsVar && target.Enclosing is null && !target.HasObjectBinding(varStmt.Name.Lexeme))
             GlobalThis.SetProperty(varStmt.Name.Lexeme, value.ToObject());
-        ObserveDiscardedReactionResult(value);
+        ObservePromiseResult(value);
         return ExecutionResult.Success();
     }
 
@@ -2305,7 +2305,7 @@ public partial class Interpreter
         RuntimeValue constValue = EvaluateVariableInitializerCore(_syncContext, constStmt.Initializer, constStmt.Name)
             .GetAwaiter().GetResult();
         _environment.DefineRV(constStmt.Name.Lexeme, constValue);
-        ObserveDiscardedReactionResult(constValue);
+        ObservePromiseResult(constValue);
         return ExecutionResult.Success();
     }
 

@@ -834,7 +834,12 @@ public partial class RuntimeEmitter
 
         EmitFormatNumberMethod(typeBuilder, runtime.Numbers);
         EmitConcatStringInt64Method(typeBuilder, runtime.StringCoercion);
-        EmitStringify(typeBuilder, runtime.StringCoercion,
+        // Console formatting is emitted before both WrapException and the
+        // recursive inspector. Reserve the optional entry point here.
+        var inspectPromise = runtime.Promise is null ? null : typeBuilder.DefineMethod(
+            "InspectPromise", MethodAttributes.Private | MethodAttributes.Static,
+            _types.String, [_types.Object, _types.Int32, InspectionPathType.MakeByRefType()]);
+        EmitStringify(typeBuilder, runtime.StringCoercion, runtime.Console, inspectPromise,
             runtime.ArrayStorage, runtime.Sentinels.UndefinedType, runtime.Numbers.Format, runtime.FunctionValues.Type, runtime.FunctionValues.InvokeWithThis);
         // EmitStringRaw is moved later in this method (after ToJsString/
         // ToNumber/GetProperty are emitted) so the spec-form String.raw can
@@ -941,11 +946,16 @@ public partial class RuntimeEmitter
                 NativeProxyRejection: runtime.ReflectedMethods.NativeProxyRejection
             )
         );
+        // Reflect.Get and the conversion hooks are bound below. Programs
+        // without Promises can keep calling the existing helper directly.
+        runtime.Operators.AddPrimitive = runtime.Promise is null
+            ? runtime.BoxedPrimitives.UnwrapIfBoxed
+            : typeBuilder.DefineMethod("AddPrimitive", MethodAttributes.Public | MethodAttributes.Static,
+                _types.Object, [_types.Object]);
         EmitAdd(
             typeBuilder,
             runtime.Operators,
             new AddInputs(
-                runtime.BoxedPrimitives,
                 runtime.Errors,
                 runtime.NumericCoercion,
                 runtime.StringCoercion,
@@ -973,7 +983,7 @@ public partial class RuntimeEmitter
         // Symbol-key arm can call IsSymbolMethod / GetSymbolDictMethod
         // (Object.prototype.hasOwnProperty must honor Symbol keys per
         // ECMA-262 §20.1.3.2 step 1's ToPropertyKey).
-        EmitGetSymbolDict(typeBuilder, runtime.Symbols, symbolStorageField);
+        EmitGetSymbolDict(typeBuilder, runtime.Symbols, symbolStorageField, runtime.Promise?.MayHavePromiseFields);
         if (promiseSpeciesInitializer is not null)
         {
             var initializer = promiseSpeciesInitializer.GetILGenerator();
@@ -1126,6 +1136,7 @@ public partial class RuntimeEmitter
         DeclareArrayLikeMaterializeForIteration(typeBuilder, runtime.ArrayOperations);
         DeclareLoadArrayLikeElement(typeBuilder, runtime.ArrayOperations);
         DeclareHasArrayLikeProperty(typeBuilder, runtime.ArrayOperations);
+        EmitArrayMethodGuards(typeBuilder, runtime);
         // Promise combinators are emitted before the iterator wrapper, but
         // their normalization path consumes arbitrary iterables. Reserve the
         // method token now and fill its body in EmitIteratorMethodsAdvanced.
@@ -1505,7 +1516,8 @@ public partial class RuntimeEmitter
                 runtime.DescriptorStorage.DescriptorGetter.GetGetMethod()!,
                 runtime.DescriptorStorage.DescriptorSetter.GetGetMethod()!, runtime.DescriptorStorage.DescriptorValue.GetGetMethod()!,
                 runtime.DescriptorStorage.HasPrototypeEntry, runtime.DescriptorStorage.GetPrototype, runtime.Errors.CreateException, runtime.Errors.TypeErrorConstructor, runtime.Vm),
-            runtime.RegExps.Implementation is not null ? runtime.RegExps.RequireImplementation().Type : null);
+            runtime.RegExps.Implementation is not null ? runtime.RegExps.RequireImplementation().Type : null,
+            runtime.Promise);
         // StringFromValue (String(x) call form) wraps ToJsString with the
         // §22.1.1.1 Symbol exemption; emit right after it.
         EmitStringFromValue(runtime.StringCoercion, runtime.Symbols.Type);
@@ -1513,7 +1525,8 @@ public partial class RuntimeEmitter
         // §7.1.17 Symbol TypeError; the body needs TSSymbolType/TSTypeErrorCtor,
         // both bound by this point (ToJsString's Symbol arm uses them too).
         EmitStringifyCoerce(runtime.StringCoercion,
-            runtime.Symbols.Type, runtime.ObjectStorage.Type, runtime.ObjectFields.Interface, runtime.Errors.CreateException, runtime.Errors.TypeErrorConstructor);
+            runtime.Symbols.Type, runtime.ObjectStorage.Type, runtime.ObjectFields.Interface, runtime.Errors.CreateException,
+            runtime.Errors.TypeErrorConstructor, runtime.Promise?.Type);
         // Numeric conversion uses the forward-declared Reflect.Get helper to
         // resolve object hooks while preserving their original receiver.
         runtime.ObjectRead.Index = typeBuilder.DefineMethod("GetIndex",
@@ -1522,6 +1535,8 @@ public partial class RuntimeEmitter
         var numberInputs = new AbstractNumberInputs(runtime.Sentinels.UndefinedType, runtime.Symbols.Type,
                 runtime.ArrayStorage, runtime.Symbols.ToPrimitive, runtime.Reflect.Get, runtime.Invocation.Method, runtime.Operators.TypeOf,
                 runtime.Errors.CreateException, runtime.Errors.TypeErrorConstructor);
+        if (runtime.Promise != null)
+            EmitAddPrimitive(runtime.Operators.AddPrimitive, runtime.BoxedPrimitives.UnwrapIfBoxed, runtime.Promise, numberInputs);
         EmitToNumber(typeBuilder, runtime.NumericCoercion, numberInputs);
         EmitConvertToNumber(typeBuilder, runtime.NumericCoercion, numberInputs, runtime.BigInt.ToNumber);
         EmitToNumeric(typeBuilder, runtime.NumericCoercion, numberInputs);
@@ -2557,7 +2572,8 @@ public partial class RuntimeEmitter
                 runtime.FunctionValues.Type,
                 runtime.Sentinels.UndefinedInstance,
                 runtime.Sentinels.UndefinedType,
-                runtime.FunctionPrototypes.Type
+                runtime.FunctionPrototypes.Type,
+                runtime.Promise?.MayHaveTaskMetadata
             )
         );
         EmitObjectGroupBy(
@@ -2794,6 +2810,7 @@ public partial class RuntimeEmitter
             new ExpandCallArgsInputs(runtime.Symbols, runtime.IteratorCollection.ToList)
         );
         runtime.CallArguments.CompleteEmission();
+        EmitNextArrayCandidate(typeBuilder, runtime);
         EmitArrayPop(typeBuilder, runtime);
         EmitArrayPopProto(typeBuilder, runtime);
         EmitArrayShift(typeBuilder, runtime);
@@ -2808,15 +2825,16 @@ public partial class RuntimeEmitter
         EmitArrayUnshiftNumber(typeBuilder, runtime);
         EmitArraySlice(typeBuilder, runtime);
         // Array callback methods must come after InvokeValue and IsTruthy
-        EmitArrayMap(typeBuilder, runtime);
-        EmitArrayMapDirect(typeBuilder, runtime);
+        var sparseIteration = NeedsArrayPrototypeAdapters ? EmitSparseArrayIteration(typeBuilder, runtime) : null;
+        EmitArrayMap(typeBuilder, runtime, sparseIteration);
+        EmitArrayMapDirect(typeBuilder, runtime, sparseIteration);
         EmitArrayMapDouble(typeBuilder, runtime.ArrayOperations);
         EmitArrayFilterDouble(typeBuilder, runtime.ArrayOperations);
         EmitArrayFilter(typeBuilder, runtime);
         EmitArrayFilterDirect(typeBuilder, runtime);
         EmitArrayFilterDirectBool(typeBuilder, runtime);
-        EmitArrayForEach(typeBuilder, runtime);
-        EmitArrayForEachDirect(typeBuilder, runtime);
+        EmitArrayForEach(typeBuilder, runtime, sparseIteration);
+        EmitArrayForEachDirect(typeBuilder, runtime, sparseIteration);
         EmitArrayPush(typeBuilder, runtime);
         EmitArrayPushTyped(typeBuilder, runtime.ArrayOperations, ArrayElements.Double);
         EmitArrayPushTyped(typeBuilder, runtime.ArrayOperations, ArrayElements.Bool);
@@ -2932,7 +2950,8 @@ public partial class RuntimeEmitter
                 runtime.Operators.TypeOf,
                 runtime.Errors,
                 runtime.Sentinels.UndefinedType,
-                runtime.Sentinels.UndefinedInstance
+                runtime.Sentinels.UndefinedInstance,
+                runtime.Promise?.MayHaveTaskMetadata
             )
         );
         // Boxed primitive helpers — must come AFTER prototype populates so
@@ -3202,6 +3221,7 @@ public partial class RuntimeEmitter
                     runtime.StringCoercion,
                     runtime.FunctionValues.Type,
                     runtime.ObjectConstruction.GetEnumerableFields,
+                    runtime.Promise,
                     runtime.RegExps.Implementation?.Type,
                     runtime.Symbols.Type,
                     runtime.Errors.TypeErrorConstructor,
@@ -3241,6 +3261,7 @@ public partial class RuntimeEmitter
                     runtime.FunctionValues.InvokeWithThis,
                     runtime.FunctionValues.Type,
                     runtime.ObjectConstruction.GetEnumerableFields,
+                    runtime.Promise,
                     runtime.RegExps.Implementation?.Type,
                     runtime.Symbols.Type,
                     runtime.Errors.TypeErrorConstructor,
@@ -3653,7 +3674,9 @@ public partial class RuntimeEmitter
         }
         // Util inspect helper bodies (console.dir depends on them; the rest of
         // the emitted util surface died when util moved to stdlib/node/util.ts).
-        EmitUtilStandaloneMethods(runtime.Inspection);
+        EmitUtilStandaloneMethods(runtime.Inspection, inspectPromise);
+        if (inspectPromise != null)
+            EmitInspectPromise(typeBuilder, inspectPromise, runtime);
         // Readline module methods — gated on UsesReadline (flag was already
         // detected via `import 'readline'` but the call site used to ignore it).
         if (_features.UsesReadline)

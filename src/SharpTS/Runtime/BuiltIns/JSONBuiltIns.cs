@@ -404,6 +404,10 @@ public static class JSONBuiltIns
             case SharpTSRegExp regex:
                 StringifyRegExp(interp, regex, replacer, allowedKeys, indentStr, depth, sb, seen);
                 return true;
+            case SharpTSPromise promise:
+                StringifyJsonObject(interp, promise, promise.OwnEnumerableKeys(),
+                    replacer, allowedKeys, indentStr, depth, sb, seen);
+                return true;
             case SharpTSObject obj:
                 StringifyObject(interp, obj, replacer, allowedKeys, indentStr, depth, sb, seen);
                 return true;
@@ -708,6 +712,7 @@ public static class JSONBuiltIns
         {
             SharpTSProxy proxy => proxy.TrapGet(key, interp),
             SharpTSRegExp regex => interp.GetPropertyValue(regex, key),
+            SharpTSPromise promise => interp.GetPropertyValue(promise, key),
             SharpTSInstance inst => interp.GetPropertyValue(inst, key),
             SharpTSObject obj when obj.Fields.TryGetValue(key, out var value) => value,
             SharpTSObject obj => interp.GetPropertyValue(obj, key),
@@ -751,8 +756,6 @@ public static class JSONBuiltIns
             bool pretty = indentStr.Length > 0;
             string stepIndent = pretty ? "\n" + GetIndent(indentStr, depth + 1) : "";
 
-            if (pretty) sb.Append(stepIndent);
-
             bool first = true;
             // Index IReadOnlyList directly. `foreach` dispatches through
             // IEnumerable<string> here and boxes/allocates an enumerator for
@@ -765,11 +768,8 @@ public static class JSONBuiltIns
                 string key = keyList[keyIndex];
                 int mark = sb.Length;
 
-                if (!first)
-                {
-                    sb.Append(',');
-                    if (pretty) sb.Append(stepIndent);
-                }
+                if (!first) sb.Append(',');
+                if (pretty) sb.Append(stepIndent);
 
                 JsonStringEscaper.AppendQuoted(sb, key);
                 sb.Append(':');
@@ -804,7 +804,7 @@ public static class JSONBuiltIns
                 }
             }
 
-            if (pretty)
+            if (pretty && !first)
             {
                 sb.Append('\n');
                 sb.Append(GetIndent(indentStr, depth));

@@ -701,6 +701,27 @@ public sealed class EmittedArrayOperationsRuntime
         internal set => SetHandle(ref _getMethod, value);
     }
 
+    private MethodBuilder? _nextArrayCandidate;
+    public MethodBuilder NextArrayCandidate
+    {
+        get => Require(_nextArrayCandidate);
+        internal set => SetHandle(ref _nextArrayCandidate, value);
+    }
+
+    private MethodBuilder? _usesLiveElements;
+    public MethodBuilder UsesLiveElements
+    {
+        get => Require(_usesLiveElements);
+        internal set => SetHandle(ref _usesLiveElements, value);
+    }
+
+    private MethodBuilder? _isArrayCallback;
+    public MethodBuilder IsArrayCallback
+    {
+        get => Require(_isArrayCallback);
+        internal set => SetHandle(ref _isArrayCallback, value);
+    }
+
     // Thread-static "original array-like receiver" slot. The Array.prototype.X.call(receiver, ...)
     // pattern matcher sets it before invoking the runtime helper; EmitCallbackArgsAndInvoke
     // reads it when populating the callback's 4th argument (so the callback sees the ORIGINAL
@@ -976,6 +997,9 @@ public sealed class EmittedArrayOperationsRuntime
         _ = Materialize;
         _ = GetMethod;
         _ = CurrentReceiverField;
+        _ = UsesLiveElements;
+        _ = NextArrayCandidate;
+        _ = IsArrayCallback;
         _ = DestructureSource;
         _ = MaterializeForIteration;
         _ = LoadArrayLikeElement;

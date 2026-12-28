@@ -831,7 +831,7 @@ public static class ArrayBuiltIns
         // string. Separator defaults to "," when absent OR explicitly
         // undefined — `arr.join(undefined)` is equivalent to `arr.join()` per
         // step 3 of the spec.
-        int len = arr.Length;
+        long len = arr.LongLength;
         string separator = args.Length == 0 || args[0].Kind == ValueKind.Undefined
             ? "," : args[0].IsString ? args[0].AsString() : CoerceToJsString(interp, args[0].ToObject());
         if (len == 0) return RuntimeValue.EmptyString;
@@ -852,18 +852,35 @@ public static class ArrayBuiltIns
         return JoinArrayElements(interp, arr, len, separator);
     }
 
-    private static RuntimeValue JoinArrayElements(Interpreter interp, SharpTSArray arr, int len, string separator)
+    private static RuntimeValue JoinArrayElements(Interpreter interp, SharpTSArray arr, long len, string separator)
     {
         var active = interp.GetJoiningArrays();
         if (!active.Add(arr)) return RuntimeValue.EmptyString;
         try
         {
             var sb = new System.Text.StringBuilder();
-            for (int i = 0; i < len; i++)
+            for (long i = 0; i < len; i++)
             {
                 if (i > 0) sb.Append(separator);
                 if (!arr.TryGetPresentDataIndex(i, out var v))
+                {
+                    if (!arr.HasExplicitPrototype
+                        && (arr.IntrinsicPrototype is null || ReferenceEquals(arr.IntrinsicPrototype, interp.GetArrayPrototype()))
+                        && !interp.GetArrayPrototype().HasIndexedExtra(len)
+                        && !interp.GetObjectPrototype().HasIndexedExtra(len))
+                    {
+                        long next = arr.NextSparseDataIndex(i, len - 1);
+                        long gap = next - i;
+                        if (gap > 0 && separator.Length != 0)
+                        {
+                            if (gap * separator.Length + sb.Length > BufferModuleHelpers.MaxStringLength)
+                                throw new ThrowException(new SharpTSRangeError("Invalid string length"));
+                            sb.Insert(sb.Length, separator, (int)gap);
+                        }
+                        i = next;
+                    }
                     v = GetElement(interp, arr, i);
+                }
                 if (v is null or SharpTSUndefined) continue;
                 sb.Append(CoerceToJsString(interp, v));
             }
@@ -1716,12 +1733,14 @@ public static class ArrayBuiltIns
 
     private static RuntimeValue AtV2(Interpreter interpreter, SharpTSArray arr, ReadOnlySpan<RuntimeValue> args)
     {
-        int len = arr.Length;
+        long len = arr.LongLength;
         double index = ToIntegerOrInfinity(interpreter, args[0].ToObject());
         double actualIndex = index < 0 ? len + index : index;
         if (actualIndex < 0 || actualIndex >= len)
             return RuntimeValue.Undefined;
-        return RuntimeValue.FromBoxed(interpreter.LocalizeBuiltInValue(arr[(int)actualIndex]));
+        if (!arr.TryGetPresentDataIndex((long)actualIndex, out var value))
+            value = GetElement(interpreter, arr, (long)actualIndex);
+        return RuntimeValue.FromBoxed(interpreter.LocalizeBuiltInValue(value));
     }
 
     private static RuntimeValue FillV2(Interpreter interpreter, SharpTSArray arr, ReadOnlySpan<RuntimeValue> args)

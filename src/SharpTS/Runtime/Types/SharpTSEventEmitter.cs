@@ -274,7 +274,8 @@ public class SharpTSEventEmitter : ITypeCategorized, IMemberProvider
     private void RouteCapturedRejection(Interp? interpreter, object? result, string eventName)
     {
         if (result is not SharpTSPromise promise) return;
-        var task = promise.Task;
+        // Capturing a rejection consumes it, including for a stored promise.
+        var task = promise.GetValueAsync();
 
         void HandleFault(Exception ex)
         {

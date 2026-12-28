@@ -3689,8 +3689,14 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ret);
         il.MarkLabel(notPromiseCtorLabel);
 
-        // An absent Promise property reads as JavaScript undefined.
-        il.Emit(OpCodes.Ldsfld, inputs.UndefinedInstance);
+        // Guest code can install other keys on Promise.prototype, including
+        // toJSON. Continue [[Get]] with the original Promise as receiver so
+        // inherited accessors see the same value as an own accessor would.
+        il.Emit(OpCodes.Call, inputs.Promise!.PrototypePopulateMethod);
+        il.Emit(OpCodes.Ldsfld, inputs.Promise.PrototypeField);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Call, inputs.Reflect.Get);
         il.Emit(OpCodes.Ret);
         }
 

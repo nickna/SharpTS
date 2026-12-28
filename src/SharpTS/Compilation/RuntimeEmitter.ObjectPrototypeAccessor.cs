@@ -22,6 +22,7 @@ public partial class RuntimeEmitter
         setter.DefineParameter(1, ParameterAttributes.None, "__this");
         setter.DefineParameter(2, ParameterAttributes.None, "prototype");
         var set = setter.GetILGenerator();
+        EmitInvalidatePromiseHooks(set, inputs.TaskMetadataFlag);
         var invalidReceiver = set.DefineLabel();
         var receiverPresent = set.DefineLabel();
         var objectPrototype = set.DefineLabel();

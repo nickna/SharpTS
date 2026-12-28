@@ -26,6 +26,8 @@ public sealed partial class RuntimeFeatureDetector
 {
     private readonly RuntimeFeatureSet _set;
     private bool _hasComputedPromiseReset;
+    private readonly HashSet<BindingSymbol> _plainParameters = [];
+    private readonly HashSet<BindingSymbol> _constantArrayViews = [];
     private readonly bool _nativeClassBodiesOnly;
     private readonly HashSet<string> _sourceFunctions = new(StringComparer.Ordinal);
     private readonly HashSet<string> _evalAliases = new(StringComparer.Ordinal) { "eval" };
@@ -125,6 +127,7 @@ public sealed partial class RuntimeFeatureDetector
             UsesUserClasses = false,
             UsesObjectDefinitionRuntime = false,
             UsesPropertyWrites = false,
+            UsesOpaqueMemberWrites = false,
             UsesDate = false,
             UsesRegExp = false,
             UsesBuffer = false,
@@ -859,7 +862,7 @@ public sealed partial class RuntimeFeatureDetector
                 break;
 
             case Stmt.Block block:
-                foreach (var s in block.Statements) VisitStmt(s);
+                VisitStatementList(block.Statements);
                 break;
 
             case Stmt.Expression es:
@@ -887,6 +890,8 @@ public sealed partial class RuntimeFeatureDetector
                 break;
 
             case Stmt.Const cst:
+                if (_typeMap?.GetValueBinding(cst.Name) is { } arrayBinding && IsArrayView(_typeMap.Get(cst.Initializer)))
+                    _constantArrayViews.Add(arrayBinding);
                 if (IsPossibleEval(cst.Initializer)) _evalAliases.Add(cst.Name.Lexeme);
                 TrackGlobalObjectAlias(cst.Name.Lexeme, cst.Initializer);
                 TrackNumberAlias(cst.Name.Lexeme, cst.Initializer);
@@ -936,7 +941,10 @@ public sealed partial class RuntimeFeatureDetector
                 foreach (var p in fn.Parameters)
                     if (p.DefaultValue is not null) VisitExpr(p.DefaultValue);
                 if (fn.Body is not null)
-                    foreach (var s in fn.Body) VisitStmt(s);
+                {
+                    TrackPlainParameters(fn.Parameters);
+                    VisitStatementList(fn.Body);
+                }
                 break;
 
             case Stmt.Class cls:
@@ -1093,7 +1101,12 @@ public sealed partial class RuntimeFeatureDetector
         if (expr is Expr.Set or Expr.SetIndex or Expr.CompoundSet or Expr.CompoundSetIndex
             or Expr.LogicalSet or Expr.LogicalSetIndex or Expr.PrefixIncrement or Expr.PostfixIncrement
             or Expr.SetSuper or Expr.SetPrivate or Expr.CompoundSetPrivate or Expr.LogicalSetPrivate)
+        {
             _set.UsesPropertyWrites = true;
+            if (expr is not (Expr.Set or Expr.LogicalSet or Expr.CompoundSet or
+                Expr.PrefixIncrement { Operand: Expr.Variable } or Expr.PostfixIncrement { Operand: Expr.Variable }))
+                _set.UsesOpaqueMemberWrites = true;
+        }
         if (_typeMap?.Get(expr) is TypeInfo.Promise)
             _set.UsesPromise = true;
         switch (expr)
@@ -2044,9 +2057,10 @@ public sealed partial class RuntimeFeatureDetector
                 }
                 foreach (var ap in af.Parameters)
                     if (ap.DefaultValue is not null) VisitExpr(ap.DefaultValue);
+                TrackPlainParameters(af.Parameters);
                 if (af.ExpressionBody is not null) VisitExpr(af.ExpressionBody);
                 if (af.BlockBody is not null)
-                    foreach (var s in af.BlockBody) VisitStmt(s);
+                    VisitStatementList(af.BlockBody);
                 break;
 
             case Expr.TemplateLiteral tl:
@@ -2688,22 +2702,77 @@ public sealed partial class RuntimeFeatureDetector
             || GlobalEvaluatorProvenanceAnalysis.CouldBePropertyKey(key, _typeMap, "unshift");
     }
 
+    private void TrackPlainParameters(List<Stmt.Parameter> parameters)
+    {
+        // A destructuring initializer can run a nested function before a
+        // later parameter is initialized, even without a top-level default.
+        if (_typeMap == null || parameters.Any(p => p.DefaultValue != null || p.HasBindingExpressions)) return;
+        foreach (var p in parameters)
+            if (_typeMap.GetValueBinding(p.Name) is { } binding)
+                _plainParameters.Add(binding);
+    }
+
+    private void VisitStatementList(List<Stmt> statements)
+    {
+        for (int i = 0; i < statements.Count; i++)
+        {
+            VisitStmt(statements[i]);
+            // Only a constant receiver and an initialized parameter read can
+            // separate the store from this reset. In particular, never move
+            // a computed key call or a potentially throwing lexical read.
+            if (i == 0 || _typeMap == null ||
+                statements[i] is not Stmt.Expression { Expr: Expr.SetIndex
+                    { Object: Expr.Variable target, Index: Expr.Variable key, Value: Expr.Literal { Value: 0d } } reset } ||
+                statements[i - 1] is not Stmt.Expression { Expr: Expr.SetIndex { Object: Expr.Variable source } write } ||
+                !IsComputedPromiseReset(reset, _typeMap) ||
+                _typeMap.GetValueBinding(target.Name) is not { } receiver || !_constantArrayViews.Contains(receiver) ||
+                _typeMap.GetValueBinding(source.Name) != receiver ||
+                _typeMap.GetValueBinding(key.Name) is not { } parameter || !_plainParameters.Contains(parameter))
+                continue;
+            _set.ImmediateArrayResetKeys[write] = key;
+        }
+    }
+
     // Keep reset recognition and guarded push invalidation in sync. Type
     // assertions disappear at runtime, including (log as any)[key] = size.
     internal static bool IsComputedPromiseReset(Expr.SetIndex write, TypeMap? types)
     {
         if (types == null || write.Index is Expr.Literal ||
-            types.Get(write.Index) is TypeInfo.NumberLiteral or TypeInfo.Primitive { Type: TokenType.TYPE_NUMBER })
+            types.Get(write.Index) is TypeInfo.NumberLiteral or TypeInfo.Primitive { Type: TokenType.TYPE_NUMBER }
+                or TypeInfo.Symbol or TypeInfo.UniqueSymbol)
             return false;
 
-        if (types.Get(write.Object) is not TypeInfo.Array { ElementType: TypeInfo.Promise } &&
-            types.Get(ExpressionUnwrapper.Unwrap(write.Object)) is not TypeInfo.Array { ElementType: TypeInfo.Promise })
+        var target = ExpressionUnwrapper.Unwrap(write.Object);
+        if (target is Expr.Super or Expr.Variable { Name.Lexeme: "globalThis" } ||
+            !IsArrayView(types.Get(write.Object)) && !IsArrayView(types.Get(target)))
             return false;
 
         return write.Value is Expr.Literal literal
             ? literal.Value is 0d
-            : types.Get(write.Value) is TypeInfo.NumberLiteral or TypeInfo.Primitive { Type: TokenType.TYPE_NUMBER } or TypeInfo.Any;
+            : CouldBeZero(types.Get(write.Value));
+
+        static bool CouldBeZero(TypeInfo? type) => type switch
+        {
+            TypeInfo.NumberLiteral or TypeInfo.Primitive { Type: TokenType.TYPE_NUMBER } or TypeInfo.Any => true,
+            TypeInfo.Union union => union.Types.Any(CouldBeZero),
+            TypeInfo.TypeParameter parameter => CouldBeZero(parameter.Constraint),
+            _ => false
+        };
     }
+
+    // A structural view exposing only length still aliases the whole array.
+    // Its computed key can replace push even when the annotation says "length".
+    // This is only a candidate filter. Direct operations guard the actual array.
+    internal static bool IsArrayView(TypeInfo? type) => type switch
+    {
+        TypeInfo.Array or TypeInfo.Tuple or TypeInfo.Any or TypeInfo.Unknown or TypeInfo.Object => true,
+        TypeInfo.Record record => record.Fields.ContainsKey("length") || record.Fields.Keys.Any(IsArrayMutatorName),
+        TypeInfo.Interface itf => itf.GetAllMembers().Any(m => m.Key == "length" || IsArrayMutatorName(m.Key)),
+        TypeInfo.TypeParameter parameter => parameter.Constraint == null || IsArrayView(parameter.Constraint),
+        TypeInfo.Intersection intersection => intersection.Types.Any(IsArrayView),
+        TypeInfo.Union union => union.Types.Any(IsArrayView),
+        _ => false
+    };
 
     private bool CouldTargetArray(Expr expr)
     {
@@ -2715,7 +2784,7 @@ public sealed partial class RuntimeFeatureDetector
         {
             // An object alias can be asserted back to an array. Keep the
             // evidence from either side of a cast when checking method writes.
-            if (_typeMap?.Get(expr) is TypeInfo.Array) return true;
+            if (_typeMap?.Get(expr) is { } type && IsArrayView(type)) return true;
             switch (expr)
             {
                 case Expr.Grouping grouping:
@@ -2735,18 +2804,7 @@ public sealed partial class RuntimeFeatureDetector
             break;
         }
 
-        return CouldBeArray(_typeMap?.Get(expr));
-
-        static bool CouldBeArray(TypeInfo? type) => type switch
-        {
-            null or TypeInfo.Array or TypeInfo.Tuple or TypeInfo.Any or TypeInfo.Unknown or TypeInfo.Object => true,
-            // An array can be viewed structurally through just its methods.
-            TypeInfo.Record record => record.Fields.Keys.Any(IsArrayMutatorName),
-            TypeInfo.Interface itf => itf.GetAllMembers().Any(member => IsArrayMutatorName(member.Key)),
-            TypeInfo.Intersection intersection => intersection.Types.Any(CouldBeArray),
-            TypeInfo.Union union => union.Types.Any(CouldBeArray),
-            _ => false
-        };
+        return _typeMap?.Get(expr) is null;
     }
 
     private void MarkStableDiscardedArrayPushLiteral(Expr expression)

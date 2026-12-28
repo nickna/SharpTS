@@ -824,8 +824,10 @@ public partial class ILEmitter
             topLevelField = null;
         }
 
-        // Special case: string concatenation with +=
-        if (ca.Operator.Type == TokenType.PLUS_EQUAL && IsStringExpression(ca.Value))
+        // A dynamic left operand may be a Promise. The generic += below
+        // evaluates the RHS before either default-hint conversion.
+        if (ca.Operator.Type == TokenType.PLUS_EQUAL && IsStringExpression(ca.Value)
+            && (_ctx.Runtime!.Promise is null || local?.LocalType == _ctx.Types.String || topLevelField?.FieldType == _ctx.Types.String))
         {
             // Load current value, StringifyCoerce'd: JS-compatible conversion
             // (null → "null", undefined → "undefined") that throws TypeError
@@ -4082,25 +4084,25 @@ public partial class ILEmitter
             return;
         }
 
-        // Emit each part and call Stringify for JS-compatible string conversion
         foreach (var part in parts)
-        {
-            // String literals can be emitted directly
-            if (part is Expr.Literal { Value: string s })
-            {
-                IL.Emit(OpCodes.Ldstr, s);
-            }
-            else
-            {
-                EmitExpression(part);
-                EmitBoxIfNeeded(part);
-                // StringifyCoerce: `+` concat is an implicit ToString coercion —
-                // Symbol operands throw TypeError (ECMA-262 §7.1.17).
-                IL.Emit(OpCodes.Call, _ctx.Runtime!.StringCoercion.StringifyCoerce);
-            }
-        }
+            EmitStringConcatPart(part);
 
         IL.Emit(OpCodes.Call, concatMethod);
+    }
+
+    private void EmitStringConcatPart(Expr part)
+    {
+        if (part is Expr.Literal { Value: string s })
+        {
+            IL.Emit(OpCodes.Ldstr, s);
+            return;
+        }
+        EmitExpression(part);
+        EmitBoxIfNeeded(part);
+        // A known string result doesn't change the + operator's hint.
+        if (part is not (Expr.Literal or Expr.TemplateLiteral))
+            IL.Emit(OpCodes.Call, _ctx.Runtime!.Operators.AddPrimitive);
+        IL.Emit(OpCodes.Call, _ctx.Runtime!.StringCoercion.StringifyCoerce);
     }
 
     /// <summary>
@@ -4118,18 +4120,7 @@ public partial class ILEmitter
             IL.Emit(OpCodes.Dup);           // Duplicate array reference
             IL.Emit(OpCodes.Ldc_I4, i);     // Index
 
-            // String literals can be emitted directly
-            if (parts[i] is Expr.Literal { Value: string s })
-            {
-                IL.Emit(OpCodes.Ldstr, s);
-            }
-            else
-            {
-                EmitExpression(parts[i]);       // Value
-                EmitBoxIfNeeded(parts[i]);
-                // StringifyCoerce: throws TypeError for Symbol operands (§7.1.17).
-                IL.Emit(OpCodes.Call, _ctx.Runtime!.StringCoercion.StringifyCoerce);
-            }
+            EmitStringConcatPart(parts[i]);
 
             IL.Emit(OpCodes.Stelem_Ref);    // Store in array
         }

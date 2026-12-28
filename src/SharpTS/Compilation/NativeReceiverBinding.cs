@@ -39,6 +39,7 @@ internal sealed class NativeReceiverBinding
         // Most specific first: these are queried, not assumed to lack fields.
         _roots = [typeof(System.Net.Sockets.SocketException), typeof(Exception), typeof(Enum), typeof(ValueType), typeof(Attribute),
             typeof(List<object>), typeof(Dictionary<string, object>), typeof(Dictionary<object, object>),
+            typeof(Dictionary<uint, object>), // $SparseElements
             typeof(HashSet<object>), typeof(WeakReference<object>), typeof(SynchronizationContext), types.Object];
     }
 

@@ -131,6 +131,28 @@ public class EmittedPromiseRuntimeTests
     }
 
     [Fact]
+    public void InspectingEitherPromiseCarrierDoesNotStartRejectionTracking()
+    {
+        var emitted = EmitRuntime("console.log(Promise.resolve(1));");
+        using var bytes = new MemoryStream();
+        ((PersistedAssemblyBuilder)emitted.RuntimeClass.Type.Assembly).Save(bytes);
+        var assembly = Assembly.Load(bytes.ToArray());
+        var runtime = assembly.GetType("$Runtime")!;
+        var display = runtime.GetMethod("ConsoleDisplay")!.CreateDelegate<Func<object, string>>();
+        var trackers = runtime.GetField("_promiseRejectionTrackers", BindingFlags.NonPublic | BindingFlags.Static)!;
+        var source = new TaskCompletionSource<object>();
+        var wrapper = Activator.CreateInstance(assembly.GetType("$Promise")!, source.Task)!;
+
+        Assert.Equal("Promise { <pending> }", display(source.Task));
+        Assert.Equal("Promise { <pending> }", display(wrapper));
+        Assert.Null(trackers.GetValue(null));
+        source.SetResult(42d);
+        Assert.Equal("Promise { 42 }", display(wrapper));
+        Assert.Equal("Promise { 42 }", display(source.Task));
+        Assert.Null(trackers.GetValue(null));
+    }
+
+    [Fact]
     public void FulfilledPromisesDoNotCreateRejectionTrackers()
     {
         var emitted = EmitRuntime("Promise.resolve(1);");

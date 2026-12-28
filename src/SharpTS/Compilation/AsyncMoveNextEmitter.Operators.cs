@@ -13,49 +13,6 @@ public partial class AsyncMoveNextEmitter
             () => EmitExpression(nc.Right));
     }
 
-    protected override void EmitTemplateLiteral(Expr.TemplateLiteral tl)
-    {
-        // TemplateLiteral has Strings (literal parts) and Expressions (interpolated parts)
-        // Structure: strings[0] + expressions[0] + strings[1] + expressions[1] + ... + strings[n]
-        if (tl.Strings.Count == 0 && tl.Expressions.Count == 0)
-        {
-            _il.Emit(OpCodes.Ldstr, "");
-            SetStackType(StackType.String);
-            return;
-        }
-
-        // In async context, expressions may contain await which clears the stack.
-        // Phase 1: Evaluate all expressions to temps first (awaits happen here)
-        var exprTemps = new List<LocalBuilder>();
-        for (int i = 0; i < tl.Expressions.Count; i++)
-        {
-            // SpillBoxed registers each temp so an await in a later interpolation persists
-            // the earlier ones across the suspension (#400).
-            exprTemps.Add(SpillBoxed(tl.Expressions[i]));
-        }
-
-        // Phase 2: Build string from temps (no awaits, stack safe)
-        _il.Emit(OpCodes.Ldstr, tl.Strings[0]);
-
-        for (int i = 0; i < exprTemps.Count; i++)
-        {
-            // Load expression value from temp and convert to string.
-            // StringifyCoerce: interpolation is an implicit ToString coercion —
-            // Symbol parts throw TypeError (ECMA-262 §7.1.17).
-            _il.Emit(OpCodes.Ldloc, exprTemps[i]);
-            _il.Emit(OpCodes.Call, _ctx!.Runtime!.StringCoercion.StringifyCoerce);
-            _il.Emit(OpCodes.Call, Types.StringConcat2);
-
-            // Emit next string part
-            if (i + 1 < tl.Strings.Count)
-            {
-                _il.Emit(OpCodes.Ldstr, tl.Strings[i + 1]);
-                _il.Emit(OpCodes.Call, Types.StringConcat2);
-            }
-        }
-        _helpers.StackType = StackType.String;
-    }
-
     protected override void EmitTaggedTemplateLiteral(Expr.TaggedTemplateLiteral ttl)
         => base.EmitTaggedTemplateLiteral(ttl);
 

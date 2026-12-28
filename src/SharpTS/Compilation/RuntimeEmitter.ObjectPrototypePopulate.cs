@@ -18,7 +18,8 @@ public partial class RuntimeEmitter
         MethodInfo TypeOf,
         EmittedErrorRuntime Errors,
         Type UndefinedType,
-        FieldInfo UndefinedInstance
+        FieldInfo UndefinedInstance,
+        FieldInfo? TaskMetadataFlag
     );
 
     private void DefineObjectPrototypePopulateShell(TypeBuilder typeBuilder, EmittedObjectPrototypeRuntime objectPrototypes)

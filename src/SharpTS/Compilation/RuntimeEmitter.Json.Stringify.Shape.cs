@@ -551,7 +551,8 @@ public partial class RuntimeEmitter
                 _types.Int32,
                 _types.Boolean,
                 _types.Boolean,
-                _types.Boolean
+                _types.Boolean,
+                JsonPathType.MakeByRefType()
             ]);
         method.SetImplementationFlags(MethodImplAttributes.AggressiveOptimization);
         json.AppendShapedValue = method;
@@ -573,7 +574,8 @@ public partial class RuntimeEmitter
                             _types.StringBuilder,
                             exactType,
                             _types.ObjectArray,
-                            _types.Int32
+                            _types.Int32,
+                            JsonPathType.MakeByRefType()
                         ]),
                     ArrayMethod: typeBuilder.DefineMethod(
                         $"AppendJsonTypedScalarRecordArray{ordinal}",
@@ -583,7 +585,8 @@ public partial class RuntimeEmitter
                             _types.StringBuilder,
                             _types.ListOfObject,
                             _types.ObjectArray,
-                            _types.Int32
+                            _types.Int32,
+                            JsonPathType.MakeByRefType()
                         ]));
             })
             .ToArray();
@@ -649,6 +652,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldarg, 6);
         il.Emit(OpCodes.Ldarg, 7);
         il.Emit(OpCodes.Ldarg, 8);
+        il.Emit(OpCodes.Ldarg, 9);
         il.Emit(OpCodes.Call, appendValue);
         il.Emit(OpCodes.Ret);
 
@@ -717,6 +721,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Call, _types.GetMethod(
             _types.String, "op_Equality", [_types.String, _types.String])!);
         il.Emit(OpCodes.Stloc, closedLocal);
+        EmitOpenContainerCheck();
         var arrayGuarded = il.DefineLabel();
         il.Emit(OpCodes.Ldloc, closedLocal);
         il.Emit(OpCodes.Brfalse, arrayGuarded);
@@ -775,6 +780,7 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Ldloc, listLocal);
             il.Emit(OpCodes.Ldloc, childShapeLocal);
             il.Emit(OpCodes.Ldarg_3);
+            il.Emit(OpCodes.Ldarg, 9);
             il.Emit(OpCodes.Call, appender.ArrayMethod);
             il.Emit(OpCodes.Brfalse, invalidShape);
             EmitTrueReturn(il);
@@ -816,6 +822,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldc_I4_1);
         il.Emit(OpCodes.Ldc_I4_0);
         il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Ldarg, 9);
         il.Emit(OpCodes.Call, method);
         il.Emit(OpCodes.Brtrue, arrayAppended);
         il.Emit(OpCodes.Ldloc, closedLocal);
@@ -837,6 +844,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Call, _types.GetMethod(
             _types.String, "op_Equality", [_types.String, _types.String])!);
         il.Emit(OpCodes.Stloc, closedLocal);
+        EmitOpenContainerCheck();
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Isinst, inputs.JsonScalarRecordType);
         il.Emit(OpCodes.Stloc, scalarLocal);
@@ -874,6 +882,7 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Ldloc, exactLocal);
             il.Emit(OpCodes.Ldloc, shapeLocal);
             il.Emit(OpCodes.Ldarg_3);
+            il.Emit(OpCodes.Ldarg, 9);
             il.Emit(OpCodes.Call, appender.Method);
             il.Emit(OpCodes.Ret);
             il.MarkLabel(nextAppender);
@@ -995,6 +1004,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldloc, firstLocal);
         il.Emit(OpCodes.Ldc_I4_0);
         il.Emit(OpCodes.Ceq);
+        il.Emit(OpCodes.Ldarg, 9);
         il.Emit(OpCodes.Call, method);
         il.Emit(OpCodes.Brfalse, objectOmitted);
         il.Emit(OpCodes.Ldc_I4_0);
@@ -1026,6 +1036,20 @@ public partial class RuntimeEmitter
                 appender.Fingerprint, appender.Method, appender.ArrayMethod);
         }
         return method;
+
+        // Only open shapes can reach a generic child. Keep its shaped
+        // ancestors in the same path as the ordinary compact writer.
+        void EmitOpenContainerCheck()
+        {
+            var closed = il.DefineLabel();
+            il.Emit(OpCodes.Ldloc, closedLocal);
+            il.Emit(OpCodes.Brtrue, closed);
+            il.Emit(OpCodes.Ldarg, 9);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Ldarg_3);
+            il.Emit(OpCodes.Call, json.EnterValue);
+            il.MarkLabel(closed);
+        }
 
         void EmitTypedRecordAppender(
             string fingerprint,
@@ -1094,6 +1118,7 @@ public partial class RuntimeEmitter
                         appenderIl.Emit(OpCodes.Ldc_I4_0);
                         appenderIl.Emit(OpCodes.Ldc_I4_0);
                         appenderIl.Emit(OpCodes.Ldc_I4_0);
+                        appenderIl.Emit(OpCodes.Ldarg, 4);
                         appenderIl.Emit(OpCodes.Call, method);
                         appenderIl.Emit(OpCodes.Brtrue, appended);
                         appenderIl.Emit(OpCodes.Ldc_I4_0);
@@ -1183,6 +1208,7 @@ public partial class RuntimeEmitter
             appenderIl.Emit(OpCodes.Ldarg_3);
             appenderIl.Emit(OpCodes.Ldc_I4_1);
             appenderIl.Emit(OpCodes.Add);
+            appenderIl.Emit(OpCodes.Ldarg, 4);
             appenderIl.Emit(OpCodes.Call, recordAppender);
             appenderIl.Emit(OpCodes.Brfalse, failed);
 
@@ -1368,6 +1394,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldc_I4_0);
         il.Emit(OpCodes.Ldc_I4_0);
         il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Ldloca, il.DeclareLocal(JsonPathType));
         il.Emit(OpCodes.Call, appendShaped);
         il.Emit(OpCodes.Brfalse, undefinedRoot);
         il.Emit(OpCodes.Ldloc, builderLocal);

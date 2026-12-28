@@ -327,6 +327,68 @@ public sealed class PromiseFieldAppendTests
     }
 
     [Fact]
+    public void DynamicAppendTargetObservesReplacedPushOnTheNextBatch()
+    {
+        const string source = """
+            const p = Promise.resolve(7);
+            class Holder { value: Promise<number> = p; }
+            const h = new Holder();
+            function read(append: (value: Promise<number>) => void, n: number) {
+                for (let i = 0; i < n; i++) append(h.value);
+            }
+            function exercise(alias: any, key: "length") {
+                const append = (value: Promise<number>) => { alias.push(value); };
+                alias[key] = 0;
+                read(append, 7);
+                console.log(alias.length, alias[0] === p, alias[6] === p);
+                function install(target: {length: number}, k: "length", value: any) { target[k] = value; }
+                let count = 0;
+                install(alias, "push" as any, function(item: Promise<number>) {
+                    if (item === p && this === alias) count++;
+                });
+                alias[key] = 0;
+                read(append, 7);
+                console.log(alias.length, count);
+            }
+            exercise([], "length");
+            """;
+        Assert.True(UsesBulkAppend(Compile(source), "read"));
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("7 true true\n0 7\n", TestHarness.RunCompiledStandalone(source));
+    }
+
+    [Fact]
+    public void ClassPrototypeDoesNotUseTheInstanceFieldDuringRefill()
+    {
+        const string source = """
+            const p = Promise.resolve(1);
+            const q = Promise.resolve(1);
+            class Holder { value: Promise<number> = p; }
+            function read(h: Holder, append: (value: Promise<number>) => void, n: number) {
+                for (let i = 0; i < n; i++) append(h.value);
+            }
+            function run(alias: any, key: "length") {
+                const append = (value: Promise<number>) => { alias.push(value); };
+                const proto = Holder.prototype;
+                alias[key] = 0;
+                read(proto, append, 5);
+                console.log(alias.length, alias[0] === undefined);
+                proto.value = q;
+                alias[key] = 0;
+                read(proto, append, 5);
+                console.log(alias.length, alias[0] === q);
+                alias[key] = 0;
+                read(new Holder(), append, 5);
+                console.log(alias.length, alias[0] === p, alias[4] === p);
+            }
+            run([], "length");
+            """;
+        Assert.True(UsesBulkAppend(Compile(source), "read"));
+        Assert.Empty(TestHarness.CompileAndVerifyOnly(source));
+        Assert.Equal("5 true\n5 true\n5 true true\n", TestHarness.RunCompiledStandalone(source));
+    }
+
+    [Fact]
     public void ComputedWriteDuringArgumentEvaluationOnlyAffectsTheNextLookup()
     {
         const string source = """

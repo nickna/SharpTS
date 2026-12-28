@@ -491,7 +491,7 @@ public sealed class ArrayEmitter : ITypeEmitterStrategy
         // #861 L2: when this result flows straight into a chained array call, skip the $Array wrap and
         // leave the bare List<object> on the stack for the next stage.
         if (!(leaveResultAsBareList && returnsNewArray))
-            EmitPostCallAdjust(il, ctx, receiverLocal, returnsReceiver, returnsNewArray);
+            EmitPostCallAdjust(il, ctx, receiverLocal, returnsReceiver, returnsNewArray, methodName == "map");
         return true;
     }
 
@@ -530,7 +530,8 @@ public sealed class ArrayEmitter : ITypeEmitterStrategy
     /// - For "return new array" methods: wrap the list in a fresh <c>$Array</c>.
     /// Called from per-case branches in <see cref="TryEmitMethodCall"/>.
     /// </summary>
-    private static void EmitPostCallAdjust(ILGenerator il, CompilationContext ctx, LocalBuilder receiverLocal, bool returnsReceiver, bool returnsNewArray)
+    private static void EmitPostCallAdjust(ILGenerator il, CompilationContext ctx, LocalBuilder receiverLocal,
+        bool returnsReceiver, bool returnsNewArray, bool isMap)
     {
         if (returnsReceiver)
         {
@@ -543,8 +544,19 @@ public sealed class ArrayEmitter : ITypeEmitterStrategy
 
         if (returnsNewArray)
         {
+            // Sparse map constructs a fresh $Array with a logical length and
+            // sparse entries. Copying just its inherited list loses both.
+            var wrapped = il.DefineLabel();
+            if (isMap)
+            {
+                il.Emit(OpCodes.Dup);
+                il.Emit(OpCodes.Isinst, ctx.Runtime!.ArrayStorage.Type);
+                il.Emit(OpCodes.Brtrue, wrapped);
+            }
             // Stack: [list]  → want: [new $Array(list)]
             il.Emit(OpCodes.Newobj, ctx.Runtime!.ArrayStorage.Ctor);
+            il.MarkLabel(wrapped);
+            if (isMap) il.Emit(OpCodes.Castclass, ctx.Runtime.ArrayStorage.Type);
         }
     }
 

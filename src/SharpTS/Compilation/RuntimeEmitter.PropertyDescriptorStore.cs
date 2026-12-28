@@ -12,7 +12,7 @@ public partial class RuntimeEmitter
 {
     private readonly record struct DescriptorKeyInputs(
         Type FunctionType, MethodInfo GetMethodInfo, FieldInfo PropertyIdentityField, MethodInfo ForgetConstructorKey,
-        FieldInfo? TaskMetadataFlag);
+        FieldInfo? TaskMetadataFlag, FieldInfo? PromiseFieldsFlag);
 
     /// <summary>
     /// Emits all property descriptor types: $FrozenSealedState, $PrototypeInfo,
@@ -949,6 +949,27 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ret);
     }
 
+    // Console inspection must check both carrier types and both stores.
+    // Keep this separate from the await guard so symbol storage on a wrapper
+    // never deoptimizes awaiting unrelated tasks.
+    private void EmitMarkPromiseFields(ILGenerator il, FieldInfo? flag)
+    {
+        if (flag == null) return;
+        var mark = il.DefineLabel();
+        var done = il.DefineLabel();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Isinst, _types.TaskOfObject);
+        il.Emit(OpCodes.Brtrue, mark);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Isinst, flag.DeclaringType!);
+        il.Emit(OpCodes.Brfalse, done);
+        il.MarkLabel(mark);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Volatile);
+        il.Emit(OpCodes.Stsfld, flag);
+        il.MarkLabel(done);
+    }
+
     // Await can skip both weak-table probes until the first write to a
     // Task. Never reset this flag, even when a property is later deleted.
     private void EmitMarkTaskMetadata(ILGenerator il, FieldInfo? flag)
@@ -1113,6 +1134,7 @@ public partial class RuntimeEmitter
         EmitNormalizePDSKey(il, keys, keyLocal);
 
         EmitMarkTaskMetadata(il, keys.TaskMetadataFlag);
+        EmitMarkPromiseFields(il, keys.PromiseFieldsFlag);
         // var descriptors = _descriptors.GetOrCreateValue(key);
         il.Emit(OpCodes.Ldsfld, descriptorsField);
         il.Emit(OpCodes.Ldloc, keyLocal);
@@ -1305,10 +1327,30 @@ public partial class RuntimeEmitter
         storage.HasIndexedOwnProperty = method;
 
         var il = method.GetILGenerator();
-        var returnFalse = il.DefineLabel();
+        var next = typeBuilder.DefineMethod("NextIndexedOwnProperty",
+            MethodAttributes.Assembly | MethodAttributes.Static, _types.Int64,
+            [_types.Object, _types.Int64, _types.Int64]);
+        storage.NextIndexedOwnProperty = next;
+
+        // The dense guard only needs to know whether the range is empty.
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldc_I8, 0L);
         il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Ble, returnFalse);
+        il.Emit(OpCodes.Conv_I8);
+        il.Emit(OpCodes.Call, next);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Conv_I8);
+        il.Emit(OpCodes.Clt);
+        il.Emit(OpCodes.Ret);
+
+        // Find the first possible indexed property in [start, end), or
+        // return end. A numeric-looking name may cause a harmless extra
+        // probe. Only the ordinary HasProperty/Get path runs guest code.
+        il = next.GetILGenerator();
+        var done = il.DefineLabel();
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Ldarg_2);
+        il.Emit(OpCodes.Bge, done);
 
         var tryParse = typeof(uint).GetMethod(
             nameof(uint.TryParse), [typeof(string), typeof(uint).MakeByRefType()])!;
@@ -1349,7 +1391,6 @@ public partial class RuntimeEmitter
 
         var descriptorLoop = il.DefineLabel();
         var descriptorDone = il.DefineLabel();
-        var descriptorNext = il.DefineLabel();
         il.MarkLabel(descriptorLoop);
         il.Emit(OpCodes.Ldloca, descriptorEnumerator);
         il.Emit(OpCodes.Call, descriptorMoveNext);
@@ -1360,20 +1401,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldloca, descriptorKvp);
         il.Emit(OpCodes.Call, descriptorKeyGetter);
         il.Emit(OpCodes.Stloc, descriptorKey);
-        il.Emit(OpCodes.Ldloc, descriptorKey);
-        il.Emit(OpCodes.Ldloca, parsedIndex);
-        il.Emit(OpCodes.Call, tryParse);
-        il.Emit(OpCodes.Brfalse, descriptorNext);
-        il.Emit(OpCodes.Ldloc, parsedIndex);
-        il.Emit(OpCodes.Conv_U8);
-        il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Conv_I8);
-        il.Emit(OpCodes.Bge, descriptorNext);
-        il.Emit(OpCodes.Ldloca, descriptorEnumerator);
-        il.Emit(OpCodes.Call, descriptorDispose);
-        il.Emit(OpCodes.Ldc_I4_1);
-        il.Emit(OpCodes.Ret);
-        il.MarkLabel(descriptorNext);
+        ConsiderKey(descriptorKey, descriptorLoop);
         il.Emit(OpCodes.Br, descriptorLoop);
         il.MarkLabel(descriptorDone);
         il.Emit(OpCodes.Ldloca, descriptorEnumerator);
@@ -1387,7 +1415,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Isinst, _types.DictionaryStringObject);
         il.Emit(OpCodes.Stloc, ordinaryDictionary);
         il.Emit(OpCodes.Ldloc, ordinaryDictionary);
-        il.Emit(OpCodes.Brfalse, returnFalse);
+        il.Emit(OpCodes.Brfalse, done);
 
         var ordinaryKvpType = _types.MakeGenericType(
             typeof(KeyValuePair<,>), _types.String, _types.Object);
@@ -1403,7 +1431,6 @@ public partial class RuntimeEmitter
 
         var ordinaryLoop = il.DefineLabel();
         var ordinaryDone = il.DefineLabel();
-        var ordinaryNext = il.DefineLabel();
         il.MarkLabel(ordinaryLoop);
         il.Emit(OpCodes.Ldloca, ordinaryEnumerator);
         il.Emit(OpCodes.Call, _types.GetMethod(
@@ -1416,30 +1443,35 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldloca, ordinaryKvp);
         il.Emit(OpCodes.Call, _types.GetProperty(ordinaryKvpType, "Key").GetGetMethod()!);
         il.Emit(OpCodes.Stloc, ordinaryKey);
-        il.Emit(OpCodes.Ldloc, ordinaryKey);
-        il.Emit(OpCodes.Ldloca, parsedIndex);
-        il.Emit(OpCodes.Call, tryParse);
-        il.Emit(OpCodes.Brfalse, ordinaryNext);
-        il.Emit(OpCodes.Ldloc, parsedIndex);
-        il.Emit(OpCodes.Conv_U8);
-        il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Conv_I8);
-        il.Emit(OpCodes.Bge, ordinaryNext);
-        il.Emit(OpCodes.Ldloca, ordinaryEnumerator);
-        il.Emit(OpCodes.Call, _types.GetMethod(
-            ordinaryEnumeratorType, "Dispose", Type.EmptyTypes));
-        il.Emit(OpCodes.Ldc_I4_1);
-        il.Emit(OpCodes.Ret);
-        il.MarkLabel(ordinaryNext);
+        ConsiderKey(ordinaryKey, ordinaryLoop);
         il.Emit(OpCodes.Br, ordinaryLoop);
         il.MarkLabel(ordinaryDone);
         il.Emit(OpCodes.Ldloca, ordinaryEnumerator);
         il.Emit(OpCodes.Call, _types.GetMethod(
             ordinaryEnumeratorType, "Dispose", Type.EmptyTypes));
 
-        il.MarkLabel(returnFalse);
-        il.Emit(OpCodes.Ldc_I4_0);
+        il.MarkLabel(done);
+        il.Emit(OpCodes.Ldarg_2);
         il.Emit(OpCodes.Ret);
+
+        void ConsiderKey(LocalBuilder key, Label skip)
+        {
+            il.Emit(OpCodes.Ldloc, key);
+            il.Emit(OpCodes.Ldloca, parsedIndex);
+            il.Emit(OpCodes.Call, tryParse);
+            il.Emit(OpCodes.Brfalse, skip);
+            il.Emit(OpCodes.Ldloc, parsedIndex);
+            il.Emit(OpCodes.Conv_U8);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Blt, skip);
+            il.Emit(OpCodes.Ldloc, parsedIndex);
+            il.Emit(OpCodes.Conv_U8);
+            il.Emit(OpCodes.Ldarg_2);
+            il.Emit(OpCodes.Bge, skip);
+            il.Emit(OpCodes.Ldloc, parsedIndex);
+            il.Emit(OpCodes.Conv_U8);
+            il.Emit(OpCodes.Starg_S, (byte)2);
+        }
     }
 
     /// <summary>

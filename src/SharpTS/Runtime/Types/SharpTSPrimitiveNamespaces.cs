@@ -121,6 +121,7 @@ public class SharpTSStringNamespace : ISharpTSCallable, ISharpTSPrimitiveConstru
         // ("42"), NOT the "42n" debug form used by console.log / util.inspect.
         if (arg is SharpTSBigInt bi) return bi.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
         if (arg is SharpTSArray) return interpreter.ToStringForStringCall(arg);
+        if (arg is SharpTSPromise) return interpreter.ToStringForBuiltInArgument(arg);
         // A boxed wrapper / plain object goes through ToString = ToPrimitive
         // (string hint) then stringify, honoring an own toString override and
         // unwrapping a bare wrapper to its primitive (#574). A raw Symbol is

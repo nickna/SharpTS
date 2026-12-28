@@ -24,6 +24,7 @@ public partial class RuntimeEmitter
         EmittedStringCoercionRuntime StringCoercion,
         TypeBuilder TSFunctionType,
         MethodBuilder TSObjectMergeEnumerable,
+        EmittedPromiseRuntime? Promise,
         Type? TSRegExpType,
         TypeBuilder TSSymbolType,
         ConstructorBuilder TSTypeErrorCtor,
@@ -185,7 +186,8 @@ public partial class RuntimeEmitter
                 _types.Int32,         // array index
                 _types.Boolean,       // key is array index
                 _types.Boolean,       // emit object-property prefix
-                _types.Boolean        // prefix needs comma
+                _types.Boolean,       // prefix needs comma
+                JsonPathType.MakeByRefType()
             ]);
         json.AppendValue = method;
 
@@ -200,7 +202,7 @@ public partial class RuntimeEmitter
         var arrayLabel = il.DefineLabel();
         var objectLabel = il.DefineLabel();
         var classLabel = il.DefineLabel();
-        var regexpLabel = il.DefineLabel();
+        var emptyObjectLabel = il.DefineLabel();
         var falseLabel = il.DefineLabel();
         var dispatchLabel = il.DefineLabel();
 
@@ -221,8 +223,6 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldloc, valueLocal);
         il.Emit(OpCodes.Isinst, inputs.UndefinedType);
         il.Emit(OpCodes.Brtrue, falseLabel);
-        il.Emit(OpCodes.Ldloc, valueLocal);
-        il.Emit(OpCodes.Brfalse, dispatchLabel);
 
         EmitToJsonCheck(
             il,
@@ -237,7 +237,8 @@ public partial class RuntimeEmitter
             ),
             keyArgIndex: 3,
             keyIndexArgIndex: 4,
-            keyIsIndexArgIndex: 5
+            keyIsIndexArgIndex: 5,
+            append: (dispatchLabel, inputs.Promise, emptyObjectLabel)
         );
 
         il.Emit(OpCodes.Ldloc, valueLocal);
@@ -266,6 +267,21 @@ public partial class RuntimeEmitter
                 inputs.StringCoercion
             )
         );
+        // Check the value returned by toJSON before enumerating any keys or
+        // materializing a proxy into a fresh dictionary.
+        il.Emit(OpCodes.Ldarg, 8);
+        il.Emit(OpCodes.Ldloc, valueLocal);
+        il.Emit(OpCodes.Ldarg_2);
+        il.Emit(OpCodes.Call, json.EnterValue);
+
+        // Ordinary containers cannot be BigInts or proxies. After unboxing,
+        // avoid reflecting on their runtime type names at every nesting level.
+        il.Emit(OpCodes.Ldloc, valueLocal);
+        il.Emit(OpCodes.Isinst, _types.DictionaryStringObject);
+        il.Emit(OpCodes.Brtrue, dispatchLabel);
+        il.Emit(OpCodes.Ldloc, valueLocal);
+        il.Emit(OpCodes.Isinst, _types.ListOfObject);
+        il.Emit(OpCodes.Brtrue, dispatchLabel);
         EmitBigIntCheck(il, valueLocal, new BigIntCheckInputs(inputs.CreateException, inputs.TSTypeErrorCtor));
 
         var notProxy = il.DefineLabel();
@@ -309,11 +325,10 @@ public partial class RuntimeEmitter
         {
             il.Emit(OpCodes.Ldloc, valueLocal);
             il.Emit(OpCodes.Isinst, inputs.TSRegExpType);
-            il.Emit(OpCodes.Brtrue, regexpLabel);
+            il.Emit(OpCodes.Brtrue, emptyObjectLabel);
         }
-        il.Emit(OpCodes.Ldloc, valueLocal);
-        il.Emit(OpCodes.Isinst, inputs.IHasFieldsInterface);
-        il.Emit(OpCodes.Brtrue, classLabel);
+        EmitJsonObjectCheck(il, valueLocal, classLabel, inputs.IHasFieldsInterface, inputs.Promise,
+            (inputs.DescriptorStorage.HasPropertyDescriptors, emptyObjectLabel));
         il.Emit(OpCodes.Br, nullLabel);
 
         il.MarkLabel(rawJsonLabel);
@@ -379,7 +394,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Stloc, allowPooledKeysLocal);
         il.Emit(OpCodes.Br, objectLabel);
 
-        il.MarkLabel(regexpLabel);
+        il.MarkLabel(emptyObjectLabel);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldstr, "{}");
         EmitStringBuilderAppendString(il);
@@ -479,6 +494,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldc_I4_1);
         il.Emit(OpCodes.Ldc_I4_0);
         il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Ldarg, 8);
         il.Emit(OpCodes.Call, appendValue);
         il.Emit(OpCodes.Brtrue, appended);
         EmitAppendNullLiteral(il);
@@ -599,6 +615,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldloc, firstLocal);
         il.Emit(OpCodes.Ldc_I4_0);
         il.Emit(OpCodes.Ceq);
+        il.Emit(OpCodes.Ldarg, 8);
         il.Emit(OpCodes.Call, appendValue);
         il.Emit(OpCodes.Brfalse, omitted);
         il.Emit(OpCodes.Ldc_I4_0);

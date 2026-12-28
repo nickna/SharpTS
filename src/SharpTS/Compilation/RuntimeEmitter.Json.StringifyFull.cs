@@ -27,6 +27,7 @@ public partial class RuntimeEmitter
         MethodBuilder TSFunctionInvokeWithThis,
         TypeBuilder TSFunctionType,
         MethodBuilder TSObjectMergeEnumerable,
+        EmittedPromiseRuntime? Promise,
         Type? TSRegExpType,
         TypeBuilder TSSymbolType,
         ConstructorBuilder TSTypeErrorCtor,
@@ -62,6 +63,7 @@ public partial class RuntimeEmitter
         MethodBuilder TSFunctionInvokeWithThis,
         TypeBuilder TSFunctionType,
         MethodBuilder TSObjectMergeEnumerable,
+        EmittedPromiseRuntime? Promise,
         Type? TSRegExpType,
         TypeBuilder TSSymbolType,
         ConstructorBuilder TSTypeErrorCtor,
@@ -147,6 +149,7 @@ public partial class RuntimeEmitter
                 inputs.TSFunctionInvokeWithThis,
                 inputs.TSFunctionType,
                 inputs.TSObjectMergeEnumerable,
+                inputs.Promise,
                 inputs.TSRegExpType,
                 inputs.TSSymbolType,
                 inputs.TSTypeErrorCtor,
@@ -431,6 +434,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldloc, indentStrLocal);      // indentStr
         il.Emit(OpCodes.Ldc_I4_0);                   // depth = 0
         il.Emit(OpCodes.Ldstr, "");                  // key = ""
+        il.Emit(OpCodes.Ldloca, il.DeclareLocal(JsonPathType));
         il.Emit(OpCodes.Call, stringifyFullHelper);
         il.Emit(OpCodes.Stloc, resultLocalRoot);
         il.Emit(OpCodes.Ldloc, resultLocalRoot);
@@ -573,8 +577,7 @@ public partial class RuntimeEmitter
 
     /// <summary>
     /// Emits the StringifyValueFull helper method for recursive JSON stringification with full options.
-    /// Signature: StringifyValueFull(object? value, object? replacer, HashSet&lt;string&gt;? allowedKeys, string indentStr, int depth, string key) -> string?
-    /// The trailing key is the property name passed to toJSON / replacer per ECMA-262 25.5.2.3
+    /// The key is the property name passed to toJSON / replacer per ECMA-262 25.5.2.3
     /// (array recursion passes ToString(index); object recursion passes the property name).
     /// </summary>
     private MethodBuilder EmitStringifyValueFullHelper(TypeBuilder typeBuilder, EmittedJsonImplementation json, StringifyValueFullHelperInputs inputs)
@@ -583,8 +586,8 @@ public partial class RuntimeEmitter
             "StringifyValueFull",
             MethodAttributes.Private | MethodAttributes.Static,
             _types.String,
-            [_types.Object, _types.Object, _types.ListOfString, _types.String, _types.Int32, _types.String]
-            // value, replacer, allowedKeys, indentStr, depth, key
+            [_types.Object, _types.Object, _types.ListOfString, _types.String, _types.Int32, _types.String, JsonPathType.MakeByRefType()]
+            // value, replacer, allowedKeys, indentStr, depth, key, path
         );
 
         var il = method.GetILGenerator();
@@ -599,9 +602,7 @@ public partial class RuntimeEmitter
         var dictLabel = il.DefineLabel();
         var classInstanceLabel = il.DefineLabel();
 
-        // Depth cap — recursive cycles (`a.self = a`) would otherwise recurse
-        // unbounded and stack-overflow. ECMA-262 requires TypeError; the cap
-        // is sized well above any legitimate nesting (512). Arg 4 = depth.
+        // Separate stack guard for excessively deep acyclic inputs.
         var depthOkLabel = il.DefineLabel();
         il.Emit(OpCodes.Ldarg, 4);
         il.Emit(OpCodes.Ldc_I4, 512);
@@ -668,6 +669,11 @@ public partial class RuntimeEmitter
         // boxed BigInt result, then perform step 10's mandatory rejection.
         EmitBigIntCheck(il, valueLocal, new BigIntCheckInputs(inputs.CreateException, inputs.TSTypeErrorCtor));
 
+        il.Emit(OpCodes.Ldarg, 6);
+        il.Emit(OpCodes.Ldloc, valueLocal);
+        il.Emit(OpCodes.Ldarg, 4);
+        il.Emit(OpCodes.Call, json.EnterValue);
+
         // Proxy materialization (#92): if value is SharpTSProxy, dispatch its
         // [[OwnPropertyKeys]] / [[Get]] traps and substitute a Dictionary so the
         // existing dict path serializes the proxied view. A revoked proxy throws
@@ -719,13 +725,7 @@ public partial class RuntimeEmitter
             il.MarkLabel(notRegExpLabel);
         }
 
-        // Check for emitted $Object instance
-        EmitIsClassInstanceCheck(
-            il,
-            valueLocal,
-            classInstanceLabel,
-            new IsClassInstanceCheckInputs(inputs.IHasFieldsInterface)
-        );
+        EmitJsonObjectCheck(il, valueLocal, classInstanceLabel, inputs.IHasFieldsInterface, inputs.Promise);
 
         // Default: return "null"
         il.MarkLabel(nullLabel);
@@ -969,6 +969,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldc_I4_1);
         il.Emit(OpCodes.Add);
         il.Emit(OpCodes.Ldloc, elemKeyLocal);
+        il.Emit(OpCodes.Ldarg, 6);
         il.Emit(OpCodes.Call, stringifyMethod);
         il.Emit(OpCodes.Stloc, strResultLocal);
 
@@ -1452,6 +1453,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldc_I4_1);
         il.Emit(OpCodes.Add);
         il.Emit(OpCodes.Ldloc, keyLocal);
+        il.Emit(OpCodes.Ldarg, 6);
         il.Emit(OpCodes.Call, stringifyMethod);
         il.Emit(OpCodes.Stloc, strResultLocal);
 
@@ -1506,6 +1508,16 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Br, loopStart);
 
         il.MarkLabel(loopEnd);
+
+        // Empty objects, including those with only omitted properties, have
+        // no internal whitespace even when a gap was requested.
+        var nonempty = il.DefineLabel();
+        il.Emit(OpCodes.Ldloc, firstLocal);
+        il.Emit(OpCodes.Brfalse, nonempty);
+        il.Emit(OpCodes.Ldstr, "{}");
+        il.Emit(OpCodes.Stloc, returnValueLocal);
+        il.Emit(OpCodes.Leave, cleanupDone);
+        il.MarkLabel(nonempty);
 
         // sb.Append(close);
         il.Emit(OpCodes.Ldloc, sbLocal);

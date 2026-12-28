@@ -17,6 +17,8 @@ public partial class RuntimeEmitter
     // Construction metadata lives only while this $Array type is emitted.
     private sealed record ArrayConstruction(
         Type SparseType,
+        ConstructorBuilder SparseConstructor,
+        FieldBuilder SparseIndices,
         ArrayCollectionMethods Methods,
         FieldBuilder Sparse,
         FieldBuilder Length,
@@ -87,7 +89,15 @@ public partial class RuntimeEmitter
         runtime.ArrayStorage.Type = typeBuilder;
 
         // Sparse-aware fields. Dense boxed elements live in the inherited List.
-        var sparseField = typeBuilder.DefineField("_sparse", sparseType, FieldAttributes.Private);
+        // Keep the optional sorted index on the sparse tail. Dense arrays
+        // pay no additional per-instance storage for sparse enumeration.
+        var tail = EmitTypeDefinitions.DefineType(moduleBuilder, "$SparseElements",
+            TypeAttributes.NotPublic | TypeAttributes.Sealed, sparseType);
+        var tailCtor = tail.DefineDefaultConstructor(MethodAttributes.Public);
+        var indices = tail.DefineField("Indices", _types.MakeGenericType(_types.ListOpen, _types.UInt32),
+            FieldAttributes.Assembly);
+        tail.CreateType();
+        var sparseField = typeBuilder.DefineField("_sparse", tail, FieldAttributes.Private);
         var lengthField = typeBuilder.DefineField("_length", _types.Int64, FieldAttributes.Private);
         var isFrozenField = typeBuilder.DefineField("_isFrozen", _types.Boolean, FieldAttributes.Private);
         var isSealedField = typeBuilder.DefineField("_isSealed", _types.Boolean, FieldAttributes.Private);
@@ -101,7 +111,7 @@ public partial class RuntimeEmitter
         var numCountField = typeBuilder.DefineField("_numCount", _types.Int32, FieldAttributes.Private);
         var isNumericField = typeBuilder.DefineField("_isNumeric", _types.Boolean, FieldAttributes.Private);
         var construction = new ArrayConstruction(
-            sparseType, methods, sparseField, lengthField, isFrozenField, isSealedField,
+            sparseType, tailCtor, indices, methods, sparseField, lengthField, isFrozenField, isSealedField,
             nonExtensibleField, numStoreField, numCountField, isNumericField);
 
         // Define the deopt method up front (body emitted in
@@ -136,6 +146,10 @@ public partial class RuntimeEmitter
         var getCore = EmitTSArrayGetCore(construction, typeBuilder, runtime.ArrayStorage);
         var setCore = EmitTSArraySetCore(construction, typeBuilder, runtime);
         var setCoreWithExtend = EmitTSArraySetCoreWithExtend(construction, typeBuilder, runtime, setCore);
+        // Computed resets through erased array views can occur even without
+        // a Promise runtime. Guarded Promise appends also use the invalidator.
+        if (_features.UsesPropertyWrites || _features.UsesPromise)
+            EmitTSArrayBoxedWrites(construction, typeBuilder, runtime.ArrayStorage, syncLength, setCoreWithExtend);
         _ = materializeDense;  // reserved for M5 mutator emitters
 
         EmitTSArrayLongLengthProperty(construction, typeBuilder, runtime.ArrayStorage, syncLength);
@@ -157,6 +171,8 @@ public partial class RuntimeEmitter
         EmitTSArraySet(construction, typeBuilder, runtime.ArrayStorage);
 
         EmitTSArrayHasIndex(construction, typeBuilder, runtime.ArrayStorage, syncLength);
+        EmitNonListLength(construction, typeBuilder, runtime.ArrayStorage);
+        EmitNextPresentIndex(construction, typeBuilder, runtime.ArrayStorage);
         EmitTSArrayGetRaw(construction, typeBuilder, runtime, getCore, syncLength);
         EmitTSArrayGetLong(construction, typeBuilder, runtime, getCore, syncLength);
         EmitTSArraySetLong(construction, typeBuilder, runtime, setCoreWithExtend, syncLength);
@@ -1750,6 +1766,43 @@ public partial class RuntimeEmitter
     // Long-indexed / sparse-aware API — mirrors SharpTSArray semantics.
     // -----------------------------------------------------------------------
 
+    // The caller checks the exact boxed representation and rules out integrity
+    // and descriptor changes. Only ordinary indexed writes may bypass lookup.
+    private void EmitTSArrayBoxedWrites(ArrayConstruction construction, TypeBuilder typeBuilder,
+        EmittedArrayStorageRuntime storage, MethodBuilder syncLength, MethodBuilder setCoreWithExtend)
+    {
+        const MethodAttributes attributes = MethodAttributes.Assembly | MethodAttributes.HideBySig;
+        var invalidated = typeBuilder.DefineField("_mayHaveCustomProperties",
+            _types.Boolean, FieldAttributes.Assembly | FieldAttributes.Static);
+        var clear = typeBuilder.DefineMethod("ClearBoxedElements", attributes,
+            _types.Void, Type.EmptyTypes);
+        var il = clear.GetILGenerator();
+        // A zero length discards the entire sparse tail. Dropping the dictionary
+        // also restores Count-based length tracking for subsequent dense pushes.
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Call, _types.GetMethodNoParams(_types.ListOfObject, "Clear"));
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldnull);
+        il.Emit(OpCodes.Stfld, construction.Sparse);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Conv_I8);
+        il.Emit(OpCodes.Stfld, construction.Length);
+        il.Emit(OpCodes.Ret);
+
+        var set = typeBuilder.DefineMethod("SetBoxedElement", attributes,
+            _types.Void, [_types.Int64, _types.Object]);
+        storage.BoxedWrites = new(invalidated, clear, set);
+        il = set.GetILGenerator();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Call, syncLength);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Ldarg_2);
+        il.Emit(OpCodes.Call, setCoreWithExtend);
+        il.Emit(OpCodes.Ret);
+    }
+
     /// <summary>
     /// <c>private void SyncLength()</c> — reconciles <c>_length</c> with the
     /// inherited <c>List&lt;T&gt;.Count</c> whenever the array is purely dense.
@@ -2141,7 +2194,7 @@ public partial class RuntimeEmitter
         // _sparse = new Dictionary<uint,object?> { [(uint)index] = value };
         // _length = index + 1;
         il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Newobj, _types.GetConstructor(construction.SparseType, Type.EmptyTypes)!);
+        il.Emit(OpCodes.Newobj, construction.SparseConstructor);
         il.Emit(OpCodes.Stfld, construction.Sparse);
 
         il.Emit(OpCodes.Ldarg_0);
@@ -2804,6 +2857,7 @@ public partial class RuntimeEmitter
         // _sparse.Remove(key);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldfld, construction.Sparse);
+        EmitInvalidateSparseIndices(il, construction);
         il.Emit(OpCodes.Ldloc, keyLocal);
         il.Emit(OpCodes.Callvirt, construction.Methods.SparseRemove);
         il.Emit(OpCodes.Pop);
@@ -2939,7 +2993,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Brtrue, hasSparseLabel);
 
         il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Newobj, _types.GetConstructor(construction.SparseType, Type.EmptyTypes)!);
+        il.Emit(OpCodes.Newobj, construction.SparseConstructor);
         il.Emit(OpCodes.Stfld, construction.Sparse);
 
         il.MarkLabel(hasSparseLabel);
@@ -3052,6 +3106,7 @@ public partial class RuntimeEmitter
 
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldfld, construction.Sparse);
+        EmitInvalidateSparseIndices(il, construction);
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Conv_U4);
         il.Emit(OpCodes.Callvirt, construction.Methods.SparseRemove);

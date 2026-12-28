@@ -10,6 +10,22 @@ namespace SharpTS.Tests.RuntimeTests;
 public class PrototypeOverlayCharacterizationTests
 {
     [Fact]
+    public void PromisePrototype_PartialDefinitionsPreserveIntrinsicMethodFlags()
+    {
+        const string source = """
+            const proto: any = Promise.prototype;
+            for (const key of ["then", "catch", "finally"]) {
+                const method = proto[key];
+                Object.defineProperty(proto, key, { value: method });
+                const d = Object.getOwnPropertyDescriptor(proto, key)!;
+                console.log(d.value === method, d.writable, d.enumerable, d.configurable, delete proto[key]);
+            }
+            """;
+        Assert.Equal(string.Concat(Enumerable.Repeat("true true false true true\n", 3)),
+            TestHarness.RunInterpreted(source));
+    }
+
+    [Fact]
     public void BuiltInAssignment_PreservesLiveConstructorFlagsAndUsesOrdinaryRecreationDefaults()
     {
         const string source = """

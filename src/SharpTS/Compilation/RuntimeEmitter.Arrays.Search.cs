@@ -171,58 +171,64 @@ public partial class RuntimeEmitter
 
         var il = method.GetILGenerator();
 
-        EmitHoistedLazyCheck(il, runtime, out var isLazyLocal, out _);
-
-        var lenLocal = il.DeclareLocal(_types.Int32);
-        var indexLocal = il.DeclareLocal(_types.Int32);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Callvirt, _types.GetProperty(_types.ListOfObject, "Count").GetGetMethod()!);
-        il.Emit(OpCodes.Stloc, lenLocal);
-
+        EmitHoistedLazyCheck(il, runtime, out var lazy, out var receiver);
+        var length = il.DeclareLocal(_types.Int64);
+        var array = il.DeclareLocal(runtime.ArrayStorage.Type);
+        var previous = il.DeclareLocal(_types.Int64);
+        var element = il.DeclareLocal(_types.Object);
         var returnFalse = il.DefineLabel();
-        // Step 3 returns before fromIndex coercion when len is zero.
-        il.Emit(OpCodes.Ldloc, lenLocal);
+        var matched = il.DefineLabel();
+        var next = il.DefineLabel();
+        var read = il.DefineLabel();
+        EmitArrayMethodLength(il, runtime, receiver);
+        il.Emit(OpCodes.Stloc, length);
+        il.Emit(OpCodes.Ldloc, length);
         il.Emit(OpCodes.Brfalse, returnFalse);
+        var index = EmitArrayRelativeIndex(il, runtime, length, returnFalse, includes: true);
+        il.Emit(OpCodes.Ldloc, receiver);
+        il.Emit(OpCodes.Isinst, runtime.ArrayStorage.Type);
+        il.Emit(OpCodes.Stloc, array);
 
-        // includes shares indexOf's ToIntegerOrInfinity clamping, but unlike
-        // indexOf it observes holes as undefined instead of skipping them.
-        var startLocal = il.DeclareLocal(_types.Int32);
-        EmitComputeIndexOfStart(il, runtime, lenLocal, startLocal);
-        il.Emit(OpCodes.Ldloc, startLocal);
-        il.Emit(OpCodes.Ldc_I4_M1);
-        il.Emit(OpCodes.Beq, returnFalse);
-        il.Emit(OpCodes.Ldloc, startLocal);
-        il.Emit(OpCodes.Stloc, indexLocal);
-
-        var loopStart = il.DefineLabel();
-
-        il.MarkLabel(loopStart);
-        il.Emit(OpCodes.Ldloc, indexLocal);
-        il.Emit(OpCodes.Ldloc, lenLocal);
+        il.MarkLabel(next);
+        il.Emit(OpCodes.Ldloc, index);
+        il.Emit(OpCodes.Ldloc, length);
+        il.Emit(OpCodes.Bge, returnFalse);
+        il.Emit(OpCodes.Ldloc, array);
+        il.Emit(OpCodes.Brfalse, read);
+        il.Emit(OpCodes.Ldloc, index);
+        il.Emit(OpCodes.Ldloc, array);
+        il.Emit(OpCodes.Callvirt, _types.GetPropertyGetter(_types.ListOfObject, "Count"));
+        il.Emit(OpCodes.Conv_I8);
+        il.Emit(OpCodes.Blt, read);
+        il.Emit(OpCodes.Ldloc, index);
+        il.Emit(OpCodes.Stloc, previous);
+        EmitAdvanceSparseIndex(il, runtime, array, index);
+        // A skipped gap contains at least one undefined value. Unlike indexOf,
+        // includes observes missing elements even when there are no own keys.
+        il.Emit(OpCodes.Ldloc, previous);
+        il.Emit(OpCodes.Ldloc, index);
+        il.Emit(OpCodes.Beq, read);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Isinst, runtime.Sentinels.UndefinedType);
+        il.Emit(OpCodes.Brtrue, matched);
+        il.Emit(OpCodes.Ldloc, index);
+        il.Emit(OpCodes.Ldloc, length);
         il.Emit(OpCodes.Bge, returnFalse);
 
-        // ECMA-262 23.1.3.13 Array.prototype.includes: DOES NOT skip holes.
-        // A hole reads as undefined, so `[,].includes(undefined) === true`.
-        // Lazy loads preserve Proxy/accessor order for borrowed calls.
-        var elementLocal = il.DeclareLocal(_types.Object);
-        EmitLoadElementUnholed(il, indexLocal, runtime, isLazyLocal);
-        il.Emit(OpCodes.Stloc, elementLocal);
+        il.MarkLabel(read);
+        EmitArraySearchElement(il, runtime, index, receiver, lazy);
+        il.Emit(OpCodes.Stloc, element);
+        EmitIncludesMatch(il, element, runtime.Operators.StrictEquals, matched);
+        il.Emit(OpCodes.Ldloc, index);
+        il.Emit(OpCodes.Ldc_I8, 1L);
+        il.Emit(OpCodes.Add);
+        il.Emit(OpCodes.Stloc, index);
+        il.Emit(OpCodes.Br, next);
 
-        var matched = il.DefineLabel();
-        var notMatch = il.DefineLabel();
-        EmitIncludesMatch(il, elementLocal, runtime.Operators.StrictEquals, matched);
-        il.Emit(OpCodes.Br, notMatch);
         il.MarkLabel(matched);
         il.Emit(OpCodes.Ldc_I4_1);
         il.Emit(OpCodes.Box, _types.Boolean);
         il.Emit(OpCodes.Ret);
-
-        il.MarkLabel(notMatch);
-        il.Emit(OpCodes.Ldloc, indexLocal);
-        il.Emit(OpCodes.Ldc_I4_1);
-        il.Emit(OpCodes.Add);
-        il.Emit(OpCodes.Stloc, indexLocal);
-        il.Emit(OpCodes.Br, loopStart);
 
         il.MarkLabel(returnFalse);
         il.Emit(OpCodes.Ldc_I4_0);
@@ -1051,78 +1057,99 @@ public partial class RuntimeEmitter
         EmitArraySearch(typeBuilder, runtime, findLast: false);
     }
 
-    // Int32 companion retained for Array.prototype.includes, whose current
-    // storage helper is still list-backed. indexOf/lastIndexOf use the generic
-    // safe-integer implementation below.
-    private void EmitComputeIndexOfStart(ILGenerator il, EmittedRuntime runtime, LocalBuilder lenLocal, LocalBuilder startLocal)
+    // Normalize the relative index without narrowing a uint32 array length
+    // or an infinite offset. Only includes clamps an offset before index 0.
+    private LocalBuilder EmitArrayRelativeIndex(ILGenerator il, EmittedRuntime runtime, LocalBuilder length,
+        Label outside, bool includes)
     {
-        var nLocal = il.DeclareLocal(_types.Int32);
-        var hasFromIndex = il.DefineLabel();
+        var relative = il.DeclareLocal(_types.Double);
+        var index = il.DeclareLocal(_types.Int64);
+        var absolute = il.DefineLabel();
+        var zero = il.DefineLabel();
         var done = il.DefineLabel();
-
-        il.Emit(OpCodes.Ldarg_2);
-        il.Emit(OpCodes.Brtrue, hasFromIndex);
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Stloc, startLocal);
-        il.Emit(OpCodes.Br, done);
-
-        il.MarkLabel(hasFromIndex);
-        il.Emit(OpCodes.Ldarg_2);
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Call, runtime.NumericCoercion.ToIntegerOrInfinity);
-        il.Emit(OpCodes.Stloc, nLocal);
-
-        var notPosInf = il.DefineLabel();
-        il.Emit(OpCodes.Ldloc, nLocal);
-        il.Emit(OpCodes.Ldc_I4, int.MaxValue);
-        il.Emit(OpCodes.Bne_Un, notPosInf);
-        il.Emit(OpCodes.Ldc_I4_M1);
-        il.Emit(OpCodes.Stloc, startLocal);
-        il.Emit(OpCodes.Br, done);
-
-        il.MarkLabel(notPosInf);
-        var notNegInf = il.DefineLabel();
-        il.Emit(OpCodes.Ldloc, nLocal);
-        il.Emit(OpCodes.Ldc_I4, int.MinValue);
-        il.Emit(OpCodes.Bne_Un, notNegInf);
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Stloc, startLocal);
-        il.Emit(OpCodes.Br, done);
-
-        il.MarkLabel(notNegInf);
-        var notTooBig = il.DefineLabel();
-        il.Emit(OpCodes.Ldloc, nLocal);
-        il.Emit(OpCodes.Ldloc, lenLocal);
-        il.Emit(OpCodes.Blt, notTooBig);
-        il.Emit(OpCodes.Ldc_I4_M1);
-        il.Emit(OpCodes.Stloc, startLocal);
-        il.Emit(OpCodes.Br, done);
-
-        il.MarkLabel(notTooBig);
-        var negFromIndex = il.DefineLabel();
-        il.Emit(OpCodes.Ldloc, nLocal);
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Blt, negFromIndex);
-        il.Emit(OpCodes.Ldloc, nLocal);
-        il.Emit(OpCodes.Stloc, startLocal);
-        il.Emit(OpCodes.Br, done);
-
-        il.MarkLabel(negFromIndex);
-        il.Emit(OpCodes.Ldloc, lenLocal);
-        il.Emit(OpCodes.Ldloc, nLocal);
+        il.Emit(includes ? OpCodes.Ldarg_2 : OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Call, runtime.NumericCoercion.ToNumber);
+        il.Emit(OpCodes.Call, _types.GetMethod(_types.Math, "Truncate", _types.Double));
+        il.Emit(OpCodes.Stloc, relative);
+        il.Emit(OpCodes.Ldloc, relative);
+        il.Emit(OpCodes.Call, _types.DoubleIsNaN);
+        il.Emit(OpCodes.Brtrue, zero);
+        il.Emit(OpCodes.Ldloc, relative);
+        il.Emit(OpCodes.Ldc_R8, 0d);
+        il.Emit(OpCodes.Bge, absolute);
+        il.Emit(OpCodes.Ldloc, relative);
+        il.Emit(OpCodes.Ldloc, length);
+        il.Emit(OpCodes.Conv_R8);
         il.Emit(OpCodes.Add);
-        var sumLocal = il.DeclareLocal(_types.Int32);
-        il.Emit(OpCodes.Stloc, sumLocal);
-        il.Emit(OpCodes.Ldloc, sumLocal);
-        il.Emit(OpCodes.Ldc_I4_0);
-        var isNeg = il.DefineLabel();
-        il.Emit(OpCodes.Blt, isNeg);
-        il.Emit(OpCodes.Ldloc, sumLocal);
-        il.Emit(OpCodes.Stloc, startLocal);
+        il.Emit(OpCodes.Stloc, relative);
+        il.Emit(OpCodes.Ldloc, relative);
+        il.Emit(OpCodes.Ldc_R8, 0d);
+        il.Emit(OpCodes.Blt, includes ? zero : outside);
+        il.MarkLabel(absolute);
+        il.Emit(OpCodes.Ldloc, relative);
+        il.Emit(OpCodes.Ldloc, length);
+        il.Emit(OpCodes.Conv_R8);
+        il.Emit(OpCodes.Bge, outside);
+        il.Emit(OpCodes.Ldloc, relative);
+        il.Emit(OpCodes.Conv_I8);
+        il.Emit(OpCodes.Stloc, index);
         il.Emit(OpCodes.Br, done);
-        il.MarkLabel(isNeg);
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Stloc, startLocal);
+        il.MarkLabel(zero);
+        il.Emit(OpCodes.Ldc_I8, 0L);
+        il.Emit(OpCodes.Stloc, index);
+        il.MarkLabel(done);
+        return index;
+    }
+
+    private void EmitArraySearchElement(ILGenerator il, EmittedRuntime runtime,
+        LocalBuilder index, LocalBuilder receiver, LocalBuilder lazy)
+    {
+        // LoadArrayLikeElement already honors live descriptors and prototypes.
+        // Wide indices cannot go through its Int32 list argument.
+        var wide = il.DefineLabel();
+        var done = il.DefineLabel();
+        var narrow = il.DeclareLocal(_types.Int32);
+        il.Emit(OpCodes.Ldloc, index);
+        il.Emit(OpCodes.Ldc_I8, (long)int.MaxValue);
+        il.Emit(OpCodes.Bgt, wide);
+        il.Emit(OpCodes.Ldloc, index);
+        il.Emit(OpCodes.Conv_I4);
+        il.Emit(OpCodes.Stloc, narrow);
+        if (runtime.ArrayStorage.BoxedWrites is { } writes)
+        {
+            // An existing own data slot wins over any prototype. Recheck
+            // after coercion or a previous getter, and never trust a borrowed
+            // method's materialized list in place of the original receiver.
+            var live = il.DefineLabel();
+            var data = il.DeclareLocal(_types.Object);
+            il.Emit(OpCodes.Ldsfld, writes.MayHaveCustomProperties);
+            il.Emit(OpCodes.Brtrue, live);
+            il.Emit(OpCodes.Ldloc, receiver);
+            il.Emit(OpCodes.Isinst, runtime.ArrayStorage.Type);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Bne_Un, live);
+            il.Emit(OpCodes.Ldloc, narrow);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Callvirt, _types.GetPropertyGetter(_types.ListOfObject, "Count"));
+            il.Emit(OpCodes.Bge, live);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldloc, narrow);
+            il.Emit(OpCodes.Callvirt, _types.GetPropertyGetter(_types.ListOfObject, "Item"));
+            il.Emit(OpCodes.Stloc, data);
+            il.Emit(OpCodes.Ldloc, data);
+            il.Emit(OpCodes.Isinst, runtime.ArrayStorage.HoleType);
+            il.Emit(OpCodes.Brtrue, live);
+            il.Emit(OpCodes.Ldloc, data);
+            il.Emit(OpCodes.Br, done);
+            il.MarkLabel(live);
+        }
+        EmitLoadElementUnholed(il, narrow, runtime, lazy);
+        il.Emit(OpCodes.Br, done);
+        il.MarkLabel(wide);
+        il.Emit(OpCodes.Ldloc, receiver);
+        il.Emit(OpCodes.Ldloca, index);
+        il.Emit(OpCodes.Call, _types.GetMethodNoParams(_types.Int64, "ToString"));
+        il.Emit(OpCodes.Call, runtime.ObjectRead.Property);
         il.MarkLabel(done);
     }
 
@@ -1423,6 +1450,12 @@ public partial class RuntimeEmitter
         if (_features.UsesVm || _features.UsesArrayMethodValues || _features.UsesReflect)
             EmitDeoptIfNumericArray(il, runtime, () => il.Emit(OpCodes.Ldarg_0));
 
+        // Snapshot the logical length before the separator or an element
+        // can shrink the array. Later indexed reads still use live storage.
+        var length = il.DeclareLocal(_types.Int64);
+        EmitArrayMethodLength(il, runtime);
+        il.Emit(OpCodes.Stloc, length);
+
         // separator = (arg1 is $Undefined) ? "," : ToString(arg1).
         // Explicit null therefore becomes "null", while all dispatch paths
         // encode an omitted separator with the undefined sentinel.
@@ -1448,8 +1481,9 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Newobj, _types.GetConstructor(_types.StringBuilder, _types.EmptyTypes));
         il.Emit(OpCodes.Stloc, sbLocal);
 
-        var indexLocal = il.DeclareLocal(_types.Int32);
+        var indexLocal = il.DeclareLocal(_types.Int64);
         il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Conv_I8);
         il.Emit(OpCodes.Stloc, indexLocal);
 
         var loopStart = il.DefineLabel();
@@ -1457,15 +1491,13 @@ public partial class RuntimeEmitter
 
         il.MarkLabel(loopStart);
         il.Emit(OpCodes.Ldloc, indexLocal);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Callvirt, _types.GetProperty(_types.ListOfObject, "Count").GetGetMethod()!);
+        il.Emit(OpCodes.Ldloc, length);
         il.Emit(OpCodes.Bge, loopEnd);
 
         // if (i > 0) sb.Append(separator)
         var skipSep = il.DefineLabel();
         il.Emit(OpCodes.Ldloc, indexLocal);
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Ble, skipSep);
+        il.Emit(OpCodes.Brfalse, skipSep);
         il.Emit(OpCodes.Ldloc, sbLocal);
         il.Emit(OpCodes.Ldloc, sepLocal);
         il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.StringBuilder, "Append", _types.String));
@@ -1477,15 +1509,99 @@ public partial class RuntimeEmitter
         // for those, but join's spec text says they must render as empty.
         var skipAppend = il.DefineLabel();
         var elemLocal = il.DeclareLocal(_types.Object);
+        var outsidePrefix = il.DefineLabel();
+        var readProperty = il.DefineLabel();
+        var haveValue = il.DefineLabel();
+        il.Emit(OpCodes.Ldloc, indexLocal);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Callvirt, _types.GetPropertyGetter(_types.ListOfObject, "Count"));
+        il.Emit(OpCodes.Conv_I8);
+        il.Emit(OpCodes.Bge, outsidePrefix);
+        // Conversion can install a getter on a later element, including
+        // one in the original dense prefix.
+        if (runtime.ArrayStorage.BoxedWrites is { } writes)
+        {
+            il.Emit(OpCodes.Ldsfld, writes.MayHaveCustomProperties);
+            il.Emit(OpCodes.Brtrue, readProperty);
+        }
+        else if (_features.UsesObjectDefinitionRuntime)
+        {
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Call, runtime.DescriptorStorage.HasPropertyDescriptors);
+            il.Emit(OpCodes.Brtrue, readProperty);
+        }
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldloc, indexLocal);
+        il.Emit(OpCodes.Conv_I4);
         il.Emit(OpCodes.Callvirt, _types.GetProperty(_types.ListOfObject, "Item").GetGetMethod()!);
         il.Emit(OpCodes.Stloc, elemLocal);
-
-        // hole?
         il.Emit(OpCodes.Ldloc, elemLocal);
         il.Emit(OpCodes.Isinst, runtime.ArrayStorage.HoleType);
-        il.Emit(OpCodes.Brtrue, skipAppend);
+        il.Emit(OpCodes.Brfalse, haveValue);
+        il.Emit(OpCodes.Br, readProperty);
+
+        il.MarkLabel(outsidePrefix);
+        // Skip only unobservable holes. Each still contributes a separator,
+        // including trailing holes left by a conversion that shrank the array.
+        var array = il.DeclareLocal(runtime.ArrayStorage.Type);
+        var gap = il.DeclareLocal(_types.Int64);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Isinst, runtime.ArrayStorage.Type);
+        il.Emit(OpCodes.Stloc, array);
+        il.Emit(OpCodes.Ldloc, array);
+        il.Emit(OpCodes.Brfalse, readProperty);
+        il.Emit(OpCodes.Ldloc, indexLocal);
+        il.Emit(OpCodes.Stloc, gap);
+        EmitAdvanceSparseIndex(il, runtime, array, indexLocal);
+        il.Emit(OpCodes.Ldloc, indexLocal);
+        il.Emit(OpCodes.Ldloc, length);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Conv_I8);
+        il.Emit(OpCodes.Sub);
+        il.Emit(OpCodes.Call, _types.GetMethod(_types.Math, "Min", _types.Int64, _types.Int64));
+        il.Emit(OpCodes.Stloc, indexLocal);
+        il.Emit(OpCodes.Ldloc, indexLocal);
+        il.Emit(OpCodes.Ldloc, gap);
+        il.Emit(OpCodes.Sub);
+        il.Emit(OpCodes.Stloc, gap);
+        il.Emit(OpCodes.Ldloc, gap);
+        il.Emit(OpCodes.Brfalse, readProperty);
+        il.Emit(OpCodes.Ldloc, sepLocal);
+        il.Emit(OpCodes.Callvirt, _types.GetPropertyGetter(_types.String, "Length"));
+        il.Emit(OpCodes.Conv_I8);
+        il.Emit(OpCodes.Ldloc, gap);
+        il.Emit(OpCodes.Mul);
+        il.Emit(OpCodes.Dup);
+        var nonEmpty = il.DefineLabel();
+        il.Emit(OpCodes.Brtrue, nonEmpty);
+        il.Emit(OpCodes.Pop);
+        il.Emit(OpCodes.Br, readProperty);
+        il.MarkLabel(nonEmpty);
+        var canAppend = il.DefineLabel();
+        il.Emit(OpCodes.Ldloc, sbLocal);
+        il.Emit(OpCodes.Callvirt, _types.GetPropertyGetter(_types.StringBuilder, "Length"));
+        il.Emit(OpCodes.Conv_I8);
+        il.Emit(OpCodes.Add);
+        il.Emit(OpCodes.Ldc_I8, (long)Runtime.Types.BufferModuleHelpers.MaxStringLength);
+        il.Emit(OpCodes.Ble, canAppend);
+        GuestErrorEmitter.ThrowRangeError(il, runtime, "Invalid string length");
+        il.MarkLabel(canAppend);
+        il.Emit(OpCodes.Ldloc, sbLocal);
+        il.Emit(OpCodes.Dup);
+        il.Emit(OpCodes.Callvirt, _types.GetPropertyGetter(_types.StringBuilder, "Length"));
+        il.Emit(OpCodes.Ldloc, sepLocal);
+        il.Emit(OpCodes.Ldloc, gap);
+        il.Emit(OpCodes.Conv_I4);
+        il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.StringBuilder, "Insert", _types.Int32, _types.String, _types.Int32));
+        il.Emit(OpCodes.Pop);
+
+        il.MarkLabel(readProperty);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldloca, indexLocal);
+        il.Emit(OpCodes.Call, _types.GetMethodNoParams(_types.Int64, "ToString"));
+        il.Emit(OpCodes.Call, runtime.ObjectRead.Property);
+        il.Emit(OpCodes.Stloc, elemLocal);
+        il.MarkLabel(haveValue);
         // null?
         il.Emit(OpCodes.Ldloc, elemLocal);
         il.Emit(OpCodes.Brfalse, skipAppend);
@@ -1508,6 +1624,7 @@ public partial class RuntimeEmitter
 
         il.Emit(OpCodes.Ldloc, indexLocal);
         il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Conv_I8);
         il.Emit(OpCodes.Add);
         il.Emit(OpCodes.Stloc, indexLocal);
         il.Emit(OpCodes.Br, loopStart);

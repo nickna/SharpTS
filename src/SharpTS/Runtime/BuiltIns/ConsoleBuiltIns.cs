@@ -80,6 +80,8 @@ public static class ConsoleBuiltIns
             return Compilation.RuntimeTypes.FormatNumber(d);
         }
         if (value is bool b) return b ? "true" : "false";
+        if (value is string text) return text;
+        if (value is SharpTSPromise promise) return InspectPromise(promise, 0);
         if (value is SharpTSArray arr)
         {
             return "[" + string.Join(", ", arr.Select(Stringify)) + "]";
@@ -98,6 +100,166 @@ public static class ConsoleBuiltIns
             return $"[{instance.GetClass().Name}]";
         }
         return value.ToString() ?? "null";
+    }
+
+    // Only slots above the current depth are active. A sibling replaces the
+    // previous value at that depth. Numbers are shared for this inspection only.
+    private struct InspectionPath
+    {
+        private object? _root, _child, _grandchild;
+        private Dictionary<object, int>? _numbers;
+
+        public string? Enter(object value, int depth)
+        {
+            if ((depth > 0 && ReferenceEquals(_root, value)) ||
+                (depth > 1 && ReferenceEquals(_child, value)) ||
+                (depth > 2 && ReferenceEquals(_grandchild, value)))
+            {
+                _numbers ??= new(System.Collections.Generic.ReferenceEqualityComparer.Instance);
+                if (!_numbers.TryGetValue(value, out int id))
+                    _numbers.Add(value, id = _numbers.Count + 1);
+                return $"[Circular *{id}]";
+            }
+            switch (depth)
+            {
+                case 0: _root = value; break;
+                case 1: _child = value; break;
+                case 2: _grandchild = value; break;
+            }
+            return null;
+        }
+
+        public readonly string Format(object value, string text) =>
+            _numbers != null && _numbers.TryGetValue(value, out int id) ? $"<ref *{id}> {text}" : text;
+    }
+
+    private static string InspectPromise(SharpTSPromise promise, int depth)
+    {
+        InspectionPath path = default;
+        return InspectPromise(promise, depth, ref path);
+    }
+
+    // Inspect one snapshot of the backing task. GetValueAsync would mark a
+    // rejection handled, and resolving the value again could invoke guest then.
+    private static string InspectPromise(SharpTSPromise promise, int depth, ref InspectionPath path)
+    {
+        if (path.Enter(promise, depth) is string circular) return circular;
+        if (depth > 2) return "[Promise]";
+        var task = promise.Task;
+        string text = task.Status switch
+        {
+            TaskStatus.RanToCompletion => $"Promise {{ {InspectSettlement(task.Result, depth + 1, ref path)} }}",
+            TaskStatus.Faulted => $"Promise {{ <rejected> {InspectSettlement(PromiseBuiltIns.RejectionReason(task.Exception!), depth + 1, ref path)} }}",
+            TaskStatus.Canceled => "Promise { <rejected> }",
+            _ => "Promise { <pending> }"
+        };
+        if (promise.ExistingOwnProperties is { } own)
+            text = AppendPromiseFields(own, text, depth, ref path);
+        return path.Format(promise, text);
+    }
+
+    // Read the Promise's own data and accessor slots without invoking guest
+    // code. The settlement and every property share the same inspection path.
+    private static string AppendPromiseFields(SharpTSObject own, string text, int depth, ref InspectionPath path)
+    {
+        StringBuilder? output = null;
+        foreach (string name in own.OwnEnumerableKeys())
+        {
+            string key = name == "__proto__" ? "['__proto__']"
+                : System.Text.RegularExpressions.Regex.IsMatch(name, @"\A[A-Za-z_][A-Za-z_0-9]*\z")
+                    ? name : InspectSettlement(name, depth + 1, ref path);
+            var item = own.IsAccessorProperty(name)
+                ? InspectAccessor(own.HasGetter(name), own.HasSetter(name))
+                : InspectSettlement(own.Fields[name], depth + 1, ref path);
+            Append(key, item);
+        }
+        foreach (var symbol in own.GetSymbolPropertyNames())
+        {
+            if (!own.IsOwnEnumerableProperty(symbol)) continue;
+            var item = own.TryGetSymbolAccessor(symbol, out var getter, out var setter)
+                ? InspectAccessor(getter != null, setter != null)
+                : InspectSettlement(own.GetBySymbol(symbol), depth + 1, ref path);
+            Append($"[{symbol}]", item);
+        }
+        return output == null ? text : output.Append(" }").ToString();
+
+        void Append(string key, string item)
+        {
+            output ??= new StringBuilder().Append(text, 0, text.Length - 2);
+            output.Append(", ").Append(key).Append(": ").Append(item);
+        }
+    }
+
+    private static string InspectAccessor(bool get, bool set)
+        => get ? set ? "[Getter/Setter]" : "[Getter]" : set ? "[Setter]" : "undefined";
+
+    // A Promise can settle with a cyclic container. Bound traversal and read
+    // stored values and accessor metadata without invoking getters or toString.
+    private static string InspectSettlement(object? value, int depth, ref InspectionPath path)
+    {
+        if (value is string text)
+        {
+            var quote = text.Contains('\'') && !text.Contains('"') ? "\"" : "'";
+            return quote + text.Replace("\\", "\\\\").Replace(quote, "\\" + quote)
+                .Replace("\n", "\\n").Replace("\r", "\\r").Replace("\t", "\\t")
+                .Replace("\b", "\\b").Replace("\f", "\\f") + quote;
+        }
+        if (value is double d && d == 0 && double.IsNegative(d)) return "-0";
+        if (value is SharpTSPromise promise) return InspectPromise(promise, depth, ref path);
+        if (value is SharpTSObject obj)
+        {
+            if (path.Enter(obj, depth) is string circular) return circular;
+            if (depth > 2) return "[Object]";
+            var entries = new List<string>();
+            foreach (string key in obj.OwnEnumerableKeys())
+            {
+                var item = obj.IsAccessorProperty(key)
+                    ? InspectAccessor(obj.HasGetter(key), obj.HasSetter(key))
+                    : InspectSettlement(obj.Fields[key], depth + 1, ref path);
+                entries.Add($"{key}: {item}");
+            }
+            return entries.Count == 0 ? "{}" : path.Format(obj, "{ " + string.Join(", ", entries) + " }");
+        }
+        if (value is SharpTSArray array)
+        {
+            if (path.Enter(array, depth) is string circular) return circular;
+            if (array.LongLength == 0) return "[]";
+            if (depth > 2) return "[Array]";
+            const int limit = 100;
+            var entries = new List<string>();
+            long next = 0;
+            // Read a packed prefix without materializing a numeric array.
+            while (next < limit && array.TryGetPresentDataIndex(next, out var data))
+            {
+                entries.Add(InspectSettlement(data, depth + 1, ref path));
+                next++;
+            }
+            if (next < limit && next < array.LongLength)
+            {
+                foreach (string key in array.OwnStringKeys())
+                {
+                    if (entries.Count >= limit || !PropertySemantics.TryGetArrayIndex(key, out uint index)) break;
+                    if (index < next) continue;
+                    if (index > next) entries.Add(InspectHoles(index - next));
+                    if (array.TryGetIndexAccessor(index, out var getter, out var setter))
+                        entries.Add(InspectAccessor(getter != null, setter != null));
+                    else if (array.TryGetPresentDataIndex(index, out var item))
+                        entries.Add(InspectSettlement(item, depth + 1, ref path));
+                    next = (long)index + 1;
+                }
+            }
+            if (array.LongLength > next)
+            {
+                long remaining = array.LongLength - next;
+                entries.Add(entries.Count >= limit
+                    ? $"... {remaining} more item{(remaining == 1 ? "" : "s")}"
+                    : InspectHoles(remaining));
+            }
+            return path.Format(array, "[ " + string.Join(", ", entries) + " ]");
+        }
+        return Stringify(value);
+
+        static string InspectHoles(long count) => count == 1 ? "<1 empty item>" : $"<{count} empty items>";
     }
 
     /// <summary>
@@ -642,6 +804,7 @@ public static class ConsoleBuiltIns
         if (obj is string s) return $"'{s}'";
         if (obj is double d) return Stringify(d);
         if (obj is bool b) return b ? "true" : "false";
+        if (obj is SharpTSPromise promise) return InspectPromise(promise, depth);
 
         if (depth > maxDepth) return "[Object]";
 

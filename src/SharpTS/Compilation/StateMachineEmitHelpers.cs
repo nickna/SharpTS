@@ -1397,9 +1397,7 @@ public class StateMachineEmitHelpers
             _il.Emit(OpCodes.Call, consoleLogMethod);
         }
 
-        // console.log returns undefined (null)
-        _il.Emit(OpCodes.Ldnull);
-        SetStackUnknown();
+        EmitUndefinedConstant();
         return true;
     }
 
@@ -1644,8 +1642,8 @@ public class StateMachineEmitHelpers
             _il.Emit(OpCodes.Call, multipleArgMethod);
         }
 
-        _il.Emit(OpCodes.Ldnull);
-        SetStackUnknown();
+        // The expression result can become a Promise reaction's value.
+        EmitUndefinedConstant();
     }
 
     #endregion

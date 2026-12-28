@@ -11,6 +11,8 @@ public sealed class NativeReactionBindingTests : IDisposable
     public void Dispose() => ProcessBuiltIns.ResetProcessState();
     public static IEnumerable<object[]> Cases()
     {
+        yield return ["stored-initial-rejection", "const p=Promise.reject(\"stored-rejection\");const alias=p;console.log(\"after\");", "after\n", true, "stored-rejection"];
+        yield return ["stored-initial-reason-identity", "const reason={};let p:any;p=Promise.reject(reason);process.on(\"unhandledRejection\",(e:any,q:any)=>console.log(e===reason,q===p));", "true true\n", false, ""];
         yield return ["const-original", "const p=Promise.resolve(1).then(()=>{throw \"unused-reaction\"});console.log(\"after\");", "after\n", true, "unused-reaction"];
         yield return ["let-unused", "let p=Promise.resolve().then(()=>{throw \"let-bind\"});console.log(\"after\");", "after\n", true, "let-bind"];
         yield return ["var-unused", "var p=Promise.resolve().then(()=>{throw \"var-bind\"});console.log(\"after\");", "after\n", true, "var-bind"];
@@ -28,7 +30,7 @@ public sealed class NativeReactionBindingTests : IDisposable
     }
 
     [Theory, MemberData(nameof(Cases))]
-    public async Task PublishedBindingReportsOnlyAnUnhandledNativeReaction(
+    public async Task PublishedBindingReportsOnlyAnUnhandledRejection(
         string name, string source, string expected, bool rejected, string diagnostic)
     {
         Assert.NotEmpty(name);

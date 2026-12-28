@@ -33,7 +33,7 @@ public class PromiseResolveCallback : ISharpTSFunctionObject, IBuiltInFunctionMe
 
     public object? Call(Interpreter interpreter, List<object?> arguments)
     {
-        var value = arguments.Count > 0 ? arguments[0] : null;
+        var value = arguments.Count > 0 ? arguments[0] : SharpTSUndefined.Instance;
         _resolve(value);
         return SharpTSUndefined.Instance;
     }
@@ -69,7 +69,7 @@ public class PromiseRejectCallback : ISharpTSFunctionObject, IBuiltInFunctionMet
 
     public object? Call(Interpreter interpreter, List<object?> arguments)
     {
-        var reason = arguments.Count > 0 ? arguments[0] : null;
+        var reason = arguments.Count > 0 ? arguments[0] : SharpTSUndefined.Instance;
         _reject(reason);
         return SharpTSUndefined.Instance;
     }

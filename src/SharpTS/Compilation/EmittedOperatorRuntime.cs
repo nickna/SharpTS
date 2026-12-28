@@ -75,6 +75,14 @@ public sealed class EmittedOperatorRuntime
         internal set => SetHandle(ref _proxyOrdinaryHas, value);
     }
 
+    private MethodBuilder? _addPrimitive;
+    /// <summary>Default-hint conversion before addition, including flattened string concatenation.</summary>
+    public MethodBuilder AddPrimitive
+    {
+        get => Require(_addPrimitive);
+        internal set => SetHandle(ref _addPrimitive, value);
+    }
+
     private MethodBuilder? _add;
     public MethodBuilder Add
     {
@@ -151,6 +159,7 @@ public sealed class EmittedOperatorRuntime
         _ = OrdinaryHasInstance;
         _ = HasIn;
         _ = ProxyOrdinaryHas;
+        _ = AddPrimitive;
         _ = Add;
         _ = LooseEquals;
         _ = StrictEquals;

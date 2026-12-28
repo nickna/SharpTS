@@ -279,6 +279,13 @@ public sealed class EmittedDescriptorStorageRuntime
         internal set => Set(ref _hasIndexedOwnProperty, value);
     }
 
+    private MethodBuilder? _nextIndexedOwnProperty;
+    public MethodBuilder NextIndexedOwnProperty
+    {
+        get => Require(_nextIndexedOwnProperty);
+        internal set => Set(ref _nextIndexedOwnProperty, value);
+    }
+
     private MethodBuilder? _getStaticShadow;
     public MethodBuilder GetStaticShadow
     {
@@ -342,6 +349,7 @@ public sealed class EmittedDescriptorStorageRuntime
         _ = GetPropertyDescriptor;
         _ = HasPropertyDescriptors;
         _ = HasIndexedOwnProperty;
+        _ = NextIndexedOwnProperty;
         _ = GetStaticShadow;
         IsComplete = true;
     }

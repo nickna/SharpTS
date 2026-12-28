@@ -1048,10 +1048,20 @@ public partial class ILEmitter
 
     protected override void EmitTemplateLiteral(Expr.TemplateLiteral tl)
     {
-        // Build array of parts
+        // Coercion can run guest code. Complete each substitution before
+        // evaluating the next expression, including a throwing conversion.
+        if (tl.Expressions.Count == 1 && tl.Strings.Count == 2)
+        {
+            IL.Emit(OpCodes.Ldstr, tl.Strings[0]);
+            EmitSubstitution(tl.Expressions[0]);
+            IL.Emit(OpCodes.Ldstr, tl.Strings[1]);
+            EmitCallString(_ctx.Types.GetMethod(_ctx.Types.String, "Concat", _ctx.Types.String, _ctx.Types.String, _ctx.Types.String));
+            return;
+        }
+
         var totalParts = tl.Strings.Count + tl.Expressions.Count;
         IL.Emit(OpCodes.Ldc_I4, totalParts);
-        IL.Emit(OpCodes.Newarr, _ctx.Types.Object);
+        IL.Emit(OpCodes.Newarr, _ctx.Types.String);
 
         int partIndex = 0;
         for (int i = 0; i < tl.Strings.Count; i++)
@@ -1065,13 +1075,19 @@ public partial class ILEmitter
             {
                 IL.Emit(OpCodes.Dup);
                 IL.Emit(OpCodes.Ldc_I4, partIndex++);
-                EmitExpression(tl.Expressions[i]);
-                EmitBoxIfNeeded(tl.Expressions[i]);
+                EmitSubstitution(tl.Expressions[i]);
                 IL.Emit(OpCodes.Stelem_Ref);
             }
         }
 
-        EmitCallString(_ctx.Runtime!.Templates.Concat);
+        EmitCallString(_ctx.Types.GetMethod(_ctx.Types.String, "Concat", _ctx.Types.StringArray));
+
+        void EmitSubstitution(Expr expression)
+        {
+            EmitExpression(expression);
+            EmitBoxIfNeeded(expression);
+            IL.Emit(OpCodes.Call, _ctx.Runtime!.StringCoercion.StringifyCoerce);
+        }
     }
 
     protected override void EmitTaggedTemplateLiteral(Expr.TaggedTemplateLiteral ttl)

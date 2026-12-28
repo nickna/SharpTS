@@ -54,7 +54,7 @@ internal sealed partial class PromiseObserverBindings
         // A widened element type does not change which reference gets stored.
         return log != null && types.GetValueBinding(value.Name) == input &&
             types.GetValueBinding(log.Name) is { } capture && capture != input &&
-            types.Get(log) is TypeInfo.Array ? log : null;
+            RuntimeFeatureDetector.IsArrayView(types.Get(log)) ? log : null;
     }
 
     internal void RegisterAppend(ModuleBuilder module, CompilationContext ctx, MethodBuilder invoke,

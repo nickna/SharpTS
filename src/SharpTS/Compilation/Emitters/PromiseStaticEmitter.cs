@@ -48,6 +48,7 @@ public sealed class PromiseStaticEmitter : IStaticTypeEmitterStrategy
                     {
                         il.Emit(OpCodes.Call, EmitGenerics.MakeGenericMethod(
                             typeof(Task).GetMethod("FromResult")!, typeof(object)));
+                        ctx.FulfilledPromiseArguments = arguments;
                         return true;
                     }
                 }

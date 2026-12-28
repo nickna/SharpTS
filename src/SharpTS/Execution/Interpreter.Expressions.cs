@@ -436,9 +436,9 @@ public partial class Interpreter
         // ToString coercion of an interpolated value goes through ToPrimitive
         // (string hint), so a boxed wrapper / object with own toString renders
         // its primitive (`${new String("ab")}` → "ab") rather than "[object Object]" (#708).
-        var evaluatedExprs = new List<object?>(template.Expressions.Count);
+        var evaluatedExprs = new List<string>(template.Expressions.Count);
         foreach (var e in template.Expressions)
-            evaluatedExprs.Add(ToPrimitive(Evaluate(e), PrimitiveHint.String));
+            evaluatedExprs.Add(TemplateSubstitution(Evaluate(e)));
         return RuntimeValue.FromString(BuildTemplateLiteralString(template.Strings, evaluatedExprs));
     }
 
@@ -721,12 +721,13 @@ public partial class Interpreter
         {
             if (prop.IsSpread)
             {
-                object? spreadValue = (await ctx.EvaluateExprAsync(prop.Value)).ToObject();
+                object? spreadValue = PublishLiteralValue((await ctx.EvaluateExprAsync(prop.Value)).ToObject());
                 symbolFields = ApplySpreadToFields(spreadValue, stringFields, symbolFields);
             }
             else if (prop.IsPrototypeSetter)
             {
                 var prototype = await ctx.EvaluateExprAsync(prop.Value);
+                ObservePromiseResult(prototype);
                 if (prototype.Kind is ValueKind.Null or ValueKind.Object)
                 {
                     literalPrototype = prototype.ToObject();
@@ -736,7 +737,7 @@ public partial class Interpreter
             else if (prop.Key is Expr.ComputedKey computed)
             {
                 object key = await GetPropertyKeyNameCore(ctx, computed);
-                object? value = (await ctx.EvaluateExprAsync(prop.Value)).ToObject();
+                object? value = PublishLiteralValue((await ctx.EvaluateExprAsync(prop.Value)).ToObject());
                 if (key is SharpTSSymbol symbol)
                     (symbolFields ??= [])[symbol] = value;
                 else
@@ -744,7 +745,7 @@ public partial class Interpreter
             }
             else
             {
-                object? value = (await ctx.EvaluateExprAsync(prop.Value)).ToObject();
+                object? value = PublishLiteralValue((await ctx.EvaluateExprAsync(prop.Value)).ToObject());
                 symbolFields = await ApplyPropertyToFieldsCore(
                     ctx, prop.Key!, value, stringFields, symbolFields);
             }
@@ -785,12 +786,13 @@ public partial class Interpreter
         {
             if (prop.IsSpread)
             {
-                object? spreadValue = Evaluate(prop.Value);
+                object? spreadValue = PublishLiteralValue(Evaluate(prop.Value));
                 symbolFields = ApplySpreadToFields(spreadValue, stringFields, symbolFields);
             }
             else if (prop.IsPrototypeSetter)
             {
                 var prototype = EvaluateRV(prop.Value);
+                ObservePromiseResult(prototype);
                 if (prototype.Kind is ValueKind.Null or ValueKind.Object)
                 {
                     literalPrototype = prototype.ToObject();
@@ -800,7 +802,7 @@ public partial class Interpreter
             else if (prop.Key is Expr.ComputedKey computed)
             {
                 object key = GetPropertyKeyName(computed);
-                object? value = Evaluate(prop.Value);
+                object? value = PublishLiteralValue(Evaluate(prop.Value));
                 if (key is SharpTSSymbol symbol)
                     (symbolFields ??= [])[symbol] = value;
                 else
@@ -808,7 +810,7 @@ public partial class Interpreter
             }
             else
             {
-                object? value = Evaluate(prop.Value);
+                object? value = PublishLiteralValue(Evaluate(prop.Value));
                 symbolFields = ApplyPropertyToFields(
                     prop.Key!, value, stringFields, symbolFields);
             }
@@ -1013,7 +1015,7 @@ public partial class Interpreter
             var e = array.Elements[i];
             var isSpread = e is Expr.Spread;
             var value = (await ctx.EvaluateExprAsync(isSpread ? ((Expr.Spread)e).Expression : e)).ToObject();
-            evaluated.Add((isSpread, value));
+            evaluated.Add((isSpread, isSpread ? value : PublishLiteralValue(value)));
         }
         return BuildArrayFromElements(evaluated);
     }
@@ -1041,7 +1043,7 @@ public partial class Interpreter
             var e = array.Elements[i];
             var isSpread = e is Expr.Spread;
             var value = Evaluate(isSpread ? ((Expr.Spread)e).Expression : e);
-            evaluated.Add((isSpread, value));
+            evaluated.Add((isSpread, isSpread ? value : PublishLiteralValue(value)));
         }
         return RuntimeValue.FromObject(BuildArrayFromElements(evaluated));
     }
@@ -1335,7 +1337,8 @@ public partial class Interpreter
         }
 
         if (obj is ISharpTSOwnPropertyObject or SharpTSObjectNamespace or SharpTSObjectPrototype
-            or SharpTSRegExp or SharpTSPromise { HasExplicitPrototype: true } || UsesPrimitivePrototypePropertyReads(obj))
+            or SharpTSRegExp or SharpTSPromisePrototype or SharpTSPromise { HasExplicitPrototype: true }
+            || UsesPrimitivePrototypePropertyReads(obj))
         {
             object key = ToPropertyKey(index);
             return RuntimeValue.FromBoxed(key is SharpTSSymbol symbol
@@ -1718,9 +1721,9 @@ public partial class Interpreter
         if (TryGetPromiseConstructorSymbolProperties(obj, out _))
         {
             index = ToPropertyKey(index);
-            if (index is SharpTSSymbol intrinsicSymbol)
+            if (index is SharpTSSymbol || obj is SharpTSPromisePrototype)
             {
-                SetOwnPropertyObjectValue(obj!, intrinsicSymbol, value, strictMode);
+                SetOwnPropertyObjectValue(obj!, index, value, strictMode);
                 return RuntimeValue.FromBoxed(value);
             }
         }

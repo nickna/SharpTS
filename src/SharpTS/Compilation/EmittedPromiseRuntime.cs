@@ -300,7 +300,7 @@ public sealed class EmittedPromiseRuntime
     }
 
     private MethodBuilder? _normalizePromiseListMethod;
-    /// <summary>$Runtime.NormalizePromiseList(object, object, object, int, bool) -> object — incrementally resolves and wires Promise combinator elements while preserving observable iterator order. Kind 3 is Promise.all; the final flag selects a compiler-proven stable primitive input.</summary>
+    /// <summary>$Runtime.NormalizePromiseList(object, object, ref object, int) -> object — incrementally resolves and wires Promise combinator elements in iterator order. Kind 3 allows a settled native Promise.all snapshot.</summary>
     public MethodBuilder NormalizePromiseListMethod
     {
         get => Require(_normalizePromiseListMethod);
@@ -455,6 +455,13 @@ public sealed class EmittedPromiseRuntime
     {
         get => Require(_mayHaveTaskMetadata);
         internal set => Set(ref _mayHaveTaskMetadata, value);
+    }
+
+    private FieldBuilder? _mayHavePromiseFields;
+    public FieldBuilder MayHavePromiseFields
+    {
+        get => Require(_mayHavePromiseFields);
+        internal set => Set(ref _mayHavePromiseFields, value);
     }
 
     private MethodBuilder? _canEnqueueReaction;
@@ -765,6 +772,7 @@ public sealed class EmittedPromiseRuntime
         _ = AwaitValueToTaskMethod;
         _ = PrepareAwait;
         _ = MayHaveTaskMetadata;
+        _ = MayHavePromiseFields;
         _ = CanEnqueueReaction;
         _ = RegisterReaction;
         _ = JobAwaiterType;

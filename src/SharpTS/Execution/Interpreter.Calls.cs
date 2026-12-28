@@ -1683,6 +1683,15 @@ public partial class Interpreter
         return result;
     }
 
+    // Complete ToString before the next substitution is evaluated. In
+    // particular, a hook returning a Symbol must abort the template here.
+    private string TemplateSubstitution(object? value)
+    {
+        var primitive = ToPrimitive(value, PrimitiveHint.String);
+        ThrowIfSymbolStringCoercion(primitive);
+        return Stringify(primitive);
+    }
+
     /// <summary>
     /// Builds a template literal string from strings and evaluated expressions.
     /// Shared between sync and async template literal evaluation paths.
@@ -1690,19 +1699,14 @@ public partial class Interpreter
     /// <param name="strings">The static string parts of the template.</param>
     /// <param name="evaluatedExprs">The evaluated expression values.</param>
     /// <returns>The interpolated string result.</returns>
-    private string BuildTemplateLiteralString(IReadOnlyList<string> strings, IReadOnlyList<object?> evaluatedExprs)
+    private static string BuildTemplateLiteralString(IReadOnlyList<string> strings, IReadOnlyList<string> evaluatedExprs)
     {
         var result = new System.Text.StringBuilder();
         for (int i = 0; i < strings.Count; i++)
         {
             result.Append(strings[i]);
             if (i < evaluatedExprs.Count)
-            {
-                // ECMA-262 §7.1.17: template-literal interpolation is an
-                // implicit ToString coercion — a Symbol substitution throws.
-                ThrowIfSymbolStringCoercion(evaluatedExprs[i]);
-                result.Append(Stringify(evaluatedExprs[i]));
-            }
+                result.Append(evaluatedExprs[i]);
         }
         return result.ToString();
     }

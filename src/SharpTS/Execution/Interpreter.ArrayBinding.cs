@@ -47,7 +47,7 @@ public partial class Interpreter
         {
             var value = ReadArrayBinding(state, i - 1, true);
             _environment.DefineRV(((Stmt.Var)steps[i]).Name.Lexeme, value);
-            ObserveDiscardedReactionResult(value);
+            ObservePromiseResult(value);
         }
         ExecuteArrayBinding("close", state, null);
         return true;

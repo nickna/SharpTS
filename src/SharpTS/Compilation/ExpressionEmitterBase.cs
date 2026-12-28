@@ -1424,9 +1424,8 @@ public abstract partial class ExpressionEmitterBase : IEmitterContext
     }
 
     /// <summary>
-    /// Emits a template literal. Default uses two-phase pattern (eval to temps, then build string)
-    /// which is safe across await/yield boundaries.
-    /// ILEmitter overrides with array-based ConcatTemplate approach.
+    /// Coerces each substitution before evaluating the next one, spilling
+    /// the converted strings across any intervening await or yield.
     /// </summary>
     protected virtual void EmitTemplateLiteral(Expr.TemplateLiteral tl)
     {
@@ -1437,22 +1436,21 @@ public abstract partial class ExpressionEmitterBase : IEmitterContext
             return;
         }
 
-        // Phase 1: Evaluate all expressions to temps (awaits/yields happen here).
-        // SpillBoxed registers each temp so an await in a later interpolation persists
-        // the earlier ones across the suspension (#400).
         var exprTemps = new List<LocalBuilder>();
-        for (int i = 0; i < tl.Expressions.Count; i++)
-            exprTemps.Add(SpillBoxed(tl.Expressions[i]));
+        foreach (var expression in tl.Expressions)
+        {
+            EmitExpression(expression);
+            EnsureBoxed();
+            IL.Emit(OpCodes.Call, Ctx.Runtime!.StringCoercion.StringifyCoerce);
+            exprTemps.Add(_helpers.SpillStoreObject());
+        }
 
-        // Phase 2: Build string from temps (no awaits, stack safe)
         IL.Emit(OpCodes.Ldstr, tl.Strings[0]);
 
         for (int i = 0; i < exprTemps.Count; i++)
         {
             IL.Emit(OpCodes.Ldloc, exprTemps[i]);
-            // StringifyCoerce: interpolation is an implicit ToString coercion —
-            // Symbol parts throw TypeError (ECMA-262 §7.1.17).
-            IL.Emit(OpCodes.Call, Ctx.Runtime!.StringCoercion.StringifyCoerce);
+            IL.Emit(OpCodes.Castclass, Types.String);
             IL.Emit(OpCodes.Call, Types.StringConcat2);
 
             if (i + 1 < tl.Strings.Count)
@@ -1652,7 +1650,9 @@ public abstract partial class ExpressionEmitterBase : IEmitterContext
         {
             if (a.IsHole(i))
                 continue;
-            elementLocals[i] = SpillBoxed(a.Elements[i] is Expr.Spread spread ? spread.Expression : a.Elements[i]);
+            elementLocals[i] = a.Elements[i] is Expr.Spread spread
+                ? SpillBoxed(spread.Expression)
+                : SpillLiteralValue(a.Elements[i]);
         }
 
         if (!hasSpreads)
@@ -1762,7 +1762,7 @@ public abstract partial class ExpressionEmitterBase : IEmitterContext
         {
             if (property.IsSpread)
             {
-                var source = SpillBoxed(property.Value);
+                var source = SpillLiteralValue(property.Value);
                 EmitPropertyWriteOperation(() =>
                 {
                     IL.Emit(OpCodes.Ldloc, target);
@@ -1773,13 +1773,13 @@ public abstract partial class ExpressionEmitterBase : IEmitterContext
             }
             else if (property.IsPrototypeSetter)
             {
-                var prototype = SpillBoxed(property.Value);
+                var prototype = SpillLiteralValue(property.Value);
                 EmitLiteralPrototypeSet(target, prototype);
             }
             else
             {
                 var key = SpillObjectLiteralKey(property.Key!);
-                var value = SpillBoxed(property.Value);
+                var value = SpillLiteralValue(property.Value);
                 if (ordinaryData || Ctx.RuntimeFeatures?.UsesObjectDefinitionRuntime == false)
                 {
                     EmitPropertyWriteOperation(() => EmitFreshDictionaryData(
@@ -1888,7 +1888,7 @@ public abstract partial class ExpressionEmitterBase : IEmitterContext
         {
             if (property.IsSpread)
             {
-                var source = SpillBoxed(property.Value);
+                var source = SpillLiteralValue(property.Value);
                 EmitPropertyWriteOperation(() =>
                 {
                     IL.Emit(OpCodes.Ldloc, target);
@@ -1899,13 +1899,13 @@ public abstract partial class ExpressionEmitterBase : IEmitterContext
             }
             else if (property.IsPrototypeSetter)
             {
-                var prototype = SpillBoxed(property.Value);
+                var prototype = SpillLiteralValue(property.Value);
                 EmitLiteralPrototypeSet(target, prototype);
             }
             else
             {
                 var key = SpillObjectLiteralKey(property.Key!);
-                var value = SpillBoxed(property.Value);
+                var value = SpillLiteralValue(property.Value);
                 if (property.Kind is Expr.ObjectPropertyKind.Getter or Expr.ObjectPropertyKind.Setter)
                 {
                     EmitPropertyWriteOperation(() => LiteralPropertyEmitter.EmitAccessor(

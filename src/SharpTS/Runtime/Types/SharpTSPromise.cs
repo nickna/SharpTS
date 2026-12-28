@@ -74,8 +74,8 @@ public class SharpTSPromise : ITypeCategorized, ISharpTSOwnPropertyObject
             Interlocked.Exchange(ref _rejectionHandledObservers, null)?.Invoke();
     }
 
-    // The owner checkpoint reports a discarded rejection once, with or without listeners.
-    internal bool HasReportedDiscardedRejection { get; set; }
+    // The owner checkpoint observes each guest promise once, across all aliases.
+    internal bool HasRejectionObserver { get; set; }
 
     // Set only by the actual native then/catch/finally result producer.
     internal bool IsNativeReactionResult { get; set; }
@@ -121,6 +121,11 @@ public class SharpTSPromise : ITypeCategorized, ISharpTSOwnPropertyObject
         => _ownProperties is null ? null : OwnProperties.GetOwnPropertyDescriptor(name);
 
     internal bool HasOwnProperty(string name) => GetOwnPropertyDescriptor(name) is not null;
+
+    // Enumerating a plain promise leaves its property store unallocated.
+    internal SharpTSObject? ExistingOwnProperties => _ownProperties;
+
+    internal IEnumerable<string> OwnEnumerableKeys() => _ownProperties?.OwnEnumerableKeys() ?? [];
 
     internal bool DeletePropertyStrict(string name, bool strictMode)
         => GetOwnPropertyDescriptor(name) is null || OwnProperties.DeletePropertyStrict(name, strictMode);

@@ -45,6 +45,11 @@ public class PromiseRuntimeFeatureGatingTests(ITestOutputHelper output)
         output.WriteLine($"Promise-free assembly size: {assemblyBytes.Length:N0} bytes.");
         Assembly assembly = Assembly.Load(assemblyBytes);
         Type[] types = assembly.GetTypes();
+        var array = assembly.GetType("$Array")!;
+        const BindingFlags members = BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance;
+        Assert.Null(array.GetField("_mayHaveCustomProperties", members));
+        Assert.Null(array.GetMethod("ClearBoxedElements", members));
+        Assert.Null(array.GetMethod("SetBoxedElement", members));
 
         Assert.DoesNotContain(types, type =>
             type.Name.Contains("Promise", StringComparison.Ordinal));

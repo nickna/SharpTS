@@ -21,9 +21,26 @@ public sealed class SharpTSPromisePrototype : ISharpTSMutableBuiltIn
     /// </summary>
     public static readonly SharpTSPromisePrototype Instance = new();
 
-    internal SharpTSPromisePrototype() { }
+    internal SharpTSPromisePrototype()
+    {
+        SymbolProperties.DefineProperty(SharpTSSymbol.ToStringTag,
+            new SharpTSPropertyDescriptor("Promise", writable: false, enumerable: false, configurable: true));
+    }
+
+    internal SharpTSObject SymbolProperties { get; } = new([]);
 
     internal ISharpTSCallable? RealmConstructor { get; init; }
+
+    // An explicit null ends inheritance. An untouched prototype inherits
+    // Object.prototype from its defining realm, even when borrowed elsewhere.
+    internal bool HasExplicitPrototype { get; private set; }
+    internal object? ExplicitPrototype { get; private set; }
+
+    internal void SetExplicitPrototype(object? prototype)
+    {
+        ExplicitPrototype = prototype;
+        HasExplicitPrototype = true;
+    }
 
     private readonly PrototypePropertyOverlay _overlay = new(IsBuiltIn);
     private readonly Dictionary<string, ISharpTSCallable> _builtIns = [];
@@ -32,7 +49,7 @@ public sealed class SharpTSPromisePrototype : ISharpTSMutableBuiltIn
     public object? TryGetExtra(string name) => _overlay.GetProperty(name);
     public void SetExtra(string name, object? value) => _overlay.SetProperty(name, value);
     public bool DefineExtraProperty(string name, SharpTSPropertyDescriptor descriptor)
-        => _overlay.DefineProperty(name, descriptor);
+        => _overlay.DefinePropertyPreservingVirtualData(name, descriptor, GetMember);
     public SharpTSPropertyDescriptor? GetOwnPropertyDescriptor(string name)
         => _overlay.GetOwnPropertyDescriptor(name);
     public ISharpTSCallable? GetExtraGetter(string name) => _overlay.GetGetter(name);

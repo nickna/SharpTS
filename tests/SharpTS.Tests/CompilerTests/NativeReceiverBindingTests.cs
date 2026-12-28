@@ -55,7 +55,8 @@ public sealed class NativeReceiverBindingTests
         Assert.Contains(body, instruction => instruction.Member?.DeclaringType?.Name == "$NativeReceiverBinding");
         var helper = assembly.GetType("$NativeReceiverBinding")!.GetMethod("Bind", BindingFlags.Static | BindingFlags.NonPublic)!;
         var lookup = Instructions(helper).ToArray();
-        Assert.Equal(29, lookup.Count(instruction => instruction.Member?.Name == "GetField"));
+        Assert.Equal(30, lookup.Count(instruction => instruction.Member?.Name == "GetField"));
+        Assert.Contains(lookup, i => i.Code == OpCodes.Ldtoken && i.Member == typeof(Dictionary<uint, object>));
         Assert.Contains(lookup, i => i.Code == OpCodes.Ldtoken && i.Member == typeof(ConditionalWeakTable<object, object>));
         Assert.Contains(lookup, i => i.Code == OpCodes.Ldtoken && i.Member == typeof(ConditionalWeakTable<object, string>));
     }

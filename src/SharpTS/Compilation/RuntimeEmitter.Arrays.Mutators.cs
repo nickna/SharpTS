@@ -300,104 +300,87 @@ public partial class RuntimeEmitter
         runtime.ArrayOperations.Pop = method;
 
         var il = method.GetILGenerator();
-        var emptyLabel = il.DefineLabel();
-        var frozenLabel = il.DefineLabel();
+        var array = il.DeclareLocal(runtime.ArrayStorage.Type);
+        var lastIndex = il.DeclareLocal(_types.Int64);
+        var lastKey = il.DeclareLocal(_types.String);
+        var last = il.DeclareLocal(_types.Object);
+        var empty = il.DefineLabel();
+        var setLength = il.DefineLabel();
+        var removeFromList = il.DefineLabel();
+        var done = il.DefineLabel();
+        var rejected = il.DefineLabel();
 
-        // Check frozen/sealed - pop removes an element (changes length)
-        EmitArrayFrozenSealedCheck(il, runtime, frozenLabel, checkSealed: true);
-
-        // if (list.Count == 0) return null
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Callvirt, _types.GetProperty(_types.ListOfObject, "Count").GetGetMethod()!);
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Beq, emptyLabel);
-
-        // Read the observable final property (including inherited getters),
-        // then perform DeletePropertyOrThrow before shortening length.
-        var lastLocal = il.DeclareLocal(_types.Object);
-        var lastIndexLocal = il.DeclareLocal(_types.Int32);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Callvirt, _types.GetProperty(_types.ListOfObject, "Count").GetGetMethod()!);
+        // Count covers only the dense prefix. Snapshot the logical length
+        // before any indexed getter can resize the array.
+        EmitArrayMethodLength(il, runtime);
         il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Conv_I8);
         il.Emit(OpCodes.Sub);
-        il.Emit(OpCodes.Stloc, lastIndexLocal);
-        il.Emit(OpCodes.Ldloc, lastIndexLocal);
-        il.Emit(OpCodes.Box, _types.Int32);
-        il.Emit(OpCodes.Call, runtime.StringCoercion.ToJsString);
-        il.Emit(OpCodes.Call, runtime.ObjectRead.Property);
-        il.Emit(OpCodes.Stloc, lastLocal);
+        il.Emit(OpCodes.Stloc, lastIndex);
+        il.Emit(OpCodes.Ldloc, lastIndex);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Conv_I8);
+        il.Emit(OpCodes.Blt, empty);
 
-        // The getter above may freeze or seal the receiver. Re-check before
-        // DeletePropertyOrThrow; non-extensibility alone does not prevent pop.
-        EmitArrayFrozenSealedCheck(il, runtime, frozenLabel,
-            checkSealed: true, checkExtensible: false);
-
+        // Get and DeletePropertyOrThrow observe the same key. Deletion
+        // handles sealed elements and non-configurable descriptors even
+        // if the getter installed them, while a missing index is deletable.
+        il.Emit(OpCodes.Ldloca, lastIndex);
+        il.Emit(OpCodes.Call, _types.GetPropertyGetter(typeof(CultureInfo), nameof(CultureInfo.InvariantCulture)));
+        il.Emit(OpCodes.Call, _types.GetMethod(_types.Int64, "ToString", typeof(IFormatProvider)));
+        il.Emit(OpCodes.Stloc, lastKey);
         il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldloc, lastIndexLocal);
-        il.Emit(OpCodes.Box, _types.Int32);
+        il.Emit(OpCodes.Ldloc, lastKey);
+        il.Emit(OpCodes.Call, runtime.ObjectRead.Property);
+        il.Emit(OpCodes.Stloc, last);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldloc, lastKey);
         il.Emit(OpCodes.Ldc_I4_1);
         il.Emit(OpCodes.Call, runtime.ObjectDeletion.IndexStrict);
-        il.Emit(OpCodes.Brfalse, frozenLabel);
+        il.Emit(OpCodes.Brfalse, rejected);
+        il.Emit(OpCodes.Br, setLength);
 
-        // A non-writable length rejects the final Set even when deletion of the
-        // element succeeded.
-        var lengthDescriptor = il.DeclareLocal(runtime.DescriptorStorage.DescriptorType);
-        var lengthWritable = il.DefineLabel();
+        il.MarkLabel(empty);
+        il.Emit(OpCodes.Ldsfld, runtime.Sentinels.UndefinedInstance);
+        il.Emit(OpCodes.Stloc, last);
+
+        // The final length write can fail after deletion or on an empty
+        // frozen array. A non-extensible receiver can still shrink.
+        il.MarkLabel(setLength);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldstr, "length");
-        il.Emit(OpCodes.Call, runtime.DescriptorStorage.GetPropertyDescriptor);
-        il.Emit(OpCodes.Stloc, lengthDescriptor);
-        il.Emit(OpCodes.Ldloc, lengthDescriptor);
-        il.Emit(OpCodes.Brfalse, lengthWritable);
-        il.Emit(OpCodes.Ldloc, lengthDescriptor);
-        il.Emit(OpCodes.Callvirt, runtime.DescriptorStorage.DescriptorWritable.GetGetMethod()!);
-        il.Emit(OpCodes.Brfalse, frozenLabel);
-        il.MarkLabel(lengthWritable);
-
-        var plainList = il.DefineLabel();
-        var shortened = il.DefineLabel();
+        il.Emit(OpCodes.Call, runtime.DescriptorStorage.IsWritable);
+        il.Emit(OpCodes.Brfalse, rejected);
+        il.Emit(OpCodes.Ldloc, lastIndex);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Conv_I8);
+        il.Emit(OpCodes.Blt, done);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Isinst, runtime.ArrayStorage.Type);
-        il.Emit(OpCodes.Brfalse, plainList);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Castclass, runtime.ArrayStorage.Type);
-        il.Emit(OpCodes.Ldloc, lastIndexLocal);
-        il.Emit(OpCodes.Conv_I8);
+        il.Emit(OpCodes.Stloc, array);
+        il.Emit(OpCodes.Ldloc, array);
+        il.Emit(OpCodes.Brfalse, removeFromList);
+        il.Emit(OpCodes.Ldloc, array);
+        il.Emit(OpCodes.Ldloc, lastIndex);
         il.Emit(OpCodes.Callvirt, runtime.ArrayStorage.SetLength);
-        il.Emit(OpCodes.Br, shortened);
-        il.MarkLabel(plainList);
+        // The getter may have grown the array with a non-configurable
+        // index. ArraySetLength keeps any deletions before that blocker.
+        il.Emit(OpCodes.Ldloc, array);
+        il.Emit(OpCodes.Callvirt, runtime.ArrayStorage.LongLengthGetter);
+        il.Emit(OpCodes.Ldloc, lastIndex);
+        il.Emit(OpCodes.Beq, done);
+
+        il.MarkLabel(rejected);
+        GuestErrorEmitter.ThrowTypeError(il, runtime, "Cannot remove array element or assign to read only length");
+
+        il.MarkLabel(removeFromList);
         il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldloc, lastIndexLocal);
+        il.Emit(OpCodes.Ldloc, lastIndex);
+        il.Emit(OpCodes.Conv_I4);
         il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.ListOfObject, "RemoveAt", _types.Int32));
-        il.MarkLabel(shortened);
-
-        // return last
-        il.Emit(OpCodes.Ldloc, lastLocal);
+        il.MarkLabel(done);
+        il.Emit(OpCodes.Ldloc, last);
         il.Emit(OpCodes.Ret);
-
-        il.MarkLabel(emptyLabel);
-        var emptyLengthDescriptor = il.DeclareLocal(runtime.DescriptorStorage.DescriptorType);
-        var emptyLengthWritable = il.DefineLabel();
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldstr, "length");
-        il.Emit(OpCodes.Call, runtime.DescriptorStorage.GetPropertyDescriptor);
-        il.Emit(OpCodes.Stloc, emptyLengthDescriptor);
-        il.Emit(OpCodes.Ldloc, emptyLengthDescriptor);
-        il.Emit(OpCodes.Brfalse, emptyLengthWritable);
-        il.Emit(OpCodes.Ldloc, emptyLengthDescriptor);
-        il.Emit(OpCodes.Callvirt, runtime.DescriptorStorage.DescriptorWritable.GetGetMethod()!);
-        il.Emit(OpCodes.Brfalse, frozenLabel);
-        il.MarkLabel(emptyLengthWritable);
-        // ECMA-262 23.1.3.20 Array.prototype.pop: returns undefined for empty
-        // arrays (was null → broke `arr.pop() === undefined` checks).
-        il.Emit(OpCodes.Ldsfld, runtime.Sentinels.UndefinedInstance);
-        il.Emit(OpCodes.Ret);
-
-        // Array mutator algorithms use Delete/Set with Throw=true, so an
-        // integrity-level failure throws even when the caller is non-strict.
-        il.MarkLabel(frozenLabel);
-        GuestErrorEmitter.ThrowTypeError(il, runtime, "Cannot modify a frozen or sealed array");
     }
 
     private void EmitArrayPopProto(TypeBuilder typeBuilder, EmittedRuntime runtime)
@@ -4283,78 +4266,24 @@ public partial class RuntimeEmitter
 
     private void EmitArrayAt(TypeBuilder typeBuilder, EmittedRuntime runtime)
     {
-        // ArrayAt(List<object> list, object? indexArg) -> object?
-        // Returns element at index (supports negative indices), or null if out of bounds
-        var method = typeBuilder.DefineMethod(
-            "ArrayAt",
-            MethodAttributes.Public | MethodAttributes.Static,
-            _types.Object,
-            [_types.ListOfObject, _types.Object]
-        );
+        var method = typeBuilder.DefineMethod("ArrayAt", MethodAttributes.Public | MethodAttributes.Static,
+            _types.Object, [_types.ListOfObject, _types.Object]);
         runtime.ArrayOperations.At = method;
-
         var il = method.GetILGenerator();
+        EmitHoistedLazyCheck(il, runtime, out var lazy, out var receiver);
+        var length = il.DeclareLocal(_types.Int64);
+        EmitArrayMethodLength(il, runtime, receiver);
+        il.Emit(OpCodes.Stloc, length);
 
-        EmitHoistedLazyCheck(il, runtime, out var isLazyLocal, out _);
-
-        var lenLocal = il.DeclareLocal(_types.Int32);
-        var indexLocal = il.DeclareLocal(_types.Int32);
-        var actualIndexLocal = il.DeclareLocal(_types.Int32);
-
-        // len = list.Count
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Callvirt, _types.GetProperty(_types.ListOfObject, "Count").GetGetMethod()!);
-        il.Emit(OpCodes.Stloc, lenLocal);
-
-        // index = ToIntegerOrInfinity(indexArg, 0)
-        il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Call, runtime.NumericCoercion.ToIntegerOrInfinity);
-        il.Emit(OpCodes.Stloc, indexLocal);
-
-        // actualIndex = index < 0 ? len + index : index
-        var indexNotNegative = il.DefineLabel();
-        var indexDone = il.DefineLabel();
-        il.Emit(OpCodes.Ldloc, indexLocal);
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Bge, indexNotNegative);
-
-        // Negative: len + index
-        il.Emit(OpCodes.Ldloc, lenLocal);
-        il.Emit(OpCodes.Ldloc, indexLocal);
-        il.Emit(OpCodes.Add);
-        il.Emit(OpCodes.Stloc, actualIndexLocal);
-        il.Emit(OpCodes.Br, indexDone);
-
-        il.MarkLabel(indexNotNegative);
-        // Non-negative: use index directly
-        il.Emit(OpCodes.Ldloc, indexLocal);
-        il.Emit(OpCodes.Stloc, actualIndexLocal);
-
-        il.MarkLabel(indexDone);
-
-        // ECMA-262 23.1.3.1: out-of-bounds returns undefined (NOT null).
-        var returnUndefined = il.DefineLabel();
-        var validIndex = il.DefineLabel();
-
-        il.Emit(OpCodes.Ldloc, actualIndexLocal);
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Blt, returnUndefined);
-
-        il.Emit(OpCodes.Ldloc, actualIndexLocal);
-        il.Emit(OpCodes.Ldloc, lenLocal);
-        il.Emit(OpCodes.Bge, returnUndefined);
-        il.Emit(OpCodes.Br, validIndex);
-
-        il.MarkLabel(returnUndefined);
-        il.Emit(OpCodes.Ldsfld, runtime.Sentinels.UndefinedInstance);
+        // Even an empty array observes index coercion before the bounds check.
+        var outside = il.DefineLabel();
+        var index = EmitArrayRelativeIndex(il, runtime, length, outside, includes: false);
+        il.Emit(OpCodes.Ldloc, length);
+        il.Emit(OpCodes.Brfalse, outside);
+        EmitArraySearchElement(il, runtime, index, receiver, lazy);
         il.Emit(OpCodes.Ret);
-
-        il.MarkLabel(validIndex);
-
-        // return list[actualIndex] unholed — spec: Get-style read (holes
-        // read as undefined at the language boundary).
-        EmitLoadElementUnholed(il, actualIndexLocal, runtime, isLazyLocal);
+        il.MarkLabel(outside);
+        il.Emit(OpCodes.Ldsfld, runtime.Sentinels.UndefinedInstance);
         il.Emit(OpCodes.Ret);
     }
 

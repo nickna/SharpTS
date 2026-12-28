@@ -9,6 +9,12 @@ public partial class Interpreter
     // the same Promise constructor. Never recognize a guest name as that owner.
     internal bool TryGetPromiseConstructorSymbolProperties(object? owner, out SharpTSObject properties)
     {
+        // The intrinsic prototype has its own per-realm symbol descriptors.
+        if (owner is SharpTSPromisePrototype prototype)
+        {
+            properties = prototype.SymbolProperties;
+            return true;
+        }
         var realm = GetPromiseConstructorState(owner);
         bool isInternal = owner is SharpTSPromiseClass && ReferenceEquals(owner, SharpTSPromiseClass.PromiseBase);
         if (realm is null && !isInternal)

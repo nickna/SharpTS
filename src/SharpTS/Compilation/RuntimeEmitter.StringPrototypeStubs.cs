@@ -23,7 +23,6 @@ public partial class RuntimeEmitter
         EmittedMathRuntime Math,
         EmittedNumberRuntime Numbers,
         EmittedObjectStorageRuntime ObjectStorage,
-        EmittedPromiseRuntime? Promise,
         bool ProxySelected,
         EmittedRegExpRuntime RegExps,
         EmittedSetRuntime? Set,
@@ -127,7 +126,6 @@ public partial class RuntimeEmitter
                 Math: runtime.Math,
                 Numbers: runtime.Numbers,
                 ObjectStorage: runtime.ObjectStorage,
-                Promise: runtime.Promise,
                 ProxySelected: _features.UsesProxy,
                 RegExps: runtime.RegExps,
                 Set: runtime.Set,
@@ -720,27 +718,8 @@ public partial class RuntimeEmitter
             il.MarkLabel(notTSErrorLabel);
         }
 
-        // Task<object> or $TSPromise — branded via Promise.prototype[@@toStringTag].
-        // ECMA-262 §19.1.3.6 reads @@toStringTag off the receiver; for a
-        // Promise the chain walk lands on Promise.prototype which we now
-        // populate with "Promise". Emit a direct brand check here so
-        // `Object.prototype.toString.call(promise) === "[object Promise]"`
-        // without depending on prototype-chain walks at runtime.
-        if (inputs.Promise is not null)
-        {
-            var notTSPromiseLabel = il.DefineLabel();
-            il.Emit(OpCodes.Ldarg_0);
-            il.Emit(OpCodes.Isinst, inputs.Promise!.Type);
-            il.Emit(OpCodes.Brfalse, notTSPromiseLabel);
-            EmitTag("[object Promise]");
-            il.MarkLabel(notTSPromiseLabel);
-        }
-        var notTaskLabel = il.DefineLabel();
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Isinst, _types.TaskOfObject);
-        il.Emit(OpCodes.Brfalse, notTaskLabel);
-        EmitTag("[object Promise]");
-        il.MarkLabel(notTaskLabel);
+        // Promise.prototype supplies its configurable @@toStringTag through
+        // the lookup above. A missing or non-string tag leaves the Object brand.
 
         // Default
         il.Emit(OpCodes.Ldstr, "[object Object]");
