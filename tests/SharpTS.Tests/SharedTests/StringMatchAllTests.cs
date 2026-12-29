@@ -269,6 +269,27 @@ public class StringMatchAllTests
         Assert.Equal("g 1\ngu 2\ngv 2\n", output);
     }
 
+    [Theory, ModeData]
+    public void MatchAll_CustomMatcher_AdvancesFromTheLargestInt(ExecutionMode mode)
+    {
+        var output = TestHarness.Run(SpeciesResults + """
+            for (const flags of ["g", "gu", "gv"]) {
+                let calls = 0;
+                matcher = {
+                    exec(): any {
+                        calls++;
+                        matcher.lastIndex = 2147483647;
+                        return [""];
+                    }
+                };
+                const first = iterate(flags).next();
+                console.log(flags, first.done, calls, matcher.lastIndex);
+            }
+            """, mode);
+
+        Assert.Equal("g false 1 2147483648\ngu false 1 2147483648\ngv false 1 2147483648\n", output);
+    }
+
     // Compiled only: the interpreter keeps lastIndex as a 32-bit integer.
     [Fact]
     public void MatchAll_CompiledCustomMatcher_AdvancesPastTheIntRange()
