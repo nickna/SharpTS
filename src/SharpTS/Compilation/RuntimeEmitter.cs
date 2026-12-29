@@ -951,8 +951,6 @@ public partial class RuntimeEmitter
                     runtime.ObjectRead.Index,
                     runtime.ObjectRead.Property,
                     runtime.NumericCoercion,
-                    runtime.ObjectStorage,
-                    runtime.ObjectWrite.Property,
                     runtime.ObjectWrite.PropertyStrict,
                     runtime.StringCoercion,
                     runtime.Symbols,

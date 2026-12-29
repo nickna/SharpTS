@@ -1101,6 +1101,36 @@ public partial class RuntimeEmitter
         il.MarkLabel(endLabel);
     }
 
+    // Requires and preserves an empty IL stack. Runs after the merge, so the descriptor holds the
+    // value in force. lastIndex is non-configurable and cannot become an accessor.
+    private void EmitDefinePropertyRegExpLastIndexStorage(
+        ILGenerator il,
+        EmittedDescriptorStorageRuntime descriptorStorage,
+        EmittedRegExpRuntime regExps,
+        LocalBuilder propNameLocal,
+        LocalBuilder descriptorLocal
+    )
+    {
+        if (regExps.Implementation is not { } regExp) return;
+
+        // exec reads lastIndex from the instance, not from the descriptor.
+        var done = il.DefineLabel();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Isinst, regExp.Type);
+        il.Emit(OpCodes.Brfalse, done);
+        il.Emit(OpCodes.Ldloc, propNameLocal);
+        il.Emit(OpCodes.Ldstr, "lastIndex");
+        il.Emit(OpCodes.Call, _types.GetMethod(
+            _types.String, "op_Equality", _types.String, _types.String));
+        il.Emit(OpCodes.Brfalse, done);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Castclass, regExp.Type);
+        il.Emit(OpCodes.Ldloc, descriptorLocal);
+        il.Emit(OpCodes.Callvirt, descriptorStorage.DescriptorValue.GetGetMethod()!);
+        il.Emit(OpCodes.Callvirt, regExp.LastIndexSetter);
+        il.MarkLabel(done);
+    }
+
     // Writes dictionary storage or preserves a generic existing value, then branches to endLabel.
     // Entry, fallthrough, and the caller-owned completion label all have an empty stack.
     private void EmitDefinePropertyDictionaryStorage(

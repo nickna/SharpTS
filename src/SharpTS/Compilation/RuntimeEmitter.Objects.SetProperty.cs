@@ -1291,7 +1291,12 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Ldloc, setPdsDescLocal);
             il.Emit(OpCodes.Ldarg_2);
             il.Emit(OpCodes.Callvirt, inputs.DescriptorStorage.DescriptorValue.GetSetMethod()!);
-            il.Emit(OpCodes.Ret);
+            // exec reads lastIndex from the instance, so that value goes there too.
+            var storeLastIndexLabel = il.DefineLabel();
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Ldstr, "lastIndex");
+            il.Emit(OpCodes.Call, _types.GetMethod(_types.String, "op_Equality", _types.String, _types.String));
+            il.Emit(OpCodes.Brtrue, storeLastIndexLabel);
             il.MarkLabel(setSilentlyIgnoreLabel);
             il.Emit(OpCodes.Ret);
 
@@ -1305,31 +1310,11 @@ public partial class RuntimeEmitter
 
             // ECMA-262: lastIndex is an ordinary writable data property — store
             // the assigned value as-is (ToLength is deferred to RegExpBuiltinExec).
-            // Only a plain number can use the typed slot without changing an
-            // observable read. Strings, booleans, undefined, and objects stay
-            // boxed so `r.lastIndex` returns the assigned value until exec
-            // performs ToLength and global/sticky write-back stores a number.
-            // NB: JS `null` ToLengths to 0 — it must take the primitive path, not
-            // the box (a boxed C# null is indistinguishable from "no box").
-            var numericSetLabel = il.DefineLabel();
-            il.Emit(OpCodes.Ldarg_2);
-            il.Emit(OpCodes.Brfalse, numericSetLabel);                 // null
-            il.Emit(OpCodes.Ldarg_2);
-            il.Emit(OpCodes.Isinst, _types.Double);
-            il.Emit(OpCodes.Brtrue, numericSetLabel);
-            // non-number → rx._lastIndexBoxed = value (defer ToLength/valueOf to exec)
+            il.MarkLabel(storeLastIndexLabel);
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Castclass, inputs.RegExps.RequireImplementation().Type);
             il.Emit(OpCodes.Ldarg_2);
-            il.Emit(OpCodes.Stfld, inputs.RegExps.RequireImplementation().BoxedLastIndexField);
-            il.Emit(OpCodes.Ret);
-            il.MarkLabel(numericSetLabel);
-            // primitive: rx._lastIndex = ToLength(value); rx._lastIndexBoxed = null
-            il.Emit(OpCodes.Ldarg_0);
-            il.Emit(OpCodes.Castclass, inputs.RegExps.RequireImplementation().Type);
-            il.Emit(OpCodes.Ldarg_2);
-            EmitToLengthBoxed(il, inputs.UndefinedType);
-            il.Emit(OpCodes.Callvirt, inputs.RegExps.RequireImplementation().LastIndexSetter);  // also clears boxed
+            il.Emit(OpCodes.Callvirt, inputs.RegExps.RequireImplementation().LastIndexSetter);
             il.Emit(OpCodes.Ret);
 
             il.MarkLabel(notLastIndexLabel);
@@ -1948,140 +1933,6 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.DictionaryStringObject, "set_Item"));
         il.Emit(OpCodes.Ret);
         objectWrite.MarkPropertyBodyEmitted();
-    }
-    /// <summary>
-    /// Emits inline IL that coerces the boxed-object value at the top of the
-    /// stack to int32 via the JS ToLength algorithm: null/undefined/NaN → 0,
-    /// false → 0, true → 1, double via truncate (clamped to int32), int via
-    /// pass-through, string via TryParse → double-path (or 0 on parse
-    /// failure), other types → 0. Used by RegExpBuiltinExec after a raw
-    /// <c>lastIndex</c> value has been observed.
-    /// </summary>
-    private void EmitToLengthBoxed(ILGenerator il, Type undefinedType)
-    {
-        var localVal = il.DeclareLocal(_types.Object);
-        il.Emit(OpCodes.Stloc, localVal);
-
-        var nullLabel = il.DefineLabel();
-        var undefinedLabel = il.DefineLabel();
-        var doubleLabel = il.DefineLabel();
-        var intLabel = il.DefineLabel();
-        var boolLabel = il.DefineLabel();
-        var stringLabel = il.DefineLabel();
-        var doneLabel = il.DefineLabel();
-
-        il.Emit(OpCodes.Ldloc, localVal);
-        il.Emit(OpCodes.Brfalse, nullLabel);
-
-        il.Emit(OpCodes.Ldloc, localVal);
-        il.Emit(OpCodes.Isinst, undefinedType);
-        il.Emit(OpCodes.Brtrue, undefinedLabel);
-
-        il.Emit(OpCodes.Ldloc, localVal);
-        il.Emit(OpCodes.Isinst, _types.Double);
-        il.Emit(OpCodes.Brtrue, doubleLabel);
-
-        il.Emit(OpCodes.Ldloc, localVal);
-        il.Emit(OpCodes.Isinst, _types.Int32);
-        il.Emit(OpCodes.Brtrue, intLabel);
-
-        il.Emit(OpCodes.Ldloc, localVal);
-        il.Emit(OpCodes.Isinst, _types.Boolean);
-        il.Emit(OpCodes.Brtrue, boolLabel);
-
-        il.Emit(OpCodes.Ldloc, localVal);
-        il.Emit(OpCodes.Isinst, _types.String);
-        il.Emit(OpCodes.Brtrue, stringLabel);
-
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Br, doneLabel);
-
-        il.MarkLabel(nullLabel);
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Br, doneLabel);
-
-        il.MarkLabel(undefinedLabel);
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Br, doneLabel);
-
-        il.MarkLabel(doubleLabel);
-        var dTmp = il.DeclareLocal(_types.Double);
-        il.Emit(OpCodes.Ldloc, localVal);
-        il.Emit(OpCodes.Unbox_Any, _types.Double);
-        il.Emit(OpCodes.Stloc, dTmp);
-
-        // NaN check: (d == d) is false iff d is NaN.
-        var dNonNanLabel = il.DefineLabel();
-        var dPositiveLabel = il.DefineLabel();
-        var dClampLabel = il.DefineLabel();
-        var dInRangeLabel = il.DefineLabel();
-        il.Emit(OpCodes.Ldloc, dTmp);
-        il.Emit(OpCodes.Ldloc, dTmp);
-        il.Emit(OpCodes.Ceq);
-        il.Emit(OpCodes.Brtrue, dNonNanLabel);
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Br, doneLabel);
-
-        il.MarkLabel(dNonNanLabel);
-        il.Emit(OpCodes.Ldloc, dTmp);
-        il.Emit(OpCodes.Ldc_R8, 0.0);
-        il.Emit(OpCodes.Bgt, dPositiveLabel);
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Br, doneLabel);
-
-        il.MarkLabel(dPositiveLabel);
-        il.Emit(OpCodes.Ldloc, dTmp);
-        il.Emit(OpCodes.Ldc_R8, (double)int.MaxValue);
-        il.Emit(OpCodes.Blt, dInRangeLabel);
-        il.Emit(OpCodes.Ldc_I4, int.MaxValue);
-        il.Emit(OpCodes.Br, doneLabel);
-
-        il.MarkLabel(dInRangeLabel);
-        il.Emit(OpCodes.Ldloc, dTmp);
-        il.Emit(OpCodes.Conv_I4);
-        il.Emit(OpCodes.Br, doneLabel);
-
-        il.MarkLabel(intLabel);
-        il.Emit(OpCodes.Ldloc, localVal);
-        il.Emit(OpCodes.Unbox_Any, _types.Int32);
-        il.Emit(OpCodes.Br, doneLabel);
-
-        il.MarkLabel(boolLabel);
-        il.Emit(OpCodes.Ldloc, localVal);
-        il.Emit(OpCodes.Unbox_Any, _types.Boolean);
-        il.Emit(OpCodes.Br, doneLabel);
-
-        il.MarkLabel(stringLabel);
-        var sTmp = il.DeclareLocal(_types.Double);
-        var parseFailLabel = il.DefineLabel();
-        var sPosLabel = il.DefineLabel();
-        il.Emit(OpCodes.Ldloc, localVal);
-        il.Emit(OpCodes.Castclass, _types.String);
-        il.Emit(OpCodes.Ldc_I4, (int)System.Globalization.NumberStyles.Float);
-        il.Emit(OpCodes.Call, _types.GetProperty(typeof(System.Globalization.CultureInfo), "InvariantCulture").GetGetMethod()!);
-        il.Emit(OpCodes.Ldloca, sTmp);
-        il.Emit(OpCodes.Call, typeof(double).GetMethod("TryParse",
-            [_types.String, typeof(System.Globalization.NumberStyles), typeof(IFormatProvider), typeof(double).MakeByRefType()])!);
-        il.Emit(OpCodes.Brfalse, parseFailLabel);
-        il.Emit(OpCodes.Ldloc, sTmp);
-        il.Emit(OpCodes.Ldloc, sTmp);
-        il.Emit(OpCodes.Ceq);
-        il.Emit(OpCodes.Brfalse, parseFailLabel);
-        il.Emit(OpCodes.Ldloc, sTmp);
-        il.Emit(OpCodes.Ldc_R8, 0.0);
-        il.Emit(OpCodes.Bgt, sPosLabel);
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Br, doneLabel);
-
-        il.MarkLabel(sPosLabel);
-        il.Emit(OpCodes.Ldloc, sTmp);
-        il.Emit(OpCodes.Conv_I4);
-        il.Emit(OpCodes.Br, doneLabel);
-
-        il.MarkLabel(parseFailLabel);
-        il.Emit(OpCodes.Ldc_I4_0);
-
-        il.MarkLabel(doneLabel);
     }
     // A writable inherited data property may create an own shadow. A read-only
     // descriptor must reject that write before either the CLR field bridge or PDS
@@ -3054,7 +2905,29 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Isinst, regularExpressions.Type);
             il.Emit(OpCodes.Brfalse, ordinaryOwnStorage);
-            // lastIndex and explicit own overrides retain their carrier store.
+            // lastIndex lives on the instance: the ordinary write stores it there,
+            // and ignores one that is read-only.
+            var notLastIndex = il.DefineLabel();
+            var writeLastIndex = il.DefineLabel();
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Ldstr, "lastIndex");
+            il.Emit(OpCodes.Call, _types.GetMethod(_types.String, "op_Equality", _types.String, _types.String));
+            il.Emit(OpCodes.Brfalse, notLastIndex);
+            il.Emit(OpCodes.Ldarg_3);
+            il.Emit(OpCodes.Brfalse, writeLastIndex);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Call, inputs.DescriptorStorage.IsWritable);
+            il.Emit(OpCodes.Brtrue, writeLastIndex);
+            EmitThrowTypeErrorWithName(il, inputs.Errors, "Cannot assign to read only property '", "' of object");
+            il.MarkLabel(writeLastIndex);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Ldarg_2);
+            il.Emit(OpCodes.Call, objectWrite.Property);
+            il.Emit(OpCodes.Ret);
+            il.MarkLabel(notLastIndex);
+            // Explicit own overrides retain their carrier store.
             // Absent own properties consult the live inherited descriptor first.
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Ldarg_1);

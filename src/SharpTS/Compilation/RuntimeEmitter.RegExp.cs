@@ -1081,7 +1081,7 @@ public partial class RuntimeEmitter
 
         il.Emit(OpCodes.Ldloc, regexpLocal);
         il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Conv_I4);
+        il.Emit(OpCodes.Box, _types.Double);
         il.Emit(OpCodes.Callvirt, regExp.LastIndexSetter);
 
         il.MarkLabel(notRegExpLabel);
