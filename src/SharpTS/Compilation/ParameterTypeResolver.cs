@@ -189,6 +189,9 @@ public static class ParameterTypeResolver
     /// too. (#568)</item>
     /// <item><c>symbol</c>, including a union collapsed to String by strict mapping — a runtime
     /// symbol is a $Symbol reference, so a String slot can't hold it. (#573, #2767)</item>
+    /// <item>A generated <c>Union_*</c> struct: a call site can fill it only from a value whose static
+    /// type is one of its members, so any other argument, such as a Buffer or a value read from a
+    /// union-typed variable, would be lost. (#4333)</item>
     /// <item>Class constructors (<c>typeof C</c>) — runtime values are Type or $ClassDefinition,
     /// rather than CLR instances of C.</item>
     /// </list>
@@ -214,6 +217,8 @@ public static class ParameterTypeResolver
         if (UnionAdmitsUndefined(source))
             return typeof(object);
         if (IsPromiseTaskSlot(mapped))
+            return typeof(object);
+        if (UnionTypeHelper.IsUnionType(mapped))
             return typeof(object);
         return mapped;
     }
