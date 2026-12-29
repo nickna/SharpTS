@@ -350,6 +350,40 @@ public class ObjectLocalPromotionTests
     }
 
     [Theory, ModeData]
+    public void ObjectKeysPreservesIndexOrderAndIndependentSnapshotsAcrossSortThreshold(ExecutionMode mode)
+    {
+        const string source = """
+            const target: any = {
+                z: 0, 20: 0, 11: 0, "01": 0, "4294967295": 0, 2: 0, "4294967294": 0, 0: 0,
+                "+1": 0, 10: 0, 1: 0, "-1": 0, b: 0, 9: 0, "00": 0, a: 0
+            };
+            const before = Object.keys(target);
+            target[3] = 0;
+            const after = Object.keys(target);
+            before.push("late");
+            console.log(before.join(","));
+            console.log(after.join(","));
+            """;
+
+        Assert.Equal("0,1,2,9,10,11,20,4294967294,z,01,4294967295,+1,-1,b,00,a,late\n" +
+                     "0,1,2,3,9,10,11,20,4294967294,z,01,4294967295,+1,-1,b,00,a\n",
+                     TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void ObjectKeysPreservesProxyTrapOrderForNumericKeys(ExecutionMode mode)
+    {
+        const string source = """
+            const proxy: any = new Proxy({ 1: 1, 2: 2, 10: 10, x: 0 }, {
+                ownKeys(target: any): string[] { return ["10", "x", "2", "1"]; }
+            });
+            console.log(Object.keys(proxy).join(","));
+            """;
+
+        Assert.Equal("10,x,2,1\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
     public void Escape_ObjectKeysNumericSymbolsAndShapeMutationUseGenericOrdering(ExecutionMode mode)
     {
         var source = """

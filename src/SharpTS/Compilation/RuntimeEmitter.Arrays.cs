@@ -326,6 +326,9 @@ public partial class RuntimeEmitter
             _types.ListOfObject,
             [_types.Object]
         );
+        // Count-only Object.keys calls can bypass enumeration completely.
+        // Optimize the first materialized snapshot and its ordering together.
+        method.SetImplementationFlags(MethodImplAttributes.AggressiveOptimization);
         objectKeys.Keys = method;
 
         var il = method.GetILGenerator();
@@ -931,9 +934,9 @@ public partial class RuntimeEmitter
     }
 
     /// <summary>
-    /// Applies OrdinaryOwnPropertyKeys string ordering to an already-collected
-    /// list: canonical array indices first in ascending numeric order, followed
-    /// by all other strings in their original creation order.
+    /// Orders a fresh, caller-owned snapshot. Canonical array indices come first
+    /// in ascending numeric order. Other keys keep their creation order.
+    /// The returned list can be the input itself, reordered in place.
     /// </summary>
     private void EmitNormalizeOwnPropertyKeys(TypeBuilder typeBuilder, EmittedObjectKeysRuntime objectKeys)
     {
@@ -944,6 +947,7 @@ public partial class RuntimeEmitter
             _types.ListOfObject,
             [_types.ListOfObject]
         );
+        method.SetImplementationFlags(MethodImplAttributes.AggressiveOptimization);
         objectKeys.Normalize = method;
 
         var il = method.GetILGenerator();
@@ -955,9 +959,12 @@ public partial class RuntimeEmitter
         var textLocal = il.DeclareLocal(_types.String);
         var uintLocal = il.DeclareLocal(_types.UInt32);
 
-        // Most object literals contain no canonical array-index keys. Probe
-        // first and return the already-snapshotted list unchanged in that case,
-        // avoiding the numeric, ordinary, and result-list allocations below.
+        // Bound insertion sort's quadratic work. A larger snapshot with no
+        // indices still returns unchanged without allocating sorting buffers.
+        const int insertionSortLimit = 16;
+        var prefixLength = il.DeclareLocal(_types.Int32);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Stloc, prefixLength);
         il.Emit(OpCodes.Ldc_I4_0);
         il.Emit(OpCodes.Stloc, indexLocal);
         var probeStart = il.DefineLabel();
@@ -988,6 +995,12 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Sub);
         il.Emit(OpCodes.Ldc_I4_S, (sbyte)9);
         il.Emit(OpCodes.Bgt_Un, probeNext);
+        // A single ASCII digit is already a canonical array index.
+        var canonical = il.DefineLabel();
+        il.Emit(OpCodes.Ldloc, textLocal);
+        il.Emit(OpCodes.Callvirt, _types.GetPropertyGetter(_types.String, "Length"));
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Beq, canonical);
         il.Emit(OpCodes.Ldloc, textLocal);
         il.Emit(OpCodes.Ldloca, uintLocal);
         il.Emit(OpCodes.Call, _types.GetMethod(_types.UInt32, "TryParse", _types.String, _types.UInt32.MakeByRefType()));
@@ -1000,7 +1013,16 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Call, _types.GetMethodNoParams(_types.UInt32, "ToString"));
         il.Emit(OpCodes.Ldloc, textLocal);
         il.Emit(OpCodes.Call, _types.GetMethod(_types.String, "op_Equality", _types.String, _types.String));
-        il.Emit(OpCodes.Brtrue, normalize);
+        il.Emit(OpCodes.Brfalse, probeNext);
+
+        il.MarkLabel(canonical);
+        // Check the full size before moving any key so the large-list path
+        // always starts from the original enumeration order.
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.ListOfObject, "get_Count")!);
+        il.Emit(OpCodes.Ldc_I4_S, (sbyte)insertionSortLimit);
+        il.Emit(OpCodes.Bgt, normalize);
+        EmitInsertOwnIndexKey(il, textLocal, indexLocal, prefixLength, probeNext);
         il.MarkLabel(probeNext);
         il.Emit(OpCodes.Ldloc, indexLocal);
         il.Emit(OpCodes.Ldc_I4_1);
@@ -1100,6 +1122,91 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.ListOfObject, "AddRange", [_types.IEnumerableOfObject])!);
         il.Emit(OpCodes.Ldloc, resultLocal);
         il.Emit(OpCodes.Ret);
+    }
+
+    // The prefix contains only canonical index strings, so length then ordinal
+    // order compares their unsigned values without parsing or formatting again.
+    private void EmitInsertOwnIndexKey(ILGenerator il, LocalBuilder key, LocalBuilder index,
+        LocalBuilder prefixLength, Label next)
+    {
+        var position = il.DeclareLocal(_types.Int32);
+        var previous = il.DeclareLocal(_types.String);
+        var search = il.DefineLabel();
+        var compare = il.DefineLabel();
+        var found = il.DefineLabel();
+        var length = _types.GetPropertyGetter(_types.String, "Length");
+
+        il.Emit(OpCodes.Ldloc, prefixLength);
+        il.Emit(OpCodes.Stloc, position);
+        il.Emit(OpCodes.Ldloc, prefixLength);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Add);
+        il.Emit(OpCodes.Stloc, prefixLength);
+
+        il.MarkLabel(search);
+        il.Emit(OpCodes.Ldloc, position);
+        il.Emit(OpCodes.Brfalse, found);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldloc, position);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Sub);
+        il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.ListOfObject, "get_Item", _types.Int32));
+        il.Emit(OpCodes.Castclass, _types.String);
+        il.Emit(OpCodes.Stloc, previous);
+        il.Emit(OpCodes.Ldloc, previous);
+        il.Emit(OpCodes.Callvirt, length);
+        il.Emit(OpCodes.Ldloc, key);
+        il.Emit(OpCodes.Callvirt, length);
+        il.Emit(OpCodes.Sub);
+        il.Emit(OpCodes.Dup);
+        il.Emit(OpCodes.Brtrue, compare);
+        il.Emit(OpCodes.Pop);
+        il.Emit(OpCodes.Ldloc, previous);
+        il.Emit(OpCodes.Ldloc, key);
+        il.Emit(OpCodes.Call, _types.GetMethod(_types.String, "CompareOrdinal", _types.String, _types.String));
+        il.MarkLabel(compare);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Ble, found);
+
+        il.Emit(OpCodes.Ldloc, position);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Sub);
+        il.Emit(OpCodes.Stloc, position);
+        il.Emit(OpCodes.Br, search);
+
+        // Move only this key. The intervening non-index keys keep their order.
+        il.MarkLabel(found);
+        il.Emit(OpCodes.Ldloc, position);
+        il.Emit(OpCodes.Ldloc, index);
+        il.Emit(OpCodes.Beq, next);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldloc, index);
+        il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.ListOfObject, "RemoveAt", _types.Int32));
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldloc, position);
+        il.Emit(OpCodes.Ldloc, key);
+        il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.ListOfObject, "Insert", _types.Int32, _types.Object));
+    }
+
+    // Share the live property check across the intrinsic name inventories
+    // instead of emitting the same branch and list append for every name.
+    private MethodBuilder EmitAppendOwnName(TypeBuilder typeBuilder, MethodBuilder hasOwnProperty)
+    {
+        var method = typeBuilder.DefineMethod("AppendOwnName",
+            MethodAttributes.Private | MethodAttributes.Static, _types.Void,
+            [_types.Object, _types.ListOfObject, _types.String]);
+        var il = method.GetILGenerator();
+        var absent = il.DefineLabel();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldarg_2);
+        il.Emit(OpCodes.Call, hasOwnProperty);
+        il.Emit(OpCodes.Brfalse_S, absent);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Ldarg_2);
+        il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.ListOfObject, "Add", _types.Object));
+        il.MarkLabel(absent);
+        il.Emit(OpCodes.Ret);
+        return method;
     }
 
     private void EmitGetOwnPropertyNames(
@@ -1370,18 +1477,13 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Callvirt, addToList);
         }
 
+        var appendOwnName = EmitAppendOwnName(typeBuilder, inputs.HasOwnProperty);
         void AddOwnName(string name)
         {
-            // Constructor inventories describe the initial intrinsic shape.
-            // Use the live own-property path so deletion and explicit
-            // recreation agree with hasOwn and own-descriptor lookup.
-            var absent = il.DefineLabel();
             il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldloc, namesLocal);
             il.Emit(OpCodes.Ldstr, name);
-            il.Emit(OpCodes.Call, inputs.HasOwnProperty);
-            il.Emit(OpCodes.Brfalse, absent);
-            AddName(name);
-            il.MarkLabel(absent);
+            il.Emit(OpCodes.Call, appendOwnName);
         }
 
         void AddInitialOwnName(string name)
@@ -1426,12 +1528,9 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Call, inputs.IsBuiltinDeleted);
         il.Emit(OpCodes.Brtrue_S, nextGlobalName);
         il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Ldloc, globalName);
-        il.Emit(OpCodes.Call, inputs.HasOwnProperty);
-        il.Emit(OpCodes.Brfalse_S, nextGlobalName);
         il.Emit(OpCodes.Ldloc, namesLocal);
         il.Emit(OpCodes.Ldloc, globalName);
-        il.Emit(OpCodes.Callvirt, addToList);
+        il.Emit(OpCodes.Call, appendOwnName);
 
         il.MarkLabel(nextGlobalName);
         il.Emit(OpCodes.Ldloc, globalNameIndex);
@@ -1452,16 +1551,8 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Isinst, inputs.OwnPrototype.FunctionValues.Type);
         il.Emit(OpCodes.Brfalse, notFunctionForNames);
-        foreach (var name in new[] { "length", "name" })
-        {
-            var recreated = il.DefineLabel();
-            il.Emit(OpCodes.Ldarg_0);
-            il.Emit(OpCodes.Ldstr, name);
-            il.Emit(OpCodes.Call, inputs.IsBuiltinDeleted);
-            il.Emit(OpCodes.Brtrue, recreated);
-            AddOwnName(name);
-            il.MarkLabel(recreated);
-        }
+        AddInitialOwnName("length");
+        AddInitialOwnName("name");
         var noIntrinsicPrototype = il.DefineLabel();
         EmitFunctionOwnPrototypeGuard(il, () => il.Emit(OpCodes.Ldarg_0), inputs.OwnPrototype, noIntrinsicPrototype);
         AddOwnName("prototype");
