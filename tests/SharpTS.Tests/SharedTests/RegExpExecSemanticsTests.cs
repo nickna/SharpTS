@@ -381,4 +381,38 @@ public class RegExpExecSemanticsTests
             "replace:aba:x:true\ncustom-replace\n",
             TestHarness.Run(source, mode));
     }
+
+    [Theory, ModeData]
+    public void Exec_UnicodeModeTreatsSurrogatePairsAsSingleCodeUnits(
+        ExecutionMode mode)
+    {
+        var source = """
+            const text = "\uD834\uDF06";
+            const dotGlobal = /./ug;
+            const m = dotGlobal.exec(text)!;
+            console.log(m[0].length + " " + dotGlobal.lastIndex);
+            console.log(/\uDF06/u.exec(text) === null);
+            """;
+        Assert.Equal("2 2\ntrue\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void UnicodeStringMethods_MatchReplaceSplitOnSupplementaryCharacters(
+        ExecutionMode mode)
+    {
+        var source = """
+            const text = "\uD834\uDF06";
+            const matchParts = text.match(/./gu) as string[];
+            console.log(matchParts[0].length + "," + matchParts.length);
+            console.log(text.search(/\uDF06/u));
+            const all = [...text.matchAll(/./gu)].map((m) => m[0].length + ":" + m.index);
+            console.log(all.join(";"));
+            console.log(text.replace(/./gu, "X"));
+            console.log(("Z" + text + "Z").replaceAll(/./gu, "_"));
+            console.log(text.search(/./u));
+            """;
+        Assert.Equal(
+            "2,1\n-1\n2:0\nX\n___\n0\n",
+            TestHarness.Run(source, mode));
+    }
 }

@@ -153,6 +153,16 @@ public partial class RuntimeEmitter
             new BranchIfIntrinsicRegExpExecInputs(inputs.DescriptorStorage, inputs.TSFunctionGetMethodInfo, inputs.TSFunctionType),
             nativeMatcher, materialize, execute);
         il.MarkLabel(materialize);
+        // The Matches-based materializer is not Unicode-aware; use the exec
+        // iterator so surrogate pairs stay on code-point boundaries.
+        il.Emit(OpCodes.Ldloc, flags);
+        il.Emit(OpCodes.Ldstr, "u");
+        il.Emit(OpCodes.Callvirt, contains);
+        il.Emit(OpCodes.Brtrue, execute);
+        il.Emit(OpCodes.Ldloc, flags);
+        il.Emit(OpCodes.Ldstr, "v");
+        il.Emit(OpCodes.Callvirt, contains);
+        il.Emit(OpCodes.Brtrue, execute);
         il.Emit(OpCodes.Ldloc, s);
         il.Emit(OpCodes.Ldloc, matcher);
         il.Emit(OpCodes.Ldc_I4_1);

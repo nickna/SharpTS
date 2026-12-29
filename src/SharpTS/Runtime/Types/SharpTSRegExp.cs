@@ -289,6 +289,9 @@ public class SharpTSRegExp : ITypeCategorized
     /// </summary>
     public bool Unicode => _flags.Contains('u');
 
+    /// <summary>Whether ECMA-262 Unicode (`u` or `v`) matching semantics apply.</summary>
+    internal bool HasUnicodeFlag => Unicode || _flags.Contains('v');
+
     /// <summary>
     /// Creates a RegExp with the specified pattern and optional flags.
     /// </summary>
@@ -522,8 +525,14 @@ public class SharpTSRegExp : ITypeCategorized
         {
             int bit = f switch
             {
-                'd' => 1, 'g' => 2, 'i' => 4, 'm' => 8,
-                's' => 16, 'u' => 32, 'v' => 64, 'y' => 128,
+                'd' => 1,
+                'g' => 2,
+                'i' => 4,
+                'm' => 8,
+                's' => 16,
+                'u' => 32,
+                'v' => 64,
+                'y' => 128,
                 _ => 0
             };
             if (bit == 0) ThrowFlagsSyntax();          // unknown flag
@@ -801,21 +810,21 @@ public class SharpTSRegExp : ITypeCategorized
                 LastIndex = 0;
                 return false;
             }
-            if (match.Success)
+            if (!TryAcceptUnicodeMatch(input, match, out int matchEnd))
             {
-                LastIndex = match.Index + match.Length;
-                return true;
-            }
-            else
-            {
-                // ECMA-262 §22.2.5.2.2 step 15.c.i: sticky-OR-global failed match
-                // resets lastIndex to 0.
                 LastIndex = 0;
                 return false;
             }
+
+            LastIndex = matchEnd;
+            return true;
         }
 
-        return _regex.IsMatch(input);
+        if (!HasUnicodeFlag)
+            return _regex.IsMatch(input);
+
+        var nonGlobal = _regex.Match(input);
+        return TryAcceptUnicodeMatch(input, nonGlobal, out _);
     }
 
     /// <summary>
@@ -857,18 +866,71 @@ public class SharpTSRegExp : ITypeCategorized
             match = _regex.Match(input);
         }
 
-        if (!match.Success)
+        if (!TryAcceptUnicodeMatch(input, match, out int matchEnd))
         {
             if (useLastIndex) LastIndex = 0;
             return null;
         }
 
         if (useLastIndex)
-        {
-            LastIndex = match.Index + match.Length;
-        }
+            LastIndex = matchEnd;
 
         return CreateExecResult(match, input);
+    }
+
+    /// <summary>
+    /// ECMA-262 Unicode matchers must not match at the second UTF-16 unit of a
+    /// surrogate pair, and atom matches that end on a high surrogate extend to
+    /// include the paired low surrogate.
+    /// </summary>
+    private bool TryAcceptUnicodeMatch(string input, Match match, out int matchEnd)
+    {
+        matchEnd = match.Index + match.Length;
+        if (!match.Success)
+            return false;
+        if (!HasUnicodeFlag)
+            return true;
+        if (IsUnicodeContinuationIndex(input, match.Index))
+            return false;
+        matchEnd = match.Length == 0
+            ? AdvanceStringIndex(input, match.Index, unicode: true)
+            : GetUnicodeMatchEnd(input, match.Index, match.Length);
+        return true;
+    }
+
+    /// <summary>ECMA-262 §22.2.5.2.3 AdvanceStringIndex.</summary>
+    internal static int AdvanceStringIndex(string s, int index, bool unicode)
+    {
+        if (!unicode || index + 1 >= s.Length)
+            return index + 1;
+        if (char.IsHighSurrogate(s[index]) && char.IsLowSurrogate(s[index + 1]))
+            return index + 2;
+        return index + 1;
+    }
+
+    internal static bool IsUnicodeContinuationIndex(string input, int index)
+        => index > 0
+            && index < input.Length
+            && char.IsLowSurrogate(input[index])
+            && char.IsHighSurrogate(input[index - 1]);
+
+    internal static int GetUnicodeMatchEnd(string input, int start, int length)
+    {
+        int end = start + length;
+        if (length > 0 && end < input.Length
+            && char.IsHighSurrogate(input[end - 1])
+            && char.IsLowSurrogate(input[end]))
+            return end + 1;
+        return end;
+    }
+
+    private static string GetCaptureSubstring(
+        string input, int index, int length, bool unicodeMode)
+    {
+        if (!unicodeMode)
+            return input.Substring(index, length);
+        int end = GetUnicodeMatchEnd(input, index, length);
+        return input.Substring(index, end - index);
     }
 
     /// <summary>
@@ -881,12 +943,16 @@ public class SharpTSRegExp : ITypeCategorized
         // ECMA-262 §22.2.5.2.2: build an Array exotic with element 0 =
         // matched substring, elements 1..N = capture groups, plus index/input/
         // groups as own named properties.
-        var elements = new List<object?>(match.Groups.Count) { match.Value };
+        bool unicodeMode = HasUnicodeFlag;
+        var elements = new List<object?>(match.Groups.Count)
+        {
+            GetCaptureSubstring(input, match.Index, match.Length, unicodeMode)
+        };
         for (int i = 1; i < match.Groups.Count; i++)
         {
             var group = match.Groups[i];
             elements.Add(group.Success
-                ? group.Value
+                ? GetCaptureSubstring(input, group.Index, group.Length, unicodeMode)
                 : SharpTSUndefined.Instance);
         }
 
@@ -985,7 +1051,9 @@ public class SharpTSRegExp : ITypeCategorized
     internal int Search(string input)
     {
         var match = _regex.Match(input);
-        return match.Success ? match.Index : -1;
+        return TryAcceptUnicodeMatch(input, match, out _)
+            ? match.Index
+            : -1;
     }
 
     /// <summary>

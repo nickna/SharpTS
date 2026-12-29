@@ -1525,6 +1525,28 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Ret);
         }
 
+        var fastMatchAllLabel = il.DefineLabel();
+        var unicodeMatchAllInvokeLabel = il.DefineLabel();
+        var containsFlagChar = _types.GetMethod(_types.String, "Contains", _types.Char)!;
+        il.Emit(OpCodes.Ldloc, regexpLocal);
+        il.Emit(OpCodes.Callvirt, regExp.FlagsGetter);
+        il.Emit(OpCodes.Ldc_I4, (int)'u');
+        il.Emit(OpCodes.Callvirt, containsFlagChar);
+        il.Emit(OpCodes.Brtrue, unicodeMatchAllInvokeLabel);
+        il.Emit(OpCodes.Ldloc, regexpLocal);
+        il.Emit(OpCodes.Callvirt, regExp.FlagsGetter);
+        il.Emit(OpCodes.Ldc_I4, (int)'v');
+        il.Emit(OpCodes.Callvirt, containsFlagChar);
+        il.Emit(OpCodes.Brtrue, unicodeMatchAllInvokeLabel);
+        il.Emit(OpCodes.Br, fastMatchAllLabel);
+        il.MarkLabel(unicodeMatchAllInvokeLabel);
+        EmitResolveRegExpPrototypeSymbol(inputs.Symbols.MatchAll,
+            loadReceiver: () => il.Emit(OpCodes.Ldloc, regexpLocal));
+        EmitInvokeCurrentMatcher(
+            loadReceiver: () => il.Emit(OpCodes.Ldloc, regexpLocal),
+            loadArgument: () => il.Emit(OpCodes.Ldloc, stringLocal));
+        il.MarkLabel(fastMatchAllLabel);
+
         var resultLocal = il.DeclareLocal(_types.ListOfObject);
         var matchCollLocal = il.DeclareLocal(typeof(MatchCollection));
         var matchLocal = il.DeclareLocal(typeof(Match));

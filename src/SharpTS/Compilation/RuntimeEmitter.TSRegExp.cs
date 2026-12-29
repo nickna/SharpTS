@@ -69,7 +69,9 @@ public partial class RuntimeEmitter
         FieldBuilder GlobalField,
         FieldBuilder LastIndexField,
         MethodBuilder ResolveLastIndexMethod,
-        FieldBuilder StickyField
+        FieldBuilder StickyField,
+        FieldBuilder FlagsField,
+        TSRegExpUnicodeExecHelpers UnicodeHelpers
     );
 
     private readonly record struct TSRegExpSetLastIndexStrictInputs(
@@ -81,6 +83,13 @@ public partial class RuntimeEmitter
 
     private readonly record struct TSRegExpResolveLastIndexInputs(FieldBuilder LastIndexField, EmittedNumericCoercionRuntime NumericCoercion);
 
+    private readonly record struct TSRegExpUnicodeExecHelpers(
+        MethodBuilder FlagsHaveUnicodeMode,
+        MethodBuilder IsUnicodeContinuationIndex,
+        MethodBuilder GetUnicodeMatchEnd,
+        MethodBuilder CaptureSubstring,
+        MethodBuilder AdvanceStringIndex);
+
     private readonly record struct TSRegExpExecInputs(
         EmittedDescriptorStorageRuntime DescriptorStorage,
         FieldBuilder GlobalField,
@@ -88,7 +97,9 @@ public partial class RuntimeEmitter
         MethodBuilder ResolveLastIndexMethod,
         MethodBuilder SetLastIndexStrictMethod,
         FieldBuilder StickyField,
-        FieldInfo UndefinedInstance
+        FieldInfo UndefinedInstance,
+        FieldBuilder FlagsField,
+        TSRegExpUnicodeExecHelpers UnicodeHelpers
     );
 
     private readonly record struct TSRegExpToStringMethodInputs(FieldBuilder FlagsField, FieldBuilder SourceField);
@@ -446,6 +457,8 @@ public partial class RuntimeEmitter
             regExp,
             new TSRegExpResolveLastIndexInputs(regExpLastIndexField, inputs.NumericCoercion)
         );
+        EmitTSRegExpAdvanceStringIndexSpec(typeBuilder, regExp);
+        var regExpUnicodeExecHelpers = EmitTSRegExpUnicodeExecHelpers(typeBuilder, regExp.AdvanceStringIndex);
         EmitTSRegExpTest(
             typeBuilder,
             regExp,
@@ -453,7 +466,9 @@ public partial class RuntimeEmitter
                 regExpGlobalField,
                 regExpLastIndexField,
                 regExpResolveLastIndexMethod,
-                regExpStickyField
+                regExpStickyField,
+                regExpFlagsField,
+                regExpUnicodeExecHelpers
             )
         );
         EmitTSRegExpExec(
@@ -466,7 +481,9 @@ public partial class RuntimeEmitter
                 regExpResolveLastIndexMethod,
                 regExpSetLastIndexStrictMethod,
                 regExpStickyField,
-                inputs.UndefinedInstance
+                inputs.UndefinedInstance,
+                regExpFlagsField,
+                regExpUnicodeExecHelpers
             )
         );
         EmitTSRegExpToStringMethod(typeBuilder, new TSRegExpToStringMethodInputs(regExpFlagsField, regExpSourceField));
@@ -499,8 +516,7 @@ public partial class RuntimeEmitter
                 inputs.UndefinedType
             )
         );
-        EmitTSRegExpAdvanceStringIndexSpec(typeBuilder, regExp);
-        EmitTSRegExpSearch(typeBuilder, regExp);
+        EmitTSRegExpSearch(typeBuilder, regExp, regExpFlagsField, regExpUnicodeExecHelpers);
         EmitTSRegExpSplit(typeBuilder, regExp);
 
         // RegExp.prototype well-known-symbol-keyed helpers (ECMA-262 §22.2.5).
@@ -2035,6 +2051,8 @@ public partial class RuntimeEmitter
         var matchLocal = il.DeclareLocal(typeof(Match));
         var startIndexLocal = il.DeclareLocal(_types.Int32);
         var inputLocal = il.DeclareLocal(_types.String);
+        var unicodeModeLocal = il.DeclareLocal(_types.Boolean);
+        var matchEndLocal = il.DeclareLocal(_types.Int32);
 
         // input = input ?? "undefined" (JS: regex.test(undefined) tests against "undefined")
         il.Emit(OpCodes.Ldarg_1);
@@ -2063,8 +2081,38 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldfld, inputs.StickyField);
         il.Emit(OpCodes.Brtrue, globalLabel);
 
-        // Non-global, non-sticky: return _regex.IsMatch(input)
+        // Non-global, non-sticky: IsMatch, except Unicode mode validates boundaries.
         il.MarkLabel(notGlobalLabel);
+        var useIsMatchLabel = il.DefineLabel();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, inputs.FlagsField);
+        il.Emit(OpCodes.Call, inputs.UnicodeHelpers.FlagsHaveUnicodeMode);
+        il.Emit(OpCodes.Brfalse, useIsMatchLabel);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, regExp.RegexField);
+        il.Emit(OpCodes.Ldloc, inputLocal);
+        il.Emit(OpCodes.Callvirt, _types.RegexMatchString);
+        il.Emit(OpCodes.Stloc, matchLocal);
+        il.Emit(OpCodes.Ldloc, matchLocal);
+        il.Emit(OpCodes.Callvirt, typeof(Match).GetProperty("Success")!.GetGetMethod()!);
+        var nonGlobalMatchedLabel = il.DefineLabel();
+        var nonGlobalRejectLabel = il.DefineLabel();
+        il.Emit(OpCodes.Brtrue, nonGlobalMatchedLabel);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Ret);
+        il.MarkLabel(nonGlobalMatchedLabel);
+        il.Emit(OpCodes.Ldloc, inputLocal);
+        il.Emit(OpCodes.Ldloc, matchLocal);
+        il.Emit(OpCodes.Callvirt, typeof(Capture).GetProperty("Index")!.GetGetMethod()!);
+        il.Emit(OpCodes.Call, inputs.UnicodeHelpers.IsUnicodeContinuationIndex);
+        il.Emit(OpCodes.Brtrue, nonGlobalRejectLabel);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Ret);
+        il.MarkLabel(nonGlobalRejectLabel);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Ret);
+
+        il.MarkLabel(useIsMatchLabel);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldfld, regExp.RegexField);
         il.Emit(OpCodes.Ldloc, inputLocal);
@@ -2137,7 +2185,54 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ret);
 
         il.MarkLabel(matchAcceptedLabel);
-        // Set LastIndex = match.Index + match.Length; return true
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, inputs.FlagsField);
+        il.Emit(OpCodes.Call, inputs.UnicodeHelpers.FlagsHaveUnicodeMode);
+        il.Emit(OpCodes.Stloc, unicodeModeLocal);
+        var unicodeAcceptedLabel = il.DefineLabel();
+        il.Emit(OpCodes.Ldloc, unicodeModeLocal);
+        il.Emit(OpCodes.Brfalse, unicodeAcceptedLabel);
+        il.Emit(OpCodes.Ldloc, inputLocal);
+        il.Emit(OpCodes.Ldloc, matchLocal);
+        il.Emit(OpCodes.Callvirt, typeof(Capture).GetProperty("Index")!.GetGetMethod()!);
+        il.Emit(OpCodes.Call, inputs.UnicodeHelpers.IsUnicodeContinuationIndex);
+        il.Emit(OpCodes.Brfalse, unicodeAcceptedLabel);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Stfld, inputs.LastIndexField);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Ret);
+        il.MarkLabel(unicodeAcceptedLabel);
+        var useRawLastIndexLabel = il.DefineLabel();
+        il.Emit(OpCodes.Ldloc, unicodeModeLocal);
+        il.Emit(OpCodes.Brfalse, useRawLastIndexLabel);
+        var testEmptyMatchLabel = il.DefineLabel();
+        var testNonemptyEndLabel = il.DefineLabel();
+        il.Emit(OpCodes.Ldloc, matchLocal);
+        il.Emit(OpCodes.Callvirt, typeof(Capture).GetProperty("Length")!.GetGetMethod()!);
+        il.Emit(OpCodes.Brfalse, testEmptyMatchLabel);
+        il.Emit(OpCodes.Ldloc, inputLocal);
+        il.Emit(OpCodes.Ldloc, matchLocal);
+        il.Emit(OpCodes.Callvirt, typeof(Capture).GetProperty("Index")!.GetGetMethod()!);
+        il.Emit(OpCodes.Ldloc, matchLocal);
+        il.Emit(OpCodes.Callvirt, typeof(Capture).GetProperty("Length")!.GetGetMethod()!);
+        il.Emit(OpCodes.Call, inputs.UnicodeHelpers.GetUnicodeMatchEnd);
+        il.Emit(OpCodes.Stloc, matchEndLocal);
+        il.Emit(OpCodes.Br, testNonemptyEndLabel);
+        il.MarkLabel(testEmptyMatchLabel);
+        il.Emit(OpCodes.Ldloc, inputLocal);
+        il.Emit(OpCodes.Ldloc, matchLocal);
+        il.Emit(OpCodes.Callvirt, typeof(Capture).GetProperty("Index")!.GetGetMethod()!);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Call, inputs.UnicodeHelpers.AdvanceStringIndex);
+        il.Emit(OpCodes.Stloc, matchEndLocal);
+        il.MarkLabel(testNonemptyEndLabel);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldloc, matchEndLocal);
+        il.Emit(OpCodes.Stfld, inputs.LastIndexField);
+        var lastIndexUpdatedLabel = il.DefineLabel();
+        il.Emit(OpCodes.Br, lastIndexUpdatedLabel);
+        il.MarkLabel(useRawLastIndexLabel);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldloc, matchLocal);
         il.Emit(OpCodes.Callvirt, typeof(Capture).GetProperty("Index")!.GetGetMethod()!);
@@ -2145,6 +2240,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Callvirt, typeof(Capture).GetProperty("Length")!.GetGetMethod()!);
         il.Emit(OpCodes.Add);
         il.Emit(OpCodes.Stfld, inputs.LastIndexField);
+        il.MarkLabel(lastIndexUpdatedLabel);
         il.Emit(OpCodes.Ldc_I4_1);
         il.Emit(OpCodes.Ret);
     }
@@ -2307,6 +2403,8 @@ public partial class RuntimeEmitter
         var fieldsLocal = il.DeclareLocal(_types.DictionaryStringObject);
         var iLocal = il.DeclareLocal(_types.Int32);
         var groupLocal = il.DeclareLocal(typeof(Group));
+        var unicodeModeLocal = il.DeclareLocal(_types.Boolean);
+        var matchEndLocal = il.DeclareLocal(_types.Int32);
 
         // ECMA-262 §22.2.6.2 step 3: S = ? ToString(string). Missing arg
         // (compiler passes null when called as `regex.exec()`) coerces to
@@ -2405,6 +2503,20 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Beq, stickyOkLabel);
         il.Emit(OpCodes.Br, noMatchLabel);
         il.MarkLabel(stickyOkLabel);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, inputs.FlagsField);
+        il.Emit(OpCodes.Call, inputs.UnicodeHelpers.FlagsHaveUnicodeMode);
+        il.Emit(OpCodes.Stloc, unicodeModeLocal);
+        var unicodeOkLabel = il.DefineLabel();
+        il.Emit(OpCodes.Ldloc, unicodeModeLocal);
+        il.Emit(OpCodes.Brfalse, unicodeOkLabel);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Ldloc, matchLocal);
+        il.Emit(OpCodes.Callvirt, typeof(Capture).GetProperty("Index")!.GetGetMethod()!);
+        il.Emit(OpCodes.Call, inputs.UnicodeHelpers.IsUnicodeContinuationIndex);
+        il.Emit(OpCodes.Brfalse, unicodeOkLabel);
+        il.Emit(OpCodes.Br, noMatchLabel);
+        il.MarkLabel(unicodeOkLabel);
         il.Emit(OpCodes.Br, matchSuccessLabel);
 
         // No match
@@ -2444,6 +2556,36 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldfld, inputs.StickyField);
         il.Emit(OpCodes.Brfalse, skipUpdateLabel);
         il.MarkLabel(doUpdateLabel);
+        var useRawEndLabel = il.DefineLabel();
+        il.Emit(OpCodes.Ldloc, unicodeModeLocal);
+        il.Emit(OpCodes.Brfalse, useRawEndLabel);
+        var unicodeEmptyMatchLabel = il.DefineLabel();
+        var unicodeNonemptyEndLabel = il.DefineLabel();
+        il.Emit(OpCodes.Ldloc, matchLocal);
+        il.Emit(OpCodes.Callvirt, typeof(Capture).GetProperty("Length")!.GetGetMethod()!);
+        il.Emit(OpCodes.Brfalse, unicodeEmptyMatchLabel);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Ldloc, matchLocal);
+        il.Emit(OpCodes.Callvirt, typeof(Capture).GetProperty("Index")!.GetGetMethod()!);
+        il.Emit(OpCodes.Ldloc, matchLocal);
+        il.Emit(OpCodes.Callvirt, typeof(Capture).GetProperty("Length")!.GetGetMethod()!);
+        il.Emit(OpCodes.Call, inputs.UnicodeHelpers.GetUnicodeMatchEnd);
+        il.Emit(OpCodes.Stloc, matchEndLocal);
+        il.Emit(OpCodes.Br, unicodeNonemptyEndLabel);
+        il.MarkLabel(unicodeEmptyMatchLabel);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Ldloc, matchLocal);
+        il.Emit(OpCodes.Callvirt, typeof(Capture).GetProperty("Index")!.GetGetMethod()!);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Call, inputs.UnicodeHelpers.AdvanceStringIndex);
+        il.Emit(OpCodes.Stloc, matchEndLocal);
+        il.MarkLabel(unicodeNonemptyEndLabel);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldloc, matchEndLocal);
+        il.Emit(OpCodes.Call, inputs.SetLastIndexStrictMethod);
+        var skipEndUpdateLabel = il.DefineLabel();
+        il.Emit(OpCodes.Br, skipEndUpdateLabel);
+        il.MarkLabel(useRawEndLabel);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldloc, matchLocal);
         il.Emit(OpCodes.Callvirt, typeof(Capture).GetProperty("Index")!.GetGetMethod()!);
@@ -2451,6 +2593,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Callvirt, typeof(Capture).GetProperty("Length")!.GetGetMethod()!);
         il.Emit(OpCodes.Add);
         il.Emit(OpCodes.Call, inputs.SetLastIndexStrictMethod);
+        il.MarkLabel(skipEndUpdateLabel);
         il.MarkLabel(skipUpdateLabel);
 
         // ECMA-262 22.2.5.6.6: the exec result is an Array exotic object —
@@ -2470,10 +2613,15 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Newobj, _types.GetConstructor(_types.ListOfObject, _types.Int32));
         il.Emit(OpCodes.Stloc, resultLocal);
 
-        // result.Add(match.Value)  // index 0 = whole match
+        // result.Add(CaptureSubstring(...))  // index 0 = whole match
         il.Emit(OpCodes.Ldloc, resultLocal);
+        il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Ldloc, matchLocal);
-        il.Emit(OpCodes.Callvirt, typeof(Capture).GetProperty("Value")!.GetGetMethod()!);
+        il.Emit(OpCodes.Callvirt, typeof(Capture).GetProperty("Index")!.GetGetMethod()!);
+        il.Emit(OpCodes.Ldloc, matchLocal);
+        il.Emit(OpCodes.Callvirt, typeof(Capture).GetProperty("Length")!.GetGetMethod()!);
+        il.Emit(OpCodes.Ldloc, unicodeModeLocal);
+        il.Emit(OpCodes.Call, inputs.UnicodeHelpers.CaptureSubstring);
         il.Emit(OpCodes.Callvirt, listAdd);
 
         // for (int i = 1; i < match.Groups.Count; i++) { ... result.Add(...) }
@@ -2507,8 +2655,13 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldsfld, inputs.UndefinedInstance);
         il.Emit(OpCodes.Br, addGroupEndLabel);
         il.MarkLabel(groupSuccessLabel);
+        il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Ldloc, groupLocal);
-        il.Emit(OpCodes.Callvirt, typeof(Capture).GetProperty("Value")!.GetGetMethod()!);
+        il.Emit(OpCodes.Callvirt, typeof(Capture).GetProperty("Index")!.GetGetMethod()!);
+        il.Emit(OpCodes.Ldloc, groupLocal);
+        il.Emit(OpCodes.Callvirt, typeof(Capture).GetProperty("Length")!.GetGetMethod()!);
+        il.Emit(OpCodes.Ldloc, unicodeModeLocal);
+        il.Emit(OpCodes.Call, inputs.UnicodeHelpers.CaptureSubstring);
         il.MarkLabel(addGroupEndLabel);
         il.Emit(OpCodes.Callvirt, listAdd);
 
@@ -3477,7 +3630,11 @@ public partial class RuntimeEmitter
         return method;
     }
 
-    private void EmitTSRegExpSearch(TypeBuilder typeBuilder, EmittedRegExpImplementation regExp)
+    private void EmitTSRegExpSearch(
+        TypeBuilder typeBuilder,
+        EmittedRegExpImplementation regExp,
+        FieldBuilder flagsField,
+        TSRegExpUnicodeExecHelpers unicodeHelpers)
     {
         // internal int Search(string input)
         var method = typeBuilder.DefineMethod(
@@ -3491,6 +3648,7 @@ public partial class RuntimeEmitter
         var il = method.GetILGenerator();
         var matchLocal = il.DeclareLocal(typeof(Match));
         var successLabel = il.DefineLabel();
+        var indexOkLabel = il.DefineLabel();
 
         // var match = _regex.Match(input)
         il.Emit(OpCodes.Ldarg_0);
@@ -3508,6 +3666,18 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ret);
 
         il.MarkLabel(successLabel);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, flagsField);
+        il.Emit(OpCodes.Call, unicodeHelpers.FlagsHaveUnicodeMode);
+        il.Emit(OpCodes.Brfalse, indexOkLabel);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Ldloc, matchLocal);
+        il.Emit(OpCodes.Callvirt, typeof(Capture).GetProperty("Index")!.GetGetMethod()!);
+        il.Emit(OpCodes.Call, unicodeHelpers.IsUnicodeContinuationIndex);
+        il.Emit(OpCodes.Brfalse, indexOkLabel);
+        il.Emit(OpCodes.Ldc_I4_M1);
+        il.Emit(OpCodes.Ret);
+        il.MarkLabel(indexOkLabel);
         il.Emit(OpCodes.Ldloc, matchLocal);
         il.Emit(OpCodes.Callvirt, typeof(Capture).GetProperty("Index")!.GetGetMethod()!);
         il.Emit(OpCodes.Ret);
@@ -3855,6 +4025,7 @@ public partial class RuntimeEmitter
         var nLocal = il.DeclareLocal(_types.Int32);
         var fullUnicodeLocal = il.DeclareLocal(_types.Boolean);
         var currentIndexLocal = il.DeclareLocal(_types.Int32);
+        var matchIndexLocal = il.DeclareLocal(_types.Int32);
 
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Stloc, rxObjLocal);
@@ -4023,6 +4194,7 @@ public partial class RuntimeEmitter
         var nullResultLabel = il.DefineLabel();
         var emptyMatchAdvLabel = il.DefineLabel();
         var afterEmptyAdvLabel = il.DefineLabel();
+        var skipUnicodeDoubleAdvLabel = il.DefineLabel();
         il.MarkLabel(loopTopLabel);
 
         il.Emit(OpCodes.Ldloc, rxObjLocal);
@@ -4051,10 +4223,26 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Stloc, nLocal);
 
         // If matchStr.Length == 0, advance lastIndex past it (avoid infinite
-        // loop on zero-width matches like /(?:)/g).
+        // loop on zero-width matches like /(?:)/g). Intrinsic Unicode exec
+        // already advances; custom exec may not.
         il.Emit(OpCodes.Ldloc, matchStrLocal);
         il.Emit(OpCodes.Callvirt, _types.GetProperty(_types.String, "Length").GetGetMethod()!);
         il.Emit(OpCodes.Brtrue, afterEmptyAdvLabel);
+        il.Emit(OpCodes.Ldloc, fullUnicodeLocal);
+        il.Emit(OpCodes.Brfalse, emptyMatchAdvLabel);
+        il.Emit(OpCodes.Ldloc, rxObjLocal);
+        il.Emit(OpCodes.Ldstr, "lastIndex");
+        il.Emit(OpCodes.Call, inputs.GetProperty);
+        il.Emit(OpCodes.Call, inputs.NumericCoercion.JsToInt32);
+        il.Emit(OpCodes.Stloc, currentIndexLocal);
+        il.Emit(OpCodes.Ldloc, execResultLocal);
+        il.Emit(OpCodes.Ldstr, "index");
+        il.Emit(OpCodes.Call, inputs.GetProperty);
+        il.Emit(OpCodes.Call, inputs.NumericCoercion.JsToInt32);
+        il.Emit(OpCodes.Stloc, matchIndexLocal);
+        il.Emit(OpCodes.Ldloc, currentIndexLocal);
+        il.Emit(OpCodes.Ldloc, matchIndexLocal);
+        il.Emit(OpCodes.Bgt, skipUnicodeDoubleAdvLabel);
 
         // lastIndex = AdvanceStringIndex(S, ToLength(Get(rx, "lastIndex")),
         //                               fullUnicode)
@@ -4089,6 +4277,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Box, _types.Double);
         il.Emit(OpCodes.Call, inputs.SetProperty);
 
+        il.MarkLabel(skipUnicodeDoubleAdvLabel);
         il.MarkLabel(afterEmptyAdvLabel);
         il.Emit(OpCodes.Br, loopTopLabel);
 
@@ -4145,6 +4334,173 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Call, regExp.SymbolMatchAllProtocol);
         il.Emit(OpCodes.Ret);
+    }
+
+    /// <summary>
+    /// Mirrors <see cref="SharpTS.Runtime.Types.SharpTSRegExp"/> Unicode exec
+    /// surrogate handling for the emitted <c>$RegExp</c> matcher.
+    /// </summary>
+    private TSRegExpUnicodeExecHelpers EmitTSRegExpUnicodeExecHelpers(
+        TypeBuilder typeBuilder, MethodBuilder advanceStringIndex)
+    {
+        var getMatchEnd = EmitUnicodeGetMatchEndSpec(typeBuilder);
+        return new TSRegExpUnicodeExecHelpers(
+            EmitUnicodeFlagsHaveModeSpec(typeBuilder),
+            EmitUnicodeIsContinuationIndexSpec(typeBuilder),
+            getMatchEnd,
+            EmitUnicodeCaptureSubstringSpec(typeBuilder, getMatchEnd),
+            advanceStringIndex);
+    }
+
+    private MethodBuilder EmitUnicodeFlagsHaveModeSpec(TypeBuilder typeBuilder)
+    {
+        var method = typeBuilder.DefineMethod(
+            "FlagsHaveUnicodeModeSpec",
+            MethodAttributes.Private | MethodAttributes.Static,
+            _types.Boolean,
+            [_types.String]);
+        var il = method.GetILGenerator();
+        var done = il.DefineLabel();
+        var isUnicode = il.DefineLabel();
+        var contains = _types.GetMethod(_types.String, "Contains", _types.Char)!;
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldc_I4, (int)'u');
+        il.Emit(OpCodes.Callvirt, contains);
+        il.Emit(OpCodes.Brtrue, isUnicode);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldc_I4, (int)'v');
+        il.Emit(OpCodes.Callvirt, contains);
+        il.Emit(OpCodes.Brtrue, isUnicode);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Ret);
+        il.MarkLabel(isUnicode);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Ret);
+        return method;
+    }
+
+    private MethodBuilder EmitUnicodeIsContinuationIndexSpec(TypeBuilder typeBuilder)
+    {
+        var method = typeBuilder.DefineMethod(
+            "IsUnicodeContinuationIndexSpec",
+            MethodAttributes.Private | MethodAttributes.Static,
+            _types.Boolean,
+            [_types.String, _types.Int32]);
+        var il = method.GetILGenerator();
+        var notContinuation = il.DefineLabel();
+        var length = _types.GetProperty(_types.String, "Length")!.GetGetMethod()!;
+        var chars = _types.GetMethod(_types.String, "get_Chars", _types.Int32)!;
+        var isHigh = _types.GetMethod(_types.Char, "IsHighSurrogate", _types.Char)!;
+        var isLow = _types.GetMethod(_types.Char, "IsLowSurrogate", _types.Char)!;
+
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Brfalse, notContinuation);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Callvirt, length);
+        il.Emit(OpCodes.Bge, notContinuation);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Callvirt, chars);
+        il.Emit(OpCodes.Call, isLow);
+        il.Emit(OpCodes.Brfalse, notContinuation);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Sub);
+        il.Emit(OpCodes.Callvirt, chars);
+        il.Emit(OpCodes.Call, isHigh);
+        il.Emit(OpCodes.Brfalse, notContinuation);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Ret);
+        il.MarkLabel(notContinuation);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Ret);
+        return method;
+    }
+
+    private MethodBuilder EmitUnicodeGetMatchEndSpec(TypeBuilder typeBuilder)
+    {
+        var method = typeBuilder.DefineMethod(
+            "GetUnicodeMatchEndSpec",
+            MethodAttributes.Private | MethodAttributes.Static,
+            _types.Int32,
+            [_types.String, _types.Int32, _types.Int32]);
+        var il = method.GetILGenerator();
+        var done = il.DefineLabel();
+        var length = _types.GetProperty(_types.String, "Length")!.GetGetMethod()!;
+        var chars = _types.GetMethod(_types.String, "get_Chars", _types.Int32)!;
+        var isHigh = _types.GetMethod(_types.Char, "IsHighSurrogate", _types.Char)!;
+        var isLow = _types.GetMethod(_types.Char, "IsLowSurrogate", _types.Char)!;
+        var endLocal = il.DeclareLocal(_types.Int32);
+
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Ldarg_2);
+        il.Emit(OpCodes.Add);
+        il.Emit(OpCodes.Stloc, endLocal);
+        il.Emit(OpCodes.Ldarg_2);
+        il.Emit(OpCodes.Brfalse, done);
+        il.Emit(OpCodes.Ldloc, endLocal);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Callvirt, length);
+        il.Emit(OpCodes.Bge, done);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldloc, endLocal);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Sub);
+        il.Emit(OpCodes.Callvirt, chars);
+        il.Emit(OpCodes.Call, isHigh);
+        il.Emit(OpCodes.Brfalse, done);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldloc, endLocal);
+        il.Emit(OpCodes.Callvirt, chars);
+        il.Emit(OpCodes.Call, isLow);
+        il.Emit(OpCodes.Brfalse, done);
+        il.Emit(OpCodes.Ldloc, endLocal);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Add);
+        il.Emit(OpCodes.Stloc, endLocal);
+        il.MarkLabel(done);
+        il.Emit(OpCodes.Ldloc, endLocal);
+        il.Emit(OpCodes.Ret);
+        return method;
+    }
+
+    private MethodBuilder EmitUnicodeCaptureSubstringSpec(
+        TypeBuilder typeBuilder, MethodBuilder getMatchEnd)
+    {
+        var method = typeBuilder.DefineMethod(
+            "CaptureSubstringSpec",
+            MethodAttributes.Private | MethodAttributes.Static,
+            _types.String,
+            [_types.String, _types.Int32, _types.Int32, _types.Boolean]);
+        var il = method.GetILGenerator();
+        var nonUnicode = il.DefineLabel();
+        var unicode = il.DefineLabel();
+        var endLocal = il.DeclareLocal(_types.Int32);
+        var substring = _types.GetMethod(_types.String, "Substring", _types.Int32, _types.Int32)!;
+
+        il.Emit(OpCodes.Ldarg_3);
+        il.Emit(OpCodes.Brfalse, nonUnicode);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Ldarg_2);
+        il.Emit(OpCodes.Call, getMatchEnd);
+        il.Emit(OpCodes.Stloc, endLocal);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Ldloc, endLocal);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Sub);
+        il.Emit(OpCodes.Callvirt, substring);
+        il.Emit(OpCodes.Ret);
+        il.MarkLabel(nonUnicode);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Ldarg_2);
+        il.Emit(OpCodes.Callvirt, substring);
+        il.Emit(OpCodes.Ret);
+        return method;
     }
 
     private void EmitTSRegExpAdvanceStringIndexSpec(TypeBuilder typeBuilder, EmittedRegExpImplementation regExp)
@@ -4796,6 +5152,7 @@ public partial class RuntimeEmitter
         var captureValue = il.DeclareLocal(_types.Object);
         var replacement = il.DeclareLocal(_types.String);
         var currentIndex = il.DeclareLocal(_types.Int32);
+        var matchIndex = il.DeclareLocal(_types.Int32);
         var namedCaptures = il.DeclareLocal(_types.Object);
         var hasNamedCaptures = il.DeclareLocal(_types.Boolean);
 
@@ -4852,6 +5209,8 @@ public partial class RuntimeEmitter
         var collect = il.DefineLabel();
         var collected = il.DefineLabel();
         var nonEmptyMatch = il.DefineLabel();
+        var emptyMatchAdv = il.DefineLabel();
+        var skipUnicodeDoubleAdv = il.DefineLabel();
         il.MarkLabel(collect);
         il.Emit(OpCodes.Ldloc, rx);
         il.Emit(OpCodes.Ldloc, sLocal);
@@ -4874,6 +5233,22 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldloc, matched);
         il.Emit(OpCodes.Callvirt, stringLength);
         il.Emit(OpCodes.Brtrue, nonEmptyMatch);
+        il.Emit(OpCodes.Ldloc, unicode);
+        il.Emit(OpCodes.Brfalse, emptyMatchAdv);
+        il.Emit(OpCodes.Ldloc, rx);
+        il.Emit(OpCodes.Ldstr, "lastIndex");
+        il.Emit(OpCodes.Call, inputs.GetProperty);
+        il.Emit(OpCodes.Call, inputs.NumericCoercion.JsToInt32);
+        il.Emit(OpCodes.Stloc, currentIndex);
+        il.Emit(OpCodes.Ldloc, execResult);
+        il.Emit(OpCodes.Ldstr, "index");
+        il.Emit(OpCodes.Call, inputs.GetProperty);
+        il.Emit(OpCodes.Call, inputs.NumericCoercion.JsToInt32);
+        il.Emit(OpCodes.Stloc, matchIndex);
+        il.Emit(OpCodes.Ldloc, currentIndex);
+        il.Emit(OpCodes.Ldloc, matchIndex);
+        il.Emit(OpCodes.Bgt, skipUnicodeDoubleAdv);
+        il.MarkLabel(emptyMatchAdv);
         EmitStrictWritableCheck(
             il,
             new StrictWritableCheckInputs(
@@ -4899,6 +5274,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Conv_R8);
         il.Emit(OpCodes.Box, _types.Double);
         il.Emit(OpCodes.Call, inputs.SetProperty);
+        il.MarkLabel(skipUnicodeDoubleAdv);
         il.MarkLabel(nonEmptyMatch);
         il.Emit(OpCodes.Br, collect);
 
@@ -5605,7 +5981,7 @@ public partial class RuntimeEmitter
     )
     {
         var regExp = regExps.RequireImplementation();
-        regExp.PrototypeGetSource    = EmitProtoAccessor(
+        regExp.PrototypeGetSource = EmitProtoAccessor(
             typeBuilder,
             regExps,
             new ProtoAccessorInputs(
@@ -5622,7 +5998,7 @@ public partial class RuntimeEmitter
         // non-RegExp object `this` builds the flag string via Get+ToBoolean
         // instead of throwing (the shared prologue throws, correct only for the
         // per-flag accessors below).
-        regExp.PrototypeGetFlags     = EmitProtoFlagsAccessor(
+        regExp.PrototypeGetFlags = EmitProtoFlagsAccessor(
             typeBuilder,
             new ProtoFlagsAccessorInputs(
                 inputs.Booleans,
@@ -5633,7 +6009,7 @@ public partial class RuntimeEmitter
                 inputs.UndefinedType
             )
         );
-        regExp.PrototypeGetGlobal    = EmitProtoBoolAccessor(
+        regExp.PrototypeGetGlobal = EmitProtoBoolAccessor(
             typeBuilder,
             regExps,
             new ProtoBoolAccessorInputs(
@@ -5672,7 +6048,7 @@ public partial class RuntimeEmitter
             "ProtoGetMultiline",
             'm'
         );
-        regExp.PrototypeGetSticky    = EmitProtoBoolAccessor(
+        regExp.PrototypeGetSticky = EmitProtoBoolAccessor(
             typeBuilder,
             regExps,
             new ProtoBoolAccessorInputs(
@@ -5685,7 +6061,7 @@ public partial class RuntimeEmitter
             "ProtoGetSticky",
             'y'
         );
-        regExp.PrototypeGetUnicode   = EmitProtoBoolAccessor(
+        regExp.PrototypeGetUnicode = EmitProtoBoolAccessor(
             typeBuilder,
             regExps,
             new ProtoBoolAccessorInputs(
@@ -5698,7 +6074,7 @@ public partial class RuntimeEmitter
             "ProtoGetUnicode",
             'u'
         );
-        regExp.PrototypeGetDotAll    = EmitProtoBoolAccessor(
+        regExp.PrototypeGetDotAll = EmitProtoBoolAccessor(
             typeBuilder,
             regExps,
             new ProtoBoolAccessorInputs(
