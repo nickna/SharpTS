@@ -1394,7 +1394,11 @@ public static class RegExpBuiltIns
             {
                 var thisIndex = ToLengthAsInt(
                     interp, interp.GetPropertyValue(matcher, "lastIndex"));
-                interp.SetProperty(matcher, "lastIndex", (double)AdvanceStringIndex(s, thisIndex, fullUnicode));
+                // Past the end the index can be the largest int, which one more would overflow.
+                double nextIndex = thisIndex >= s.Length
+                    ? thisIndex + 1.0
+                    : AdvanceStringIndex(s, thisIndex, fullUnicode);
+                interp.SetProperty(matcher, "lastIndex", nextIndex);
             }
             return match;
         }
