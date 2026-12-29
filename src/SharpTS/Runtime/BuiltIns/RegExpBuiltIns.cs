@@ -757,18 +757,17 @@ public static class RegExpBuiltIns
     /// <summary>
     /// ECMA-262 §22.2.7.2 IsRegExp(argument): true when <paramref name="argument"/>
     /// is an object whose <c>@@match</c> is truthy, or (when <c>@@match</c> is
-    /// absent) a real RegExp. A real regex with <c>re[@@match] = false</c> is
-    /// NOT regexp-like.
+    /// undefined) a real RegExp. A real regex with <c>re[@@match]</c> set to
+    /// <c>false</c> or <c>null</c> is NOT regexp-like.
     /// </summary>
-    private static bool IsRegExp(Interpreter interp, object? argument)
+    internal static bool IsRegExp(Interpreter interp, object? argument)
     {
-        if (argument is not (SharpTSObject or SharpTSRegExp or SharpTSInstance
-            or SharpTSArray or ISharpTSCallable))
+        if (!RuntimeValue.FromBoxed(argument).IsObject)
             return false;
-        object? matcher = interp.GetSymbolPropertyValue(argument, SharpTSSymbol.Match);
-        if (matcher is not (null or SharpTSUndefined))
-            return Compilation.RuntimeTypes.IsTruthy(matcher);
-        return argument is SharpTSRegExp;
+        object? matcher = interp.GetSymbolPropertyValue(argument!, SharpTSSymbol.Match);
+        return matcher is SharpTSUndefined
+            ? argument is SharpTSRegExp
+            : Compilation.RuntimeTypes.IsTruthy(matcher);
     }
 
     internal static object? GetInheritedFlags(Interpreter interp, SharpTSRegExp regex)
@@ -1372,7 +1371,8 @@ public static class RegExpBuiltIns
     {
         var recv = recvV.ToObject();
         RequireObject(recv, "[Symbol.matchAll]");
-        var s = ToStr(interp, args.Length > 0 ? args[0].ToObject() : null);
+        object? input = args.Length > 0 ? args[0].ToObject() : null;
+        var s = input is SharpTSStringPrototype ? "" : ToStr(interp, input);
 
         object? speciesCtor = SpeciesConstructor(interp, recv)
             ?? Interpreter.RegExpConstructorObject;

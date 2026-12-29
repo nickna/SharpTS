@@ -25,20 +25,17 @@ public sealed class EmittedStringSymbolDispatchTests
         Assert.False(strings.IsComplete);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void ScopedHelperUsesSuppliedMetadataAndOptionalRegExpTypeWithoutOtherStringHandles(bool nativeType)
+    [Fact]
+    public void ScopedHelperUsesSuppliedMetadataWithoutOtherStringHandles()
     {
         var helper = typeof(RuntimeEmitter).GetMethod("EmitStringTryInvokeSymbolMethod", PrivateInstance)!;
         var inputsType = typeof(RuntimeEmitter).GetNestedType("StringSymbolDispatchInputs", BindingFlags.NonPublic)!;
         Assert.Equal(new[] { typeof(TypeBuilder), typeof(EmittedStringRuntime), inputsType }, helper.GetParameters().Select(p => p.ParameterType));
         var constructor = Assert.Single(inputsType.GetConstructors());
-        Assert.Equal(new[] { typeof(Type), typeof(Type), typeof(MethodInfo), typeof(Type), typeof(MethodInfo), typeof(MethodInfo), typeof(MethodInfo) }, constructor.GetParameters().Select(p => p.ParameterType));
+        Assert.Equal(new[] { typeof(Type), typeof(Type), typeof(MethodInfo), typeof(MethodInfo), typeof(MethodInfo) }, constructor.GetParameters().Select(p => p.ParameterType));
         var assembly = NewAssembly(); var type = assembly.DefineDynamicModule("main").DefineType("Probe", TypeAttributes.Public);
         FieldBuilder Field(string name, Type valueType) => type.DefineField(name, valueType, FieldAttributes.Public | FieldAttributes.Static);
         var classification = Field("Classification", typeof(string)); var classified = Field("Classified", typeof(object));
-        var storage = Field("Storage", typeof(Dictionary<object, object>)); var storageReceiver = Field("StorageReceiver", typeof(object));
         var choice = Field("Choice", typeof(object)); var indexReceiver = Field("IndexReceiver", typeof(object)); var indexSymbol = Field("IndexSymbol", typeof(object));
         var result = Field("Result", typeof(object)); var receiver = Field("Receiver", typeof(object)); var selectedMethod = Field("SelectedMethod", typeof(object)); var arguments = Field("Arguments", typeof(object[]));
         MethodBuilder Forward(string name, FieldBuilder returned, params FieldBuilder[] captured)
@@ -49,10 +46,9 @@ public sealed class EmittedStringSymbolDispatchTests
             il.Emit(OpCodes.Ldsfld, returned); il.Emit(OpCodes.Ret); return method;
         }
         var typeOf = Forward("Classify", classification, classified);
-        var getStorage = Forward("Symbols", storage, storageReceiver);
         var getIndex = Forward("Index", choice, indexReceiver, indexSymbol);
         var invoke = Forward("Invoke", result, receiver, selectedMethod, arguments);
-        var inputs = constructor.Invoke([typeof(object), typeof(Uri), typeOf, nativeType ? typeof(string) : null, getStorage, getIndex, invoke]);
+        var inputs = constructor.Invoke([typeof(object), typeof(Uri), typeOf, getIndex, invoke]);
         var strings = new EmittedRuntime().Strings;
         helper.Invoke(new RuntimeEmitter(TypeProvider.Runtime), [type, strings, inputs]);
         Assert.Same(type, strings.TryInvokeSymbolMethod.DeclaringType);
@@ -62,17 +58,16 @@ public sealed class EmittedStringSymbolDispatchTests
         void Set(string name, object? value) => loaded.GetField(name)!.SetValue(null, value);
         object? Get(string name) => loaded.GetField(name)!.GetValue(null);
         var symbol = new object(); var methodMarker = new object(); var output = new object(); object[] values = ["abc", "X"];
-        var symbols = new Dictionary<object, object> { [symbol] = methodMarker };
-        Set("Storage", symbols); Set("Classification", "object"); Set("Choice", methodMarker); Set("Result", output);
-        (object? Value, bool Invoked, bool Own) Dispatch(object? candidate)
+        Set("Classification", "object"); Set("Choice", methodMarker); Set("Result", output);
+        (object? Value, bool Invoked) Dispatch(object? candidate)
         {
-            object?[] args = [candidate, symbol, values, true, true];
+            object?[] args = [candidate, symbol, values, true];
             var value = loaded.GetMethod("StringTryInvokeSymbolMethod")!.Invoke(null, args);
-            return (value, (bool)args[3]!, (bool)args[4]!);
+            return (value, (bool)args[3]!);
         }
         foreach (object? value in new object?[] { null, new Uri("https://example.test") })
         {
-            var row = Dispatch(value); Assert.Null(row.Value); Assert.False(row.Invoked); Assert.False(row.Own);
+            var row = Dispatch(value); Assert.Null(row.Value); Assert.False(row.Invoked);
         }
         Assert.Null(Get("Classified")); Assert.Null(Get("IndexReceiver"));
         foreach (var (classificationName, value) in new (string, object)[]
@@ -82,23 +77,22 @@ public sealed class EmittedStringSymbolDispatchTests
         })
         {
             Set("Classification", classificationName); var primitive = Dispatch(value);
-            Assert.Same(value, Get("Classified")); Assert.Null(primitive.Value); Assert.False(primitive.Invoked); Assert.False(primitive.Own);
-            Assert.Null(Get("IndexReceiver")); Assert.Null(Get("IndexSymbol")); Assert.Null(Get("StorageReceiver"));
+            Assert.Same(value, Get("Classified")); Assert.Null(primitive.Value); Assert.False(primitive.Invoked);
+            Assert.Null(Get("IndexReceiver")); Assert.Null(Get("IndexSymbol"));
             Assert.Null(Get("Receiver")); Assert.Null(Get("SelectedMethod")); Assert.Null(Get("Arguments"));
         }
         Set("Classification", "object"); object candidate = "selected native type";
-        var called = Dispatch(candidate); Assert.Same(output, called.Value); Assert.True(called.Invoked); Assert.Equal(nativeType, called.Own);
+        var called = Dispatch(candidate); Assert.Same(output, called.Value); Assert.True(called.Invoked);
         Assert.Same(candidate, Get("IndexReceiver")); Assert.Same(symbol, Get("IndexSymbol"));
         Assert.Same(candidate, Get("Receiver")); Assert.Same(methodMarker, Get("SelectedMethod")); Assert.Same(values, Get("Arguments"));
-        Assert.Equal(nativeType, Get("StorageReceiver") is not null);
         foreach (object? value in new object?[] { null, new Uri("https://example.test") })
         {
             Set("Choice", value); Set("Receiver", null); var row = Dispatch(candidate);
-            Assert.Null(row.Value); Assert.False(row.Invoked); Assert.Equal(nativeType, row.Own); Assert.Null(Get("Receiver"));
+            Assert.Null(row.Value); Assert.False(row.Invoked); Assert.Null(Get("Receiver"));
         }
-        Set("Choice", methodMarker); Set("Classification", "function"); Set("StorageReceiver", null);
+        Set("Choice", methodMarker); Set("Classification", "function");
         var functionCandidate = new object(); var function = Dispatch(functionCandidate);
-        Assert.Same(output, function.Value); Assert.True(function.Invoked); Assert.False(function.Own); Assert.Same(functionCandidate, Get("Receiver")); Assert.Null(Get("StorageReceiver"));
+        Assert.Same(output, function.Value); Assert.True(function.Invoked); Assert.Same(functionCandidate, Get("Receiver"));
     }
 
     [Theory]
@@ -119,9 +113,9 @@ public sealed class EmittedStringSymbolDispatchTests
             Assert.True(method.MetadataToken > type.GetMethod("StringLocaleCompare")!.MetadataToken);
             Assert.Equal(features.UsesRegExp, loaded.GetType("$RegExp") is not null);
             var field = runtime.Symbols.Match; var symbol = loaded.GetType(field.DeclaringType!.FullName!)!.GetField(field.Name, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!;
-            Assert.Equal(new[] { typeof(object), symbol.GetType(), typeof(object[]), typeof(bool).MakeByRefType(), typeof(bool).MakeByRefType() }, method.GetParameters().Select(p => p.ParameterType));
-            object?[] arguments = [null, symbol, Array.Empty<object>(), true, true];
-            Assert.Null(method.Invoke(null, arguments)); Assert.Equal(false, arguments[3]); Assert.Equal(false, arguments[4]);
+            Assert.Equal(new[] { typeof(object), symbol.GetType(), typeof(object[]), typeof(bool).MakeByRefType() }, method.GetParameters().Select(p => p.ParameterType));
+            object?[] arguments = [null, symbol, Array.Empty<object>(), true];
+            Assert.Null(method.Invoke(null, arguments)); Assert.Equal(false, arguments[3]);
             Assert.DoesNotContain(loaded.GetReferencedAssemblies(), a => a.Name == "SharpTS");
             Assert.Equal(hosted, loaded.GetReferencedAssemblies().Any(a => a.Name == "SharpTS.Hosting.Abstractions"));
         }

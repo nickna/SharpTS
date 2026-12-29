@@ -114,7 +114,8 @@ public static class BuiltInTypes
             "localeCompare" => new TypeInfo.Function([StringType, AnyType, AnyType], NumberType, RequiredParams: 0),
             "toString" => new TypeInfo.Function([], StringType), // primitive wrapper method
             "match" => new TypeInfo.Function([AnyType], NullableRegExpMatchResult),
-            "matchAll" => new TypeInfo.Function([AnyType], new TypeInfo.Array(AnyType)),
+            // Usually an iterator, but a Symbol.matchAll hook can return any value.
+            "matchAll" => new TypeInfo.Function([AnyType], AnyType),
             "search" => new TypeInfo.Function([AnyType], NumberType),
             _ => null
         };

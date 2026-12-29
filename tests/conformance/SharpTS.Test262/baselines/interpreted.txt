@@ -10587,10 +10587,10 @@ test/built-ins/String/prototype/replaceAll/replaceValue-value-tostring.js Pass
 test/built-ins/String/prototype/replaceAll/searchValue-empty-string-this-empty-string.js Pass
 test/built-ins/String/prototype/replaceAll/searchValue-empty-string.js Pass
 test/built-ins/String/prototype/replaceAll/searchValue-flags-no-g-throws.js Pass
-test/built-ins/String/prototype/replaceAll/searchValue-flags-null-undefined-throws.js Fail
-test/built-ins/String/prototype/replaceAll/searchValue-flags-toString-abrupt.js Fail
-test/built-ins/String/prototype/replaceAll/searchValue-get-flags-abrupt.js Fail
-test/built-ins/String/prototype/replaceAll/searchValue-isRegExp-abrupt.js Fail
+test/built-ins/String/prototype/replaceAll/searchValue-flags-null-undefined-throws.js Pass
+test/built-ins/String/prototype/replaceAll/searchValue-flags-toString-abrupt.js Pass
+test/built-ins/String/prototype/replaceAll/searchValue-get-flags-abrupt.js Pass
+test/built-ins/String/prototype/replaceAll/searchValue-isRegExp-abrupt.js Pass
 test/built-ins/String/prototype/replaceAll/searchValue-replacer-RegExp-call-fn.js RuntimeError
 test/built-ins/String/prototype/replaceAll/searchValue-replacer-RegExp-call.js RuntimeError
 test/built-ins/String/prototype/replaceAll/searchValue-replacer-before-tostring.js Pass
