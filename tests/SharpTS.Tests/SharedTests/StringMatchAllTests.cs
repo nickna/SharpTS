@@ -196,27 +196,26 @@ public class StringMatchAllTests
         Assert.Equal("no result: 0 []\ntwo results: 2 [r1,r2] 3\nempty result: 1 [] 2 1\n", output);
     }
 
-    // The MatchAll_CompiledCustomMatcher tests are compiled only: the interpreter still collects every match first.
-    [Fact]
-    public void MatchAll_CompiledCustomMatcher_CallsExecOncePerNext()
+    [Theory, ModeData]
+    public void MatchAll_CustomMatcher_CallsExecOncePerNext(ExecutionMode mode)
     {
-        var output = TestHarness.RunCompiled(SpeciesResults + """
+        var output = TestHarness.Run(SpeciesResults + """
             let calls = 0;
             matcher = { exec(): any { calls++; return calls === 1 ? ["b"] : null; } };
             const iterator: any = iterate("g");
             console.log(calls);
             const first: any = iterator.next();
             console.log(calls, first.done, first.value[0]);
-            """);
+            """, mode);
 
         Assert.Equal("0\n1 false b\n", output);
     }
 
     // An Iterator<any> receiver and an `any` receiver compile next() to different runtime helpers.
-    [Fact]
-    public void MatchAll_CompiledCustomMatcher_CompletesWithoutAValue()
+    [Theory, ModeData]
+    public void MatchAll_CustomMatcher_CompletesWithoutAValue(ExecutionMode mode)
     {
-        var output = TestHarness.RunCompiled(SpeciesResults + """
+        var output = TestHarness.Run(SpeciesResults + """
             let calls = 0;
             let limit = 0;
             matcher = { exec(): any { calls++; return calls <= limit ? ["b"] : null; } };
@@ -232,7 +231,7 @@ public class StringMatchAllTests
                 const typed: Iterator<any> = iterate(flags);
                 report(`typed [${flags}]`, calls, typed.next(), typed.next(), typed.next());
             }
-            """);
+            """, mode);
 
         Assert.Equal(
             "any [] 0 false:false true:true true:true 1\n" +
@@ -242,34 +241,35 @@ public class StringMatchAllTests
             output);
     }
 
-    [Fact]
-    public void MatchAll_CompiledCustomMatcher_AdvancesPastAnEmptyMatchBeforeReturningIt()
+    [Theory, ModeData]
+    public void MatchAll_CustomMatcher_AdvancesPastAnEmptyMatchBeforeReturningIt(ExecutionMode mode)
     {
-        var output = TestHarness.RunCompiled(SpeciesResults + """
+        var output = TestHarness.Run(SpeciesResults + """
             let calls = 0;
             matcher = { exec(): any { calls++; return calls <= 5 ? [""] : null; } };
             iterate("g").next();
             console.log(calls, matcher.lastIndex);
-            """);
+            """, mode);
 
         Assert.Equal("1 1\n", output);
     }
 
-    [Fact]
-    public void MatchAll_CompiledCustomMatcher_AdvancesByCodePointOnlyInUnicodeModes()
+    [Theory, ModeData]
+    public void MatchAll_CustomMatcher_AdvancesByCodePointOnlyInUnicodeModes(ExecutionMode mode)
     {
-        var output = TestHarness.RunCompiled(SpeciesResults + """
+        var output = TestHarness.Run(SpeciesResults + """
             for (const flags of ["g", "gu", "gv"]) {
                 let calls = 0;
                 matcher = { exec(): any { calls++; return calls === 1 ? [""] : null; } };
                 iterate(flags, "😀").next();
                 console.log(flags, matcher.lastIndex);
             }
-            """);
+            """, mode);
 
         Assert.Equal("g 1\ngu 2\ngv 2\n", output);
     }
 
+    // Compiled only: the interpreter keeps lastIndex as a 32-bit integer.
     [Fact]
     public void MatchAll_CompiledCustomMatcher_AdvancesPastTheIntRange()
     {
@@ -296,10 +296,10 @@ public class StringMatchAllTests
         Assert.Equal($"g {expected}g 1 1 2\ngu {expected}gu 1 1 2\ngv {expected}gv 1 1 2\n", output);
     }
 
-    [Fact]
-    public void MatchAll_CompiledCustomMatcher_ContinuesAfterABreakAndAfterAnError()
+    [Theory, ModeData]
+    public void MatchAll_CustomMatcher_ContinuesAfterABreakAndAfterAnError(ExecutionMode mode)
     {
-        var output = TestHarness.RunCompiled(SpeciesResults + """
+        var output = TestHarness.Run(SpeciesResults + """
             let calls = 0;
             matcher = { exec(): any { calls++; return calls <= 5 ? ["b"] : null; } };
             let iterator: any = iterate("g");
@@ -325,7 +325,7 @@ public class StringMatchAllTests
             console.log(attempt(() => { iterator = iterate("g"); return "created"; }), calls);
             console.log(attempt(() => iterator.next().value[0]), calls);
             console.log(attempt(() => iterator.next().value[0]), calls);
-            """);
+            """, mode);
 
         Assert.Equal("2\n3\n4 false\ncreated 0\nthrew exec 1\nb 2\n", output);
     }
@@ -341,15 +341,15 @@ public class StringMatchAllTests
 
         """;
 
-    [Fact]
-    public void MatchAll_CompiledCustomMatcher_ForOfCallsExecOncePerIteration()
+    [Theory, ModeData]
+    public void MatchAll_CustomMatcher_ForOfCallsExecOncePerIteration(ExecutionMode mode)
     {
-        var output = TestHarness.RunCompiled(AssignedMarker + """
+        var output = TestHarness.Run(AssignedMarker + """
             for (const match of "abcb".matchAll(regex)) { console.log("call", match[0], calls); break; }
             calls = 0;
             const matches = "abcb".matchAll(regex);
             for (const match of matches) { console.log("variable", match[0], calls); break; }
-            """);
+            """, mode);
 
         Assert.Equal("call b 1\nvariable b 1\n", output);
     }
@@ -367,16 +367,98 @@ public class StringMatchAllTests
         Assert.Equal("4294967296 0\n", output);
     }
 
-    [Fact]
-    public void MatchAll_CompiledCustomMatcher_NextNeedsNoAnnotation()
+    [Theory, ModeData]
+    public void MatchAll_CustomMatcher_NextNeedsNoAnnotation(ExecutionMode mode)
     {
-        var output = TestHarness.RunCompiled(AssignedMarker + """
+        var output = TestHarness.Run(AssignedMarker + """
             const matches = "abcb".matchAll(regex);
             const first = matches.next();
             console.log(first.value[0], first.done, calls);
-            """);
+            """, mode);
 
         Assert.Equal("b false 1\n", output);
+    }
+
+    [Theory, ModeData]
+    public void MatchAll_GlobalRegexWithSpecies_PassesTheWholeStringToItsExec(ExecutionMode mode)
+    {
+        var source = """
+            let matcher: any;
+            function Species(): any { return matcher; }
+            const regex: any = /b/g;
+            regex.constructor = { [Symbol.species]: Species };
+            const seen: string[] = [];
+            matcher = {
+                exec(s: string): any {
+                    seen.push(s);
+                    return seen.length === 1 ? { 0: "b", index: 1 } : null;
+                }
+            };
+            const matches: any = Array.from("abcb".matchAll(regex));
+            console.log(matches.length, seen.join("|"));
+            """;
+
+        Assert.Equal("1 abcb|abcb\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void MatchAll_SpeciesReturningNonGlobalRegex_RepeatsItsMatch(ExecutionMode mode)
+    {
+        var source = SpeciesResults + """
+            matcher = /b/;
+            const iterator: any = iterate("g");
+            console.log([1, 2, 3].map(() => iterator.next().value.index).join(","));
+            """;
+
+        Assert.Equal("1,1,1\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void MatchAll_GlobalRegex_FollowsStickyAndLastIndex(ExecutionMode mode)
+    {
+        var source = """
+            const indexes = (text: string, regex: RegExp, lastIndex: number): string => {
+                regex.lastIndex = lastIndex;
+                const found = Array.from(text.matchAll(regex)).map((match: any) => match.index).join(",");
+                return `[${found}] ${regex.lastIndex}`;
+            };
+            console.log("sticky", indexes("abcb", /b/gy, 0), indexes("abcb", /b/gy, 1), indexes("bbab", /b/gy, 0));
+            console.log("global", indexes("abcb", /b/g, 2), indexes("abcb", /b/g, 4), indexes("abcb", /b/g, 10));
+            console.log("empty", indexes("ab", /x*/g, 0), indexes("\u{1F600}b", /x*/g, 0), indexes("\u{1F600}b", /x*/gu, 0));
+            """;
+
+        Assert.Equal(
+            "sticky [] 0 [1] 1 [0,1] 0\nglobal [3] 2 [] 4 [] 10\nempty [0,1,2] 0 [0,1,2,3] 0 [0,2,3] 0\n",
+            TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void MatchAll_GlobalRegexWithReplacedPrototypeExec_CallsIt(ExecutionMode mode)
+    {
+        var source = """
+            const prototype: any = RegExp.prototype;
+            const original = prototype.exec;
+            let calls = 0;
+            prototype.exec = function(): any { calls++; return null; };
+            try { console.log(Array.from("abcb".matchAll(/b/g)).length, calls); }
+            finally { prototype.exec = original; }
+            """;
+
+        Assert.Equal("0 1\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void MatchAll_Result_IsConsumedOnceByEveryConsumer(ExecutionMode mode)
+    {
+        var source = """
+            const matches: any = "a1b2c3".matchAll(/[a-z](?<digit>\d)/g);
+            for (const match of matches) { console.log(match[0], match.groups.digit); break; }
+            const [whole, digit] = matches.next().value;
+            console.log(whole, digit);
+            console.log([...matches].map((match: any) => match[0]).join(","), [...matches].length, matches.next().done);
+            """;
+
+        Assert.Equal("a1 1\nb2 2\nc3 0 true\n", TestHarness.Run(source, mode));
     }
 
     [Theory, ModeData]
