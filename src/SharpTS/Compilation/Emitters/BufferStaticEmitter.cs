@@ -21,15 +21,16 @@ public sealed class BufferStaticEmitter : IStaticTypeEmitterStrategy
         {
             case "of":
                 // Buffer.of(...bytes) — build a List<object?> of the args and call FromArray.
+                // Every argument is evaluated first: one that awaits must not find operands on the stack.
+                var ofArgs = arguments.ConvertAll(emitter.SpillBoxedArg);
                 var ofListLocal = il.DeclareLocal(ctx.Types.ListOfObject);
                 il.Emit(OpCodes.Newobj, ctx.Types.GetConstructor(ctx.Types.ListOfObject));
                 il.Emit(OpCodes.Stloc, ofListLocal);
                 var ofAdd = ctx.Types.GetMethod(ctx.Types.ListOfObject, "Add", [ctx.Types.Object])!;
-                foreach (var arg in arguments)
+                foreach (var arg in ofArgs)
                 {
                     il.Emit(OpCodes.Ldloc, ofListLocal);
-                    emitter.EmitExpression(arg);
-                    emitter.EmitBoxIfNeeded(arg);
+                    il.Emit(OpCodes.Ldloc, arg);
                     il.Emit(OpCodes.Callvirt, ofAdd);
                 }
                 il.Emit(OpCodes.Ldloc, ofListLocal);
@@ -38,25 +39,14 @@ public sealed class BufferStaticEmitter : IStaticTypeEmitterStrategy
 
             case "copyBytesFrom":
                 // Buffer.copyBytesFrom(view[, offset[, length]])
-                emitter.EmitExpression(arguments[0]);
-                emitter.EmitBoxIfNeeded(arguments[0]);
-                if (arguments.Count > 1)
+                var copyArgs = arguments.ConvertAll(emitter.SpillBoxedArg);
+                il.Emit(OpCodes.Ldloc, copyArgs[0]);
+                for (int i = 1; i < 3; i++)
                 {
-                    emitter.EmitExpression(arguments[1]);
-                    emitter.EmitBoxIfNeeded(arguments[1]);
-                }
-                else
-                {
-                    il.Emit(OpCodes.Ldnull);
-                }
-                if (arguments.Count > 2)
-                {
-                    emitter.EmitExpression(arguments[2]);
-                    emitter.EmitBoxIfNeeded(arguments[2]);
-                }
-                else
-                {
-                    il.Emit(OpCodes.Ldnull);
+                    if (i < copyArgs.Count)
+                        il.Emit(OpCodes.Ldloc, copyArgs[i]);
+                    else
+                        il.Emit(OpCodes.Ldnull);
                 }
                 il.Emit(OpCodes.Call, ctx.Runtime!.RequireBuffer().CopyBytesFrom);
                 return true;
@@ -94,10 +84,10 @@ public sealed class BufferStaticEmitter : IStaticTypeEmitterStrategy
 
             case "concat":
                 // Buffer.concat(buffers, totalLength?)
+                var concatArgs = arguments.ConvertAll(emitter.SpillBoxedArg);
                 if (arguments.Count > 0)
                 {
-                    emitter.EmitExpression(arguments[0]);
-                    emitter.EmitBoxIfNeeded(arguments[0]);
+                    il.Emit(OpCodes.Ldloc, concatArgs[0]);
                     il.Emit(OpCodes.Castclass, ctx.Types.ListOfObject);
                 }
                 else
@@ -108,8 +98,7 @@ public sealed class BufferStaticEmitter : IStaticTypeEmitterStrategy
 
                 if (arguments.Count > 1)
                 {
-                    emitter.EmitExpression(arguments[1]);
-                    emitter.EmitBoxIfNeeded(arguments[1]);
+                    il.Emit(OpCodes.Ldloc, concatArgs[1]);
                 }
                 else
                 {

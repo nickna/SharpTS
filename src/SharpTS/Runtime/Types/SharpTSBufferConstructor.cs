@@ -207,7 +207,11 @@ public sealed class SharpTSBufferConstructor
             if (!args[1].IsNumber)
                 throw new ThrowException(new SharpTSTypeError("The Buffer.concat totalLength must be a number")
                     { Code = "ERR_INVALID_ARG_TYPE" });
-            totalLength = (int)args[1].AsNumberUnsafe();
+            double length = args[1].AsNumberUnsafe();
+            if (!(length >= 0 && length <= Array.MaxLength) || length != Math.Floor(length))
+                throw new ThrowException(new SharpTSRangeError("The Buffer.concat totalLength is out of range")
+                    { Code = "ERR_OUT_OF_RANGE" });
+            totalLength = (int)length;
         }
 
         return RuntimeValue.FromObject(SharpTSBuffer.Concat(buffers, totalLength));

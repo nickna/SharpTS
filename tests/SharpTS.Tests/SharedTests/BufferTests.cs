@@ -196,6 +196,40 @@ public class BufferTests
     }
 
     [Theory, ModeData]
+    public void ConcatRejectsLengthThatIsNoByteCount(ExecutionMode mode)
+    {
+        const string source = """
+            const concat = Buffer.concat;
+            const parts = [Buffer.of(65), Buffer.of(66)];
+            for (const call of [(n) => Buffer.concat(parts, n), (n) => concat(parts, n)])
+                for (const n of [NaN, 1.5, -1, -0.5, Infinity, -Infinity, 2 ** 32 + 1, -0, 1, 3])
+                    try { console.log(call(n).toString('hex')); }
+                    catch (e) { console.log(e.name, e.code, e instanceof RangeError); }
+            """;
+        var perCall = string.Concat(Enumerable.Repeat("RangeError ERR_OUT_OF_RANGE true\n", 7)) + "\n41\n414200\n";
+        Assert.Equal(perCall + perCall, TestHarness.RunUnchecked(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void StaticsAcceptAwaitedLaterArguments(ExecutionMode mode)
+    {
+        const string source = """
+            async function later<T>(value: T): Promise<T> { await Promise.resolve(); return value; }
+            async function main(): Promise<void> {
+                const parts = [Buffer.of(65), Buffer.of(66)];
+                const bytes = new Uint8Array([65, 66, 67]);
+                console.log(Buffer.concat(parts, await later(1)).toString('hex'));
+                console.log(Buffer.concat(await later(parts), await later(3)).toString('hex'));
+                console.log(Buffer.of(65, await later(66), 67, await later(68)).toString('hex'));
+                console.log(Buffer.copyBytesFrom(bytes, await later(1)).toString('hex'));
+                console.log(Buffer.copyBytesFrom(bytes, await later(1), await later(1)).toString('hex'));
+            }
+            main();
+            """;
+        Assert.Equal("41\n414200\n41424344\n4243\n42\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
     public void ConcatReadsEveryIndexBelowListLength(ExecutionMode mode)
     {
         const string source = """
