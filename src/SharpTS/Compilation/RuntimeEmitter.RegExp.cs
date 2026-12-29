@@ -18,10 +18,8 @@ public partial class RuntimeEmitter
         MethodBuilder GetIndex,
         MethodBuilder GetProperty,
         MethodBuilder InvokeMethodValue,
-        MethodBuilder NormalizeToEnumerator,
         EmittedNumericCoercionRuntime NumericCoercion,
         ConstructorBuilder PadUndefinedAttrCtor,
-        MethodBuilder SetProperty,
         EmittedStringCoercionRuntime StringCoercion,
         MethodBuilder StringTryInvokeSymbolMethod,
         EmittedSymbolRuntime Symbols,
@@ -86,17 +84,13 @@ public partial class RuntimeEmitter
     );
 
     private readonly record struct StringMatchAllRegExpInputs(
-        EmittedArrayStorageRuntime ArrayStorage,
         EmittedBooleanRuntime Booleans,
         MethodBuilder CreateException,
         EmittedDescriptorStorageRuntime DescriptorStorage,
         MethodBuilder GetIndex,
         MethodBuilder GetProperty,
         MethodBuilder InvokeMethodValue,
-        MethodBuilder NormalizeToEnumerator,
-        EmittedNumericCoercionRuntime NumericCoercion,
         ConstructorBuilder PadUndefinedAttrCtor,
-        MethodBuilder SetProperty,
         EmittedStringCoercionRuntime StringCoercion,
         EmittedSymbolRuntime Symbols,
         MethodBuilder TSFunctionGetMethodInfo,
@@ -253,17 +247,13 @@ public partial class RuntimeEmitter
             typeBuilder,
             regExps,
             new StringMatchAllRegExpInputs(
-                inputs.ArrayStorage,
                 inputs.Booleans,
                 inputs.CreateException,
                 inputs.DescriptorStorage,
                 inputs.GetIndex,
                 inputs.GetProperty,
                 inputs.InvokeMethodValue,
-                inputs.NormalizeToEnumerator,
-                inputs.NumericCoercion,
                 inputs.PadUndefinedAttrCtor,
-                inputs.SetProperty,
                 inputs.StringCoercion,
                 inputs.Symbols,
                 inputs.TSFunctionGetMethodInfo,
@@ -1187,19 +1177,6 @@ public partial class RuntimeEmitter
     private void EmitStringMatchAllRegExp(TypeBuilder typeBuilder, EmittedRegExpRuntime regExps, StringMatchAllRegExpInputs inputs)
     {
         var regExp = regExps.RequireImplementation();
-        // The public two-argument wrapper enters the full String#matchAll
-        // protocol. RegExp.prototype[@@matchAll] calls the prepared core for a
-        // native matcher and global flags, after it has already completed
-        // SpeciesConstructor/flags construction; that path must not re-read
-        // global/unicode from the constructed matcher.
-        var coreMethod = typeBuilder.DefineMethod(
-            "StringMatchAllRegExpPrepared",
-            MethodAttributes.Public | MethodAttributes.Static,
-            _types.Object,
-            [_types.Object, _types.Object, _types.Boolean]
-        );
-        regExp.StringMatchAllPrepared = coreMethod;
-
         var method = typeBuilder.DefineMethod(
             "StringMatchAllRegExp",
             MethodAttributes.Public | MethodAttributes.Static,
@@ -1209,19 +1186,10 @@ public partial class RuntimeEmitter
         method.SetCustomAttribute(inputs.PadUndefinedAttrCtor, CustomAttributeEncoder.EmptyBlob);
         regExp.StringMatchAll = method;
 
-        var wrapperIL = method.GetILGenerator();
-        wrapperIL.Emit(OpCodes.Ldarg_0);
-        wrapperIL.Emit(OpCodes.Ldarg_1);
-        wrapperIL.Emit(OpCodes.Ldc_I4_0);
-        wrapperIL.Emit(OpCodes.Call, coreMethod);
-        wrapperIL.Emit(OpCodes.Ret);
-
-        // StringMatchAllPrepared(object receiver, object? pattern, bool prepared) -> object?
-        // Builds $Object match results directly, accessing $RegExp._regex field.
-        // Uses index-based iteration (MatchCollection[i]) to avoid try/finally complexity.
-        var il = coreMethod.GetILGenerator();
+        // The pattern's @@matchAll does the matching. For the intrinsic method that is
+        // EmitRegExpSymbolMatchAllProtocol, which follows species, flags and exec.
+        var il = method.GetILGenerator();
         var regexpLocal = il.DeclareLocal(regExp.Type);
-        var regexLocal = il.DeclareLocal(typeof(Regex));
         var stringLocal = il.DeclareLocal(_types.String);
         var matcherLocal = il.DeclareLocal(_types.Object);
         var matcherFunctionLocal = il.DeclareLocal(inputs.TSFunctionType);
@@ -1233,7 +1201,6 @@ public partial class RuntimeEmitter
         var patternTypeLocal = il.DeclareLocal(_types.String);
         var patternIsObjectLocal = il.DeclareLocal(_types.Boolean);
         var patternIsRegExpLocal = il.DeclareLocal(_types.Boolean);
-        var buildResultLabel = il.DefineLabel();
         var fallbackCreateLabel = il.DefineLabel();
 
         // RequireObjectCoercible(this).
@@ -1253,10 +1220,6 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Isinst, regExp.Type);
         il.Emit(OpCodes.Stloc, regexpLocal);
-
-        var preparedMatcherLabel = il.DefineLabel();
-        il.Emit(OpCodes.Ldarg_2);
-        il.Emit(OpCodes.Brtrue, preparedMatcherLabel);
 
         // Both IsRegExp and the subsequent @@matchAll GetMethod lookup only
         // observe protocol properties on Object candidates.
@@ -1318,9 +1281,8 @@ public partial class RuntimeEmitter
         il.MarkLabel(flagsValidated);
 
         // GetMethod(pattern, @@matchAll). A missing method falls through to
-        // RegExpCreate. The intrinsic helper is retained on the rich-result
-        // fast path; every user override is invoked with the original receiver
-        // value (before ToString(this), as required by the observable order).
+        // RegExpCreate. Any other is invoked with the original receiver value
+        // (before ToString(this), as required by the observable order).
         il.Emit(OpCodes.Ldloc, patternIsObjectLocal);
         il.Emit(OpCodes.Brfalse, fallbackCreateLabel);
         il.Emit(OpCodes.Ldarg_1);
@@ -1334,33 +1296,8 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldloc, matcherLocal);
         il.Emit(OpCodes.Isinst, inputs.UndefinedType);
         il.Emit(OpCodes.Brtrue, fallbackCreateLabel);
-        var standardOriginalMatcher = il.DefineLabel();
-        EmitInvokeMatchAllUnlessStandard(standardOriginalMatcher, loadReceiver: () => il.Emit(OpCodes.Ldarg_1),
-            loadArgument: () => il.Emit(OpCodes.Ldarg_0));
-        il.MarkLabel(standardOriginalMatcher);
-
-        // The standard intrinsic can only take this fast path for a genuinely
-        // native receiver whose flags were validated as global above. Assigning it to
-        // an ordinary object must still call it and let the RegExp receiver guard throw;
-        // a RegExp that skipped validation must also call it, so its own flags decide global.
-        var standardReceiverOk = il.DefineLabel();
-        var invokeStandardLabel = il.DefineLabel();
-        il.Emit(OpCodes.Ldloc, regexpLocal);
-        il.Emit(OpCodes.Brfalse, invokeStandardLabel);
-        il.Emit(OpCodes.Ldloc, patternIsRegExpLocal);
-        il.Emit(OpCodes.Brtrue, standardReceiverOk);
-        il.MarkLabel(invokeStandardLabel);
         EmitInvokeCurrentMatcher(loadReceiver: () => il.Emit(OpCodes.Ldarg_1),
             loadArgument: () => il.Emit(OpCodes.Ldarg_0));
-        il.MarkLabel(standardReceiverOk);
-        il.MarkLabel(preparedMatcherLabel);
-        il.Emit(OpCodes.Ldarg_0);
-        il.Emit(OpCodes.Call, inputs.StringCoercion.ToJsString);
-        il.Emit(OpCodes.Stloc, stringLocal);
-        il.Emit(OpCodes.Ldloc, regexpLocal);
-        il.Emit(OpCodes.Ldfld, regExp.RegexField);
-        il.Emit(OpCodes.Stloc, regexLocal);
-        il.Emit(OpCodes.Br, buildResultLabel);
 
         // S = ToString(O), then rx = RegExpCreate(pattern, "g"). Undefined is
         // the empty pattern; every other value, a RegExp included, follows
@@ -1375,33 +1312,13 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldstr, "g");
         NativePrototypeFieldsLookup.EmitCarrierCreate(_nativePrototypeFields, il, regExp.PatternFlagsConstructor);
         il.Emit(OpCodes.Stloc, regexpLocal);
-        il.Emit(OpCodes.Ldloc, regexpLocal);
-        il.Emit(OpCodes.Ldfld, regExp.RegexField);
-        il.Emit(OpCodes.Stloc, regexLocal);
 
         // Invoke(rx, @@matchAll, « S »). GetIndex now walks the actual
-        // RegExp.prototype symbol dictionary, so prototype overrides win while
-        // the intrinsic helper remains eligible for the rich-result fast path.
+        // RegExp.prototype symbol dictionary, so prototype overrides win.
         EmitResolveRegExpPrototypeSymbol(inputs.Symbols.MatchAll,
             loadReceiver: () => il.Emit(OpCodes.Ldloc, regexpLocal));
-        EmitInvokeMatchAllUnlessStandard(buildResultLabel,
-            loadReceiver: () => il.Emit(OpCodes.Ldloc, regexpLocal),
+        EmitInvokeCurrentMatcher(loadReceiver: () => il.Emit(OpCodes.Ldloc, regexpLocal),
             loadArgument: () => il.Emit(OpCodes.Ldloc, stringLocal));
-
-        // Common path: use index-based iteration over MatchCollection
-        il.MarkLabel(buildResultLabel);
-
-        void EmitInvokeMatchAllUnlessStandard(
-            Label standardLabel,
-            Action loadReceiver,
-            Action loadArgument)
-        {
-            var invokeLabel = il.DefineLabel();
-            EmitBranchIfMatcherWraps(regExp.SymbolMatchAll, standardLabel);
-            il.Emit(OpCodes.Br, invokeLabel);
-            il.MarkLabel(invokeLabel);
-            EmitInvokeCurrentMatcher(loadReceiver, loadArgument);
-        }
 
         void EmitBranchIfMatcherWraps(MethodBuilder helper, Label matchLabel)
         {
@@ -1524,165 +1441,6 @@ public partial class RuntimeEmitter
             il.Emit(OpCodes.Call, inputs.InvokeMethodValue);
             il.Emit(OpCodes.Ret);
         }
-
-        var resultLocal = il.DeclareLocal(_types.ListOfObject);
-        var matchCollLocal = il.DeclareLocal(typeof(MatchCollection));
-        var matchLocal = il.DeclareLocal(typeof(Match));
-        var matchElementsLocal = il.DeclareLocal(_types.ListOfObject);
-        var matchArrayLocal = il.DeclareLocal(inputs.ArrayStorage.Type);
-        var iLocal = il.DeclareLocal(_types.Int32);
-        var countLocal = il.DeclareLocal(_types.Int32);
-        var groupIndexLocal = il.DeclareLocal(_types.Int32);
-        var groupLocal = il.DeclareLocal(typeof(Group));
-        var startIndexLocal = il.DeclareLocal(_types.Int32);
-
-        var loopStartLabel = il.DefineLabel();
-        var loopEndLabel = il.DefineLabel();
-        var groupLoopStartLabel = il.DefineLabel();
-        var groupLoopEndLabel = il.DefineLabel();
-
-        // var result = new List<object?>()
-        il.Emit(OpCodes.Newobj, _types.GetConstructor(_types.ListOfObject, Type.EmptyTypes)!);
-        il.Emit(OpCodes.Stloc, resultLocal);
-
-        // Start from the matcher lastIndex captured by @@matchAll. The matcher
-        // is a fresh intrinsic/custom-species RegExp, so reading it here does
-        // not re-read the original receiver whose value was already cached.
-        il.Emit(OpCodes.Ldloc, regexpLocal);
-        il.Emit(OpCodes.Ldstr, "lastIndex");
-        il.Emit(OpCodes.Call, inputs.GetProperty);
-        il.Emit(OpCodes.Call, inputs.NumericCoercion.JsToInt32);
-        il.Emit(OpCodes.Stloc, startIndexLocal);
-        il.Emit(OpCodes.Ldloc, startIndexLocal);
-        il.Emit(OpCodes.Ldc_I4_0);
-        var startReadyLabel = il.DefineLabel();
-        il.Emit(OpCodes.Bge, startReadyLabel);
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Stloc, startIndexLocal);
-        il.MarkLabel(startReadyLabel);
-
-        // var matchColl = regex.Matches(str, startIndex)
-        il.Emit(OpCodes.Ldloc, regexLocal);
-        il.Emit(OpCodes.Ldloc, stringLocal);
-        il.Emit(OpCodes.Ldloc, startIndexLocal);
-        il.Emit(OpCodes.Callvirt, typeof(Regex).GetMethod("Matches", [_types.String, _types.Int32])!);
-        il.Emit(OpCodes.Stloc, matchCollLocal);
-
-        // var count = matchColl.Count
-        il.Emit(OpCodes.Ldloc, matchCollLocal);
-        il.Emit(OpCodes.Callvirt, typeof(MatchCollection).GetProperty("Count")!.GetGetMethod()!);
-        il.Emit(OpCodes.Stloc, countLocal);
-
-        // for (int i = 0; i < count; i++)
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Stloc, iLocal);
-
-        il.MarkLabel(loopStartLabel);
-        il.Emit(OpCodes.Ldloc, iLocal);
-        il.Emit(OpCodes.Ldloc, countLocal);
-        il.Emit(OpCodes.Bge, loopEndLabel);
-
-        // var match = matchColl[i]
-        il.Emit(OpCodes.Ldloc, matchCollLocal);
-        il.Emit(OpCodes.Ldloc, iLocal);
-        il.Emit(OpCodes.Callvirt, typeof(MatchCollection).GetMethod("get_Item", [_types.Int32])!);
-        il.Emit(OpCodes.Stloc, matchLocal);
-
-        // A RegExp match result is an Array exotic object, not a plain object.
-        // Populate elements 0..n from the CLR GroupCollection, then attach the
-        // non-index `index`, `input`, and `groups` properties through ordinary
-        // Set so Array.prototype methods and Test262's compareArray both work.
-        il.Emit(OpCodes.Newobj, _types.GetConstructor(_types.ListOfObject, Type.EmptyTypes)!);
-        il.Emit(OpCodes.Stloc, matchElementsLocal);
-
-        // for (int gi = 0; gi < match.Groups.Count; gi++)
-        il.Emit(OpCodes.Ldc_I4_0);
-        il.Emit(OpCodes.Stloc, groupIndexLocal);
-
-        il.MarkLabel(groupLoopStartLabel);
-        il.Emit(OpCodes.Ldloc, groupIndexLocal);
-        il.Emit(OpCodes.Ldloc, matchLocal);
-        il.Emit(OpCodes.Callvirt, typeof(Match).GetProperty("Groups")!.GetGetMethod()!);
-        il.Emit(OpCodes.Callvirt, typeof(GroupCollection).GetProperty("Count")!.GetGetMethod()!);
-        il.Emit(OpCodes.Bge, groupLoopEndLabel);
-
-        // var group = match.Groups[gi]
-        il.Emit(OpCodes.Ldloc, matchLocal);
-        il.Emit(OpCodes.Callvirt, typeof(Match).GetProperty("Groups")!.GetGetMethod()!);
-        il.Emit(OpCodes.Ldloc, groupIndexLocal);
-        il.Emit(OpCodes.Callvirt, typeof(GroupCollection).GetMethod("get_Item", [_types.Int32])!);
-        il.Emit(OpCodes.Stloc, groupLocal);
-
-        // matchElements.Add(group.Success ? group.Value : undefined)
-        var groupMissingLabel = il.DefineLabel();
-        var groupDoneLabel = il.DefineLabel();
-
-        il.Emit(OpCodes.Ldloc, matchElementsLocal);
-        il.Emit(OpCodes.Ldloc, groupLocal);
-        il.Emit(OpCodes.Callvirt, typeof(Group).GetProperty("Success")!.GetGetMethod()!);
-        il.Emit(OpCodes.Brfalse, groupMissingLabel);
-
-        il.Emit(OpCodes.Ldloc, groupLocal);
-        il.Emit(OpCodes.Callvirt, typeof(Capture).GetProperty("Value")!.GetGetMethod()!);
-        il.Emit(OpCodes.Br, groupDoneLabel);
-
-        il.MarkLabel(groupMissingLabel);
-        il.Emit(OpCodes.Ldsfld, inputs.UndefinedInstance);
-
-        il.MarkLabel(groupDoneLabel);
-        il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.ListOfObject, "Add", [_types.Object])!);
-
-        il.Emit(OpCodes.Ldloc, groupIndexLocal);
-        il.Emit(OpCodes.Ldc_I4_1);
-        il.Emit(OpCodes.Add);
-        il.Emit(OpCodes.Stloc, groupIndexLocal);
-        il.Emit(OpCodes.Br, groupLoopStartLabel);
-
-        il.MarkLabel(groupLoopEndLabel);
-
-        il.Emit(OpCodes.Ldloc, matchElementsLocal);
-        il.Emit(OpCodes.Newobj, inputs.ArrayStorage.Ctor);
-        il.Emit(OpCodes.Stloc, matchArrayLocal);
-
-        il.Emit(OpCodes.Ldloc, matchArrayLocal);
-        il.Emit(OpCodes.Ldstr, "index");
-        il.Emit(OpCodes.Ldloc, matchLocal);
-        il.Emit(OpCodes.Callvirt, typeof(Capture).GetProperty("Index")!.GetGetMethod()!);
-        il.Emit(OpCodes.Conv_R8);
-        il.Emit(OpCodes.Box, _types.Double);
-        il.Emit(OpCodes.Call, inputs.SetProperty);
-
-        il.Emit(OpCodes.Ldloc, matchArrayLocal);
-        il.Emit(OpCodes.Ldstr, "input");
-        il.Emit(OpCodes.Ldloc, stringLocal);
-        il.Emit(OpCodes.Call, inputs.SetProperty);
-
-        il.Emit(OpCodes.Ldloc, matchArrayLocal);
-        il.Emit(OpCodes.Ldstr, "groups");
-        il.Emit(OpCodes.Ldloc, matchLocal);
-        il.Emit(OpCodes.Call, regExp.BuildNamedGroups);
-        il.Emit(OpCodes.Call, inputs.SetProperty);
-
-        // result.Add(matchArray)
-        il.Emit(OpCodes.Ldloc, resultLocal);
-        il.Emit(OpCodes.Ldloc, matchArrayLocal);
-        il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.ListOfObject, "Add", [_types.Object])!);
-
-        // i++
-        il.Emit(OpCodes.Ldloc, iLocal);
-        il.Emit(OpCodes.Ldc_I4_1);
-        il.Emit(OpCodes.Add);
-        il.Emit(OpCodes.Stloc, iLocal);
-        il.Emit(OpCodes.Br, loopStartLabel);
-
-        il.MarkLabel(loopEndLabel);
-
-        // %RegExpStringIteratorPrototype% is represented by the runtime's
-        // stateful IEnumerator<object> bridge. It supports next(), for-of,
-        // spread, and Array.from without exposing Array-only properties.
-        il.Emit(OpCodes.Ldloc, resultLocal);
-        il.Emit(OpCodes.Call, inputs.NormalizeToEnumerator);
-        il.Emit(OpCodes.Ret);
     }
 
     private void EmitStringReplaceRegExp(

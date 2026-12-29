@@ -17,8 +17,6 @@ public partial class RuntimeEmitter
         MethodBuilder SetPropertyStrict,
         EmittedStringCoercionRuntime StringCoercion,
         EmittedSymbolRuntime Symbols,
-        MethodBuilder TSFunctionGetMethodInfo,
-        TypeBuilder TSFunctionType,
         ConstructorBuilder TSTypeErrorCtor,
         Type UndefinedType
     );
@@ -42,7 +40,6 @@ public partial class RuntimeEmitter
         var species = il.DeclareLocal(_types.Object);
         var flags = il.DeclareLocal(_types.String);
         var matcher = il.DeclareLocal(_types.Object);
-        var nativeMatcher = il.DeclareLocal(regExp.Type);
         var args = il.DeclareLocal(_types.ObjectArray);
         var lastIndex = il.DeclareLocal(_types.Double);
         var global = il.DeclareLocal(_types.Boolean);
@@ -127,9 +124,6 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Call, inputs.ConstructDynamicValue);
         il.Emit(OpCodes.Stloc, matcher);
         il.MarkLabel(matcherReady);
-        il.Emit(OpCodes.Ldloc, matcher);
-        il.Emit(OpCodes.Isinst, regExp.Type);
-        il.Emit(OpCodes.Stloc, nativeMatcher);
 
         // ToLength(Get(rx, "lastIndex")); abrupt valueOf/toPrimitive results
         // escape before the iterator is created.
@@ -139,28 +133,7 @@ public partial class RuntimeEmitter
         EmitToLength(il, inputs.NumericCoercion, lastIndex);
         EmitSetMatcherLastIndex(il, regExp, inputs, matcher, lastIndex);
 
-        // For a native matcher with the intrinsic exec and global flags, the
-        // String#matchAll materializer already produces spec-shaped match arrays
-        // and a stateful iterator. Its intrinsic matcher branch avoids re-entering
-        // this protocol.
-        var materialize = il.DefineLabel();
-        var execute = il.DefineLabel();
-        il.Emit(OpCodes.Ldloc, global);
-        il.Emit(OpCodes.Brfalse, execute);
-        il.Emit(OpCodes.Ldloc, nativeMatcher);
-        il.Emit(OpCodes.Brfalse, execute);
-        EmitBranchIfIntrinsicRegExpExec(il, regExps,
-            new BranchIfIntrinsicRegExpExecInputs(inputs.DescriptorStorage, inputs.TSFunctionGetMethodInfo, inputs.TSFunctionType),
-            nativeMatcher, materialize, execute);
-        il.MarkLabel(materialize);
-        il.Emit(OpCodes.Ldloc, s);
-        il.Emit(OpCodes.Ldloc, matcher);
-        il.Emit(OpCodes.Ldc_I4_1);
-        il.Emit(OpCodes.Call, regExp.StringMatchAllPrepared);
-        il.Emit(OpCodes.Ret);
-
-        // Otherwise return a lazy iterator, so that each next() calls the matcher's exec once.
-        il.MarkLabel(execute);
+        // Return a lazy iterator, so that each next() calls the matcher's exec once.
         il.Emit(OpCodes.Ldloc, matcher);
         il.Emit(OpCodes.Ldloc, s);
         il.Emit(OpCodes.Ldloc, global);

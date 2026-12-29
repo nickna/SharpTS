@@ -956,8 +956,6 @@ public partial class RuntimeEmitter
                     runtime.ObjectWrite.PropertyStrict,
                     runtime.StringCoercion,
                     runtime.Symbols,
-                    runtime.FunctionValues.GetMethodInfo,
-                    runtime.FunctionValues.Type,
                     runtime.Errors.TypeErrorConstructor,
                     runtime.Sentinels.UndefinedType
                 )
