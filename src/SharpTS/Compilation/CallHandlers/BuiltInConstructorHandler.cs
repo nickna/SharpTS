@@ -169,9 +169,22 @@ public class BuiltInConstructorHandler : ICallHandler
         var done = il.DefineLabel();
         if (runtime.RegExps.Implementation != null)
         {
+            var regExpType = runtime.RegExps.RequireImplementation().Type;
+            var flagsUndefined = il.DefineLabel();
             il.Emit(OpCodes.Ldloc, flagsLocal);
             il.Emit(OpCodes.Isinst, runtime.Sentinels.UndefinedType);
-            il.Emit(OpCodes.Brfalse, doFromArgs);                    // defined flags, null included → copy
+            il.Emit(OpCodes.Brtrue, flagsUndefined);
+            // defined flags, null included → copy. IsRegExp still reads pattern[Symbol.match],
+            // whose getter can throw; FromArguments reads it only on what is not a RegExp.
+            il.Emit(OpCodes.Ldloc, patternLocal);
+            il.Emit(OpCodes.Isinst, regExpType);
+            il.Emit(OpCodes.Brfalse, doFromArgs);
+            il.Emit(OpCodes.Ldloc, patternLocal);
+            il.Emit(OpCodes.Ldsfld, runtime.Symbols.Match);
+            il.Emit(OpCodes.Call, runtime.ObjectRead.Index);
+            il.Emit(OpCodes.Pop);
+            il.Emit(OpCodes.Br, doFromArgs);
+            il.MarkLabel(flagsUndefined);
             // pattern must be a non-null, non-string object
             il.Emit(OpCodes.Ldloc, patternLocal);
             il.Emit(OpCodes.Brfalse, doFromArgs);
@@ -179,7 +192,6 @@ public class BuiltInConstructorHandler : ICallHandler
             il.Emit(OpCodes.Isinst, ctx.Types.String);
             il.Emit(OpCodes.Brtrue, doFromArgs);
             // IsRegExp: an undefined pattern[Symbol.match] leaves the answer to the brand
-            var regExpType = runtime.RegExps.RequireImplementation().Type;
             var matcherLocal = il.DeclareLocal(ctx.Types.Object);
             var matcherDefined = il.DefineLabel();
             var isRegExp = il.DefineLabel();
