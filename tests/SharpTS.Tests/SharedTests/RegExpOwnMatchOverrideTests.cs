@@ -129,4 +129,24 @@ public sealed class RegExpOwnMatchOverrideTests
             "SyntaxError\nSyntaxError\nSyntaxError\nSyntaxError\nSyntaxError\nb g\nb g\nb i\n",
             TestHarness.Run(source, mode));
     }
+
+    [Theory, ModeData]
+    public void FactoryReadsTheMatcherOnceWhateverTheFlags(ExecutionMode mode)
+    {
+        const string source = """
+            let reads = 0;
+            const throwing: any = /b/g;
+            Object.defineProperty(throwing, Symbol.match, { get() { reads++; throw new Error("hook"); } });
+            const like: any = { source: "c", flags: "g", constructor: Object };
+            Object.defineProperty(like, Symbol.match, { get() { reads++; return true; } });
+            const none: any = null;
+            for (const flags of [none, "i", undefined] as any[]) {
+                try { console.log(RegExp(throwing, flags).flags); }
+                catch (error: any) { console.log(error.message, reads); }
+            }
+            reads = 0;
+            console.log(RegExp(like, "i").flags, reads);
+            """;
+        Assert.Equal("hook 1\nhook 2\nhook 3\ni 1\n", TestHarness.Run(source, mode));
+    }
 }
