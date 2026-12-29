@@ -305,7 +305,15 @@ public partial class RuntimeEmitter
             symbolStorageType,
             FieldAttributes.Private | FieldAttributes.Static | FieldAttributes.InitOnly
         );
-        _ = symbolStorageField;
+        // Type keys such as typeof(Task<object>) outlive collectible realms.
+        // Keep their symbol storage in a dictionary owned by this runtime type.
+        var typeSymbolStorageType = _types.MakeGenericType(
+            _types.DictionaryOpen, _types.Object, symbolDictType);
+        var typeSymbolStorageField = typeBuilder.DefineField(
+            "_typeSymbolStorage",
+            typeSymbolStorageType,
+            FieldAttributes.Private | FieldAttributes.Static | FieldAttributes.InitOnly
+        );
 
         // Static fields for Object.freeze/seal tracking: ConditionalWeakTable<object, object>
         // Made public so other types (like class constructors) can access for freeze checks
@@ -659,6 +667,10 @@ public partial class RuntimeEmitter
         cctorIL.Emit(OpCodes.Newobj, _types.GetDefaultConstructor(symbolStorageType));
         cctorIL.Emit(OpCodes.Stsfld, symbolStorageField);
 
+        // Initialize _typeSymbolStorage = new Dictionary<object, Dictionary<object, object?>>()
+        cctorIL.Emit(OpCodes.Newobj, _types.GetDefaultConstructor(typeSymbolStorageType));
+        cctorIL.Emit(OpCodes.Stsfld, typeSymbolStorageField);
+
         // Initialize _frozenObjects = new ConditionalWeakTable<object, object>()
         cctorIL.Emit(OpCodes.Newobj, _types.GetDefaultConstructor(_types.ConditionalWeakTable));
         cctorIL.Emit(OpCodes.Stsfld, frozenObjectsField);
@@ -983,7 +995,8 @@ public partial class RuntimeEmitter
         // Symbol-key arm can call IsSymbolMethod / GetSymbolDictMethod
         // (Object.prototype.hasOwnProperty must honor Symbol keys per
         // ECMA-262 §20.1.3.2 step 1's ToPropertyKey).
-        EmitGetSymbolDict(typeBuilder, runtime.Symbols, symbolStorageField, runtime.Promise?.MayHavePromiseFields);
+        EmitGetSymbolDict(typeBuilder, runtime.Symbols, symbolStorageField, typeSymbolStorageField,
+            runtime.Promise?.MayHavePromiseFields);
         if (promiseSpeciesInitializer is not null)
         {
             var initializer = promiseSpeciesInitializer.GetILGenerator();
