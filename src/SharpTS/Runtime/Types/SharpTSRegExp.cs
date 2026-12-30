@@ -893,7 +893,7 @@ public class SharpTSRegExp : ITypeCategorized
         var result = new SharpTSArray(elements);
         result.SetNamedProperty("index", (double)match.Index);
         result.SetNamedProperty("input", input);
-        result.SetNamedProperty("groups", BuildGroupsObject(match));
+        result.SetNamedProperty("groups", (object?)BuildGroupsObject(match) ?? SharpTSUndefined.Instance);
         return result;
     }
 
