@@ -259,18 +259,19 @@ public partial class TypeChecker
             if (newExpr.Arguments.Count >= 1)
             {
                 var patternType = CheckExpr(newExpr.Arguments[0]);
-                if (!IsString(patternType) && patternType is not TypeInfo.Any
-                    && patternType is not TypeInfo.Undefined && patternType is not TypeInfo.Null)
+                if (!IsTypeOfKind(patternType, t => t is TypeInfo.String or TypeInfo.StringLiteral
+                    or TypeInfo.RegExp or TypeInfo.Interface { Name: "RegExp" }
+                    or TypeInfo.Undefined or TypeInfo.Null))
                 {
-                    throw new TypeCheckException($" RegExp pattern must be a string, got '{patternType}'.", tsCode: "TS2345");
+                    throw new TypeCheckException($" RegExp pattern must be a string or a RegExp, got '{patternType}'.", tsCode: "TS2345");
                 }
             }
 
             if (newExpr.Arguments.Count == 2)
             {
                 var flagsType = CheckExpr(newExpr.Arguments[1]);
-                if (!IsString(flagsType) && flagsType is not TypeInfo.Any
-                    && flagsType is not TypeInfo.Undefined && flagsType is not TypeInfo.Null)
+                if (!IsTypeOfKind(flagsType, t => t is TypeInfo.String or TypeInfo.StringLiteral
+                    or TypeInfo.Undefined or TypeInfo.Null))
                 {
                     throw new TypeCheckException($" RegExp flags must be a string, got '{flagsType}'.", tsCode: "TS2345");
                 }
