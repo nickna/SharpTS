@@ -259,9 +259,11 @@ public partial class TypeChecker
             if (newExpr.Arguments.Count >= 1)
             {
                 var patternType = CheckExpr(newExpr.Arguments[0]);
+                // With a loaded library, RegExp is its global interface, not one of the same name in a namespace.
+                var declaredRegExp = _globalDeclarationEnvironment?.GetTypeBinding("RegExp");
                 if (!IsTypeOfKind(patternType, t => t is TypeInfo.String or TypeInfo.StringLiteral
-                    or TypeInfo.RegExp or TypeInfo.Interface { Name: "RegExp" }
-                    or TypeInfo.Undefined or TypeInfo.Null))
+                    or TypeInfo.RegExp or TypeInfo.Undefined or TypeInfo.Null
+                    || ReferenceEquals(RefreshCompletedInterfaceBinding(t), declaredRegExp)))
                 {
                     throw new TypeCheckException($" RegExp pattern must be a string or a RegExp, got '{patternType}'.", tsCode: "TS2345");
                 }

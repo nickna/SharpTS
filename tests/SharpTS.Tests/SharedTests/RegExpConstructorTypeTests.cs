@@ -1,3 +1,5 @@
+using SharpTS.Modules;
+using SharpTS.Parsing;
 using SharpTS.Tests.Infrastructure;
 using SharpTS.TypeSystem;
 using Xunit;
@@ -39,10 +41,32 @@ public sealed class RegExpConstructorTypeTests
     [InlineData("new RegExp('a', /g/);")]
     [InlineData("function f(pattern: RegExp | number) { new RegExp(pattern); }")]
     [InlineData("function f(flags: string | number) { new RegExp('a', flags); }")]
+    [InlineData("namespace Local { export interface RegExp { value: number } } function f(pattern: Local.RegExp) { new RegExp(pattern); }")]
     public void RejectsOtherArguments(string source)
     {
         var result = new TypeChecker(TypeCheckerOptions.Strict)
             .CheckWithRecovery(TestHarness.ParseOrThrow(source));
         Assert.Equal("TS2345", Assert.Single(result.Diagnostics).TsCode);
+    }
+
+    [Theory]
+    [InlineData("function f(pattern: string | RegExp) { new RegExp(pattern); }", true)]
+    [InlineData("declare const holder: Holder; new RegExp(holder.pattern);", true)]
+    [InlineData("namespace Local { export interface RegExp { value: number } } function f(pattern: Local.RegExp) { new RegExp(pattern); }", false)]
+    public void TakesTheRegExpOfALoadedLibraryAlone(string source, bool accepted)
+    {
+        // The library declares RegExp in two files, and Holder names it between them.
+        List<ParsedModule> modules =
+        [
+            Library("lib.first.d.ts", "interface RegExp { source: string } interface Holder { pattern: RegExp }"),
+            Library("lib.second.d.ts", "interface RegExp { flags: string }"),
+            new("main.ts", TestHarness.ParseOrThrow(source))
+        ];
+        var checker = new TypeChecker(TypeCheckerOptions.Strict);
+        checker.CheckModules(modules, new ModuleResolver(Path.GetTempPath()));
+        Assert.Equal(accepted ? "" : "TS2345", string.Join(",", checker.GetDiagnostics().Select(diagnostic => diagnostic.TsCode)));
+
+        static ParsedModule Library(string path, string text) =>
+            new(path, TestHarness.ParseOrThrow(text)) { IsDefaultLibrary = true, IsDeclarationFile = true };
     }
 }
