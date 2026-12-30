@@ -656,6 +656,22 @@ public class StringMatchAllTests
     }
 
     [Theory, ModeData]
+    public void MatchResult_KeepsANullStoredOnIt(ExecutionMode mode)
+    {
+        var source = """
+            const results: any[] = ["a".matchAll(/a/g).next().value, /a/.exec("a"), "a".match(/a/)];
+            for (const m of results) {
+                m.groups = null;
+                m.extra = null;
+                console.log(m.groups === null, m.extra === null, m["extra"] === null);
+            }
+            """;
+
+        var output = TestHarness.Run(source, mode);
+        Assert.Equal("true true true\ntrue true true\ntrue true true\n", output);
+    }
+
+    [Theory, ModeData]
     public void MatchAll_CustomExec_YieldsTheSameResultObject(ExecutionMode mode)
     {
         var output = TestHarness.Run(SpeciesResults + """
