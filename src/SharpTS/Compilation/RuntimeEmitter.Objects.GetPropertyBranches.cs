@@ -332,12 +332,6 @@ public partial class RuntimeEmitter
         il.MarkLabel(returnTSArrayDescriptorValue);
         il.Emit(OpCodes.Ldloc, tsArrayDescriptorLocal);
         il.Emit(OpCodes.Callvirt, inputs.DescriptorStorage.DescriptorValue.GetGetMethod()!);
-        var returnTSArrayDescriptorValuePresent = il.DefineLabel();
-        il.Emit(OpCodes.Dup);
-        il.Emit(OpCodes.Brtrue, returnTSArrayDescriptorValuePresent);
-        il.Emit(OpCodes.Pop);
-        il.Emit(OpCodes.Ldsfld, inputs.UndefinedInstance);
-        il.MarkLabel(returnTSArrayDescriptorValuePresent);
         il.Emit(OpCodes.Ret);
         il.MarkLabel(noTSArrayDescriptor);
 
