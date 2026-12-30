@@ -623,6 +623,53 @@ public class StringMatchAllTests
     }
 
     [Theory, ModeData]
+    public void MatchAll_ShorterLength_RemovesTheCaptures(ExecutionMode mode)
+    {
+        var source = """
+            const results: any[] = ["a".matchAll(/(a)/g).next().value, /(a)/.exec("a"), "a".match(/(a)/)];
+            for (const m of results) {
+                m.length = 1;
+                console.log(m.length, m[1], m.index, m.input);
+            }
+            """;
+
+        var output = TestHarness.Run(source, mode);
+        Assert.Equal("1 undefined 0 a\n1 undefined 0 a\n1 undefined 0 a\n", output);
+    }
+
+    [Theory, ModeData]
+    public void MatchAll_WithoutNamedGroups_GroupsIsAnUndefinedOwnProperty(ExecutionMode mode)
+    {
+        var source = """
+            const results: any[] = ["a".matchAll(/a/g).next().value, /a/.exec("a"), "a".match(/a/)];
+            for (const match of results) {
+                const { groups = {} } = match;
+                console.log(match.groups === undefined, groups === null, "groups" in match);
+            }
+            const named: any = "a".matchAll(/(?<letter>a)/g).next().value;
+            const { groups = {} } = named;
+            console.log(groups.letter);
+            """;
+
+        var output = TestHarness.Run(source, mode);
+        Assert.Equal("true false true\ntrue false true\ntrue false true\na\n", output);
+    }
+
+    [Theory, ModeData]
+    public void MatchAll_CustomExec_YieldsTheSameResultObject(ExecutionMode mode)
+    {
+        var output = TestHarness.Run(SpeciesResults + """
+            const own: any = { 0: "x", groups: null };
+            let calls = 0;
+            matcher = { exec(): any { calls++; return calls === 1 ? own : null; } };
+            const result: any = iterate("g").next().value;
+            console.log(result === own, result.groups === null);
+            """, mode);
+
+        Assert.Equal("true true\n", output);
+    }
+
+    [Theory, ModeData]
     public void MatchAll_ForOfIteration(ExecutionMode mode)
     {
         var source = """
