@@ -161,7 +161,7 @@ public class BuiltInConstructorHandler : ICallHandler
 
         // ECMA-262 §22.2.4.1 step 1: the RegExp *call* form returns the SAME
         // object when flags is undefined AND IsRegExp(pattern) (pattern[Symbol.match]
-        // truthy) AND pattern.constructor is %RegExp%. `new RegExp(re)` copies
+        // truthy, or undefined on a RegExp) AND pattern.constructor is %RegExp%. `new RegExp(re)` copies
         // (separate path). test262 S15.10.3.1 + from-regexp-like-short-circuit;
         // the brand checks keep call_with_regexp_{not_same_constructor,match_falsy}
         // copying as required.
@@ -169,30 +169,53 @@ public class BuiltInConstructorHandler : ICallHandler
         var done = il.DefineLabel();
         if (runtime.RegExps.Implementation != null)
         {
-            var flagsOk = il.DefineLabel();
-            il.Emit(OpCodes.Ldloc, flagsLocal);
-            il.Emit(OpCodes.Brfalse, flagsOk);                       // null flags → ok
+            var regExpType = runtime.RegExps.RequireImplementation().Type;
+            var flagsUndefined = il.DefineLabel();
             il.Emit(OpCodes.Ldloc, flagsLocal);
             il.Emit(OpCodes.Isinst, runtime.Sentinels.UndefinedType);
-            il.Emit(OpCodes.Brfalse, doFromArgs);                    // defined flags → copy
-            il.MarkLabel(flagsOk);
+            il.Emit(OpCodes.Brtrue, flagsUndefined);
+            // defined flags, null included → copy. IsRegExp still reads pattern[Symbol.match],
+            // whose getter can throw; FromArguments reads it only on what is not a RegExp.
+            il.Emit(OpCodes.Ldloc, patternLocal);
+            il.Emit(OpCodes.Isinst, regExpType);
+            il.Emit(OpCodes.Brfalse, doFromArgs);
+            il.Emit(OpCodes.Ldloc, patternLocal);
+            il.Emit(OpCodes.Ldsfld, runtime.Symbols.Match);
+            il.Emit(OpCodes.Call, runtime.ObjectRead.Index);
+            il.Emit(OpCodes.Pop);
+            il.Emit(OpCodes.Br, doFromArgs);
+            il.MarkLabel(flagsUndefined);
             // pattern must be a non-null, non-string object
             il.Emit(OpCodes.Ldloc, patternLocal);
             il.Emit(OpCodes.Brfalse, doFromArgs);
             il.Emit(OpCodes.Ldloc, patternLocal);
             il.Emit(OpCodes.Isinst, ctx.Types.String);
             il.Emit(OpCodes.Brtrue, doFromArgs);
-            // IsRegExp: pattern[Symbol.match] truthy
+            // IsRegExp: an undefined pattern[Symbol.match] leaves the answer to the brand
+            var matcherLocal = il.DeclareLocal(ctx.Types.Object);
+            var matcherDefined = il.DefineLabel();
+            var isRegExp = il.DefineLabel();
             il.Emit(OpCodes.Ldloc, patternLocal);
             il.Emit(OpCodes.Ldsfld, runtime.Symbols.Match);
             il.Emit(OpCodes.Call, runtime.ObjectRead.Index);
+            il.Emit(OpCodes.Stloc, matcherLocal);
+            il.Emit(OpCodes.Ldloc, matcherLocal);
+            il.Emit(OpCodes.Isinst, runtime.Sentinels.UndefinedType);
+            il.Emit(OpCodes.Brfalse, matcherDefined);
+            il.Emit(OpCodes.Ldloc, patternLocal);
+            il.Emit(OpCodes.Isinst, regExpType);
+            il.Emit(OpCodes.Brfalse, doFromArgs);
+            il.Emit(OpCodes.Br, isRegExp);
+            il.MarkLabel(matcherDefined);
+            il.Emit(OpCodes.Ldloc, matcherLocal);
             il.Emit(OpCodes.Call, runtime.Booleans.IsTruthy);
             il.Emit(OpCodes.Brfalse, doFromArgs);
+            il.MarkLabel(isRegExp);
             // pattern.constructor === %RegExp% (the $RegExp Type token)
             il.Emit(OpCodes.Ldloc, patternLocal);
             il.Emit(OpCodes.Ldstr, "constructor");
             il.Emit(OpCodes.Call, runtime.ObjectRead.Property);
-            il.Emit(OpCodes.Ldtoken, runtime.RegExps.RequireImplementation().Type);
+            il.Emit(OpCodes.Ldtoken, regExpType);
             il.Emit(OpCodes.Call, ctx.Types.GetMethod(ctx.Types.Type, "GetTypeFromHandle", ctx.Types.RuntimeTypeHandle));
             il.Emit(OpCodes.Bne_Un, doFromArgs);                     // constructor !== RegExp → copy
             // short-circuit: return pattern unchanged
