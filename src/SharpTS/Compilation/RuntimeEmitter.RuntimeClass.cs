@@ -656,6 +656,9 @@ public partial class RuntimeEmitter
             // Promise.prototype starts empty; populated lazily on first read.
             cctorIL.Emit(OpCodes.Newobj, _types.GetDefaultConstructor(_types.DictionaryStringObject));
             cctorIL.Emit(OpCodes.Stsfld, runtime.RequirePromise().PrototypeField);
+            // Intrinsic Promise token symbol storage is owned by this runtime type.
+            cctorIL.Emit(OpCodes.Newobj, _types.GetDefaultConstructor(symbolDictType));
+            cctorIL.Emit(OpCodes.Stsfld, promiseSymbolStorageField!);
         }
 
         cctorIL.Emit(OpCodes.Newobj, _types.GetDefaultConstructor(classPrototypeCacheType));
@@ -666,13 +669,6 @@ public partial class RuntimeEmitter
         // Initialize _symbolStorage = new ConditionalWeakTable<object, Dictionary<object, object?>>()
         cctorIL.Emit(OpCodes.Newobj, _types.GetDefaultConstructor(symbolStorageType));
         cctorIL.Emit(OpCodes.Stsfld, symbolStorageField);
-
-        if (promiseSymbolStorageField is not null)
-        {
-            // Initialize _promiseSymbolStorage = new Dictionary<object, object?>()
-            cctorIL.Emit(OpCodes.Newobj, _types.GetDefaultConstructor(symbolDictType));
-            cctorIL.Emit(OpCodes.Stsfld, promiseSymbolStorageField);
-        }
 
         // Initialize _frozenObjects = new ConditionalWeakTable<object, object>()
         cctorIL.Emit(OpCodes.Newobj, _types.GetDefaultConstructor(_types.ConditionalWeakTable));
