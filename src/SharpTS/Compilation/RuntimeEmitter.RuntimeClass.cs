@@ -305,15 +305,15 @@ public partial class RuntimeEmitter
             symbolStorageType,
             FieldAttributes.Private | FieldAttributes.Static | FieldAttributes.InitOnly
         );
-        // Type keys such as typeof(Task<object>) outlive collectible realms.
-        // Keep their symbol storage in a dictionary owned by this runtime type.
-        var typeSymbolStorageType = _types.MakeGenericType(
-            _types.DictionaryOpen, _types.Object, symbolDictType);
-        var typeSymbolStorageField = typeBuilder.DefineField(
-            "_typeSymbolStorage",
-            typeSymbolStorageType,
-            FieldAttributes.Private | FieldAttributes.Static | FieldAttributes.InitOnly
-        );
+        // The intrinsic Promise token is a framework Type that outlives collectible
+        // realms. Keep only that token's symbol storage on the runtime type.
+        var promiseSymbolStorageField = _features.UsesPromise
+            ? typeBuilder.DefineField(
+                "_promiseSymbolStorage",
+                symbolDictType,
+                FieldAttributes.Private | FieldAttributes.Static | FieldAttributes.InitOnly
+            )
+            : null;
 
         // Static fields for Object.freeze/seal tracking: ConditionalWeakTable<object, object>
         // Made public so other types (like class constructors) can access for freeze checks
@@ -667,9 +667,12 @@ public partial class RuntimeEmitter
         cctorIL.Emit(OpCodes.Newobj, _types.GetDefaultConstructor(symbolStorageType));
         cctorIL.Emit(OpCodes.Stsfld, symbolStorageField);
 
-        // Initialize _typeSymbolStorage = new Dictionary<object, Dictionary<object, object?>>()
-        cctorIL.Emit(OpCodes.Newobj, _types.GetDefaultConstructor(typeSymbolStorageType));
-        cctorIL.Emit(OpCodes.Stsfld, typeSymbolStorageField);
+        if (promiseSymbolStorageField is not null)
+        {
+            // Initialize _promiseSymbolStorage = new Dictionary<object, object?>()
+            cctorIL.Emit(OpCodes.Newobj, _types.GetDefaultConstructor(symbolDictType));
+            cctorIL.Emit(OpCodes.Stsfld, promiseSymbolStorageField);
+        }
 
         // Initialize _frozenObjects = new ConditionalWeakTable<object, object>()
         cctorIL.Emit(OpCodes.Newobj, _types.GetDefaultConstructor(_types.ConditionalWeakTable));
@@ -995,7 +998,7 @@ public partial class RuntimeEmitter
         // Symbol-key arm can call IsSymbolMethod / GetSymbolDictMethod
         // (Object.prototype.hasOwnProperty must honor Symbol keys per
         // ECMA-262 §20.1.3.2 step 1's ToPropertyKey).
-        EmitGetSymbolDict(typeBuilder, runtime.Symbols, symbolStorageField, typeSymbolStorageField,
+        EmitGetSymbolDict(typeBuilder, runtime.Symbols, symbolStorageField, promiseSymbolStorageField,
             runtime.Promise?.MayHavePromiseFields);
         if (promiseSpeciesInitializer is not null)
         {
