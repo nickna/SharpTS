@@ -350,7 +350,7 @@ public static class SourceDeclarationEmitter
                     break;
                 case Stmt.Var variable when !variable.Name.IsGeneratedTemporary:
                     EmitVariable(variable.Name.Lexeme, variable.TypeAnnotation,
-                        variable.Initializer ?? variable.HoistTypeInferenceInitializer,
+                        variable.Initializer ?? variable.HoistTypeInferenceInitializer ?? variable.AmbientInitializer,
                         exportKind, isConst: variable.IsAmbientConst || variable.IsSourceConst,
                         isVar: variable.IsVar || variable.IsAmbientVar, resolvedType);
                     break;

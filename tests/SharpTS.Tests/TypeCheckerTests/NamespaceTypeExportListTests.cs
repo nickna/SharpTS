@@ -1,0 +1,115 @@
+using Xunit;
+
+namespace SharpTS.Tests.TypeCheckerTests;
+
+/// <summary>An export list of an ambient namespace also exports types, under their new name.</summary>
+public class NamespaceTypeExportListTests
+{
+    public static TheoryData<string> Declarations => new()
+    {
+        "export {}; declare global { interface Source { message: string } namespace Helpers { export { type Source as Failure }; } }",
+        "export {}; declare global { type Source = { message: string }; namespace Helpers { export type { Source as Failure }; } }",
+        "interface Source { message: string } declare namespace Helpers { export type { Source as Failure }; }",
+        "interface Source { message: string } declare namespace Helpers { export { type Source as Failure }; }",
+        "interface Source { message: string } declare namespace Helpers { export { Source as Failure }; }",
+        "type Source = { message: string }; declare namespace Helpers { export type { Source as Failure }; }",
+        "type Source = number; declare namespace Helpers { interface Source { message: string } export { type Source as Failure }; }",
+        "type Source = number; declare namespace Helpers { interface Source { message: string } export type { Source as Failure }; }",
+        "declare namespace Helpers { type Source = { message: string }; namespace Source { const tag: string } export { type Source as Failure }; }",
+        "type Source = number; declare namespace Helpers { type Source = { message: string }; namespace Source { const tag: string } export type { Source as Failure }; }",
+        "declare namespace Helpers { export type { Source as Failure }; interface Source { message: string } }",
+        "declare namespace Helpers { class Source { message: string } export type { Source as Failure }; }",
+        "declare namespace Types { interface Source { message: string } } declare namespace Helpers { import Source = Types.Source; export type { Source as Failure }; }",
+        "declare namespace Types { interface Source { message: string } } declare namespace Helpers { export type { Source as Failure }; import Source = Types.Source; }",
+        "declare namespace Types { interface Source { message: string } } declare namespace Helpers { import Source = Types.Source; export { Source as Failure }; }",
+        "declare namespace Types { interface Source { message: string } } import Source = Types.Source; declare namespace Helpers { export type { Source as Failure }; }",
+        "declare namespace Types { interface Source { message: string } export const Source: number; } declare namespace Helpers { import Alias = Types.Source; export type { Alias as Failure }; }",
+        "declare namespace Types { interface Source { message: string } export function Source(): number; } declare namespace Helpers { export import Failure = Types.Source; }",
+        "interface Source { other: number } declare namespace Types { interface Source { message: string } } declare namespace Helpers { import Source = Types.Source; export type { Source as Failure }; }",
+    };
+
+    [Theory]
+    [MemberData(nameof(Declarations))]
+    public void TheNewNameIsTheType(string declarations)
+    {
+        Assert.Empty(AmbientInitializerTests.Check(declarations + " const value: Helpers.Failure = { message: 'x' };"));
+        Assert.Equal("TS2322", Assert.Single(AmbientInitializerTests.Check(
+            declarations + " const value: Helpers.Failure = { message: 1 };")).TsCode);
+    }
+
+    [Theory]
+    [InlineData("declare namespace Helpers { namespace Inner { interface Source { message: string } } export type { Inner as Outer }; }")]
+    [InlineData("declare namespace Types { namespace Inner { interface Source { message: string } } } declare namespace Helpers { import Alias = Types.Inner; export type { Alias as Outer }; }")]
+    public void ANestedNamespaceCanBeExportedAsAType(string declarations)
+    {
+        Assert.Empty(AmbientInitializerTests.Check(
+            declarations + " const value: Helpers.Outer.Source = { message: 'x' };"));
+        Assert.Equal("TS2322", Assert.Single(AmbientInitializerTests.Check(
+            declarations + " const value: Helpers.Outer.Source = { message: 1 };")).TsCode);
+    }
+
+    [Theory]
+    [InlineData("interface Source { message: string } export type { Source as Failure }; export const item: Helpers.Failure;", "")]
+    [InlineData("export const item: Helpers.Failure; export type { Source as Failure }; interface Source { message: string }", "")]
+    [InlineData("export type { Source as Failure }; export const item: Helpers.Failure;", "interface Source { message: string }")]
+    [InlineData("interface Box { item: Helpers.Failure } export const item: Box['item']; export type { Source as Failure };",
+        "interface Source { message: string }")]
+    [InlineData("interface Source { message: string } interface Box { item: Helpers.Failure } export const item: Box['item']; export type { Source as Failure };", "")]
+    [InlineData("import Source = Types.Source; export type { Source as Failure }; export const item: Helpers.Failure;",
+        "declare namespace Types { interface Source { message: string } }")]
+    public void AMemberCanUseTheNewName(string members, string outer)
+    {
+        string declarations = $"{outer} declare namespace Helpers {{ {members} }}";
+        Assert.Empty(AmbientInitializerTests.Check(declarations + " const right: string = Helpers.item.message;"));
+        Assert.Equal("TS2322", Assert.Single(AmbientInitializerTests.Check(
+            declarations + " const wrong: number = Helpers.item.message;")).TsCode);
+    }
+
+    [Fact]
+    public void AnInterfaceCanExtendAReExportedClassDeclaredLater()
+    {
+        const string declarations = """
+            export {};
+            declare namespace Helpers {
+                export type { Source as Failure };
+                export interface Box extends Helpers.Failure {}
+            }
+            class Source { message: string = "x"; }
+            """;
+        Assert.Empty(AmbientInitializerTests.Check(declarations + " const value: Helpers.Box = { message: 'x' };"));
+        Assert.Equal("TS2322", Assert.Single(AmbientInitializerTests.Check(
+            declarations + " const value: Helpers.Box = { message: 1 };")).TsCode);
+    }
+
+    [Fact]
+    public void AnAliasKeepsTheValueBesideTheType()
+    {
+        const string declarations =
+            "declare namespace Types { interface Source { message: string } export const Source: number; } import Alias = Types.Source;";
+        Assert.Empty(AmbientInitializerTests.Check(
+            declarations + " const number: number = Alias; const value: Alias = { message: 'x' };"));
+        Assert.Equal("TS2322", Assert.Single(AmbientInitializerTests.Check(
+            declarations + " const wrong: string = Alias;")).TsCode);
+    }
+
+    [Theory]
+    [InlineData("export import Alias = Types.Source;", "Helpers")]
+    [InlineData("export import Alias = Types.Source;", "Again")]
+    [InlineData("import Source = Types.Source; export { Source as Alias };", "Helpers")]
+    public void AnExportedAliasKeepsTheValueBesideTheType(string members, string name)
+    {
+        string declarations =
+            "declare namespace Types { interface Source { message: string } export const Source: number; } " +
+            $"declare namespace Helpers {{ {members} }} declare namespace Again {{ export import Alias = Helpers.Alias; }}";
+        Assert.Empty(AmbientInitializerTests.Check(
+            declarations + $" const number: number = {name}.Alias; const value: {name}.Alias = {{ message: 'x' }};"));
+        Assert.Equal("TS2322", Assert.Single(AmbientInitializerTests.Check(
+            declarations + $" const wrong: string = {name}.Alias;")).TsCode);
+    }
+
+    [Theory]
+    [InlineData("export { Missing as Failure };")]
+    [InlineData("export type { Missing as Failure };")]
+    public void AnUnknownNameIsReported(string exports) => Assert.Equal("TS2304",
+        Assert.Single(AmbientInitializerTests.Check($"declare namespace Helpers {{ {exports} }}")).TsCode);
+}

@@ -178,6 +178,8 @@ public class TypeEnvironment : ScopeChain<TypeInfo, TypeEnvironment>
         _typeAliases[name] = (definition, definitionNode);
     }
 
+    internal bool HasLocalTypeAlias(string name) => _typeAliases.ContainsKey(name);
+
     public (string Definition, TypeNode? DefinitionNode)? GetTypeAlias(string name)
     {
         if (_typeAliases.TryGetValue(name, out var alias))
@@ -299,10 +301,11 @@ public class TypeEnvironment : ScopeChain<TypeInfo, TypeEnvironment>
     /// <param name="name">The alias name</param>
     /// <param name="type">The resolved type of the aliased member</param>
     /// <param name="isValue">True if this is a value alias (function, class, variable, enum)</param>
-    public void DefineImportAlias(string name, TypeInfo type, bool isValue)
+    /// <param name="typeFacet">What the name means as a type, if that isn't the type of its value</param>
+    public void DefineImportAlias(string name, TypeInfo type, bool isValue, TypeInfo? typeFacet = null)
     {
         _importAliases[name] = (type, isValue);
-        _types[name] = type;
+        _types[name] = typeFacet ?? type;
         if (isValue)
             Values[name] = type;
     }

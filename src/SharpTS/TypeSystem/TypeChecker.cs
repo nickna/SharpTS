@@ -1,4 +1,5 @@
 using System.Collections.Frozen;
+using System.Runtime.CompilerServices;
 using SharpTS.Diagnostics;
 using SharpTS.Modules;
 using SharpTS.Parsing;
@@ -54,6 +55,8 @@ public partial class TypeChecker
 {
     private TypeEnvironment _environment = new();
     private TypeEnvironment? _globalDeclarationEnvironment;
+    /// <summary>The scope around a module's `declare global` block, which is checked in the global scope.</summary>
+    private readonly ConditionalWeakTable<ParsedModule, TypeEnvironment> _globalAugmentationScopes = new();
     private TypeMap _typeMap = new();
     private SourceDocument? _standaloneSourceDocument;
 
@@ -1749,7 +1752,7 @@ public partial class TypeChecker
                         RegisterTypeDeclaration(cls.Name);
                     break;
                 case Stmt.Namespace ns:
-                    RegisterTypeDeclaration(ns.Name, mergeWithLocal: true);
+                    RegisterNamespaceBlock(ns);
                     break;
                 case Stmt.Export export when export.Declaration != null:
                     // Handle exported type declarations
@@ -1795,6 +1798,14 @@ public partial class TypeChecker
         if (_environment.IsDefinedLocally(enumStmt.Name.Lexeme))
             return;
 
+        var enumType = CreateDeclaredEnumType(enumStmt, RegisterValueDeclaration(enumStmt.Name));
+        DeclareValue(enumStmt.Name, enumType, mergeWithLocal: true);
+        _environment.DefineType(enumStmt.Name.Lexeme, enumType);
+    }
+
+    /// <summary>The type of an enum as far as its declaration alone gives it.</summary>
+    private static TypeInfo.Enum CreateDeclaredEnumType(Stmt.Enum enumStmt, BindingSymbol declarationBinding)
+    {
         Dictionary<string, object> members = [];
         Dictionary<string, object> knownMembers = [];
         double? nextValue = 0;
@@ -1811,14 +1822,12 @@ public partial class TypeChecker
             nextValue = value is double number ? number + 1 : null;
         }
 
-        var enumType = new TypeInfo.Enum(
+        return new TypeInfo.Enum(
             enumStmt.Name.Lexeme,
             members,
             ClassifyEnumMembers(members.Values.Any(value => value is double), members.Values.Any(value => value is string)),
             enumStmt.IsConst
-        ) { DeclarationBinding = RegisterValueDeclaration(enumStmt.Name) };
-        DeclareValue(enumStmt.Name, enumType, mergeWithLocal: true);
-        _environment.DefineType(enumStmt.Name.Lexeme, enumType);
+        ) { DeclarationBinding = declarationBinding };
     }
 
     /// <summary>
@@ -2183,6 +2192,7 @@ public partial class TypeChecker
             _currentModule = module;
             _filePath = module.Path;
             ReportRootDeclarationDiagnostics(module.Statements);
+            ReportAmbientInitializers(module.Statements);
         }
 
         if (_applySourceDiagnosticPolicy)
@@ -2206,7 +2216,8 @@ public partial class TypeChecker
             switch (statement)
             {
                 case Stmt.Var variable when _noImplicitAny && variable.TypeAnnotation is null &&
-                    variable.TypeAnnotationNode is null && variable.Initializer is null:
+                    variable.TypeAnnotationNode is null && variable.Initializer is null &&
+                    variable.AmbientInitializer is null:
                     RecordTypeError(new TypeCheckException(
                         $"Variable '{variable.Name.Lexeme}' implicitly has an 'any' type.",
                         variable.Name.Line,
@@ -2424,6 +2435,7 @@ public partial class TypeChecker
                             case Stmt.Namespace:
                             case Stmt.Var:
                             case Stmt.Const:
+                            case Stmt.Sequence sequence when IsAmbientVariableList(sequence):
                                 CheckStmt(stmt);
                                 break;
                         }
@@ -2822,7 +2834,7 @@ public partial class TypeChecker
         // consumers build their namespace view.
         if (module.IsAmbientModule)
         {
-            foreach (Stmt declaration in module.Statements)
+            foreach (Stmt declaration in module.Statements.SelectMany(ExportDeclarationSequence.Declarations))
             {
                 if (declaration is not (Stmt.Class or Stmt.Interface or Stmt.Function or
                     Stmt.Var or Stmt.Const or Stmt.TypeAlias or Stmt.Enum or Stmt.Namespace))

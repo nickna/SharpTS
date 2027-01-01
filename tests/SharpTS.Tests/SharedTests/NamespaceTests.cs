@@ -10,6 +10,22 @@ namespace SharpTS.Tests.SharedTests;
 /// </summary>
 public class NamespaceTests
 {
+    [Theory, ModeData]
+    public void ExportedImportAlias_PreservesInterfaceTypedValueAndSeparateType(ExecutionMode mode)
+    {
+        const string code = """
+            namespace Types {
+                export interface Data { count: number }
+                export interface Source { message: string }
+                export const Source: Data = { count: 42 };
+            }
+            namespace Helpers { export import Alias = Types.Source; }
+            const item: Helpers.Alias = { message: "ok" };
+            console.log(Helpers.Alias.count, item.message);
+            """;
+        Assert.Equal("42 ok\n", TestHarness.Run(code, mode));
+    }
+
     #region Namespace-level variable access from member functions (#567)
 
     // A function declared in a namespace must be able to read namespace-level var/let/const members.

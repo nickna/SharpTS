@@ -129,6 +129,25 @@ public partial class TypeChecker
             // later block-scoped binding can forward-reference it (#533).
             HoistLexicalDeclarations(ns.Members);
 
+            // An export list can rename a type of this namespace or of a scope around it. The new name
+            // is a member as soon as its type is known, so later members can use it.
+            var exportLists = ns.Members.OfType<Stmt.Export>()
+                .Where(e => e is { NamedExports: not null, FromModulePath: null }).ToArray();
+            var exportedNames = exportLists.SelectMany(e => e.NamedExports!).ToLookup(s => s.LocalName.Lexeme);
+            void ExportTypes(string local)
+            {
+                foreach (var specifier in exportedNames[local])
+                    ExportNamespaceType(namespaceEnv, local, specifier.ExportedName?.Lexeme ?? local, types, typeBindings);
+            }
+            // An import alias of this namespace has no type symbol before it is checked.
+            var importAliases = ns.Members.OfType<Stmt.ImportAlias>().Select(alias => alias.AliasName.Lexeme).ToHashSet();
+            foreach (var specifiers in exportedNames)
+                if (types.ContainsKey(specifiers.Key) ||
+                    namespaceEnv.GetLocalTypeSymbol(specifiers.Key) is null && !importAliases.Contains(specifiers.Key))
+                    ExportTypes(specifiers.Key);
+            if (exportedNames.Count > 0)
+                _environment.DefineNamespace(name, Snapshot());
+
             // First pass: collect all type declarations (classes, interfaces, enums, nested namespaces)
             foreach (var member in ns.Members)
             {
@@ -142,6 +161,8 @@ public partial class TypeChecker
                 {
                     CollectNamespaceMemberType(member, types, values);
                 }
+                if (DeclaredTypeName(member) is { } declaredType)
+                    ExportTypes(declaredType);
                 CaptureNamespaceBindings(
                     namespaceEnv,
                     types,
@@ -159,22 +180,11 @@ public partial class TypeChecker
                 // classes, interfaces, enums, type aliases) resolve via the own dotted name —
                 // functions/vars enter `values` only in the second pass, so `O.outerFunc()` by the
                 // enclosing namespace's own name is not covered (the bare form works via #665). (#745)
-                _environment.DefineNamespace(name, new TypeInfo.Namespace(
-                    name,
-                    types.ToFrozenDictionary(),
-                    values.ToFrozenDictionary(),
-                    typeBindings.Count == 0
-                        ? null
-                        : typeBindings.ToFrozenDictionary(),
-                    valueBindings.Count == 0
-                        ? null
-                        : valueBindings.ToFrozenDictionary()));
+                _environment.DefineNamespace(name, Snapshot());
             }
 
             // Second pass: fully type-check all members. In recovery mode, check each member
             // independently so one type error doesn't abort the rest of the namespace.
-            var exportLists = ns.Members.OfType<Stmt.Export>()
-                .Where(e => e is { NamedExports: not null, FromModulePath: null }).ToArray();
             foreach (var member in ns.Members)
             {
                 if (_recoveryMode)
@@ -204,9 +214,10 @@ public partial class TypeChecker
             foreach (var specifier in export.NamedExports!)
             {
                 string local = specifier.LocalName.Lexeme;
-                if (export.IsTypeOnly || specifier.IsTypeOnly || namespaceEnv.Get(local) is not { } value)
-                    continue;
                 string exported = specifier.ExportedName?.Lexeme ?? local;
+                ExportNamespaceType(namespaceEnv, local, exported, types, typeBindings);
+                if (ExportsOnlyType(namespaceEnv, export, specifier) || namespaceEnv.Get(local) is not { } value)
+                    continue;
                 values[exported] = value;
                 if (namespaceEnv.GetLocalValueBinding(local) is { } binding)
                     valueBindings[exported] = binding;
@@ -219,8 +230,9 @@ public partial class TypeChecker
             _namespaceDiagnosticPath = previousDiagnosticPath;
         }
 
-        // Create namespace with frozen collections
-        var nsType = new TypeInfo.Namespace(
+        _environment.DefineNamespace(name, Snapshot());
+
+        TypeInfo.Namespace Snapshot() => new(
             name,
             types.ToFrozenDictionary(),
             values.ToFrozenDictionary(),
@@ -230,7 +242,62 @@ public partial class TypeChecker
             valueBindings.Count == 0
                 ? null
                 : valueBindings.ToFrozenDictionary());
-        _environment.DefineNamespace(name, nsType);
+    }
+
+    private static string? DeclaredTypeName(Stmt member) => member switch
+    {
+        Stmt.Export { Declaration: { } declaration } => DeclaredTypeName(declaration),
+        Stmt.Namespace nested => nested.Name.Lexeme,
+        Stmt.Class @class => @class.Name.Lexeme,
+        Stmt.Interface @interface => @interface.Name.Lexeme,
+        Stmt.Enum @enum => @enum.Name.Lexeme,
+        Stmt.TypeAlias alias => alias.Name.Lexeme,
+        Stmt.ImportAlias alias => alias.AliasName.Lexeme,
+        _ => null
+    };
+
+    /// <summary>A name that was imported with `import type` is exported as a type, also by a plain list.</summary>
+    private static bool ExportsOnlyType(TypeEnvironment scope, Stmt.Export export, Stmt.ExportSpecifier specifier) =>
+        export.IsTypeOnly || specifier.IsTypeOnly || scope.IsTypeOnlyImport(specifier.LocalName.Lexeme);
+
+    /// <summary>Adds the type facet, if any, that a namespace's export list gives to a name.</summary>
+    private void ExportNamespaceType(
+        TypeEnvironment namespaceEnv,
+        string local,
+        string exported,
+        Dictionary<string, TypeInfo> types,
+        Dictionary<string, BindingSymbol> typeBindings)
+    {
+        TypeEnvironment scope = ExportedTypeScope(namespaceEnv, local);
+        // A type declared in this namespace is already a member under its own name.
+        if (ReferenceEquals(scope, namespaceEnv) && exported == local || scope.GetTypeSymbol(local) is not { } symbol)
+            return;
+
+        using var exportScope = new EnvironmentScope(this, scope);
+        // A local type alias can share its name with a namespace. Let ResolveTypeName
+        // expand that alias, but keep an enclosing alias from hiding a local declaration.
+        if (scope.GetLocalTypeBinding(local) is { } declared && !scope.HasLocalTypeAlias(local))
+            types[exported] = ResolveDeclaredType(declared);
+        else if (scope.GetTypeBinding(local) is null && scope.GetNamespace(local) is { } nested)
+            types[exported] = nested;
+        else
+            types[exported] = ResolveTypeName(local);
+        typeBindings[exported] = symbol;
+    }
+
+    /// <summary>The scope in which a namespace's export list looks up the type of a name.</summary>
+    private TypeEnvironment ExportedTypeScope(TypeEnvironment namespaceEnv, string local)
+    {
+        TypeEnvironment? scope = namespaceEnv;
+        while (scope is not null && !ReferenceEquals(scope, _globalDeclarationEnvironment) &&
+               scope.GetLocalTypeSymbol(local) is null)
+            scope = scope.Enclosing;
+        // A `declare global` body is checked in the global scope, yet its export lists can name
+        // the types of the module around it.
+        if ((scope is null || ReferenceEquals(scope, _globalDeclarationEnvironment)) &&
+            _currentModule is not null && _globalAugmentationScopes.TryGetValue(_currentModule, out var moduleScope))
+            return moduleScope;
+        return scope ?? namespaceEnv;
     }
 
     private static void CaptureNamespaceBindings(
@@ -332,7 +399,10 @@ public partial class TypeChecker
                 var importAliasInfo = _environment.GetImportAlias(importAlias.AliasName.Lexeme);
                 if (importAliasInfo != null)
                 {
-                    types[importAlias.AliasName.Lexeme] = importAliasInfo.Value.Type;
+                    types[importAlias.AliasName.Lexeme] =
+                        _environment.GetTypeBinding(importAlias.AliasName.Lexeme) ?? importAliasInfo.Value.Type;
+                    if (importAlias.IsExported && importAliasInfo.Value.IsValue)
+                        values[importAlias.AliasName.Lexeme] = importAliasInfo.Value.Type;
                 }
                 break;
         }
@@ -386,6 +456,12 @@ public partial class TypeChecker
                 }
                 break;
 
+            // `const first = 1, second = 2;` in an ambient namespace.
+            case Stmt.Sequence sequence when IsAmbientVariableList(sequence):
+                foreach (var part in sequence.Statements)
+                    CheckNamespaceMember(part, values, hasExportList && !isExported);
+                break;
+
             case Stmt.Var varStmt:
                 CheckStmt(varStmt);
                 var varType = _environment.Get(varStmt.Name.Lexeme);
@@ -408,6 +484,19 @@ public partial class TypeChecker
                 if (constType != null && (isExported || !hasExportList))
                 {
                     values[constStmt.Name.Lexeme] = constType;
+                }
+                break;
+
+            case Stmt.Export { NamedExports: { } specifiers, FromModulePath: null } exportList:
+                // CheckNamespace adds the exported names; here only an unknown one is an error.
+                foreach (var specifier in specifiers)
+                {
+                    string local = specifier.LocalName.Lexeme;
+                    bool needsLookup = _environment.Get(local) is null
+                        ? ExportedTypeScope(_environment, local).GetTypeSymbol(local) is null
+                        : !ExportsOnlyType(_environment, exportList, specifier);
+                    if (needsLookup)
+                        LookupVariable(specifier.LocalName);
                 }
                 break;
 
@@ -502,14 +591,16 @@ public partial class TypeChecker
             TypeInfo.GenericClass => true,
             TypeInfo.Enum => true,
             TypeInfo.Namespace => true,  // Nested namespace is a value
-            TypeInfo.Interface => false,  // Type-only
-            TypeInfo.GenericInterface => false,  // Type-only
-            _ => currentNs.Values.ContainsKey(finalMember.Lexeme)  // Check if in values dict
+            // An exported variable can itself have an interface type, even when a
+            // different interface shares its name. Only the value table distinguishes them.
+            _ => currentNs.Values.ContainsKey(finalMember.Lexeme)
         };
 
         // Register the alias
         if (isValue)
             RegisterValueDeclaration(importAlias.AliasName);
+        if (path.Count == 1 || currentNs.Types.ContainsKey(finalMember.Lexeme))
+            RegisterTypeDeclaration(importAlias.AliasName);
         if (resolvedType is TypeInfo.Namespace importedNamespace)
         {
             _environment.DefineNamespace(
@@ -520,7 +611,10 @@ public partial class TypeChecker
         }
         else
         {
-            _environment.DefineImportAlias(aliasName, resolvedType, isValue);
+            // An interface or type alias can share its name with a variable or function.
+            TypeInfo? type = resolvedType is TypeInfo.Class or TypeInfo.GenericClass or TypeInfo.Enum
+                ? null : currentNs.Types.GetValueOrDefault(finalMember.Lexeme);
+            _environment.DefineImportAlias(aliasName, resolvedType, isValue, type);
         }
 
         if (importAlias.IsExported && _currentModule is not null)
