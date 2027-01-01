@@ -50,20 +50,27 @@ public sealed class CompiledWorkerThreadsTests
         }
     }
 
-    [Fact]
-    public void CompiledWorker_CollectibleRealmUnloadsAfterExit()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CompiledWorker_CollectibleRealmUnloadsAfterExit(bool usePromise)
     {
         string directory = Path.Combine(Path.GetTempPath(), $"sharpts_compiled_worker_{Guid.NewGuid():N}");
         Directory.CreateDirectory(directory);
         string workerPath = Path.Combine(directory, "worker.ts");
-        File.WriteAllText(workerPath, """
+        string workerSource = """
             import { isMainThread, parentPort } from "worker_threads";
             if (isMainThread) throw new Error("worker context was not configured");
+            """;
+        if (usePromise)
+            workerSource += "Promise.resolve(1);\n";
+        workerSource += """
             parentPort!.on("message", (value: any) => {
                 if (value !== "stop") throw new Error("unexpected worker message");
                 parentPort!.close();
             });
-            """);
+            """;
+        File.WriteAllText(workerPath, workerSource);
 
         WeakReference realm;
         try

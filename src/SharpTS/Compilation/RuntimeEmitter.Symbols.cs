@@ -8,10 +8,11 @@ public partial class RuntimeEmitter
 {
     /// <summary>
     /// Emits: private static Dictionary&lt;object, object?&gt; GetSymbolDict(object obj)
-    /// Returns the symbol dictionary for an object from the ConditionalWeakTable.
+    /// Returns the symbol dictionary for an object from the ConditionalWeakTable,
+    /// or the shared dictionary for the intrinsic Promise token.
     /// </summary>
     private void EmitGetSymbolDict(TypeBuilder typeBuilder, EmittedSymbolRuntime symbols, FieldBuilder symbolStorageField,
-        FieldInfo? promiseFieldsFlag)
+        FieldBuilder? promiseSymbolStorageField, FieldInfo? promiseFieldsFlag)
     {
         var symbolDictType = _types.DictionaryObjectObject;
         var symbolStorageType = _types.MakeGenericType(_types.ConditionalWeakTableOpen, _types.Object, symbolDictType);
@@ -26,8 +27,21 @@ public partial class RuntimeEmitter
 
         var il = method.GetILGenerator();
 
-        // return _symbolStorage.GetOrCreateValue(obj);
         EmitMarkPromiseFields(il, promiseFieldsFlag);
+        if (promiseSymbolStorageField is not null)
+        {
+            // return ReferenceEquals(obj, typeof(Task<object>)) ? _promiseSymbolStorage : ...
+            var weakStorage = il.DefineLabel();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldtoken, _types.TaskOfObject);
+            il.Emit(OpCodes.Call, _types.TypeGetTypeFromHandle);
+            il.Emit(OpCodes.Ceq);
+            il.Emit(OpCodes.Brfalse, weakStorage);
+            il.Emit(OpCodes.Ldsfld, promiseSymbolStorageField);
+            il.Emit(OpCodes.Ret);
+            il.MarkLabel(weakStorage);
+        }
+        // return _symbolStorage.GetOrCreateValue(obj);
         il.Emit(OpCodes.Ldsfld, symbolStorageField);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Callvirt, _types.GetMethod(symbolStorageType, "GetOrCreateValue", [_types.Object])!);
@@ -41,6 +55,18 @@ public partial class RuntimeEmitter
         symbols.TryGetStorage = tryGet;
         var readIl = tryGet.GetILGenerator();
         var result = readIl.DeclareLocal(symbolDictType);
+        if (promiseSymbolStorageField is not null)
+        {
+            var weakRead = readIl.DefineLabel();
+            readIl.Emit(OpCodes.Ldarg_0);
+            readIl.Emit(OpCodes.Ldtoken, _types.TaskOfObject);
+            readIl.Emit(OpCodes.Call, _types.TypeGetTypeFromHandle);
+            readIl.Emit(OpCodes.Ceq);
+            readIl.Emit(OpCodes.Brfalse, weakRead);
+            readIl.Emit(OpCodes.Ldsfld, promiseSymbolStorageField);
+            readIl.Emit(OpCodes.Ret);
+            readIl.MarkLabel(weakRead);
+        }
         readIl.Emit(OpCodes.Ldsfld, symbolStorageField);
         readIl.Emit(OpCodes.Ldarg_0);
         readIl.Emit(OpCodes.Ldloca, result);

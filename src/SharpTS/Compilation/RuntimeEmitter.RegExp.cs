@@ -626,7 +626,7 @@ public partial class RuntimeEmitter
     /// Handles the spec branch where pattern is itself a RegExp:
     /// <list type="bullet">
     /// <item>pattern is $RegExp + flags undefined → copy source AND flags.</item>
-    /// <item>pattern is $RegExp + flags supplied → copy source, ToString(flags).</item>
+    /// <item>pattern is $RegExp + flags supplied, null included → copy source, ToString(flags).</item>
     /// <item>pattern is undefined/null → P = ""; F = ToString(flags) or "".</item>
     /// <item>otherwise → P = ToString(pattern); F = ToString(flags) or "".</item>
     /// </list>
@@ -695,8 +695,6 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Stloc, srcLocal);
         // flags = arg1 undefined ? ToJsString(Get(pattern,"flags")) : RegExpCoerceArg(arg1)
         il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Brfalse, objFlagsLabel);
-        il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Isinst, inputs.UndefinedType);
         il.Emit(OpCodes.Brtrue, objFlagsLabel);
         il.Emit(OpCodes.Ldarg_1);
@@ -724,10 +722,8 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Callvirt, regExp.SourceGetter);
         il.Emit(OpCodes.Stloc, srcLocal);
 
-        // If flags arg is null/undefined: use rx.Flags
-        il.Emit(OpCodes.Ldarg_1);
-        var hasFlagsArgLabel = il.DefineLabel();
-        il.Emit(OpCodes.Brfalse, useRxFlagsLabelDecl(out var useRxFlagsLabel));
+        // If flags arg is undefined: use rx.Flags
+        var useRxFlagsLabel = il.DefineLabel();
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Isinst, inputs.UndefinedType);
         il.Emit(OpCodes.Brtrue, useRxFlagsLabel);
@@ -754,12 +750,6 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldloc, flagsLocal);
         il.Emit(OpCodes.Call, regExp.CreateWithFlags);
         il.Emit(OpCodes.Ret);
-
-        Label useRxFlagsLabelDecl(out Label l)
-        {
-            l = il.DefineLabel();
-            return l;
-        }
     }
 
     private void EmitRegExpTest(TypeBuilder typeBuilder, EmittedRegExpImplementation regExp)
