@@ -337,6 +337,11 @@ public partial class TypeChecker
                 DefineAmbientVariable(varStmt);
                 break;
 
+            case Stmt.Sequence sequence:
+                foreach (Stmt declaration in sequence.Statements)
+                    CheckDeclareBlockMember(declaration);
+                break;
+
             case Stmt.Class classStmt:
                 CheckClassDeclaration(classStmt);
                 break;

@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using SharpTS.Modules;
 using SharpTS.Parsing;
 using SharpTS.TypeSystem.Exceptions;
@@ -10,6 +11,17 @@ namespace SharpTS.TypeSystem;
 /// </summary>
 public partial class TypeChecker
 {
+    /// <summary>
+    /// The blocks that declare a namespace, each with its document. A const can name an enum of a block after it.
+    /// </summary>
+    private readonly ConditionalWeakTable<BindingSymbol, Dictionary<Stmt.Namespace, SourceDocument?>> _namespaceBlocks = new();
+
+    private void RegisterNamespaceBlock(Stmt.Namespace block) =>
+        _namespaceBlocks.GetValue(
+            RegisterTypeDeclaration(block.Name, mergeWithLocal: true),
+            _ => new Dictionary<Stmt.Namespace, SourceDocument?>(ReferenceEqualityComparer.Instance))
+            .TryAdd(block, CurrentSourceDocument);
+
     private static bool InfersAmbientConstant(Stmt.Var variable) =>
         variable is { IsAmbientConst: true, TypeAnnotation: null, TypeAnnotationNode: null, AmbientInitializer: not null };
 
@@ -17,9 +29,9 @@ public partial class TypeChecker
     private TypeInfo? ResolveVariableType(Stmt.Var variable)
     {
         TypeInfo? inferred = InfersAmbientConstant(variable) &&
-            variable.AmbientInitializer is Expr.Literal or Expr.Get or Expr.GetIndex { Index: Expr.Literal } &&
-            !StartsAtLaterNamespace(variable.AmbientInitializer)
-            ? CheckExpr(variable.AmbientInitializer)
+            variable.AmbientInitializer is Expr.Literal or Expr.Get or Expr.GetIndex { Index: Expr.Literal }
+            ? CheckLaterEnumReference(variable.AmbientInitializer) ??
+              (StartsAtLaterNamespace(variable.AmbientInitializer) ? null : CheckExpr(variable.AmbientInitializer))
             : null;
         if (AmbientInitializerError(variable) is { } error)
         {
@@ -61,6 +73,61 @@ public partial class TypeChecker
         return (reference as Expr.Variable)?.Name.Lexeme;
     }
 
+    private static Token[]? EntityName(Expr reference) => reference switch
+    {
+        Expr.Variable variable => [variable.Name],
+        Expr.Get get when EntityName(get.Object) is { } path => [.. path, get.Name],
+        Expr.GetIndex { Index: Expr.Literal { Value: string key } } index when EntityName(index.Object) is { } path =>
+            [.. path, new Token(TokenType.IDENTIFIER, key, null, path[^1].Line)],
+        _ => null
+    };
+
+    /// <summary>
+    /// Checks a reference to an enum in a namespace block that is not checked yet. Returns null when
+    /// the blocks read so far have the enum, or none has it.
+    /// </summary>
+    private TypeInfo? CheckLaterEnumReference(Expr reference)
+    {
+        if (EntityName(reference) is not { Length: > 1 } path ||
+            _environment.Get(path[0].Lexeme) is not (null or TypeInfo.Namespace) ||
+            _environment.GetTypeSymbol(path[0].Lexeme) is not { } root ||
+            !_namespaceBlocks.TryGetValue(root, out var rootBlocks))
+            return null;
+
+        var blocks = rootBlocks.Select(block => (Block: block.Key, Document: block.Value)).ToList();
+        var known = _environment.Get(path[0].Lexeme) as TypeInfo.Namespace;
+        for (int i = 1; i < path.Length && blocks.Count > 0; i++)
+        {
+            string name = path[i].Lexeme;
+            TypeInfo? knownMember = known?.GetMember(name);
+            if (knownMember is not (null or TypeInfo.Namespace))
+                return null;
+            var members = blocks.SelectMany(
+                block => block.Block.Members,
+                (block, member) => (Member: member is Stmt.Export { Declaration: { } inner } ? inner : member, block.Document))
+                .ToList();
+            var enums = members.Where(m => m.Member is Stmt.Enum @enum && @enum.Name.Lexeme == name)
+                .Select(m => (Declaration: (Stmt.Enum)m.Member, m.Document)).ToList();
+            if (knownMember is null && enums.Count > 0)
+            {
+                BindingSymbol? symbol = null;
+                foreach (var (declaration, document) in enums)
+                    symbol = Bindings.Declare(declaration.Name, document, BindingNamespace.Value, symbol);
+                Token? member = i == path.Length - 2 ? path[^1] : null;
+                Stmt.Enum declared = enums.Find(e =>
+                    e.Declaration.Members.Any(m => m.Name.Lexeme == member?.Lexeme)).Declaration ?? enums[0].Declaration;
+                TypeInfo.Enum type = CreateDeclaredEnumType(declared, symbol!);
+                TypeInfo result = member is null ? type : CheckGetOnEnum(type, member);
+                _typeMap.Set(reference, result);
+                return result;
+            }
+            known = knownMember as TypeInfo.Namespace;
+            blocks = members.Where(m => m.Member is Stmt.Namespace nested && nested.Name.Lexeme == name)
+                .Select(m => (Block: (Stmt.Namespace)m.Member, m.Document)).ToList();
+        }
+        return null;
+    }
+
     /// <summary>A namespace has only its name until its own declaration is checked.</summary>
     private bool StartsAtLaterNamespace(Expr reference) =>
         RootName(reference) is { } root && _environment.Get(root) is null &&
@@ -94,7 +161,7 @@ public partial class TypeChecker
                     PreRegisterEnum(@enum);
                     break;
                 case Stmt.Namespace @namespace:
-                    RegisterTypeDeclaration(@namespace.Name, mergeWithLocal: true);
+                    RegisterNamespaceBlock(@namespace);
                     break;
             }
         }

@@ -13,6 +13,11 @@ public class NamespaceTypeExportListTests
         "type Source = { message: string }; declare namespace Helpers { export type { Source as Failure }; }",
         "declare namespace Helpers { export type { Source as Failure }; interface Source { message: string } }",
         "declare namespace Helpers { class Source { message: string } export type { Source as Failure }; }",
+        "declare namespace Types { interface Source { message: string } } declare namespace Helpers { import Source = Types.Source; export type { Source as Failure }; }",
+        "declare namespace Types { interface Source { message: string } } declare namespace Helpers { export type { Source as Failure }; import Source = Types.Source; }",
+        "declare namespace Types { interface Source { message: string } } declare namespace Helpers { import Source = Types.Source; export { Source as Failure }; }",
+        "declare namespace Types { interface Source { message: string } } import Source = Types.Source; declare namespace Helpers { export type { Source as Failure }; }",
+        "interface Source { other: number } declare namespace Types { interface Source { message: string } } declare namespace Helpers { import Source = Types.Source; export type { Source as Failure }; }",
     };
 
     [Theory]
@@ -24,15 +29,11 @@ public class NamespaceTypeExportListTests
             declarations + " const value: Helpers.Failure = { message: 1 };")).TsCode);
     }
 
-    [Fact]
-    public void ANestedNamespaceCanBeExportedAsAType()
+    [Theory]
+    [InlineData("declare namespace Helpers { namespace Inner { interface Source { message: string } } export type { Inner as Outer }; }")]
+    [InlineData("declare namespace Types { namespace Inner { interface Source { message: string } } } declare namespace Helpers { import Alias = Types.Inner; export type { Alias as Outer }; }")]
+    public void ANestedNamespaceCanBeExportedAsAType(string declarations)
     {
-        const string declarations = """
-            declare namespace Helpers {
-                namespace Inner { interface Source { message: string } }
-                export type { Inner as Outer };
-            }
-            """;
         Assert.Empty(AmbientInitializerTests.Check(
             declarations + " const value: Helpers.Outer.Source = { message: 'x' };"));
         Assert.Equal("TS2322", Assert.Single(AmbientInitializerTests.Check(
@@ -46,6 +47,8 @@ public class NamespaceTypeExportListTests
     [InlineData("interface Box { item: Helpers.Failure } export const item: Box['item']; export type { Source as Failure };",
         "interface Source { message: string }")]
     [InlineData("interface Source { message: string } interface Box { item: Helpers.Failure } export const item: Box['item']; export type { Source as Failure };", "")]
+    [InlineData("import Source = Types.Source; export type { Source as Failure }; export const item: Helpers.Failure;",
+        "declare namespace Types { interface Source { message: string } }")]
     public void AMemberCanUseTheNewName(string members, string outer)
     {
         string declarations = $"{outer} declare namespace Helpers {{ {members} }}";

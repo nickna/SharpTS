@@ -1752,7 +1752,7 @@ public partial class TypeChecker
                         RegisterTypeDeclaration(cls.Name);
                     break;
                 case Stmt.Namespace ns:
-                    RegisterTypeDeclaration(ns.Name, mergeWithLocal: true);
+                    RegisterNamespaceBlock(ns);
                     break;
                 case Stmt.Export export when export.Declaration != null:
                     // Handle exported type declarations
@@ -1798,6 +1798,14 @@ public partial class TypeChecker
         if (_environment.IsDefinedLocally(enumStmt.Name.Lexeme))
             return;
 
+        var enumType = CreateDeclaredEnumType(enumStmt, RegisterValueDeclaration(enumStmt.Name));
+        DeclareValue(enumStmt.Name, enumType, mergeWithLocal: true);
+        _environment.DefineType(enumStmt.Name.Lexeme, enumType);
+    }
+
+    /// <summary>The type of an enum as far as its declaration alone gives it.</summary>
+    private static TypeInfo.Enum CreateDeclaredEnumType(Stmt.Enum enumStmt, BindingSymbol declarationBinding)
+    {
         Dictionary<string, object> members = [];
         Dictionary<string, object> knownMembers = [];
         double? nextValue = 0;
@@ -1814,14 +1822,12 @@ public partial class TypeChecker
             nextValue = value is double number ? number + 1 : null;
         }
 
-        var enumType = new TypeInfo.Enum(
+        return new TypeInfo.Enum(
             enumStmt.Name.Lexeme,
             members,
             ClassifyEnumMembers(members.Values.Any(value => value is double), members.Values.Any(value => value is string)),
             enumStmt.IsConst
-        ) { DeclarationBinding = RegisterValueDeclaration(enumStmt.Name) };
-        DeclareValue(enumStmt.Name, enumType, mergeWithLocal: true);
-        _environment.DefineType(enumStmt.Name.Lexeme, enumType);
+        ) { DeclarationBinding = declarationBinding };
     }
 
     /// <summary>

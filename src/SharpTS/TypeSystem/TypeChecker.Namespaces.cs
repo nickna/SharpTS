@@ -139,8 +139,11 @@ public partial class TypeChecker
                 foreach (var specifier in exportedNames[local])
                     ExportNamespaceType(namespaceEnv, local, specifier.ExportedName?.Lexeme ?? local, types, typeBindings);
             }
+            // An import alias of this namespace has no type symbol before it is checked.
+            var importAliases = ns.Members.OfType<Stmt.ImportAlias>().Select(alias => alias.AliasName.Lexeme).ToHashSet();
             foreach (var specifiers in exportedNames)
-                if (types.ContainsKey(specifiers.Key) || namespaceEnv.GetLocalTypeSymbol(specifiers.Key) is null)
+                if (types.ContainsKey(specifiers.Key) ||
+                    namespaceEnv.GetLocalTypeSymbol(specifiers.Key) is null && !importAliases.Contains(specifiers.Key))
                     ExportTypes(specifiers.Key);
             if (exportedNames.Count > 0)
                 _environment.DefineNamespace(name, Snapshot());
@@ -249,6 +252,7 @@ public partial class TypeChecker
         Stmt.Interface @interface => @interface.Name.Lexeme,
         Stmt.Enum @enum => @enum.Name.Lexeme,
         Stmt.TypeAlias alias => alias.Name.Lexeme,
+        Stmt.ImportAlias alias => alias.AliasName.Lexeme,
         _ => null
     };
 
@@ -443,6 +447,12 @@ public partial class TypeChecker
                 }
                 break;
 
+            // `const first = 1, second = 2;` in an ambient namespace.
+            case Stmt.Sequence sequence when sequence.Statements.TrueForAll(part => part is Stmt.Var { IsDeclare: true }):
+                foreach (var part in sequence.Statements)
+                    CheckNamespaceMember(part, values, hasExportList && !isExported);
+                break;
+
             case Stmt.Var varStmt:
                 CheckStmt(varStmt);
                 var varType = _environment.Get(varStmt.Name.Lexeme);
@@ -580,6 +590,8 @@ public partial class TypeChecker
         // Register the alias
         if (isValue)
             RegisterValueDeclaration(importAlias.AliasName);
+        if (path.Count == 1 || currentNs.Types.ContainsKey(finalMember.Lexeme))
+            RegisterTypeDeclaration(importAlias.AliasName);
         if (resolvedType is TypeInfo.Namespace importedNamespace)
         {
             _environment.DefineNamespace(
