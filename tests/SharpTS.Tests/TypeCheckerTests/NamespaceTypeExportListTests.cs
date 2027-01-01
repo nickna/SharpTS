@@ -7,6 +7,8 @@ public class NamespaceTypeExportListTests
 {
     public static TheoryData<string> Declarations => new()
     {
+        "export {}; declare global { interface Source { message: string } namespace Helpers { export { type Source as Failure }; } }",
+        "export {}; declare global { type Source = { message: string }; namespace Helpers { export type { Source as Failure }; } }",
         "interface Source { message: string } declare namespace Helpers { export type { Source as Failure }; }",
         "interface Source { message: string } declare namespace Helpers { export { type Source as Failure }; }",
         "interface Source { message: string } declare namespace Helpers { export { Source as Failure }; }",

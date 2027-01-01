@@ -151,15 +151,22 @@ public partial class TypeChecker
     }
 
     /// <summary>
-    /// Registers what an ambient const of a global augmentation can name before its declaration. The
-    /// block's interfaces are not registered: they merge with the global ones when they are checked.
+    /// Registers names used by ambient initializers and namespace export lists in a global augmentation.
+    /// Register only the symbol for an interface so MergeGlobalInterface can still merge its members.
     /// </summary>
-    private void PreRegisterAmbientInitializerRoots(IEnumerable<Stmt> members)
+    private void PreRegisterGlobalDeclarationRoots(IEnumerable<Stmt> members)
     {
         foreach (Stmt member in members)
         {
             switch (member is Stmt.Export { Declaration: { } declaration } ? declaration : member)
             {
+                case Stmt.Interface itf:
+                    RegisterTypeDeclaration(itf.Name, mergeWithLocal: true);
+                    break;
+                case Stmt.TypeAlias alias:
+                    RegisterTypeDeclaration(alias.Name);
+                    PreRegisterTypeAlias(alias);
+                    break;
                 case Stmt.Enum @enum:
                     RegisterTypeDeclaration(@enum.Name, mergeWithLocal: true);
                     PreRegisterEnum(@enum);

@@ -585,9 +585,9 @@ public partial class TypeChecker
             TypeInfo.GenericClass => true,
             TypeInfo.Enum => true,
             TypeInfo.Namespace => true,  // Nested namespace is a value
-            TypeInfo.Interface => false,  // Type-only
-            TypeInfo.GenericInterface => false,  // Type-only
-            _ => currentNs.Values.ContainsKey(finalMember.Lexeme)  // Check if in values dict
+            // An exported variable can itself have an interface type, even when a
+            // different interface shares its name. Only the value table distinguishes them.
+            _ => currentNs.Values.ContainsKey(finalMember.Lexeme)
         };
 
         // Register the alias
