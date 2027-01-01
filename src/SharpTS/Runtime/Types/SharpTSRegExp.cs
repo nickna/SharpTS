@@ -803,13 +803,21 @@ public class SharpTSRegExp : ITypeCategorized
                 return false;
             }
 
-            var match = _regex.Match(input, Math.Min(LastIndex, input.Length));
-            // Sticky requires match.Index == LastIndex; otherwise treat as no-match.
-            if (sticky && match.Success && match.Index != LastIndex)
+            int startIndex = Math.Min(LastIndex, input.Length);
+            if (!TryFindLeftmostMatch(
+                    _regex, input, startIndex, HasUnicodeFlag, rescanRejected: false, out var match))
             {
                 LastIndex = 0;
                 return false;
             }
+
+            // Sticky requires match.Index == LastIndex; otherwise treat as no-match.
+            if (sticky && match.Index != startIndex)
+            {
+                LastIndex = 0;
+                return false;
+            }
+
             if (!TryAcceptUnicodeMatch(input, match, out int matchEnd))
             {
                 LastIndex = 0;
@@ -823,8 +831,8 @@ public class SharpTSRegExp : ITypeCategorized
         if (!HasUnicodeFlag)
             return _regex.IsMatch(input);
 
-        var nonGlobal = _regex.Match(input);
-        return TryAcceptUnicodeMatch(input, nonGlobal, out _);
+        return TryFindLeftmostMatch(
+            _regex, input, 0, unicode: true, rescanRejected: true, out _);
     }
 
     /// <summary>
@@ -844,26 +852,25 @@ public class SharpTSRegExp : ITypeCategorized
         bool sticky = Sticky;
         bool useLastIndex = _global || sticky;
 
-        if (useLastIndex)
+        int startIndex = useLastIndex ? Math.Min(LastIndex, input.Length) : 0;
+        if (useLastIndex && LastIndex > input.Length)
         {
-            if (LastIndex > input.Length)
-            {
-                LastIndex = 0;
-                return null;
-            }
-            match = _regex.Match(input, Math.Min(LastIndex, input.Length));
-            // Sticky requires the match to start exactly at LastIndex (no
-            // forward scanning). If the engine found a match further along,
-            // treat it as no-match and reset.
-            if (sticky && match.Success && match.Index != LastIndex)
-            {
-                LastIndex = 0;
-                return null;
-            }
+            LastIndex = 0;
+            return null;
         }
-        else
+
+        if (!TryFindLeftmostMatch(
+                _regex, input, startIndex, HasUnicodeFlag, rescanRejected: !useLastIndex, out match))
         {
-            match = _regex.Match(input);
+            if (useLastIndex) LastIndex = 0;
+            return null;
+        }
+
+        // Sticky requires the match to start exactly at LastIndex (no forward scanning).
+        if (sticky && match.Index != startIndex)
+        {
+            LastIndex = 0;
+            return null;
         }
 
         if (!TryAcceptUnicodeMatch(input, match, out int matchEnd))
@@ -893,9 +900,47 @@ public class SharpTSRegExp : ITypeCategorized
         if (IsUnicodeContinuationIndex(input, match.Index))
             return false;
         matchEnd = match.Length == 0
-            ? AdvanceStringIndex(input, match.Index, unicode: true)
+            ? match.Index + match.Length
             : GetUnicodeMatchEnd(input, match.Index, match.Length);
         return true;
+    }
+
+    /// <summary>
+    /// Skips .NET matches at surrogate continuations for Unicode regexes.
+    /// When <paramref name="rescanRejected"/> is set, keeps scanning forward.
+    /// </summary>
+    internal static bool TryFindLeftmostMatch(
+        Regex regex,
+        string input,
+        int startIndex,
+        bool unicode,
+        bool rescanRejected,
+        out Match match)
+    {
+        match = Match.Empty;
+        if (startIndex > input.Length)
+            return false;
+
+        int pos = startIndex;
+        while (pos <= input.Length)
+        {
+            Match candidate = regex.Match(input, pos);
+            if (!candidate.Success)
+                return false;
+
+            if (!unicode || !IsUnicodeContinuationIndex(input, candidate.Index))
+            {
+                match = candidate;
+                return true;
+            }
+
+            if (!rescanRejected)
+                return false;
+
+            pos = AdvanceStringIndex(input, candidate.Index, unicode: true);
+        }
+
+        return false;
     }
 
     /// <summary>ECMA-262 §22.2.5.2.3 AdvanceStringIndex.</summary>
@@ -1050,10 +1095,10 @@ public class SharpTSRegExp : ITypeCategorized
     /// <returns>The index of the first match, or -1 if not found.</returns>
     internal int Search(string input)
     {
-        var match = _regex.Match(input);
-        return TryAcceptUnicodeMatch(input, match, out _)
-            ? match.Index
-            : -1;
+        if (!TryFindLeftmostMatch(
+                _regex, input, 0, HasUnicodeFlag, rescanRejected: HasUnicodeFlag, out var match))
+            return -1;
+        return match.Index;
     }
 
     /// <summary>

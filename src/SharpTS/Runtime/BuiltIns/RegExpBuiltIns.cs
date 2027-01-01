@@ -614,7 +614,7 @@ public static class RegExpBuiltIns
         if (SharpTSRegExp.IsUnicodeContinuationIndex(input, match.Index))
             return false;
         matchEnd = match.Length == 0
-            ? SharpTSRegExp.AdvanceStringIndex(input, match.Index, unicode: true)
+            ? match.Index + match.Length
             : SharpTSRegExp.GetUnicodeMatchEnd(input, match.Index, match.Length);
         return true;
     }
@@ -638,8 +638,19 @@ public static class RegExpBuiltIns
             return null;
         }
 
-        var match = regex.InternalRegex.Match(input, startIndex);
-        if (regex.Sticky && match.Success && match.Index != startIndex)
+        if (!SharpTSRegExp.TryFindLeftmostMatch(
+                regex.InternalRegex,
+                input,
+                startIndex,
+                regex.HasUnicodeFlag,
+                rescanRejected: !useLastIndex,
+                out var match))
+        {
+            if (useLastIndex) SetLastIndexOrThrow(interp, regex, 0);
+            return null;
+        }
+
+        if (regex.Sticky && match.Index != startIndex)
             match = System.Text.RegularExpressions.Match.Empty;
 
         if (!TryFinalizeUnicodeExec(regex, input, match, out int matchEnd))
