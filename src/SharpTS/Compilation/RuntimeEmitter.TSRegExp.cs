@@ -5356,12 +5356,18 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Call, inputs.GetProperty);
         il.Emit(OpCodes.Stloc, currLILocal);
 
-        // If currentLastIndex !== previousLastIndex → restore (Throw=true).
+        // If !SameValue(currentLastIndex, previousLastIndex) → restore (Throw=true).
+        // Object.Equals is SameValue but for +0 and -0, which it takes as equal.
         var skipRestoreLabel = il.DefineLabel();
+        var restoreLabel = il.DefineLabel();
         il.Emit(OpCodes.Ldloc, currLILocal);
         il.Emit(OpCodes.Ldloc, prevLILocal);
         il.Emit(OpCodes.Call, _types.GetMethod(_types.Object, "Equals", _types.Object, _types.Object));
-        il.Emit(OpCodes.Brtrue, skipRestoreLabel);
+        il.Emit(OpCodes.Brfalse, restoreLabel);
+        EmitIsNumericZero(il, currLILocal);
+        EmitIsNumericZero(il, prevLILocal);
+        il.Emit(OpCodes.Beq, skipRestoreLabel);
+        il.MarkLabel(restoreLabel);
         EmitStrictWritableCheck(
             il,
             new StrictWritableCheckInputs(
@@ -5573,8 +5579,8 @@ public partial class RuntimeEmitter
     }
 
     /// <summary>
-    /// Emits a boolean push: <c>local is double d &amp;&amp; d == 0</c>, also
-    /// treating null/non-numeric as "not zero". Used for SameValue(li, 0)
+    /// Emits a boolean push: whether <c>local</c> is the double +0, treating -0 and
+    /// null/non-numeric as "not zero". Used for SameValue(li, 0)
     /// short-circuit checks in the Symbol.* slow paths.
     /// </summary>
     private void EmitIsNumericZero(ILGenerator il, LocalBuilder local)
@@ -5587,7 +5593,8 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Brfalse, notDoubleLabel);
         il.Emit(OpCodes.Ldloc, local);
         il.Emit(OpCodes.Unbox_Any, _types.Double);
-        il.Emit(OpCodes.Ldc_R8, 0.0);
+        il.Emit(OpCodes.Call, _types.GetMethod(typeof(BitConverter), "DoubleToInt64Bits", _types.Double));
+        il.Emit(OpCodes.Ldc_I8, 0L);
         il.Emit(OpCodes.Ceq);
         il.Emit(OpCodes.Br, doneLabel);
         il.MarkLabel(notDoubleLabel);

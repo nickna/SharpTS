@@ -183,6 +183,30 @@ public class RegExpExecSemanticsTests
     }
 
     [Theory, ModeData]
+    public void LastIndex_SearchTellsNegativeZeroFromZero(ExecutionMode mode)
+    {
+        var source = """
+            const re: any = /b/;
+            re.lastIndex = -0;
+            console.log("ab".search(re), Object.is(re.lastIndex, -0));
+            let after: any = undefined;
+            re.exec = function (): any {
+                console.log(Object.is(re.lastIndex, 0));
+                if (after !== undefined) re.lastIndex = after;
+                return null;
+            };
+            console.log("ab".search(re), Object.is(re.lastIndex, -0));
+            re.lastIndex = 0;
+            after = -0;
+            console.log("ab".search(re), Object.is(re.lastIndex, 0));
+            re.lastIndex = NaN;
+            after = NaN;
+            console.log("ab".search(re), re.lastIndex);
+            """;
+        Assert.Equal("1 true\ntrue\n-1 true\ntrue\n-1 true\ntrue\n-1 NaN\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
     public void Test_CoercesLastIndexOnceAndPreservesItOnSuccessAndFailure(ExecutionMode mode)
     {
         var source = """
