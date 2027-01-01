@@ -395,6 +395,8 @@ public partial class TypeChecker
                 {
                     types[importAlias.AliasName.Lexeme] =
                         _environment.GetTypeBinding(importAlias.AliasName.Lexeme) ?? importAliasInfo.Value.Type;
+                    if (importAlias.IsExported && importAliasInfo.Value.IsValue)
+                        values[importAlias.AliasName.Lexeme] = importAliasInfo.Value.Type;
                 }
                 break;
         }

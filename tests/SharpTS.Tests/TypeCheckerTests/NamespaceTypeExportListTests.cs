@@ -71,6 +71,21 @@ public class NamespaceTypeExportListTests
     }
 
     [Theory]
+    [InlineData("export import Alias = Types.Source;", "Helpers")]
+    [InlineData("export import Alias = Types.Source;", "Again")]
+    [InlineData("import Source = Types.Source; export { Source as Alias };", "Helpers")]
+    public void AnExportedAliasKeepsTheValueBesideTheType(string members, string name)
+    {
+        string declarations =
+            "declare namespace Types { interface Source { message: string } export const Source: number; } " +
+            $"declare namespace Helpers {{ {members} }} declare namespace Again {{ export import Alias = Helpers.Alias; }}";
+        Assert.Empty(AmbientInitializerTests.Check(
+            declarations + $" const number: number = {name}.Alias; const value: {name}.Alias = {{ message: 'x' }};"));
+        Assert.Equal("TS2322", Assert.Single(AmbientInitializerTests.Check(
+            declarations + $" const wrong: string = {name}.Alias;")).TsCode);
+    }
+
+    [Theory]
     [InlineData("export { Missing as Failure };")]
     [InlineData("export type { Missing as Failure };")]
     public void AnUnknownNameIsReported(string exports) => Assert.Equal("TS2304",
