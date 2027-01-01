@@ -447,11 +447,11 @@ public class SharpTSRegExp : ITypeCategorized
     internal static string RewriteUnicodeDot(string pattern, bool dotAll)
     {
         if (!pattern.Contains('.')) return pattern;
-        string single = dotAll
-            ? @"(?:[^\uD800-\uDBFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF]))"
-            : @"(?:[^\n\r\u2028\u2029\uD800-\uDBFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF]))";
-        string dot = @"(?:[\uD800-\uDBFF][\uDC00-\uDFFF]|" + single + ")";
+        string plainDot = UnicodeDotReplacement(false);
+        string allDot = UnicodeDotReplacement(true);
         var sb = new StringBuilder(pattern.Length + 32);
+        var groups = new Stack<bool>();
+        bool dotAllHere = dotAll;
         bool inClass = false;
         for (int i = 0; i < pattern.Length; i++)
         {
@@ -462,12 +462,48 @@ public class SharpTSRegExp : ITypeCategorized
                 i++;
                 continue;
             }
-            if (c == '[') inClass = true;
-            else if (c == ']') inClass = false;
-            if (c == '.' && !inClass) sb.Append(dot);
+            if (inClass)
+            {
+                if (c == ']') inClass = false;
+                sb.Append(c);
+                continue;
+            }
+            if (c == '[')
+            {
+                inClass = true;
+            }
+            else if (c == '(')
+            {
+                groups.Push(dotAllHere);
+                // Scoped modifiers such as (?s:...) or (?i-s:...) change dotAll inside the group.
+                if (i + 2 < pattern.Length && pattern[i + 1] == '?')
+                {
+                    int j = i + 2;
+                    bool removing = false;
+                    while (j < pattern.Length && (pattern[j] == 'i' || pattern[j] == 'm' || pattern[j] == 's' || pattern[j] == '-'))
+                    {
+                        if (pattern[j] == '-') removing = true;
+                        else if (pattern[j] == 's') dotAllHere = !removing;
+                        j++;
+                    }
+                }
+            }
+            else if (c == ')' && groups.Count > 0)
+            {
+                dotAllHere = groups.Pop();
+            }
+            if (c == '.' ) sb.Append(dotAllHere ? allDot : plainDot);
             else sb.Append(c);
         }
         return sb.ToString();
+    }
+
+    private static string UnicodeDotReplacement(bool dotAll)
+    {
+        string single = dotAll
+            ? @"(?:[^\uD800-\uDBFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF]))"
+            : @"(?:[^\n\r\u2028\u2029\uD800-\uDBFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF]))";
+        return @"(?:[\uD800-\uDBFF][\uDC00-\uDFFF]|" + single + ")";
     }
 
     internal static string RewriteEcmaScriptShorthands(string pattern)

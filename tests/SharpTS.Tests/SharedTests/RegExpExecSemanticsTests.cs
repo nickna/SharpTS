@@ -502,4 +502,18 @@ public class RegExpExecSemanticsTests
         Assert.Equal("2:x\n", TestHarness.Run(source, mode));
     }
 
+    [Theory, ModeData]
+    public void UnicodeDot_RespectsScopedDotAllModifiers(ExecutionMode mode)
+    {
+        var source = """
+            console.log(new RegExp("(?s:.)", "u").test("\n"));
+            console.log(new RegExp("(?s:.)", "v").test("\n"));
+            console.log(new RegExp("(?-s:.)", "su").test("\n"));
+            console.log(new RegExp("(?-s:.)", "sv").test("\n"));
+            console.log(new RegExp("(?s:a).$", "u").test("a\nb"));
+            console.log(new RegExp("[(].", "u").test("(\n"));
+            """;
+        Assert.Equal("true\ntrue\nfalse\nfalse\nfalse\nfalse\n", TestHarness.Run(source, mode));
+    }
+
 }
