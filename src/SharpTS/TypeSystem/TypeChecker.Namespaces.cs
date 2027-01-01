@@ -393,7 +393,8 @@ public partial class TypeChecker
                 var importAliasInfo = _environment.GetImportAlias(importAlias.AliasName.Lexeme);
                 if (importAliasInfo != null)
                 {
-                    types[importAlias.AliasName.Lexeme] = importAliasInfo.Value.Type;
+                    types[importAlias.AliasName.Lexeme] =
+                        _environment.GetTypeBinding(importAlias.AliasName.Lexeme) ?? importAliasInfo.Value.Type;
                 }
                 break;
         }
@@ -448,7 +449,7 @@ public partial class TypeChecker
                 break;
 
             // `const first = 1, second = 2;` in an ambient namespace.
-            case Stmt.Sequence sequence when sequence.Statements.TrueForAll(part => part is Stmt.Var { IsDeclare: true }):
+            case Stmt.Sequence sequence when IsAmbientVariableList(sequence):
                 foreach (var part in sequence.Statements)
                     CheckNamespaceMember(part, values, hasExportList && !isExported);
                 break;
@@ -602,7 +603,10 @@ public partial class TypeChecker
         }
         else
         {
-            _environment.DefineImportAlias(aliasName, resolvedType, isValue);
+            // An interface or type alias can share its name with a variable or function.
+            TypeInfo? type = resolvedType is TypeInfo.Class or TypeInfo.GenericClass or TypeInfo.Enum
+                ? null : currentNs.Types.GetValueOrDefault(finalMember.Lexeme);
+            _environment.DefineImportAlias(aliasName, resolvedType, isValue, type);
         }
 
         if (importAlias.IsExported && _currentModule is not null)

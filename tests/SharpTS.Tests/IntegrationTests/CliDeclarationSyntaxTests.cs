@@ -24,6 +24,11 @@ public class CliDeclarationSyntaxTests
             """,
             "function use(ten: typeof limit, first: typeof Names.first) {} use(10, 'a'); console.log(42);"
         },
+        { "declare const first = 1, second = 2;", "function use(two: typeof second) {} use(2); console.log(42);" },
+        {
+            "declare module \"ids\" { const first = 1, second = 2; }",
+            "import type { second } from \"ids\"; const two: typeof second = 2; console.log(two === 2 ? 42 : 0);"
+        },
         { "export declare enum Kind { First = 1 } export declare const first = Kind.First;", "console.log(42);" },
         { "export declare const first = Kind.First; export declare enum Kind { First = 1 }", "console.log(42);" },
         {
@@ -126,6 +131,9 @@ public class CliDeclarationSyntaxTests
 
     [Theory]
     [InlineData("export {}; declare global { const limit = 10; }", "const wrong: string = limit;")]
+    [InlineData("declare const first = 1, second = 2;", "const wrong: string = second;")]
+    [InlineData("declare module \"ids\" { const first = 1, second = 2; }",
+        "import type { second } from \"ids\"; const wrong: typeof second = 'x';")]
     [InlineData("""
         interface Source { message: string; }
         export {};

@@ -17,6 +17,8 @@ public class NamespaceTypeExportListTests
         "declare namespace Types { interface Source { message: string } } declare namespace Helpers { export type { Source as Failure }; import Source = Types.Source; }",
         "declare namespace Types { interface Source { message: string } } declare namespace Helpers { import Source = Types.Source; export { Source as Failure }; }",
         "declare namespace Types { interface Source { message: string } } import Source = Types.Source; declare namespace Helpers { export type { Source as Failure }; }",
+        "declare namespace Types { interface Source { message: string } export const Source: number; } declare namespace Helpers { import Alias = Types.Source; export type { Alias as Failure }; }",
+        "declare namespace Types { interface Source { message: string } export function Source(): number; } declare namespace Helpers { export import Failure = Types.Source; }",
         "interface Source { other: number } declare namespace Types { interface Source { message: string } } declare namespace Helpers { import Source = Types.Source; export type { Source as Failure }; }",
     };
 
@@ -55,6 +57,17 @@ public class NamespaceTypeExportListTests
         Assert.Empty(AmbientInitializerTests.Check(declarations + " const right: string = Helpers.item.message;"));
         Assert.Equal("TS2322", Assert.Single(AmbientInitializerTests.Check(
             declarations + " const wrong: number = Helpers.item.message;")).TsCode);
+    }
+
+    [Fact]
+    public void AnAliasKeepsTheValueBesideTheType()
+    {
+        const string declarations =
+            "declare namespace Types { interface Source { message: string } export const Source: number; } import Alias = Types.Source;";
+        Assert.Empty(AmbientInitializerTests.Check(
+            declarations + " const number: number = Alias; const value: Alias = { message: 'x' };"));
+        Assert.Equal("TS2322", Assert.Single(AmbientInitializerTests.Check(
+            declarations + " const wrong: string = Alias;")).TsCode);
     }
 
     [Theory]

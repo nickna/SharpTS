@@ -2435,6 +2435,7 @@ public partial class TypeChecker
                             case Stmt.Namespace:
                             case Stmt.Var:
                             case Stmt.Const:
+                            case Stmt.Sequence sequence when IsAmbientVariableList(sequence):
                                 CheckStmt(stmt);
                                 break;
                         }
@@ -2833,7 +2834,7 @@ public partial class TypeChecker
         // consumers build their namespace view.
         if (module.IsAmbientModule)
         {
-            foreach (Stmt declaration in module.Statements)
+            foreach (Stmt declaration in module.Statements.SelectMany(ExportDeclarationSequence.Declarations))
             {
                 if (declaration is not (Stmt.Class or Stmt.Interface or Stmt.Function or
                     Stmt.Var or Stmt.Const or Stmt.TypeAlias or Stmt.Enum or Stmt.Namespace))

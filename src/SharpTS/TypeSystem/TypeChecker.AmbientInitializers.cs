@@ -22,6 +22,10 @@ public partial class TypeChecker
             _ => new Dictionary<Stmt.Namespace, SourceDocument?>(ReferenceEqualityComparer.Instance))
             .TryAdd(block, CurrentSourceDocument);
 
+    /// <summary>Several ambient variables in one statement: <c>declare const first = 1, second = 2;</c>.</summary>
+    private static bool IsAmbientVariableList(Stmt.Sequence sequence) =>
+        sequence.Statements.TrueForAll(part => part is Stmt.Var { IsDeclare: true });
+
     private static bool InfersAmbientConstant(Stmt.Var variable) =>
         variable is { IsAmbientConst: true, TypeAnnotation: null, TypeAnnotationNode: null, AmbientInitializer: not null };
 
