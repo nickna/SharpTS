@@ -100,9 +100,11 @@ public partial class Parser
 
     // Import and re-export clauses are lists of string-valued attributes.
     // Ambient modules use a type literal with string literal property types.
-    private IReadOnlyDictionary<string, string>? ParseImportAttributes(bool ambient = false)
+    // An import type writes them as an object: import("x", { with: { ... } }).
+    private IReadOnlyDictionary<string, string>? ParseImportAttributes(bool ambient = false, bool importType = false)
     {
         if (!Match(TokenType.WITH)) return null;
+        if (importType && !Match(TokenType.COLON)) throw new ParseError("':' expected.", "TS1005");
         if (!Match(TokenType.LEFT_BRACE)) throw new ParseError("'{' expected.", "TS1005");
 
         var attributes = new Dictionary<string, string>(StringComparer.Ordinal);

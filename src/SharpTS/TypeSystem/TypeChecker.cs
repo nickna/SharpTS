@@ -1936,9 +1936,23 @@ public partial class TypeChecker
             foreach (string name in BuiltInNames.TypedArrayNames)
                 if (scriptEnv.GetValueBinding(name) is { } typedArrayBinding)
                     _defaultLibraryTypedArrayBindings[name] = typedArrayBinding;
+            List<ParsedModule> unfinishedGlobals = [];
+            _importTypesAreReadAgain = true;
             foreach (var module in modules.Where(module => !module.IsDefaultLibrary && module.IsScript))
+            {
+                long pendingImportTypes = _pendingImportTypes;
                 PrepareModule(module);
+                if (module.IsDeclarationFile && pendingImportTypes != _pendingImportTypes)
+                    unfinishedGlobals.Add(module);
+            }
+            _importTypesAreReadAgain = false;
             foreach (var module in modules.Where(module => !module.IsDefaultLibrary && !module.IsScript))
+                PrepareModule(module);
+
+            // A global declaration file is not checked again below, and the modules that its
+            // import types name were not read yet when its turn came.
+            _checkedVarRedeclarationSymbols.Clear();
+            foreach (var module in unfinishedGlobals)
                 PrepareModule(module);
         }
         finally

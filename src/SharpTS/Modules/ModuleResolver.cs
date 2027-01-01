@@ -1107,6 +1107,7 @@ public class ModuleResolver
             // compiler needs every CJS module to be present in the same assembly).
             if (module.IsCommonJs)
             {
+                LoadTypeImports(module, parseResult.TypeImports, decoratorMode);
                 CollectCjsRequireDependencies(module, statements, absolutePath, decoratorMode);
                 return module;
             }
@@ -1251,6 +1252,8 @@ public class ModuleResolver
                 }
             }
 
+            LoadTypeImports(module, parseResult.TypeImports, decoratorMode);
+
             // ESM modules (and scripts) can also reach modules via bare require() — it's a
             // global in SharpTS, mirroring Node's createRequire interop. Walk the body for
             // literal require() specifiers so they get bundled into compiled output. This
@@ -1265,6 +1268,38 @@ public class ModuleResolver
         finally
         {
             _loadingModules.Remove(absolutePath);
+        }
+    }
+
+    /// <summary>
+    /// Loads the modules that <c>import("./types").Options</c> types name. Only their types are
+    /// wanted, so an executable one stays out of the graph that runs.
+    /// </summary>
+    private void LoadTypeImports(
+        ParsedModule module, IReadOnlyList<ImportTypeNode> imports, DecoratorMode decoratorMode)
+    {
+        foreach (var import in imports)
+        {
+            ThrowIfCancellationRequested();
+            if (module.IsDeclarationFile && IsRuntimeFacadeSpecifier(import.Specifier))
+                continue;
+
+            string path;
+            try
+            {
+                path = ResolveModulePath(import.Specifier, module.Path, importAttributes: import.ImportAttributes);
+            }
+            catch (ModuleResolutionException ex) when (ex.Reason == ModuleResolutionFailure.NotFound)
+            {
+                continue; // the checker reports TS2307 where the type is used
+            }
+
+            // JavaScript has no types to give.
+            if (Path.GetExtension(path).ToLowerInvariant() is ".js" or ".jsx" or ".cjs" or ".mjs")
+                continue;
+            var dependency = LoadModule(path, decoratorMode);
+            if (!ReferenceEquals(dependency, module))
+                AddTypeDependency(module, dependency, referenceOnly: !dependency.IsDeclarationFile);
         }
     }
 

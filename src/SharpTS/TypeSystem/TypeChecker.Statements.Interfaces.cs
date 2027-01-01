@@ -19,6 +19,8 @@ public partial class TypeChecker
         new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<TypeEnvironment, HashSet<Stmt.Interface>> _completedInterfaces =
         new(ReferenceEqualityComparer.Instance);
+    // Pre-registered interfaces that were left unfinished because they name an unread module.
+    private readonly Dictionary<(TypeEnvironment Environment, string Name), Stmt.Interface> _unfinishedInterfaces = [];
     private readonly Dictionary<TypeInfo, TypeInfo> _completedInterfaceBindings =
         new(ReferenceEqualityComparer.Instance);
     private TypeInfo.GenericInterface? _defaultLibraryDataViewType;
@@ -38,6 +40,8 @@ public partial class TypeChecker
     {
         _preRegisteredInterfaces.Clear();
         _completedInterfaces.Clear();
+        _unfinishedInterfaces.Clear();
+        _importTypesAreReadAgain = false;
         _completedTypeDeclarationScopes.Clear();
         _resolvedAnnotationTypeNames.Clear();
         _completedInterfaceBindings.Clear();
@@ -108,14 +112,26 @@ public partial class TypeChecker
         return result;
     }
 
-    private void DefineCompletedInterface(Stmt.Interface declaration, TypeInfo type)
+    private void DefineCompletedInterface(Stmt.Interface declaration, TypeInfo type, bool hasPendingImportTypes)
     {
         var completed = InterfaceDeclarationsFor(_completedInterfaces, _environment);
         if (completed.Contains(declaration))
             return;
 
-        bool replacesPreRegistration =
-            InterfaceDeclarationsFor(_preRegisteredInterfaces, _environment).Contains(declaration);
+        var preRegistered = InterfaceDeclarationsFor(_preRegisteredInterfaces, _environment);
+        bool replacesPreRegistration = preRegistered.Contains(declaration);
+        var key = (_environment, declaration.Name.Lexeme);
+        if (hasPendingImportTypes && _importTypesAreReadAgain)
+        {
+            if (replacesPreRegistration) _unfinishedInterfaces[key] = declaration;
+            return;
+        }
+        // Another declaration takes the place of an unfinished one, which merges into it later.
+        if (_unfinishedInterfaces.Remove(key, out var unfinished) && !ReferenceEquals(unfinished, declaration))
+        {
+            preRegistered.Remove(unfinished);
+            replacesPreRegistration = true;
+        }
         if (replacesPreRegistration)
             DefineInterfaceBinding(declaration.Name.Lexeme, type, replacesPreRegistration: true);
         else
@@ -693,6 +709,8 @@ public partial class TypeChecker
 
     private void CheckInterfaceDeclaration(Stmt.Interface interfaceStmt)
     {
+        long pendingImportTypes = _pendingImportTypes;
+
         // An interface may not be named after a primitive type keyword (TS2427). `symbol` is a
         // contextual keyword the parser accepts as an identifier, so it reaches here.
         if (interfaceStmt.Name.Lexeme == "symbol")
@@ -1146,7 +1164,7 @@ public partial class TypeChecker
                 readonlyNumberIndex
             ) { ReadonlyStringIndex = readonlyStringIndex, ReadonlySymbolIndex = readonlySymbolIndex,
                 SymbolMemberNames = symbolMemberNames.ToFrozenDictionary(ReferenceEqualityComparer.Instance) };
-            DefineCompletedInterface(interfaceStmt, genericItfType);
+            DefineCompletedInterface(interfaceStmt, genericItfType, pendingImportTypes != _pendingImportTypes);
         }
         else
         {
@@ -1165,7 +1183,7 @@ public partial class TypeChecker
                 ReadonlyNumberIndex: readonlyNumberIndex
             ) { ReadonlyStringIndex = readonlyStringIndex, ReadonlySymbolIndex = readonlySymbolIndex,
                 SymbolMemberNames = symbolMemberNames.ToFrozenDictionary(ReferenceEqualityComparer.Instance) };
-            DefineCompletedInterface(interfaceStmt, itfType);
+            DefineCompletedInterface(interfaceStmt, itfType, pendingImportTypes != _pendingImportTypes);
         }
 
         ValidateInterfaceExtends(interfaceStmt, members, optionalMembers, extends);

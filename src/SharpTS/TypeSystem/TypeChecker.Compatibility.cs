@@ -348,6 +348,7 @@ public partial class TypeChecker
         // encounters nested references to the same alias
         _typeAliasExpansionStack ??= new HashSet<string>(StringComparer.Ordinal);
         bool addedToStack = _typeAliasExpansionStack.Add(rta.AliasName);
+        long pendingImportTypes = _pendingImportTypes;
 
         try
         {
@@ -379,7 +380,8 @@ public partial class TypeChecker
             }
 
             // Cache the expanded type
-            if (cacheExpansion) _expandedTypeAliasCache[cacheKey] = expanded;
+            if (cacheExpansion && pendingImportTypes == _pendingImportTypes)
+                _expandedTypeAliasCache[cacheKey] = expanded;
             return expanded;
         }
         finally

@@ -26,6 +26,9 @@ public partial class Parser
     /// </summary>
     private bool _disallowConditionalTypes;
 
+    // In source order. A rewound speculative parse drops its own (see RestoreCursor).
+    private readonly List<ImportTypeNode> _typeImports = [];
+
     /// <summary>Reads and clears the node for the most recent type-parse call.</summary>
     private TypeNode? TakeTypeNode()
     {
@@ -864,6 +867,11 @@ public partial class Parser
             typeName = "false";
             typeNode = new LiteralTypeNode(false, Previous().Line);
         }
+        else if (Match(TokenType.IMPORT))
+        {
+            typeName = ParseImportType();
+            typeNode = TakeTypeNode();
+        }
         else if (CanBeIdentifier(Peek().Type) || Peek().Type is TokenType.THIS or TokenType.VOID or TokenType.NULL)
         {
             Token nameToken = Advance();
@@ -920,9 +928,12 @@ public partial class Parser
                 {
                     typeName = $"{typeName}<{string.Join(", ", typeArgs)}>";
                     // Attach argument nodes to the bare reference (qualified names stay node-less).
-                    typeNode = typeNode is NamedTypeNode { TypeArguments: null } bare && argNodes is not null
-                        ? bare with { TypeArguments = argNodes }
-                        : null;
+                    typeNode = argNodes is null ? null : typeNode switch
+                    {
+                        NamedTypeNode { TypeArguments: null } bare => bare with { TypeArguments = argNodes },
+                        ImportTypeNode { TypeArguments: null } import => import with { TypeArguments = argNodes },
+                        _ => null,
+                    };
                 }
                 else
                     RestoreCursor(saved); // Backtrack if not a valid generic type
@@ -963,6 +974,62 @@ public partial class Parser
 
         _lastTypeNode = typeNode;
         return typeName;
+    }
+
+    /// <summary>
+    /// Parses <c>import("./types").Options</c> after its keyword. Type arguments follow in the
+    /// caller, as for a name.
+    /// </summary>
+    private string ParseImportType()
+    {
+        int line = Previous().Line;
+        Consume(TokenType.LEFT_PAREN, "Expect '(' after 'import' in a type.");
+        string specifier = (string)Consume(
+            TokenType.STRING, "Expect module path string in import type.").Literal!;
+        IReadOnlyDictionary<string, string>? attributes = null;
+        if (Match(TokenType.COMMA) && !Check(TokenType.RIGHT_PAREN))
+        {
+            Consume(TokenType.LEFT_BRACE, "Expect '{' before import attributes in import type.");
+            attributes = ParseImportAttributes(importType: true)
+                ?? throw new ParseError("'with' expected.", "TS1005");
+            Match(TokenType.COMMA);
+            Consume(TokenType.RIGHT_BRACE, "Expect '}' after import attributes in import type.");
+            Match(TokenType.COMMA);
+        }
+        Consume(TokenType.RIGHT_PAREN, "Expect ')' after module path in import type.");
+
+        StringBuilder text = new("import(");
+        AppendString(specifier);
+        if (attributes is not null)
+        {
+            text.Append(", { with: { ");
+            bool first = true;
+            foreach (var (name, value) in attributes)
+            {
+                if (!first) text.Append(", ");
+                first = false;
+                AppendString(name);
+                text.Append(": ");
+                AppendString(value);
+            }
+            text.Append(" } }");
+        }
+        text.Append(')');
+
+        List<string> names = [];
+        while (Match(TokenType.DOT))
+            names.Add(ConsumePropertyName("Expect type name after '.' in import type.").Lexeme);
+        string? qualifier = names.Count == 0 ? null : string.Join('.', names);
+        if (qualifier is not null) text.Append('.').Append(qualifier);
+
+        var node = new ImportTypeNode(specifier, qualifier, null, line, _filePath, attributes);
+        _typeImports.Add(node);
+        _lastTypeNode = node;
+        return text.ToString();
+
+        void AppendString(string value) => text.Append('"')
+            .Append(value.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal))
+            .Append('"');
     }
 
     private string ParseTupleType()

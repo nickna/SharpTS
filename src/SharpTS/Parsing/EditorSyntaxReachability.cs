@@ -185,6 +185,7 @@ internal sealed class EditorSyntaxReachability(CancellationToken cancellationTok
         switch (node)
         {
             case NamedTypeNode named: Types(named.TypeArguments); break;
+            case ImportTypeNode type: Types(type.TypeArguments); break;
             case ReadonlyTypeNode type: Type(type.Inner); break;
             case TypePredicateNode type: Type(type.PredicateType); break;
             case ArrayTypeNode type: Type(type.ElementType); break;

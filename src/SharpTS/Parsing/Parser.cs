@@ -251,7 +251,7 @@ public partial class Parser(List<Token> tokens, DecoratorMode decoratorMode = De
         _cancellationToken.ThrowIfCancellationRequested();
         PublishEditorSyntax(statements);
         return new ParseDiagnosticResult(statements, _diagnostics.Diagnostics)
-            { FirstDynamicSourceImport = FirstDynamicSourceImport };
+            { FirstDynamicSourceImport = FirstDynamicSourceImport, TypeImports = _typeImports };
     }
 
     /// <summary>
@@ -619,6 +619,7 @@ public partial class Parser(List<Token> tokens, DecoratorMode decoratorMode = De
 
     private bool IsTypeStart() =>
         Check(TokenType.IDENTIFIER) ||
+        Check(TokenType.IMPORT) ||  // for import types: import("./types").Options
         Check(TokenType.TYPE_STRING) ||
         Check(TokenType.TYPE_NUMBER) ||
         Check(TokenType.TYPE_BOOLEAN) ||

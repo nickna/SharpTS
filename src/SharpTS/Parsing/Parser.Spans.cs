@@ -33,14 +33,14 @@ public partial class Parser
         ? _partialGreaterEnd : _current > 0 ? Previous().End : 0;
 
     private readonly record struct ParserCursorCheckpoint(int Position, int PartialGreaterIndex,
-        int PartialGreaterEnd, int TokenEditCount);
+        int PartialGreaterEnd, int TokenEditCount, int TypeImportCount);
 
     // Checkpoints are value types. The undo journal is allocated only when a compound generic
     // closer is actually split, and preserves the exact original token on failed speculation.
     private List<(int Index, Token Original)>? _splitTokenEdits;
 
     private ParserCursorCheckpoint SaveCursor() => new(_current, _partialGreaterIndex,
-        _partialGreaterEnd, _splitTokenEdits?.Count ?? 0);
+        _partialGreaterEnd, _splitTokenEdits?.Count ?? 0, _typeImports.Count);
 
     private void RestoreCursor(ParserCursorCheckpoint checkpoint)
     {
@@ -51,6 +51,8 @@ public partial class Parser
             if (edits.Count > checkpoint.TokenEditCount)
                 edits.RemoveRange(checkpoint.TokenEditCount, edits.Count - checkpoint.TokenEditCount);
         }
+        if (_typeImports.Count > checkpoint.TypeImportCount)
+            _typeImports.RemoveRange(checkpoint.TypeImportCount, _typeImports.Count - checkpoint.TypeImportCount);
         _current = checkpoint.Position;
         _partialGreaterIndex = checkpoint.PartialGreaterIndex;
         _partialGreaterEnd = checkpoint.PartialGreaterEnd;

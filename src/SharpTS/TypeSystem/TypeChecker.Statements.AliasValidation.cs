@@ -114,6 +114,13 @@ public partial class TypeChecker
                     ValidateAliasBodyNode(arg, inferLegal, infersOutOfScope);
                 return;
 
+            case ImportTypeNode import:
+                // The expansion can be cached from a pass that reports nothing.
+                _ = ResolveImportType(import);
+                foreach (var arg in import.TypeArguments ?? [])
+                    ValidateAliasBodyNode(arg, inferLegal, infersOutOfScope);
+                return;
+
             case MappedTypeNode mapped:
             {
                 // The `in` clause's keys must be key-like (tsc TS2322: "Type 'T' is not
