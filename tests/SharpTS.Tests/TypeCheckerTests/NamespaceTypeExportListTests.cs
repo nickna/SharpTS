@@ -13,6 +13,8 @@ public class NamespaceTypeExportListTests
         "interface Source { message: string } declare namespace Helpers { export { type Source as Failure }; }",
         "interface Source { message: string } declare namespace Helpers { export { Source as Failure }; }",
         "type Source = { message: string }; declare namespace Helpers { export type { Source as Failure }; }",
+        "type Source = number; declare namespace Helpers { interface Source { message: string } export { type Source as Failure }; }",
+        "type Source = number; declare namespace Helpers { interface Source { message: string } export type { Source as Failure }; }",
         "declare namespace Helpers { export type { Source as Failure }; interface Source { message: string } }",
         "declare namespace Helpers { class Source { message: string } export type { Source as Failure }; }",
         "declare namespace Types { interface Source { message: string } } declare namespace Helpers { import Source = Types.Source; export type { Source as Failure }; }",

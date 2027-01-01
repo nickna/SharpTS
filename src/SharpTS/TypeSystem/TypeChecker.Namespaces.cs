@@ -274,8 +274,11 @@ public partial class TypeChecker
             return;
 
         using var exportScope = new EnvironmentScope(this, scope);
-        types[exported] = scope.GetTypeBinding(local) is null && scope.GetNamespace(local) is { } nested
-            ? nested : ResolveTypeName(local);
+        // ResolveTypeName searches enclosing aliases first. Keep the concrete type from the
+        // selected scope so an outer alias cannot hide a namespace-local declaration.
+        types[exported] = scope.GetLocalTypeBinding(local)
+            ?? (scope.GetTypeBinding(local) is null && scope.GetNamespace(local) is { } nested
+                ? nested : ResolveTypeName(local));
         typeBindings[exported] = symbol;
     }
 
