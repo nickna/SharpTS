@@ -229,16 +229,7 @@ public partial class TypeChecker
         // Error, Date, and the primitive wrappers without changing runtime
         // implementations.
         if (_environment.GetTypeBinding(typeName) is { } declaredType)
-        {
-            EnsureForwardClassTypeSignature(declaredType);
-            return declaredType switch
-            {
-                TypeInfo.MutableClass loadedMutableClass => new TypeInfo.Instance(loadedMutableClass),
-                TypeInfo.Class loadedClass => new TypeInfo.Instance(loadedClass),
-                TypeInfo.Enum { Facet: EnumFacet.Declaration } declaredEnum => declaredEnum with { Facet = EnumFacet.Scalar },
-                _ => declaredType,
-            };
-        }
+            return ResolveDeclaredType(declaredType);
 
         if (typeName == "string") return TypeInfo.String.Shared;
         if (typeName == "number") return TypeInfo.Primitive.Number;
@@ -320,6 +311,18 @@ public partial class TypeChecker
 
         if (typeName != "any") MarkEditorUnprovenTypeName();
         return TypeInfo.Any.Shared;
+    }
+
+    private TypeInfo ResolveDeclaredType(TypeInfo declaredType)
+    {
+        EnsureForwardClassTypeSignature(declaredType);
+        return declaredType switch
+        {
+            TypeInfo.MutableClass loadedMutableClass => new TypeInfo.Instance(loadedMutableClass),
+            TypeInfo.Class loadedClass => new TypeInfo.Instance(loadedClass),
+            TypeInfo.Enum { Facet: EnumFacet.Declaration } declaredEnum => declaredEnum with { Facet = EnumFacet.Scalar },
+            _ => declaredType,
+        };
     }
 
     /// <summary>

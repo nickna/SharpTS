@@ -64,6 +64,22 @@ public class NamespaceTypeExportListTests
     }
 
     [Fact]
+    public void AnInterfaceCanExtendAReExportedClassDeclaredLater()
+    {
+        const string declarations = """
+            export {};
+            declare namespace Helpers {
+                export type { Source as Failure };
+                export interface Box extends Helpers.Failure {}
+            }
+            class Source { message: string = "x"; }
+            """;
+        Assert.Empty(AmbientInitializerTests.Check(declarations + " const value: Helpers.Box = { message: 'x' };"));
+        Assert.Equal("TS2322", Assert.Single(AmbientInitializerTests.Check(
+            declarations + " const value: Helpers.Box = { message: 1 };")).TsCode);
+    }
+
+    [Fact]
     public void AnAliasKeepsTheValueBesideTheType()
     {
         const string declarations =
