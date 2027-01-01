@@ -1,4 +1,5 @@
 using System.Collections.Frozen;
+using System.Runtime.CompilerServices;
 using SharpTS.Diagnostics;
 using SharpTS.Modules;
 using SharpTS.Parsing;
@@ -54,6 +55,8 @@ public partial class TypeChecker
 {
     private TypeEnvironment _environment = new();
     private TypeEnvironment? _globalDeclarationEnvironment;
+    /// <summary>The scope around a module's `declare global` block, which is checked in the global scope.</summary>
+    private readonly ConditionalWeakTable<ParsedModule, TypeEnvironment> _globalAugmentationScopes = new();
     private TypeMap _typeMap = new();
     private SourceDocument? _standaloneSourceDocument;
 
@@ -2183,6 +2186,7 @@ public partial class TypeChecker
             _currentModule = module;
             _filePath = module.Path;
             ReportRootDeclarationDiagnostics(module.Statements);
+            ReportAmbientInitializers(module.Statements);
         }
 
         if (_applySourceDiagnosticPolicy)
@@ -2206,7 +2210,8 @@ public partial class TypeChecker
             switch (statement)
             {
                 case Stmt.Var variable when _noImplicitAny && variable.TypeAnnotation is null &&
-                    variable.TypeAnnotationNode is null && variable.Initializer is null:
+                    variable.TypeAnnotationNode is null && variable.Initializer is null &&
+                    variable.AmbientInitializer is null:
                     RecordTypeError(new TypeCheckException(
                         $"Variable '{variable.Name.Lexeme}' implicitly has an 'any' type.",
                         variable.Name.Line,

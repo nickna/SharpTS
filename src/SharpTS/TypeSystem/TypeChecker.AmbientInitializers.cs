@@ -1,0 +1,97 @@
+using SharpTS.Parsing;
+using SharpTS.TypeSystem.Exceptions;
+
+namespace SharpTS.TypeSystem;
+
+/// <summary>
+/// Initializers of ambient variables. An ambient const without an annotation takes its type from a
+/// literal or an enum member (<c>declare const id = -1;</c>); every other initializer is an error.
+/// </summary>
+public partial class TypeChecker
+{
+    private static bool InfersAmbientConstant(Stmt.Var variable) =>
+        variable is { IsAmbientConst: true, TypeAnnotation: null, TypeAnnotationNode: null, AmbientInitializer: not null };
+
+    /// <summary>Resolves the annotation of a variable, or the type an ambient const's initializer gives it.</summary>
+    private TypeInfo? ResolveVariableType(Stmt.Var variable)
+    {
+        TypeInfo? inferred = InfersAmbientConstant(variable) &&
+            variable.AmbientInitializer is Expr.Literal or Expr.Get or Expr.GetIndex { Index: Expr.Literal }
+            ? CheckExpr(variable.AmbientInitializer)
+            : null;
+        if (AmbientInitializerError(variable) is { } error)
+        {
+            if (_suppressDiagnostics == 0) throw error;
+            inferred = null;
+        }
+        return inferred ?? ResolveAnnotation(variable.TypeAnnotation, variable.TypeAnnotationNode, variable);
+    }
+
+    private TypeCheckException? AmbientInitializerError(Stmt.Var variable)
+    {
+        if (variable.AmbientInitializer is not { } initializer)
+            return null;
+        if (!InfersAmbientConstant(variable))
+            return new TypeCheckException(
+                "Initializers are not allowed in ambient contexts.", variable.Name.Line, tsCode: "TS1039");
+
+        bool allowed = initializer switch
+        {
+            Expr.Literal literal => literal.Value is not null,
+            // An object whose type is not known here may still be an enum.
+            Expr.Get or Expr.GetIndex { Index: Expr.Literal } =>
+                _typeMap.Get(initializer) is null or TypeInfo.Enum or TypeInfo.Any,
+            _ => false
+        };
+        return allowed ? null : new TypeCheckException(
+            "A 'const' initializer in an ambient context must be a string or numeric literal or literal enum reference.",
+            variable.Name.Line, tsCode: "TS1254");
+    }
+
+    private void DefineAmbientVariable(Stmt.Var variable)
+    {
+        TypeInfo type = ResolveVariableType(variable) ?? TypeInfo.Any.Shared;
+        _environment.Define(variable.Name.Lexeme, type);
+        if (!InfersAmbientConstant(variable)) return;
+        RegisterValueDeclaration(variable.Name, mergeWithLocal: true);
+        RecordAmbientConstWidening(variable, type);
+    }
+
+    /// <summary>Lets a mutable copy of an ambient const widen, as for any other const.</summary>
+    private void RecordAmbientConstWidening(Stmt.Var variable, TypeInfo type)
+    {
+        if (InfersAmbientConstant(variable))
+            RecordClassFieldConstWidening(new Stmt.Const(variable.Name, null, variable.AmbientInitializer!), type);
+    }
+
+    /// <summary>
+    /// Reports wrong ambient initializers of a declaration file, whose statements are otherwise trusted.
+    /// </summary>
+    private void ReportAmbientInitializers(IEnumerable<Stmt> statements)
+    {
+        foreach (Stmt statement in statements)
+        {
+            switch (statement)
+            {
+                case Stmt.Var variable when AmbientInitializerError(variable) is { } error:
+                    RecordTypeError(error);
+                    break;
+                case Stmt.Export { Declaration: { } declaration }:
+                    ReportAmbientInitializers([declaration]);
+                    break;
+                case Stmt.Sequence sequence:
+                    ReportAmbientInitializers(sequence.Statements);
+                    break;
+                case Stmt.Namespace @namespace:
+                    ReportAmbientInitializers(@namespace.Members);
+                    break;
+                case Stmt.DeclareModule module:
+                    ReportAmbientInitializers(module.Members);
+                    break;
+                case Stmt.DeclareGlobal global:
+                    ReportAmbientInitializers(global.Members);
+                    break;
+            }
+        }
+    }
+}

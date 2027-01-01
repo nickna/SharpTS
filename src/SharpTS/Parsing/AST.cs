@@ -401,8 +401,14 @@ public abstract record Stmt
         /// <summary>Actual ambient var keyword, retained separately from legacy ambient merge behavior.</summary>
         public bool IsAmbientVar { get; init; }
 
-        /// <summary>Ambient const declarations use Var because they have no initializer.</summary>
+        /// <summary>Ambient const declarations use Var because they have no runtime value.</summary>
         public bool IsAmbientConst { get; init; }
+
+        /// <summary>
+        /// The initializer written on an ambient declaration. It only gives a const its type
+        /// (<c>declare const id = -1;</c>), so execution and compilation must not see it.
+        /// </summary>
+        public Expr? AmbientInitializer { get; init; }
 
         /// <summary>
         /// A synthetic matched-value spill awaiting an undefined-only destructuring default. Keep its

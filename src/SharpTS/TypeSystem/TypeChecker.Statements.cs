@@ -240,9 +240,9 @@ public partial class TypeChecker
         // the generic path, which always rejects a standalone `unique symbol` (TS1331). Gated on
         // IsDeclare (not just a missing initializer) — a non-ambient `let x: unique symbol;` has no
         // initializer either and must still be rejected.
-        TypeInfo? declaredType = stmt.TypeAnnotation == "unique symbol" && stmt.IsDeclare
+        TypeInfo? declaredType = stmt.TypeAnnotation == "unique symbol" && stmt.IsDeclare && stmt.AmbientInitializer is null
             ? new TypeInfo.UniqueSymbol(stmt.Name.Lexeme, $"typeof {stmt.Name.Lexeme}") { DeclarationBinding = variableSymbol }
-            : ResolveAnnotation(stmt.TypeAnnotation, stmt.TypeAnnotationNode, stmt);
+            : ResolveVariableType(stmt);
         if (stmt.TypeAnnotationNode is NamedTypeNode { Name: var annotatedAlias } &&
             _recursiveGenericIndexedAliases.Contains(annotatedAlias))
             _excessivelyRecursiveVariables.Add(stmt.Name.Lexeme);
@@ -260,7 +260,7 @@ public partial class TypeChecker
         }
         bool isImplicitAnyDeclaration = _noImplicitAny && stmt.TypeAnnotation is null &&
             stmt.TypeAnnotationNode is null && stmt.Initializer is null &&
-            stmt.HoistTypeInferenceInitializer is null;
+            stmt.HoistTypeInferenceInitializer is null && stmt.AmbientInitializer is null;
         if (!stmt.IsDeclare && stmt.TypeAnnotation is null && stmt.TypeAnnotationNode is null &&
             stmt.Initializer is null && stmt.HoistTypeInferenceInitializer is null)
         {
@@ -457,6 +457,7 @@ public partial class TypeChecker
 
         declaredType ??= TypeInfo.Any.Shared;
         _environment.Define(stmt.Name.Lexeme, declaredType);
+        RecordAmbientConstWidening(stmt, declaredType);
         CheckVarRedeclaration(stmt, preExistingType, declaredType);
         // Record the declared type for assignment checking
         RecordDeclaredType(stmt.Name.Lexeme, declaredType);

@@ -1,0 +1,50 @@
+using SharpTS.Diagnostics;
+using SharpTS.Parsing;
+using SharpTS.TypeSystem;
+using Xunit;
+
+namespace SharpTS.Tests.TypeCheckerTests;
+
+/// <summary>An ambient const may take its type from a literal or an enum member.</summary>
+public class AmbientInitializerTests
+{
+    [Theory]
+    [InlineData("declare const id = 1; const same: 1 = id;")]
+    [InlineData("declare const id = -1; const same: -1 = id;")]
+    [InlineData("declare const id = 'a'; const same: 'a' = id;")]
+    [InlineData("declare const id = `a`; const same: 'a' = id;")]
+    [InlineData("declare const id = 1n; const same: 1n = id;")]
+    [InlineData("declare const id = -1n; const same: bigint = id;")]
+    [InlineData("declare const id = true; const same: true = id;")]
+    [InlineData("declare const first = 1, second = 2; const same: 2 = second;")]
+    [InlineData("declare enum Kind { First = 1, Second = 2 } declare const id = Kind.Second; const same: Kind = id;")]
+    [InlineData("declare enum Kind { First = 1, Second = 2 } declare const id = Kind['Second']; const same: Kind = id;")]
+    [InlineData("declare namespace Ids { const id = 1; } const same: 1 = Ids.id;")]
+    [InlineData("declare const id = 1; let copy = id; copy = 2;")]
+    public void GivesTheConstItsLiteralType(string source) => Assert.Empty(Check(source));
+
+    [Theory]
+    [InlineData("declare const id = -1; const wrong: 1 = id;", "TS2322")]
+    [InlineData("declare const id = 'a'; const wrong: number = id;", "TS2322")]
+    [InlineData("declare let id = 1;", "TS1039")]
+    [InlineData("declare var id = 1;", "TS1039")]
+    [InlineData("declare const id: number = 1;", "TS1039")]
+    [InlineData("declare const id: unique symbol = Symbol();", "TS1039")]
+    [InlineData("declare const id = 1 + 1;", "TS1254")]
+    [InlineData("declare const id = (1);", "TS1254")]
+    [InlineData("declare const id = null;", "TS1254")]
+    [InlineData("declare const id = `a${1}`;", "TS1254")]
+    [InlineData("declare const box: { value: number }; declare const id = box.value;", "TS1254")]
+    [InlineData("declare namespace Ids { const id = 1 + 1; }", "TS1254")]
+    [InlineData("declare module \"ids\" { const id = 1 + 1; }", "TS1254")]
+    public void ReportsWhatTypeScriptDoesNotAllow(string source, string code) =>
+        Assert.Equal(code, Assert.Single(Check(source)).TsCode);
+
+    internal static List<Diagnostic> Check(string source)
+    {
+        var parsed = new Parser(new Lexer(source).ScanTokens()).Parse();
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        return new TypeChecker(maxErrors: 50).CheckWithRecovery(parsed.Statements).Diagnostics
+            .Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error).ToList();
+    }
+}

@@ -85,6 +85,8 @@ public partial class Parser
 
         // Ambient namespaces can explicitly export an alias imported with
         // `import X = Namespace.member` (used by @types/node promisify hooks).
+        bool isTypeOnlyExport = isExported && Check(TokenType.TYPE) && PeekNext().Type == TokenType.LEFT_BRACE;
+        if (isTypeOnlyExport) Advance();
         if (isExported && Match(TokenType.LEFT_BRACE))
         {
             var namedExports = ParseExportSpecifiers();
@@ -93,7 +95,8 @@ public partial class Parser
                 fromPath = (string)Consume(TokenType.STRING, "Expect module path.").Literal!;
             ConsumeSemicolon("Expect ';' after namespace export.");
             return new Stmt.Export(
-                exportKeyword!, null, namedExports, null, fromPath, IsDefaultExport: false);
+                exportKeyword!, null, namedExports, null, fromPath, IsDefaultExport: false,
+                IsTypeOnly: isTypeOnlyExport);
         }
 
         // Handle import alias inside namespace: [export] import X = Namespace.Member

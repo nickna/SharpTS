@@ -257,6 +257,8 @@ public partial class TypeChecker
         // namespace JSX { ... } } }`); using the current environment there incorrectly publishes
         // JSX as React.JSX-local state and a late preparatory pass can miss the deferred merge.
         TypeEnvironment globalEnvironment = _environment;
+        if (_currentModule is not null)
+            _globalAugmentationScopes.AddOrUpdate(_currentModule, _environment);
         // CheckModules keeps compiler built-ins in the root environment and creates one
         // shared child for script/global declarations. Publish into that shared child, not
         // the root: user modules are enclosed by the script scope and therefore see it.
@@ -330,10 +332,7 @@ public partial class TypeChecker
                 break;
 
             case Stmt.Var varStmt:
-                // Ambient variable - register with declared type
-                TypeInfo varType = ResolveAnnotation(varStmt.TypeAnnotation, varStmt.TypeAnnotationNode, varStmt)
-                    ?? TypeInfo.Any.Shared;
-                _environment.Define(varStmt.Name.Lexeme, varType);
+                DefineAmbientVariable(varStmt);
                 break;
 
             case Stmt.Class classStmt:
@@ -387,9 +386,7 @@ public partial class TypeChecker
                 break;
 
             case Stmt.Var varStmt:
-                TypeInfo varType = ResolveAnnotation(varStmt.TypeAnnotation, varStmt.TypeAnnotationNode, varStmt)
-                    ?? TypeInfo.Any.Shared;
-                _environment.Define(varStmt.Name.Lexeme, varType);
+                DefineAmbientVariable(varStmt);
                 break;
 
             default:

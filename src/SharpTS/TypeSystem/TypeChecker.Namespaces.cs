@@ -204,9 +204,10 @@ public partial class TypeChecker
             foreach (var specifier in export.NamedExports!)
             {
                 string local = specifier.LocalName.Lexeme;
+                string exported = specifier.ExportedName?.Lexeme ?? local;
+                ExportNamespaceType(namespaceEnv, local, exported, types, typeBindings);
                 if (export.IsTypeOnly || specifier.IsTypeOnly || namespaceEnv.Get(local) is not { } value)
                     continue;
-                string exported = specifier.ExportedName?.Lexeme ?? local;
                 values[exported] = value;
                 if (namespaceEnv.GetLocalValueBinding(local) is { } binding)
                     valueBindings[exported] = binding;
@@ -231,6 +232,40 @@ public partial class TypeChecker
                 ? null
                 : valueBindings.ToFrozenDictionary());
         _environment.DefineNamespace(name, nsType);
+    }
+
+    /// <summary>Adds the type facet, if any, that a namespace's export list gives to a name.</summary>
+    private void ExportNamespaceType(
+        TypeEnvironment namespaceEnv,
+        string local,
+        string exported,
+        Dictionary<string, TypeInfo> types,
+        Dictionary<string, BindingSymbol> typeBindings)
+    {
+        TypeEnvironment scope = ExportedTypeScope(namespaceEnv, local);
+        // A type declared in this namespace is already a member under its own name.
+        if (ReferenceEquals(scope, namespaceEnv) && exported == local || scope.GetTypeSymbol(local) is not { } symbol)
+            return;
+
+        using var exportScope = new EnvironmentScope(this, scope);
+        types[exported] = scope.GetTypeBinding(local) is null && scope.GetNamespace(local) is { } nested
+            ? nested : ResolveTypeName(local);
+        typeBindings[exported] = symbol;
+    }
+
+    /// <summary>The scope in which a namespace's export list looks up the type of a name.</summary>
+    private TypeEnvironment ExportedTypeScope(TypeEnvironment namespaceEnv, string local)
+    {
+        TypeEnvironment? scope = namespaceEnv;
+        while (scope is not null && !ReferenceEquals(scope, _globalDeclarationEnvironment) &&
+               scope.GetLocalTypeSymbol(local) is null)
+            scope = scope.Enclosing;
+        // A `declare global` body is checked in the global scope, yet its export lists can name
+        // the types of the module around it.
+        if ((scope is null || ReferenceEquals(scope, _globalDeclarationEnvironment)) &&
+            _currentModule is not null && _globalAugmentationScopes.TryGetValue(_currentModule, out var moduleScope))
+            return moduleScope;
+        return scope ?? namespaceEnv;
     }
 
     private static void CaptureNamespaceBindings(
@@ -408,6 +443,17 @@ public partial class TypeChecker
                 if (constType != null && (isExported || !hasExportList))
                 {
                     values[constStmt.Name.Lexeme] = constType;
+                }
+                break;
+
+            case Stmt.Export { NamedExports: { } specifiers, FromModulePath: null }:
+                // CheckNamespace adds the exported names; here only an unknown one is an error.
+                foreach (var specifier in specifiers)
+                {
+                    string local = specifier.LocalName.Lexeme;
+                    if (_environment.Get(local) is not null ||
+                        ExportedTypeScope(_environment, local).GetTypeSymbol(local) is null)
+                        LookupVariable(specifier.LocalName);
                 }
                 break;
 

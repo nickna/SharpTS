@@ -70,6 +70,7 @@ internal sealed class EditorSyntaxReachability(CancellationToken cancellationTok
             case Stmt.Var variable:
                 Type(variable.TypeAnnotationNode);
                 if (variable.HoistTypeInferenceInitializer is not null) Visit(variable.HoistTypeInferenceInitializer);
+                if (variable.AmbientInitializer is not null) Visit(variable.AmbientInitializer);
                 break;
             case Stmt.Const constant: Type(constant.TypeAnnotationNode); break;
             case Stmt.Function function:

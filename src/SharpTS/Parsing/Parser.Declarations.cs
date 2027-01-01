@@ -230,8 +230,8 @@ public partial class Parser
     /// Parses a non-class ambient declaration following the `declare` keyword, after the
     /// `declare module`/`declare global`/`declare [abstract] class` forms have been ruled out:
     /// declare function/const/let/var/enum/interface/type/namespace. Bodies and initializers are
-    /// absent in ambient context — the underlying parsers already accept the bodyless forms
-    /// (FunctionDeclaration via its overload-signature path, AmbientVarDeclaration with no '=').
+    /// absent in ambient context, except that a const may be given a literal — the underlying parsers
+    /// already accept these forms (FunctionDeclaration via its overload-signature path).
     /// </summary>
     private Stmt AmbientDeclaration()
     {
@@ -1189,7 +1189,7 @@ public partial class Parser
     }
 
     /// <summary>
-    /// Parses an ambient variable declaration (no initializer allowed).
+    /// Parses an ambient variable declaration. The checker decides whether an initializer is allowed.
     /// Used in declare module/global blocks.
     /// </summary>
     private Stmt AmbientVarDeclaration(bool isConst)
@@ -1219,9 +1219,25 @@ public partial class Parser
             typeAnnotationNode = TakeTypeNode();
         }
 
+        Expr? initializer = Match(TokenType.EQUAL) ? AmbientInitializer() : null;
         return new Stmt.Var(name, typeAnnotation, null, IsVar: isVar, TypeAnnotationNode: typeAnnotationNode, IsDeclare: true)
-            { IsAmbientVar = isVarKeyword, IsAmbientConst = isConst };
+            { IsAmbientVar = isVarKeyword, IsAmbientConst = isConst, AmbientInitializer = initializer };
     }
+
+    /// <summary>
+    /// Parses an ambient initializer. A negative number and a template without substitutions
+    /// become plain literals, which gives the declaration its literal type.
+    /// </summary>
+    private Expr AmbientInitializer() => Expression() switch
+    {
+        Expr.Unary { Operator.Type: TokenType.MINUS, Right: Expr.Literal { Value: double number } } =>
+            new Expr.Literal(-number),
+        Expr.Unary { Operator.Type: TokenType.MINUS, Right: Expr.Literal { Value: System.Numerics.BigInteger number } } =>
+            new Expr.Literal(-number),
+        Expr.TemplateLiteral { Expressions.Count: 0, InvalidEscapeLines: null, Strings: [var text] } =>
+            new Expr.Literal(text),
+        var initializer => initializer
+    };
 
     /// <summary>
     /// Determines if 'using' should be treated as a declaration keyword (contextual keyword).
