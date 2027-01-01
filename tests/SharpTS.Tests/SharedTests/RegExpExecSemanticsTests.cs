@@ -477,4 +477,18 @@ public class RegExpExecSemanticsTests
         Assert.Equal("2,2,true\n2,2\n", TestHarness.Run(source, mode));
     }
 
+    [Theory, ModeData]
+    public void UnicodeDot_ConsumesWholeSurrogatePairBeforeFollowingAtoms(ExecutionMode mode)
+    {
+        var source = """
+            console.log(/.$/u.test("a\uD834\uDF06"));
+            const m = /.x/u.exec("\uD834\uDF06x") as any;
+            console.log(m === null ? "null" : m.index + ":" + m[0].length);
+            const mv = /.x/v.exec("\uD834\uDF06x") as any;
+            console.log(mv === null ? "null" : mv.index + ":" + mv[0].length);
+            console.log(/[.]/u.test("."));
+            """;
+        Assert.Equal("true\n0:3\n0:3\ntrue\n", TestHarness.Run(source, mode));
+    }
+
 }

@@ -387,7 +387,10 @@ public class SharpTSRegExp : ITypeCategorized
             // Rewrite the JS shorthand escapes (\d \w \s and negations) to
             // explicit ECMAScript-exact sets before compiling — see
             // RewriteEcmaScriptShorthands. Runs once per distinct literal.
-            var regex = new Regex(RewriteEcmaScriptShorthands(pattern), options);
+            string rewritten = RewriteEcmaScriptShorthands(pattern);
+            if (norm.Contains('u') || norm.Contains('v'))
+                rewritten = RewriteUnicodeDot(rewritten, norm.Contains('s'));
+            var regex = new Regex(rewritten, options);
             return new RegExpTemplate(regex, norm, norm.Contains('g'), ignoreCase, multiline);
         }
         catch (ArgumentException ex)
@@ -435,6 +438,38 @@ public class SharpTSRegExp : ITypeCategorized
     /// The RegExp's <c>source</c> keeps the original pattern; only the internal
     /// matcher sees the rewrite.
     /// </summary>
+    /// <summary>
+    /// In Unicode mode JS "." consumes a whole code point, while .NET matches one
+    /// UTF-16 unit. Rewrite each unescaped "." outside a character class to an
+    /// alternation that takes a surrogate pair first, then a single unit that is
+    /// not part of a pair. Line terminators stay excluded unless the s flag is set.
+    /// </summary>
+    internal static string RewriteUnicodeDot(string pattern, bool dotAll)
+    {
+        if (!pattern.Contains('.')) return pattern;
+        string single = dotAll
+            ? @"(?:[^\uD800-\uDBFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF]))"
+            : @"(?:[^\n\r\u2028\u2029\uD800-\uDBFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF]))";
+        string dot = @"(?:[\uD800-\uDBFF][\uDC00-\uDFFF]|" + single + ")";
+        var sb = new StringBuilder(pattern.Length + 32);
+        bool inClass = false;
+        for (int i = 0; i < pattern.Length; i++)
+        {
+            char c = pattern[i];
+            if (c == '\\' && i + 1 < pattern.Length)
+            {
+                sb.Append(c).Append(pattern[i + 1]);
+                i++;
+                continue;
+            }
+            if (c == '[') inClass = true;
+            else if (c == ']') inClass = false;
+            if (c == '.' && !inClass) sb.Append(dot);
+            else sb.Append(c);
+        }
+        return sb.ToString();
+    }
+
     internal static string RewriteEcmaScriptShorthands(string pattern)
     {
         StringBuilder? sb = null;

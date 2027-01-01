@@ -11,6 +11,7 @@ namespace SharpTS.Compilation;
 /// </summary>
 public partial class RuntimeEmitter
 {
+    private MethodBuilder? _unicodeDotMethod;
     private readonly record struct TSRegExpClassInputs(
         EmittedArrayStorageRuntime ArrayStorage,
         EmittedBooleanRuntime Booleans,
@@ -403,6 +404,8 @@ public partial class RuntimeEmitter
                 inputs.TSSyntaxErrorCtor
             )
         );
+
+        _unicodeDotMethod = EmitTSRegExpRewriteUnicodeDot(typeBuilder);
 
         // Constructors (pattern+flags first because pattern-only calls it)
         EmitTSRegExpCtorPatternFlags(
@@ -1706,6 +1709,140 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ret);
     }
 
+    /// <summary>
+    /// Emits <c>static string RewriteUnicodeDot(string pattern, bool dotAll)</c>, the
+    /// compiled mirror of <c>SharpTSRegExp.RewriteUnicodeDot</c>.
+    /// </summary>
+    private MethodBuilder EmitTSRegExpRewriteUnicodeDot(TypeBuilder typeBuilder)
+    {
+        var method = typeBuilder.DefineMethod(
+            "RewriteUnicodeDot", MethodAttributes.Private | MethodAttributes.Static,
+            _types.String, [_types.String, _types.Boolean]);
+        var il = method.GetILGenerator();
+        var getLen = _types.GetProperty(_types.String, "Length")!.GetGetMethod()!;
+        var getChars = _types.GetMethod(_types.String, "get_Chars", [_types.Int32])!;
+        var sbLocal = il.DeclareLocal(_types.StringBuilder);
+        var inClassLocal = il.DeclareLocal(_types.Boolean);
+        var iLocal = il.DeclareLocal(_types.Int32);
+        var cLocal = il.DeclareLocal(_types.Char);
+
+        var loopCond = il.DefineLabel();
+        var loopBody = il.DefineLabel();
+        var notEscape = il.DefineLabel();
+        var notDot = il.DefineLabel();
+        var dotAllLabel = il.DefineLabel();
+        var appended = il.DefineLabel();
+
+        il.Emit(OpCodes.Newobj, _types.GetConstructor(_types.StringBuilder, Type.EmptyTypes)!);
+        il.Emit(OpCodes.Stloc, sbLocal);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Stloc, inClassLocal);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Stloc, iLocal);
+        il.Emit(OpCodes.Br, loopCond);
+
+        il.MarkLabel(loopBody);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldloc, iLocal);
+        il.Emit(OpCodes.Callvirt, getChars);
+        il.Emit(OpCodes.Stloc, cLocal);
+
+        // backslash escape: copy both chars
+        il.Emit(OpCodes.Ldloc, cLocal);
+        il.Emit(OpCodes.Ldc_I4, (int)'\\');
+        il.Emit(OpCodes.Bne_Un, notEscape);
+        il.Emit(OpCodes.Ldloc, iLocal);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Add);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Callvirt, getLen);
+        il.Emit(OpCodes.Bge, notEscape);
+        il.Emit(OpCodes.Ldloc, sbLocal);
+        il.Emit(OpCodes.Ldloc, cLocal);
+        il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.StringBuilder, "Append", [_types.Char])!);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldloc, iLocal);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Add);
+        il.Emit(OpCodes.Callvirt, getChars);
+        il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.StringBuilder, "Append", [_types.Char])!);
+        il.Emit(OpCodes.Pop);
+        il.Emit(OpCodes.Ldloc, iLocal);
+        il.Emit(OpCodes.Ldc_I4_2);
+        il.Emit(OpCodes.Add);
+        il.Emit(OpCodes.Stloc, iLocal);
+        il.Emit(OpCodes.Br, loopCond);
+
+        il.MarkLabel(notEscape);
+        il.Emit(OpCodes.Ldloc, cLocal);
+        il.Emit(OpCodes.Ldc_I4, (int)'[');
+        var notOpen = il.DefineLabel();
+        il.Emit(OpCodes.Bne_Un, notOpen);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Stloc, inClassLocal);
+        il.MarkLabel(notOpen);
+        il.Emit(OpCodes.Ldloc, cLocal);
+        il.Emit(OpCodes.Ldc_I4, (int)']');
+        var notClose = il.DefineLabel();
+        il.Emit(OpCodes.Bne_Un, notClose);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Stloc, inClassLocal);
+        il.MarkLabel(notClose);
+
+        il.Emit(OpCodes.Ldloc, cLocal);
+        il.Emit(OpCodes.Ldc_I4, (int)'.');
+        il.Emit(OpCodes.Bne_Un, notDot);
+        il.Emit(OpCodes.Ldloc, inClassLocal);
+        il.Emit(OpCodes.Brtrue, notDot);
+        il.Emit(OpCodes.Ldloc, sbLocal);
+        il.Emit(OpCodes.Ldstr, @"(?:[\uD800-\uDBFF][\uDC00-\uDFFF]|");
+        il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.StringBuilder, "Append", [_types.String])!);
+        il.Emit(OpCodes.Pop);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Brtrue, dotAllLabel);
+        il.Emit(OpCodes.Ldloc, sbLocal);
+        il.Emit(OpCodes.Ldstr, @"(?:[^\n\r\u2028\u2029\uD800-\uDBFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF]))");
+        il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.StringBuilder, "Append", [_types.String])!);
+        il.Emit(OpCodes.Pop);
+        il.Emit(OpCodes.Br, appended);
+        il.MarkLabel(dotAllLabel);
+        il.Emit(OpCodes.Ldloc, sbLocal);
+        il.Emit(OpCodes.Ldstr, @"(?:[^\uD800-\uDBFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF]))");
+        il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.StringBuilder, "Append", [_types.String])!);
+        il.Emit(OpCodes.Pop);
+        il.MarkLabel(appended);
+        il.Emit(OpCodes.Ldloc, sbLocal);
+        il.Emit(OpCodes.Ldstr, ")");
+        il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.StringBuilder, "Append", [_types.String])!);
+        il.Emit(OpCodes.Pop);
+        il.Emit(OpCodes.Ldloc, iLocal);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Add);
+        il.Emit(OpCodes.Stloc, iLocal);
+        il.Emit(OpCodes.Br, loopCond);
+
+        il.MarkLabel(notDot);
+        il.Emit(OpCodes.Ldloc, sbLocal);
+        il.Emit(OpCodes.Ldloc, cLocal);
+        il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.StringBuilder, "Append", [_types.Char])!);
+        il.Emit(OpCodes.Pop);
+        il.Emit(OpCodes.Ldloc, iLocal);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Add);
+        il.Emit(OpCodes.Stloc, iLocal);
+
+        il.MarkLabel(loopCond);
+        il.Emit(OpCodes.Ldloc, iLocal);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Callvirt, getLen);
+        il.Emit(OpCodes.Blt, loopBody);
+
+        il.Emit(OpCodes.Ldloc, sbLocal);
+        il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.StringBuilder, "ToString", Type.EmptyTypes)!);
+        il.Emit(OpCodes.Ret);
+        return method;
+    }
+
     private void EmitTSRegExpCtorPatternFlags(
         TypeBuilder typeBuilder,
         EmittedRegExpImplementation regExp,
@@ -1868,6 +2005,27 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldc_I4, (int)RegexOptions.Compiled);
         il.Emit(OpCodes.Or);
         il.Emit(OpCodes.Stloc, optionsLocal);
+
+        // Unicode mode: rewrite "." so it consumes a whole surrogate pair,
+        // mirroring SharpTSRegExp.RewriteUnicodeDot in the interpreter.
+        var skipUnicodeDotLabel = il.DefineLabel();
+        var unicodeDotReadyLabel = il.DefineLabel();
+        il.Emit(OpCodes.Ldarg_2);
+        il.Emit(OpCodes.Ldc_I4, (int)'u');
+        il.Emit(OpCodes.Call, _types.GetMethod(_types.String, "Contains", [_types.Char])!);
+        il.Emit(OpCodes.Brtrue, unicodeDotReadyLabel);
+        il.Emit(OpCodes.Ldarg_2);
+        il.Emit(OpCodes.Ldc_I4, (int)'v');
+        il.Emit(OpCodes.Call, _types.GetMethod(_types.String, "Contains", [_types.Char])!);
+        il.Emit(OpCodes.Brfalse, skipUnicodeDotLabel);
+        il.MarkLabel(unicodeDotReadyLabel);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Ldarg_2);
+        il.Emit(OpCodes.Ldc_I4, (int)'s');
+        il.Emit(OpCodes.Call, _types.GetMethod(_types.String, "Contains", [_types.Char])!);
+        il.Emit(OpCodes.Call, _unicodeDotMethod!);
+        il.Emit(OpCodes.Starg, 1);
+        il.MarkLabel(skipUnicodeDotLabel);
 
         // try { _regex = _GetCachedRegex(pattern, options); }
         // Cache lookup keyed by (pattern, options) — see
