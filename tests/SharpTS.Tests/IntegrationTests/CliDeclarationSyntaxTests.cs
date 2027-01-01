@@ -34,7 +34,52 @@ public class CliDeclarationSyntaxTests
             """,
             "const failure: Helpers.Failure = { message: 'x' }; console.log(failure.message === 'x' ? 42 : 0);"
         },
+        {
+            "export declare enum Kind { First = 1 } export interface Source { message: string; }",
+            """
+            import type * as Types from "./ambient";
+            declare namespace Helpers {
+                export { type Types as Inline };
+                export type { Types as List };
+                export { Types as Plain };
+            }
+            const value: [Helpers.Inline.Source, Helpers.List.Source, Helpers.Plain.Source] =
+                [{ message: 'x' }, { message: 'y' }, { message: 'z' }];
+            console.log(value.length === 3 ? 42 : 0);
+            """
+        },
     };
+
+    [Theory]
+    [InlineData("a.d.ts", "z.d.ts")]
+    [InlineData("z.d.ts", "a.d.ts")]
+    public void ReadsAnEnumOfAnotherDeclarationFile(string enumFile, string constFile)
+    {
+        using var dir = CreateProject("", "console.log(42);");
+        string enumModule = enumFile[..1], constModule = constFile[..1];
+        dir.CreateFile(enumFile,
+            $"import {{ other }} from './{constModule}'; export declare enum Kind {{ First = 1 }} export type Other = typeof other;");
+        dir.CreateFile(constFile,
+            $"import {{ Kind }} from './{enumModule}'; export declare const first = Kind.First; export declare const other = 1;");
+
+        var result = CliTestHelper.RunCli("main.ts", dir.Path);
+
+        Assert.Equal((0, "42\n"), (result.ExitCode, result.StandardOutput));
+    }
+
+    [Theory]
+    [InlineData("a.d.ts", "z.d.ts")]
+    [InlineData("z.d.ts", "a.d.ts")]
+    public void ReadsAGlobalEnumOfAnotherDeclarationFile(string enumFile, string constFile)
+    {
+        using var dir = CreateProject("", "console.log(42);");
+        dir.CreateFile(enumFile, "declare enum Kind { First = 1 }");
+        dir.CreateFile(constFile, "declare const first = Kind.First;");
+
+        var result = CliTestHelper.RunCli("main.ts", dir.Path);
+
+        Assert.Equal((0, "42\n"), (result.ExitCode, result.StandardOutput));
+    }
 
     [Theory]
     [MemberData(nameof(Projects))]
@@ -54,7 +99,7 @@ public class CliDeclarationSyntaxTests
             UseShellExecute = false,
             WorkingDirectory = dir.Path
         }, CliTestHelper.DefaultTimeout);
-        Assert.Equal("42\n", CliTestHelper.NormalizeOutput(run.StandardOutput));
+        Assert.Equal((0, "42\n"), (run.ExitCode, CliTestHelper.NormalizeOutput(run.StandardOutput)));
     }
 
     [Theory]
@@ -62,6 +107,8 @@ public class CliDeclarationSyntaxTests
     [InlineData("export const id: number = 1;", "Initializers are not allowed in ambient contexts.")]
     [InlineData("declare const id = 1 + 1;", "must be a string or numeric literal or literal enum reference.")]
     [InlineData("declare const box: { value: number }; declare const id = box.value;",
+        "must be a string or numeric literal or literal enum reference.")]
+    [InlineData("declare const box: any; declare const id = box.value;",
         "must be a string or numeric literal or literal enum reference.")]
     [InlineData("declare module \"ids\" { const id = 1 + 1; }",
         "must be a string or numeric literal or literal enum reference.")]

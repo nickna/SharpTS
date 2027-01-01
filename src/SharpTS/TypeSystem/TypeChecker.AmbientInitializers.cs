@@ -1,3 +1,4 @@
+using SharpTS.Modules;
 using SharpTS.Parsing;
 using SharpTS.TypeSystem.Exceptions;
 
@@ -38,14 +39,32 @@ public partial class TypeChecker
         bool allowed = initializer switch
         {
             Expr.Literal literal => literal.Value is not null,
-            // An object whose type is not known here may still be an enum.
-            Expr.Get or Expr.GetIndex { Index: Expr.Literal } =>
-                _typeMap.Get(initializer) is null or TypeInfo.Enum or TypeInfo.Any,
+            Expr.Get or Expr.GetIndex { Index: Expr.Literal } => _typeMap.Get(initializer) switch
+            {
+                // A declaration file can name an enum of a file that is read after it.
+                null or TypeInfo.Enum => true,
+                TypeInfo.Any => _currentModule is { IsDeclarationFile: true } module && StartsAtImport(module, initializer),
+                _ => false
+            },
             _ => false
         };
         return allowed ? null : new TypeCheckException(
             "A 'const' initializer in an ambient context must be a string or numeric literal or literal enum reference.",
             variable.Name.Line, tsCode: "TS1254");
+    }
+
+    private static bool StartsAtImport(ParsedModule module, Expr reference)
+    {
+        while (reference is Expr.Get or Expr.GetIndex)
+            reference = reference is Expr.Get get ? get.Object : ((Expr.GetIndex)reference).Object;
+        return reference is Expr.Variable { Name.Lexeme: var root } && module.Statements.Any(statement => statement switch
+        {
+            Stmt.Import import => import.DefaultImport?.Lexeme == root || import.NamespaceImport?.Lexeme == root ||
+                (import.NamedImports ?? []).Any(name => (name.LocalName ?? name.Imported).Lexeme == root),
+            Stmt.ImportRequire require => require.AliasName.Lexeme == root,
+            Stmt.ImportAlias alias => alias.AliasName.Lexeme == root,
+            _ => false
+        });
     }
 
     private void DefineAmbientVariable(Stmt.Var variable)

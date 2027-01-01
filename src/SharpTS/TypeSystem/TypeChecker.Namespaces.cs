@@ -206,7 +206,7 @@ public partial class TypeChecker
                 string local = specifier.LocalName.Lexeme;
                 string exported = specifier.ExportedName?.Lexeme ?? local;
                 ExportNamespaceType(namespaceEnv, local, exported, types, typeBindings);
-                if (export.IsTypeOnly || specifier.IsTypeOnly || namespaceEnv.Get(local) is not { } value)
+                if (ExportsOnlyType(namespaceEnv, export, specifier) || namespaceEnv.Get(local) is not { } value)
                     continue;
                 values[exported] = value;
                 if (namespaceEnv.GetLocalValueBinding(local) is { } binding)
@@ -233,6 +233,10 @@ public partial class TypeChecker
                 : valueBindings.ToFrozenDictionary());
         _environment.DefineNamespace(name, nsType);
     }
+
+    /// <summary>A name that was imported with `import type` is exported as a type, also by a plain list.</summary>
+    private static bool ExportsOnlyType(TypeEnvironment scope, Stmt.Export export, Stmt.ExportSpecifier specifier) =>
+        export.IsTypeOnly || specifier.IsTypeOnly || scope.IsTypeOnlyImport(specifier.LocalName.Lexeme);
 
     /// <summary>Adds the type facet, if any, that a namespace's export list gives to a name.</summary>
     private void ExportNamespaceType(
@@ -446,13 +450,15 @@ public partial class TypeChecker
                 }
                 break;
 
-            case Stmt.Export { NamedExports: { } specifiers, FromModulePath: null }:
+            case Stmt.Export { NamedExports: { } specifiers, FromModulePath: null } exportList:
                 // CheckNamespace adds the exported names; here only an unknown one is an error.
                 foreach (var specifier in specifiers)
                 {
                     string local = specifier.LocalName.Lexeme;
-                    if (_environment.Get(local) is not null ||
-                        ExportedTypeScope(_environment, local).GetTypeSymbol(local) is null)
+                    bool needsLookup = _environment.Get(local) is null
+                        ? ExportedTypeScope(_environment, local).GetTypeSymbol(local) is null
+                        : !ExportsOnlyType(_environment, exportList, specifier);
+                    if (needsLookup)
                         LookupVariable(specifier.LocalName);
                 }
                 break;

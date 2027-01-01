@@ -20,6 +20,10 @@ public class AmbientInitializerTests
     [InlineData("declare enum Kind { First = 1, Second = 2 } declare const id = Kind.Second; const same: Kind = id;")]
     [InlineData("declare enum Kind { First = 1, Second = 2 } declare const id = Kind['Second']; const same: Kind = id;")]
     [InlineData("declare namespace Ids { const id = 1; } const same: 1 = Ids.id;")]
+    [InlineData("declare const id = Kind.First; declare enum Kind { First = 1 }")]
+    [InlineData("declare module \"ids\" { const id = Kind.First; enum Kind { First = 1 } }")]
+    [InlineData("declare module \"ids\" { export const id = Kind.First; export enum Kind { First = 1 } }")]
+    [InlineData("declare namespace Ids { const id = Kind.First; enum Kind { First = 1 } }")]
     [InlineData("declare const id = 1; let copy = id; copy = 2;")]
     public void GivesTheConstItsLiteralType(string source) => Assert.Empty(Check(source));
 
@@ -35,6 +39,9 @@ public class AmbientInitializerTests
     [InlineData("declare const id = null;", "TS1254")]
     [InlineData("declare const id = `a${1}`;", "TS1254")]
     [InlineData("declare const box: { value: number }; declare const id = box.value;", "TS1254")]
+    [InlineData("declare const box: any; declare const id = box.value;", "TS1254")]
+    [InlineData("declare const box: any; declare const id = box['value'];", "TS1254")]
+    [InlineData("declare const id = Missing.value;", "TS2304")]
     [InlineData("declare namespace Ids { const id = 1 + 1; }", "TS1254")]
     [InlineData("declare module \"ids\" { const id = 1 + 1; }", "TS1254")]
     public void ReportsWhatTypeScriptDoesNotAllow(string source, string code) =>

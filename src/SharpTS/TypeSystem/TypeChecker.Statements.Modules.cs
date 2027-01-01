@@ -210,6 +210,7 @@ public partial class TypeChecker
         // Ambient members can refer to each other without replacing bindings in
         // the surrounding script. Module checking publishes the export surface.
         using var scope = new EnvironmentScope(this, new TypeEnvironment(_environment));
+        PreRegisterTypeDeclarations(declareModule.Members);
         foreach (var member in declareModule.Members)
         {
             CheckDeclareBlockMember(member);
