@@ -332,7 +332,8 @@ public partial class RuntimeEmitter
         // (a string, `{valueOf(){…}}`, or a negative, fractional or large number), so its
         // value/identity is preserved per ECMA-262 (lastIndex is an ordinary writable data
         // property; ToLength runs at RegExpBuiltinExec read time, not at assignment). null
-        // for the common index, which stays on the typed `_lastIndex` fast path.
+        // for the common index, which stays on the typed `_lastIndex` fast path; an
+        // assigned null is held as DBNull.Value, which no script value is.
         regExp.BoxedLastIndexField = typeBuilder.DefineField("_lastIndexBoxed", _types.Object, FieldAttributes.Public);
 
         // Compile cache: shared static ConcurrentDictionary<string, Regex>
@@ -1991,11 +1992,14 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ret);
     }
 
+    /// <summary>What the boxed slot of <c>lastIndex</c> holds for an assigned null.</summary>
+    private static readonly FieldInfo NullLastIndex = typeof(DBNull).GetField(nameof(DBNull.Value))!;
+
     /// <summary>
     /// Emits the setter of <c>LastIndex</c>, which keeps a value assigned to
     /// <c>lastIndex</c> as it is: in the typed field when it is an index that field holds
-    /// exactly, else boxed for <c>ResolveLastIndex</c>. A null reads back as 0, since a
-    /// null box means that there is none.
+    /// exactly, else boxed for <c>ResolveLastIndex</c>. An assigned null is boxed as
+    /// <c>DBNull.Value</c>, since a null box means that there is none.
     /// </summary>
     private void EmitTSRegExpLastIndexSetter(
         TypeBuilder typeBuilder,
@@ -2015,11 +2019,16 @@ public partial class RuntimeEmitter
         var index = il.DeclareLocal(_types.Int32);
         var number = il.DeclareLocal(_types.Double);
         var boxed = il.DefineLabel();
-        var typed = il.DefineLabel();
+        var notNull = il.DefineLabel();
         var toBits = _types.GetMethod(typeof(BitConverter), "DoubleToInt64Bits", _types.Double);
 
         il.Emit(OpCodes.Ldarg_1);
-        il.Emit(OpCodes.Brfalse, typed);
+        il.Emit(OpCodes.Brtrue, notNull);
+        il.Emit(OpCodes.Ldsfld, NullLastIndex);
+        il.Emit(OpCodes.Starg_S, (byte)1);
+        il.Emit(OpCodes.Br, boxed);
+
+        il.MarkLabel(notNull);
         il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Isinst, _types.Double);
         il.Emit(OpCodes.Brfalse, boxed);
@@ -2040,7 +2049,6 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Call, toBits);
         il.Emit(OpCodes.Bne_Un, boxed);
 
-        il.MarkLabel(typed);
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldloc, index);
         il.Emit(OpCodes.Stfld, lastIndexField);
@@ -2292,6 +2300,11 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldfld, regExp.BoxedLastIndexField);
         il.Emit(OpCodes.Brfalse, doneLabel);
+        // ToLength(null) is 0.
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, regExp.BoxedLastIndexField);
+        il.Emit(OpCodes.Ldsfld, NullLastIndex);
+        il.Emit(OpCodes.Beq, setZeroLabel);
         // d = ToNumber(_lastIndexBoxed)   (invokes valueOf once; ToNumber is
         // forward-declared, so it's available during $RegExp emission)
         il.Emit(OpCodes.Ldarg_0);

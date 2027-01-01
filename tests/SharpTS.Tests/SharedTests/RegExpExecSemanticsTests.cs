@@ -161,6 +161,28 @@ public class RegExpExecSemanticsTests
     }
 
     [Theory, ModeData]
+    public void LastIndex_KeepsNullUntilExecReadsIt(ExecutionMode mode)
+    {
+        var body = """
+            const re: any = /b/g;
+            re.lastIndex = null;
+            console.log(re.lastIndex === null, re.lastIndex, Object.getOwnPropertyDescriptor(re, "lastIndex")!.value);
+            console.log(re.exec("abcb").index, re.lastIndex, re.exec("abcb").index, re.lastIndex);
+            re.lastIndex = null;
+            console.log(re.exec("a"), re.lastIndex);
+            const plain: any = /b/;
+            plain.lastIndex = null;
+            console.log(plain.test("abcb"), plain.lastIndex, "abcb".search(plain), plain.lastIndex);
+            const described: any = /b/g;
+            Object.defineProperty(described, "lastIndex", { value: null });
+            console.log(described.lastIndex, described.exec("abcb").index, described.lastIndex);
+            """;
+        var expected = "true null null\n1 2 3 4\nnull 0\ntrue null 1 null\nnull 1 2\n";
+        Assert.Equal(expected, TestHarness.Run(body, mode));
+        Assert.Equal(expected, TestHarness.Run("\"use strict\";\n" + body, mode));
+    }
+
+    [Theory, ModeData]
     public void Test_CoercesLastIndexOnceAndPreservesItOnSuccessAndFailure(ExecutionMode mode)
     {
         var source = """
