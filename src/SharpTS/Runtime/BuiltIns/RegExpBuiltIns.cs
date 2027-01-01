@@ -889,7 +889,7 @@ public static class RegExpBuiltIns
             return RuntimeValue.FromBoxed(RegExpExec(interp, recv, s));
 
         // 6.a fullUnicode = flags contains "u"
-        bool fullUnicode = flags.Contains('u');
+        bool fullUnicode = flags.Contains('u') || flags.Contains('v');
 
         // 6.b Set(rx, "lastIndex", 0, true).
         if (recv is SharpTSRegExp regex)
@@ -1247,7 +1247,7 @@ public static class RegExpBuiltIns
 
         // Step 5: flags = ToString(? Get(rx, "flags")).
         var flags = ToStr(interp, interp.GetProperty(recv, "flags"));
-        bool fullUnicode = flags.Contains('u');
+        bool fullUnicode = flags.Contains('u') || flags.Contains('v');
 
         // Step 7-8: newFlags = "y" in flags ? flags : flags+"y".
         string newFlags = flags.Contains('y') ? flags : flags + "y";
@@ -1421,7 +1421,7 @@ public static class RegExpBuiltIns
             interp, interp.GetPropertyValue(recv, "lastIndex"));
         interp.SetProperty(matcher, "lastIndex", (double)lastIndex);
 
-        bool fullUnicode = flags.Contains('u');
+        bool fullUnicode = flags.Contains('u') || flags.Contains('v');
 
         // Detect the underlying-regex/global mismatch: if `flags` claims
         // 'g' but the actual SharpTSRegExp's internal [[Global]] bit is

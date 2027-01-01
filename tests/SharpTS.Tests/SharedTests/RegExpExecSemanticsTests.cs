@@ -453,4 +453,28 @@ public class RegExpExecSemanticsTests
             "2,1\n-1\n2:0\nX\n___\n0\n",
             TestHarness.Run(source, mode));
     }
+
+    [Theory, ModeData]
+    public void UnicodeSetsEmptyGlobalMatches_AdvanceByCodePoint(ExecutionMode mode)
+    {
+        var source = """
+            const text = "\uD834\uDF06";
+            console.log([...text.matchAll(/(?:)/gv)].map((m) => m.index).join(","));
+            console.log(text.match(/(?:)/gv)!.length);
+            """;
+        Assert.Equal("0,2\n2\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void UnicodeNamedCaptures_UseTheSameSpanAsNumberedCaptures(ExecutionMode mode)
+    {
+        var source = """
+            const m = /(?<c>.)/u.exec("\uD834\uDF06") as any;
+            console.log(m[1].length + "," + m.groups.c.length + "," + (m.groups.c === m[1]));
+            const mv = /(?<c>.)/v.exec("\uD834\uDF06") as any;
+            console.log(mv[1].length + "," + mv.groups.c.length);
+            """;
+        Assert.Equal("2,2,true\n2,2\n", TestHarness.Run(source, mode));
+    }
+
 }

@@ -767,7 +767,7 @@ public class SharpTSRegExp : ITypeCategorized
     /// Builds a groups object from named capture groups in a match result.
     /// Returns null if there are no named groups.
     /// </summary>
-    private SharpTSObject? BuildGroupsObject(Match match)
+    private SharpTSObject? BuildGroupsObject(Match match, string input, bool unicodeMode)
     {
         Dictionary<string, object?>? groups = null;
         foreach (Group group in match.Groups)
@@ -778,7 +778,7 @@ public class SharpTSRegExp : ITypeCategorized
 
             groups ??= new Dictionary<string, object?>();
             groups[group.Name] = group.Success
-                ? group.Value
+                ? GetCaptureSubstring(input, group.Index, group.Length, unicodeMode)
                 : SharpTSUndefined.Instance;
         }
         return groups != null ? new SharpTSObject(groups) : null;
@@ -1004,7 +1004,7 @@ public class SharpTSRegExp : ITypeCategorized
         var result = new SharpTSArray(elements);
         result.SetNamedProperty("index", (double)match.Index);
         result.SetNamedProperty("input", input);
-        result.SetNamedProperty("groups", BuildGroupsObject(match));
+        result.SetNamedProperty("groups", BuildGroupsObject(match, input, unicodeMode));
         return result;
     }
 

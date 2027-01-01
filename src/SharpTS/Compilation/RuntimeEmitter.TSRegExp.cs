@@ -2685,6 +2685,8 @@ public partial class RuntimeEmitter
         DefineMetadataProperty("groups", () =>
         {
             il.Emit(OpCodes.Ldloc, matchLocal);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Ldloc, unicodeModeLocal);
             il.Emit(OpCodes.Call, regExp.BuildNamedGroups!);
         });
 
@@ -3785,7 +3787,7 @@ public partial class RuntimeEmitter
             "BuildNamedGroups",
             MethodAttributes.Public | MethodAttributes.Static,
             _types.Object,
-            [typeof(Match)]
+            [typeof(Match), _types.String, _types.Boolean]
         );
         regExp.BuildNamedGroups = method;
 
@@ -3858,6 +3860,51 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Callvirt, typeof(Group).GetProperty("Success")!.GetGetMethod()!);
         il.Emit(OpCodes.Brfalse, groupNotSuccessLabel);
 
+        // Same Unicode-aware span as the numbered captures: in unicode mode a
+        // capture that ends on a high surrogate followed by a low surrogate
+        // includes the low surrogate.
+        var endLocal = il.DeclareLocal(_types.Int32);
+        var plainValueLabel = il.DefineLabel();
+        il.Emit(OpCodes.Ldarg_2);
+        il.Emit(OpCodes.Brfalse, plainValueLabel);
+        il.Emit(OpCodes.Ldloc, groupLocal);
+        il.Emit(OpCodes.Callvirt, typeof(Capture).GetProperty("Length")!.GetGetMethod()!);
+        il.Emit(OpCodes.Brfalse, plainValueLabel);
+        // end = group.Index + group.Length
+        il.Emit(OpCodes.Ldloc, groupLocal);
+        il.Emit(OpCodes.Callvirt, typeof(Capture).GetProperty("Index")!.GetGetMethod()!);
+        il.Emit(OpCodes.Ldloc, groupLocal);
+        il.Emit(OpCodes.Callvirt, typeof(Capture).GetProperty("Length")!.GetGetMethod()!);
+        il.Emit(OpCodes.Add);
+        il.Emit(OpCodes.Stloc, endLocal);
+        il.Emit(OpCodes.Ldloc, endLocal);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.String, "get_Length", Type.EmptyTypes)!);
+        il.Emit(OpCodes.Bge, plainValueLabel);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Ldloc, endLocal);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Sub);
+        il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.String, "get_Chars", [_types.Int32])!);
+        il.Emit(OpCodes.Call, typeof(char).GetMethod("IsHighSurrogate", [typeof(char)])!);
+        il.Emit(OpCodes.Brfalse, plainValueLabel);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Ldloc, endLocal);
+        il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.String, "get_Chars", [_types.Int32])!);
+        il.Emit(OpCodes.Call, typeof(char).GetMethod("IsLowSurrogate", [typeof(char)])!);
+        il.Emit(OpCodes.Brfalse, plainValueLabel);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Ldloc, groupLocal);
+        il.Emit(OpCodes.Callvirt, typeof(Capture).GetProperty("Index")!.GetGetMethod()!);
+        il.Emit(OpCodes.Ldloc, endLocal);
+        il.Emit(OpCodes.Ldloc, groupLocal);
+        il.Emit(OpCodes.Callvirt, typeof(Capture).GetProperty("Index")!.GetGetMethod()!);
+        il.Emit(OpCodes.Sub);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Add);
+        il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.String, "Substring", [_types.Int32, _types.Int32])!);
+        il.Emit(OpCodes.Br, afterValueLabel);
+        il.MarkLabel(plainValueLabel);
         il.Emit(OpCodes.Ldloc, groupLocal);
         il.Emit(OpCodes.Callvirt, typeof(Capture).GetProperty("Value")!.GetGetMethod()!);
         il.Emit(OpCodes.Br, afterValueLabel);

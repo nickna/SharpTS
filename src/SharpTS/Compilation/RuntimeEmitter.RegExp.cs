@@ -1672,6 +1672,24 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldloc, matchArrayLocal);
         il.Emit(OpCodes.Ldstr, "groups");
         il.Emit(OpCodes.Ldloc, matchLocal);
+        il.Emit(OpCodes.Ldloc, stringLocal);
+        var namedGroupsNoRegexLabel = il.DefineLabel();
+        var namedGroupsUnicodeReadyLabel = il.DefineLabel();
+        il.Emit(OpCodes.Ldloc, regexpLocal);
+        il.Emit(OpCodes.Brfalse, namedGroupsNoRegexLabel);
+        il.Emit(OpCodes.Ldloc, regexpLocal);
+        il.Emit(OpCodes.Call, regExp.GetFlags);
+        il.Emit(OpCodes.Ldstr, "u");
+        il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.String, "Contains", [_types.String])!);
+        il.Emit(OpCodes.Ldloc, regexpLocal);
+        il.Emit(OpCodes.Call, regExp.GetFlags);
+        il.Emit(OpCodes.Ldstr, "v");
+        il.Emit(OpCodes.Callvirt, _types.GetMethod(_types.String, "Contains", [_types.String])!);
+        il.Emit(OpCodes.Or);
+        il.Emit(OpCodes.Br, namedGroupsUnicodeReadyLabel);
+        il.MarkLabel(namedGroupsNoRegexLabel);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.MarkLabel(namedGroupsUnicodeReadyLabel);
         il.Emit(OpCodes.Call, regExp.BuildNamedGroups);
         il.Emit(OpCodes.Call, inputs.SetProperty);
 
