@@ -178,6 +178,8 @@ public class TypeEnvironment : ScopeChain<TypeInfo, TypeEnvironment>
         _typeAliases[name] = (definition, definitionNode);
     }
 
+    internal bool HasLocalTypeAlias(string name) => _typeAliases.ContainsKey(name);
+
     public (string Definition, TypeNode? DefinitionNode)? GetTypeAlias(string name)
     {
         if (_typeAliases.TryGetValue(name, out var alias))

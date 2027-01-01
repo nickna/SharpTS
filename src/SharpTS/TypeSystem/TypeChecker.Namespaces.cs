@@ -274,9 +274,9 @@ public partial class TypeChecker
             return;
 
         using var exportScope = new EnvironmentScope(this, scope);
-        // ResolveTypeName searches enclosing aliases first. Keep the concrete type from the
-        // selected scope so an outer alias cannot hide a namespace-local declaration.
-        if (scope.GetLocalTypeBinding(local) is { } declared)
+        // A local type alias can share its name with a namespace. Let ResolveTypeName
+        // expand that alias, but keep an enclosing alias from hiding a local declaration.
+        if (scope.GetLocalTypeBinding(local) is { } declared && !scope.HasLocalTypeAlias(local))
             types[exported] = ResolveDeclaredType(declared);
         else if (scope.GetTypeBinding(local) is null && scope.GetNamespace(local) is { } nested)
             types[exported] = nested;
