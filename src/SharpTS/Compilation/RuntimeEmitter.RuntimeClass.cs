@@ -305,7 +305,15 @@ public partial class RuntimeEmitter
             symbolStorageType,
             FieldAttributes.Private | FieldAttributes.Static | FieldAttributes.InitOnly
         );
-        _ = symbolStorageField;
+        // The intrinsic Promise token is a framework Type that outlives collectible
+        // realms. Keep only that token's symbol storage on the runtime type.
+        var promiseSymbolStorageField = _features.UsesPromise
+            ? typeBuilder.DefineField(
+                "_promiseSymbolStorage",
+                symbolDictType,
+                FieldAttributes.Private | FieldAttributes.Static | FieldAttributes.InitOnly
+            )
+            : null;
 
         // Static fields for Object.freeze/seal tracking: ConditionalWeakTable<object, object>
         // Made public so other types (like class constructors) can access for freeze checks
@@ -648,6 +656,9 @@ public partial class RuntimeEmitter
             // Promise.prototype starts empty; populated lazily on first read.
             cctorIL.Emit(OpCodes.Newobj, _types.GetDefaultConstructor(_types.DictionaryStringObject));
             cctorIL.Emit(OpCodes.Stsfld, runtime.RequirePromise().PrototypeField);
+            // Intrinsic Promise token symbol storage is owned by this runtime type.
+            cctorIL.Emit(OpCodes.Newobj, _types.GetDefaultConstructor(symbolDictType));
+            cctorIL.Emit(OpCodes.Stsfld, promiseSymbolStorageField!);
         }
 
         cctorIL.Emit(OpCodes.Newobj, _types.GetDefaultConstructor(classPrototypeCacheType));
@@ -983,7 +994,8 @@ public partial class RuntimeEmitter
         // Symbol-key arm can call IsSymbolMethod / GetSymbolDictMethod
         // (Object.prototype.hasOwnProperty must honor Symbol keys per
         // ECMA-262 §20.1.3.2 step 1's ToPropertyKey).
-        EmitGetSymbolDict(typeBuilder, runtime.Symbols, symbolStorageField, runtime.Promise?.MayHavePromiseFields);
+        EmitGetSymbolDict(typeBuilder, runtime.Symbols, symbolStorageField, promiseSymbolStorageField,
+            runtime.Promise?.MayHavePromiseFields);
         if (promiseSpeciesInitializer is not null)
         {
             var initializer = promiseSpeciesInitializer.GetILGenerator();
