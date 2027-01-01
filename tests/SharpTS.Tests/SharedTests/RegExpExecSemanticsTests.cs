@@ -397,6 +397,44 @@ public class RegExpExecSemanticsTests
     }
 
     [Theory, ModeData]
+    public void UnicodeEmptyMatch_DoesNotAdvanceLastIndexTwice(ExecutionMode mode)
+    {
+        var source = """
+            const run = (flags: string) => {
+                const r = new RegExp("(?:)", flags);
+                r.exec("ab");
+                console.log("last:" + flags + ":" + r.lastIndex);
+                const seq = "ab".matchAll(new RegExp("(?:)", flags));
+                const a = seq.next().value.index;
+                const b = seq.next().value.index;
+                const done = seq.next().done;
+                console.log("all:" + flags + ":" + a + "," + b + "," + done);
+            };
+            run("gu");
+            run("gv");
+            """;
+        Assert.Equal(
+            "last:gu:0\nall:gu:0,1,false\nlast:gv:0\nall:gv:0,1,false\n",
+            TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void UnicodeExec_RescansAfterRejectedSurrogateContinuation(
+        ExecutionMode mode)
+    {
+        var source = """
+            const run = (flags: string) => {
+                const s = "\uD834\uDF06x";
+                const m = new RegExp("\\uDF06|x", flags).exec(s) as any;
+                console.log(flags + ":" + (m === null ? -1 : m.index));
+            };
+            run("u");
+            run("v");
+            """;
+        Assert.Equal("u:2\nv:2\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
     public void UnicodeStringMethods_MatchReplaceSplitOnSupplementaryCharacters(
         ExecutionMode mode)
     {
