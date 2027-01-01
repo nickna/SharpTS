@@ -25,6 +25,12 @@ public class AmbientInitializerTests
     [InlineData("declare module \"ids\" { export const id = Kind.First; export enum Kind { First = 1 } }")]
     [InlineData("declare namespace Ids { const id = Kind.First; enum Kind { First = 1 } }")]
     [InlineData("declare const id = 1; let copy = id; copy = 2;")]
+    [InlineData("declare namespace Ids { enum Kind { First = 1 } } declare const id = Ids.Kind.First; const same: Ids.Kind = id;")]
+    [InlineData("declare const box: { kind: Kind }; declare enum Kind { First = 1 } declare const id = box.kind;")]
+    [InlineData("declare const id = 1; declare module \"ids\" { const id = 'a'; } let copy = id; copy = 2;")]
+    [InlineData("export {}; declare global { const id = Kind.First; enum Kind { First = 1 } } const same: Kind = id;")]
+    [InlineData("export {}; declare global { const id = Ids.Kind.First; namespace Ids { enum Kind { First = 1 } } }")]
+    [InlineData("declare const id = Ids.Kind.First; declare namespace Ids { enum Kind { First = 1 } }")]
     public void GivesTheConstItsLiteralType(string source) => Assert.Empty(Check(source));
 
     [Theory]
@@ -42,6 +48,10 @@ public class AmbientInitializerTests
     [InlineData("declare const box: any; declare const id = box.value;", "TS1254")]
     [InlineData("declare const box: any; declare const id = box['value'];", "TS1254")]
     [InlineData("declare const id = Missing.value;", "TS2304")]
+    [InlineData("declare namespace Ids { enum Kind { First = 1 } } declare const id = Ids.Kind;", "TS1254")]
+    [InlineData("declare const id = 1; declare module \"ids\" { const id = 'a'; } let copy = id; copy = 'b';", "TS2322")]
+    [InlineData("export {}; declare global { const id = Missing.value; }", "TS2304")]
+    [InlineData("export {}; declare global { const id = Kind.First; enum Kind { First = 1 } } const wrong: string = id;", "TS2322")]
     [InlineData("declare namespace Ids { const id = 1 + 1; }", "TS1254")]
     [InlineData("declare module \"ids\" { const id = 1 + 1; }", "TS1254")]
     public void ReportsWhatTypeScriptDoesNotAllow(string source, string code) =>

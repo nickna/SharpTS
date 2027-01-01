@@ -17,7 +17,8 @@ public partial class TypeChecker
     private TypeInfo? ResolveVariableType(Stmt.Var variable)
     {
         TypeInfo? inferred = InfersAmbientConstant(variable) &&
-            variable.AmbientInitializer is Expr.Literal or Expr.Get or Expr.GetIndex { Index: Expr.Literal }
+            variable.AmbientInitializer is Expr.Literal or Expr.Get or Expr.GetIndex { Index: Expr.Literal } &&
+            !StartsAtLaterNamespace(variable.AmbientInitializer)
             ? CheckExpr(variable.AmbientInitializer)
             : null;
         if (AmbientInitializerError(variable) is { } error)
@@ -42,7 +43,7 @@ public partial class TypeChecker
             Expr.Get or Expr.GetIndex { Index: Expr.Literal } => _typeMap.Get(initializer) switch
             {
                 // A declaration file can name an enum of a file that is read after it.
-                null or TypeInfo.Enum => true,
+                null or TypeInfo.Enum { IsScalar: true } => true,
                 TypeInfo.Any => _currentModule is { IsDeclarationFile: true } module && StartsAtImport(module, initializer),
                 _ => false
             },
@@ -53,11 +54,22 @@ public partial class TypeChecker
             variable.Name.Line, tsCode: "TS1254");
     }
 
-    private static bool StartsAtImport(ParsedModule module, Expr reference)
+    private static string? RootName(Expr reference)
     {
         while (reference is Expr.Get or Expr.GetIndex)
             reference = reference is Expr.Get get ? get.Object : ((Expr.GetIndex)reference).Object;
-        return reference is Expr.Variable { Name.Lexeme: var root } && module.Statements.Any(statement => statement switch
+        return (reference as Expr.Variable)?.Name.Lexeme;
+    }
+
+    /// <summary>A namespace has only its name until its own declaration is checked.</summary>
+    private bool StartsAtLaterNamespace(Expr reference) =>
+        RootName(reference) is { } root && _environment.Get(root) is null &&
+        _environment.GetTypeSymbol(root) is not null && _environment.GetTypeBinding(root) is null &&
+        _environment.GetTypeAlias(root) is null && _environment.GetGenericTypeAlias(root) is null;
+
+    private static bool StartsAtImport(ParsedModule module, Expr reference)
+    {
+        return RootName(reference) is { } root && module.Statements.Any(statement => statement switch
         {
             Stmt.Import import => import.DefaultImport?.Lexeme == root || import.NamespaceImport?.Lexeme == root ||
                 (import.NamedImports ?? []).Any(name => (name.LocalName ?? name.Imported).Lexeme == root),
@@ -67,12 +79,34 @@ public partial class TypeChecker
         });
     }
 
+    /// <summary>
+    /// Registers what an ambient const of a global augmentation can name before its declaration. The
+    /// block's interfaces are not registered: they merge with the global ones when they are checked.
+    /// </summary>
+    private void PreRegisterAmbientInitializerRoots(IEnumerable<Stmt> members)
+    {
+        foreach (Stmt member in members)
+        {
+            switch (member is Stmt.Export { Declaration: { } declaration } ? declaration : member)
+            {
+                case Stmt.Enum @enum:
+                    RegisterTypeDeclaration(@enum.Name, mergeWithLocal: true);
+                    PreRegisterEnum(@enum);
+                    break;
+                case Stmt.Namespace @namespace:
+                    RegisterTypeDeclaration(@namespace.Name, mergeWithLocal: true);
+                    break;
+            }
+        }
+    }
+
     private void DefineAmbientVariable(Stmt.Var variable)
     {
         TypeInfo type = ResolveVariableType(variable) ?? TypeInfo.Any.Shared;
+        // Define would hand an enclosing const of the same name, with its widening, to this scope.
+        if (InfersAmbientConstant(variable))
+            RegisterValueDeclaration(variable.Name, mergeWithLocal: true);
         _environment.Define(variable.Name.Lexeme, type);
-        if (!InfersAmbientConstant(variable)) return;
-        RegisterValueDeclaration(variable.Name, mergeWithLocal: true);
         RecordAmbientConstWidening(variable, type);
     }
 

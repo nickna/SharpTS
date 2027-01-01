@@ -285,6 +285,7 @@ public partial class TypeChecker
         {
             using (new EnvironmentScope(this, globalEnvironment))
             {
+                PreRegisterAmbientInitializerRoots(declareGlobal.Members);
                 foreach (var member in declareGlobal.Members)
                 {
                     ThrowIfCancellationRequested();

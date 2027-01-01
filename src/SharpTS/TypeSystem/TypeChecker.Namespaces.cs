@@ -129,6 +129,22 @@ public partial class TypeChecker
             // later block-scoped binding can forward-reference it (#533).
             HoistLexicalDeclarations(ns.Members);
 
+            // An export list can rename a type of this namespace or of a scope around it. The new name
+            // is a member as soon as its type is known, so later members can use it.
+            var exportLists = ns.Members.OfType<Stmt.Export>()
+                .Where(e => e is { NamedExports: not null, FromModulePath: null }).ToArray();
+            var exportedNames = exportLists.SelectMany(e => e.NamedExports!).ToLookup(s => s.LocalName.Lexeme);
+            void ExportTypes(string local)
+            {
+                foreach (var specifier in exportedNames[local])
+                    ExportNamespaceType(namespaceEnv, local, specifier.ExportedName?.Lexeme ?? local, types, typeBindings);
+            }
+            foreach (var specifiers in exportedNames)
+                if (types.ContainsKey(specifiers.Key) || namespaceEnv.GetLocalTypeSymbol(specifiers.Key) is null)
+                    ExportTypes(specifiers.Key);
+            if (exportedNames.Count > 0)
+                _environment.DefineNamespace(name, Snapshot());
+
             // First pass: collect all type declarations (classes, interfaces, enums, nested namespaces)
             foreach (var member in ns.Members)
             {
@@ -142,6 +158,8 @@ public partial class TypeChecker
                 {
                     CollectNamespaceMemberType(member, types, values);
                 }
+                if (DeclaredTypeName(member) is { } declaredType)
+                    ExportTypes(declaredType);
                 CaptureNamespaceBindings(
                     namespaceEnv,
                     types,
@@ -159,22 +177,11 @@ public partial class TypeChecker
                 // classes, interfaces, enums, type aliases) resolve via the own dotted name —
                 // functions/vars enter `values` only in the second pass, so `O.outerFunc()` by the
                 // enclosing namespace's own name is not covered (the bare form works via #665). (#745)
-                _environment.DefineNamespace(name, new TypeInfo.Namespace(
-                    name,
-                    types.ToFrozenDictionary(),
-                    values.ToFrozenDictionary(),
-                    typeBindings.Count == 0
-                        ? null
-                        : typeBindings.ToFrozenDictionary(),
-                    valueBindings.Count == 0
-                        ? null
-                        : valueBindings.ToFrozenDictionary()));
+                _environment.DefineNamespace(name, Snapshot());
             }
 
             // Second pass: fully type-check all members. In recovery mode, check each member
             // independently so one type error doesn't abort the rest of the namespace.
-            var exportLists = ns.Members.OfType<Stmt.Export>()
-                .Where(e => e is { NamedExports: not null, FromModulePath: null }).ToArray();
             foreach (var member in ns.Members)
             {
                 if (_recoveryMode)
@@ -220,8 +227,9 @@ public partial class TypeChecker
             _namespaceDiagnosticPath = previousDiagnosticPath;
         }
 
-        // Create namespace with frozen collections
-        var nsType = new TypeInfo.Namespace(
+        _environment.DefineNamespace(name, Snapshot());
+
+        TypeInfo.Namespace Snapshot() => new(
             name,
             types.ToFrozenDictionary(),
             values.ToFrozenDictionary(),
@@ -231,8 +239,18 @@ public partial class TypeChecker
             valueBindings.Count == 0
                 ? null
                 : valueBindings.ToFrozenDictionary());
-        _environment.DefineNamespace(name, nsType);
     }
+
+    private static string? DeclaredTypeName(Stmt member) => member switch
+    {
+        Stmt.Export { Declaration: { } declaration } => DeclaredTypeName(declaration),
+        Stmt.Namespace nested => nested.Name.Lexeme,
+        Stmt.Class @class => @class.Name.Lexeme,
+        Stmt.Interface @interface => @interface.Name.Lexeme,
+        Stmt.Enum @enum => @enum.Name.Lexeme,
+        Stmt.TypeAlias alias => alias.Name.Lexeme,
+        _ => null
+    };
 
     /// <summary>A name that was imported with `import type` is exported as a type, also by a plain list.</summary>
     private static bool ExportsOnlyType(TypeEnvironment scope, Stmt.Export export, Stmt.ExportSpecifier specifier) =>
