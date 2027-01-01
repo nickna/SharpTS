@@ -2294,7 +2294,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Call, typeof(Math).GetMethod("Min", [_types.Int32, _types.Int32])!);
         il.Emit(OpCodes.Stloc, startIndexLocal);
 
-        // var match = FindLeftmostMatch(..., rescan: false)
+        // var match = FindLeftmostMatch(..., rescan: !sticky)
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldfld, regExp.RegexField);
         il.Emit(OpCodes.Ldloc, inputLocal);
@@ -2302,7 +2302,11 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldfld, inputs.FlagsField);
         il.Emit(OpCodes.Call, inputs.UnicodeHelpers.FlagsHaveUnicodeMode);
+        // Global non-sticky searches keep scanning past rejected low-surrogate starts.
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, inputs.StickyField);
         il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Ceq);
         il.Emit(OpCodes.Call, inputs.UnicodeHelpers.FindLeftmostMatch);
         il.Emit(OpCodes.Stloc, matchLocal);
 
@@ -2616,7 +2620,7 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Call, typeof(Math).GetMethod("Min", [_types.Int32, _types.Int32])!);
         il.Emit(OpCodes.Stloc, startIndexLocal);
 
-        // match = FindLeftmostMatch(..., rescan: false)
+        // match = FindLeftmostMatch(..., rescan: !sticky)
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldfld, regExp.RegexField);
         il.Emit(OpCodes.Ldarg_1);
@@ -2624,7 +2628,11 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldfld, inputs.FlagsField);
         il.Emit(OpCodes.Call, inputs.UnicodeHelpers.FlagsHaveUnicodeMode);
+        // Global non-sticky searches keep scanning past rejected low-surrogate starts.
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, inputs.StickyField);
         il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Ceq);
         il.Emit(OpCodes.Call, inputs.UnicodeHelpers.FindLeftmostMatch);
         il.Emit(OpCodes.Stloc, matchLocal);
 

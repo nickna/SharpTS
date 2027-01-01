@@ -491,4 +491,15 @@ public class RegExpExecSemanticsTests
         Assert.Equal("true\n0:3\n0:3\ntrue\n", TestHarness.Run(source, mode));
     }
 
+    [Theory, ModeData]
+    public void UnicodeGlobalNonStickyExec_RescansPastRejectedLowSurrogateStarts(ExecutionMode mode)
+    {
+        var source = """
+            const re = new RegExp("\\uDF06|x", "gu");
+            const m = re.exec("\uD834\uDF06x") as any;
+            console.log(m === null ? "null" : m.index + ":" + m[0]);
+            """;
+        Assert.Equal("2:x\n", TestHarness.Run(source, mode));
+    }
+
 }

@@ -840,7 +840,7 @@ public class SharpTSRegExp : ITypeCategorized
 
             int startIndex = Math.Min(LastIndex, input.Length);
             if (!TryFindLeftmostMatch(
-                    _regex, input, startIndex, HasUnicodeFlag, rescanRejected: false, out var match))
+                    _regex, input, startIndex, HasUnicodeFlag, rescanRejected: !sticky, out var match))
             {
                 LastIndex = 0;
                 return false;
@@ -895,7 +895,7 @@ public class SharpTSRegExp : ITypeCategorized
         }
 
         if (!TryFindLeftmostMatch(
-                _regex, input, startIndex, HasUnicodeFlag, rescanRejected: !useLastIndex, out match))
+                _regex, input, startIndex, HasUnicodeFlag, rescanRejected: !sticky, out match))
         {
             if (useLastIndex) LastIndex = 0;
             return null;

@@ -643,7 +643,7 @@ public static class RegExpBuiltIns
                 input,
                 startIndex,
                 regex.HasUnicodeFlag,
-                rescanRejected: !useLastIndex,
+                rescanRejected: !regex.Sticky,
                 out var match))
         {
             if (useLastIndex) SetLastIndexOrThrow(interp, regex, 0);
