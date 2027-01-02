@@ -128,11 +128,10 @@ public partial class TypeChecker
         if (_environment.GetTypeAlias(typeName) is { } aliasEntry)
         {
             // Check cache first - reusing the same TypeInfo object enables identity-based caching.
-            // Keyed by name AND definition STRING: two same-named aliases in different scopes (e.g.
-            // namespace-local `type T = …` redeclarations) must not share an expansion — the
-            // name alone served one namespace's T for another's. The string key also stays stable
-            // across the node-first expansion below (nodes have no canonical rendering).
-            string aliasCacheKey = $"{typeName}={aliasEntry.Definition}";
+            // Keyed by name AND declaration: two same-named aliases in different scopes or files
+            // must not share an expansion, even where both are written alike. The names in
+            // `type T = Local` can mean something else in each.
+            string aliasCacheKey = TypeAliasCacheKey(typeName, aliasEntry);
             _expandedTypeAliasCache ??= new Dictionary<string, TypeInfo>(StringComparer.Ordinal);
             if (_expandedTypeAliasCache.TryGetValue(aliasCacheKey, out var cached))
             {
@@ -163,6 +162,7 @@ public partial class TypeChecker
                 // Node-first: resolve the stored definition node; the definition string is the
                 // fallback for any construct the node path can't yet resolve.
                 long editorProofVersion = _editorUnprovenTypeVersion;
+                long pendingImportTypes = _pendingImportTypes;
                 var expanded = aliasEntry.DefinitionNode is { } definitionNode
                     ? ResolveEditorAliasDefinition(definitionNode) ?? ToTypeInfo(aliasEntry.Definition)
                     : ToTypeInfo(aliasEntry.Definition);
@@ -177,8 +177,9 @@ public partial class TypeChecker
                 expanded = DeferredTypeAliasPresentation.RetainSourceAlias(expanded, typeName,
                     (object?)aliasEntry.DefinitionNode ?? aliasEntry.Definition);
 
-                // Cache the expanded type for future use
-                _expandedTypeAliasCache[aliasCacheKey] = expanded;
+                // Cache the expanded type for future use, unless a part of it is not known yet
+                if (pendingImportTypes == _pendingImportTypes)
+                    _expandedTypeAliasCache[aliasCacheKey] = expanded;
                 if (EditorFacts.IsEnabled)
                     (_editorAliasResolutionProof ??= new(StringComparer.Ordinal))[aliasCacheKey] = editorProofVersion == _editorUnprovenTypeVersion;
                 EditorFacts.RecordResolvedAliasDefinition(aliasEntry.DefinitionNode, expanded,
@@ -316,6 +317,7 @@ public partial class TypeChecker
     private TypeInfo ResolveDeclaredType(TypeInfo declaredType)
     {
         EnsureForwardClassTypeSignature(declaredType);
+        NoteUnfinishedInterface(declaredType);
         return declaredType switch
         {
             TypeInfo.MutableClass loadedMutableClass => new TypeInfo.Instance(loadedMutableClass),

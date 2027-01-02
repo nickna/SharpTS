@@ -95,6 +95,17 @@ public sealed record InferTypeNode(
 /// string path uses, so there is no behavioral difference beyond skipping the top-level scan.</summary>
 public sealed record TypeQueryNode(string EntityPath, int Line) : TypeNode(Line);
 
+/// <summary>A type of another module: <c>import("./types").Options</c>, <c>import("./box").Box&lt;T&gt;</c>.
+/// <see cref="ContainingPath"/> is the file it was written in, since an alias can be resolved from
+/// another file and the specifier is relative to its own.</summary>
+public sealed record ImportTypeNode(
+    string Specifier,
+    string? Qualifier,
+    List<TypeNode>? TypeArguments,
+    int Line,
+    string? ContainingPath = null,
+    IReadOnlyDictionary<string, string>? ImportAttributes = null) : TypeNode(Line);
+
 /// <summary>A parameter inside a function or constructor type: <c>x: T</c>, <c>x?: T</c>,
 /// <c>...rest: T[]</c>. A bare name (<c>(x) =&gt; R</c>) gets an explicit <c>any</c> type node —
 /// the name is a label only, never resolved. Not itself a type.</summary>

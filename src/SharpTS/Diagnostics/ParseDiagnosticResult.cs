@@ -20,6 +20,9 @@ public record ParseDiagnosticResult(
 {
     internal Token? FirstDynamicSourceImport { get; init; }
 
+    /// <summary>The <c>import("./types")</c> types of the file, whose modules are loaded for their types.</summary>
+    internal IReadOnlyList<ImportTypeNode> TypeImports { get; init; } = [];
+
     /// <summary>Gets whether parsing succeeded without errors.</summary>
     public bool IsSuccess => DiagnosticResults.IsSuccess(Diagnostics);
 

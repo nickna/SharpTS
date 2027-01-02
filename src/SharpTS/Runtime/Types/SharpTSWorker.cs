@@ -743,6 +743,15 @@ public class SharpTSWorker : SharpTSEventEmitter, IDisposable
             throw new Exception($"Worker script parse error: {parseResult.Diagnostics.FirstOrDefault()?.Message ?? "Unknown error"}");
         }
 
+        // The modules that its import types name are loaded for the check alone.
+        if (parseResult.TypeImports.Count > 0)
+        {
+            var (entryModule, _, types) = CheckWorkerModules(interpreter, absolutePath);
+            entryModule.EnsureRuntimeImportsSupported();
+            interpreter.Interpret(entryModule.Statements, types);
+            return;
+        }
+
         var module = new ParsedModule(absolutePath, parseResult.Statements, parseResult.FirstDynamicSourceImport)
         {
             Document = document
@@ -773,6 +782,26 @@ public class SharpTSWorker : SharpTSEventEmitter, IDisposable
     /// </summary>
     private static void RunWorkerModule(Interpreter interpreter, string absolutePath)
     {
+        var (entryModule, resolver, typeMap) = CheckWorkerModules(interpreter, absolutePath);
+
+        // A module that is loaded for its types alone does not run.
+        var runtimeModules = resolver.GetWorkerModulesInOrder(entryModule);
+
+        // Variable resolution for O(1) lookups (built-in modules have no user statements).
+        var varResolver = new VariableResolver(interpreter);
+        foreach (var module in runtimeModules)
+        {
+            if (!module.IsBuiltIn)
+                varResolver.Resolve(module.Statements);
+        }
+
+        interpreter.InterpretModules(runtimeModules, resolver, typeMap);
+    }
+
+    /// <summary>Loads and type-checks a worker script with every module that it names.</summary>
+    private static (ParsedModule Entry, ModuleResolver Resolver, TypeMap Types) CheckWorkerModules(
+        Interpreter interpreter, string absolutePath)
+    {
         var resolver = new ModuleResolver(absolutePath);
         var entryModule = resolver.LoadModule(absolutePath);
         var allModules = resolver.GetModulesInOrder(entryModule);
@@ -793,15 +822,7 @@ public class SharpTSWorker : SharpTSEventEmitter, IDisposable
             throw new Exception($"Worker script type error: {firstError}");
         }
 
-        // Variable resolution for O(1) lookups (built-in modules have no user statements).
-        var varResolver = new VariableResolver(interpreter);
-        foreach (var module in allModules)
-        {
-            if (!module.IsBuiltIn)
-                varResolver.Resolve(module.Statements);
-        }
-
-        interpreter.InterpretModules(allModules, resolver, typeMap);
+        return (entryModule, resolver, typeMap);
     }
 
     private void RequestDebuggerShutdown(Interpreter interpreter)

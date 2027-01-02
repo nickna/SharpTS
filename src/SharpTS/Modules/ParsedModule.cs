@@ -262,6 +262,12 @@ public class ParsedModule
     public List<ParsedModule> ReferencedScripts { get; set; } = [];
 
     /// <summary>
+    /// The executable files among <see cref="ReferencedScripts"/> that a triple-slash path reference
+    /// names. A worker runs them. It does not run a module that is loaded for its types alone.
+    /// </summary>
+    public List<ParsedModule> PathReferencedScripts { get; } = [];
+
+    /// <summary>
     /// Module augmentations declared in this file (declare module 'path' { ... }).
     /// Key: the module path, or a canonical key for patterns and attributed declarations.
     /// Value: list of member statements from the augmentation block.

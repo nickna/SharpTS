@@ -2464,6 +2464,9 @@ public partial class TypeChecker
             case NamedTypeNode { TypeArguments: { } args }:
                 foreach (var a in args) yield return a;
                 break;
+            case ImportTypeNode { TypeArguments: { } importArgs }:
+                foreach (var a in importArgs) yield return a;
+                break;
             case ReadonlyTypeNode r:
                 yield return r.Inner;
                 break;

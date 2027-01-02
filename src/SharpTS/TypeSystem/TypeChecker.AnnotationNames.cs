@@ -67,7 +67,7 @@ public partial class TypeChecker
             return null;
         }
         foreach (var child in TypeNodeChildren(node))
-            if (FindUnknownTypeArgument(child, bound, insideArgument) is { } unknown)
+            if (FindUnknownTypeArgument(child, bound, insideArgument || node is ImportTypeNode) is { } unknown)
                 return unknown;
         return null;
     }

@@ -66,6 +66,9 @@ public partial class TypeChecker
                 return resolved;
             }
 
+            case ImportTypeNode import:
+                return ResolveImportType(import);
+
             case LiteralTypeNode lit:
                 return lit.Value switch
                 {

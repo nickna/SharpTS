@@ -125,6 +125,11 @@ public partial class TypeChecker
     {
         expected = RefreshForwardClassConstructor(expected);
         actual = RefreshForwardClassConstructor(actual);
+        if (_unfinishedInterfaceTypes.Count != 0)
+        {
+            expected = RefreshCompletedInterfaceBinding(expected);
+            actual = RefreshCompletedInterfaceBinding(actual);
+        }
         // Under strictFunctionTypes the verdict for a function-typed pair depends on whether the
         // comparison happens inside a method member (bivariant) or not (strict) — the same pair
         // can legitimately differ between the two contexts, so bivariant-context results must not
@@ -348,6 +353,7 @@ public partial class TypeChecker
         // encounters nested references to the same alias
         _typeAliasExpansionStack ??= new HashSet<string>(StringComparer.Ordinal);
         bool addedToStack = _typeAliasExpansionStack.Add(rta.AliasName);
+        long pendingImportTypes = _pendingImportTypes;
 
         try
         {
@@ -379,7 +385,8 @@ public partial class TypeChecker
             }
 
             // Cache the expanded type
-            if (cacheExpansion) _expandedTypeAliasCache[cacheKey] = expanded;
+            if (cacheExpansion && pendingImportTypes == _pendingImportTypes)
+                _expandedTypeAliasCache[cacheKey] = expanded;
             return expanded;
         }
         finally

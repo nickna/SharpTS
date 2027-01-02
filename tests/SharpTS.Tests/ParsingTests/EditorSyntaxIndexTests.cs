@@ -158,7 +158,7 @@ public sealed class EditorSyntaxIndexTests
     {
         Type[] supported =
         [
-            typeof(NamedTypeNode), typeof(LiteralTypeNode), typeof(UniqueSymbolTypeNode), typeof(ReadonlyTypeNode),
+            typeof(NamedTypeNode), typeof(ImportTypeNode), typeof(LiteralTypeNode), typeof(UniqueSymbolTypeNode), typeof(ReadonlyTypeNode),
             typeof(TypePredicateNode), typeof(AssertsNonNullTypeNode), typeof(ArrayTypeNode), typeof(UnionTypeNode),
             typeof(IntersectionTypeNode), typeof(KeyofTypeNode), typeof(IndexedAccessTypeNode), typeof(ConditionalTypeNode),
             typeof(InferTypeNode), typeof(TypeQueryNode), typeof(FunctionTypeNode), typeof(ConstructorTypeNode),

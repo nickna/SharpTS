@@ -1936,10 +1936,41 @@ public partial class TypeChecker
             foreach (string name in BuiltInNames.TypedArrayNames)
                 if (scriptEnv.GetValueBinding(name) is { } typedArrayBinding)
                     _defaultLibraryTypedArrayBindings[name] = typedArrayBinding;
+            List<ParsedModule> unfinishedGlobals = [];
+            HashSet<ParsedModule> unfinishedModules = [];
+            _importTypesAreReadAgain = true;
             foreach (var module in modules.Where(module => !module.IsDefaultLibrary && module.IsScript))
+            {
+                long pendingImportTypes = _pendingImportTypes;
                 PrepareModule(module);
+                if (module.IsDeclarationFile && pendingImportTypes != _pendingImportTypes)
+                    unfinishedGlobals.Add(module);
+            }
+            _importTypesAreReadAgain = false;
             foreach (var module in modules.Where(module => !module.IsDefaultLibrary && !module.IsScript))
+            {
+                long pendingImportTypes = _pendingImportTypes;
                 PrepareModule(module);
+                if (module.IsDeclarationFile && pendingImportTypes != _pendingImportTypes)
+                    unfinishedModules.Add(module);
+            }
+
+            // A global declaration file is not checked again below, and the modules that its
+            // import types name were not read yet when its turn came.
+            _checkedVarRedeclarationSymbols.Clear();
+            foreach (var module in unfinishedGlobals)
+                PrepareModule(module);
+
+            // So are the declaration modules that read one of these globals before it was finished,
+            // and those that took a type from such a module.
+            foreach (var module in modules.Where(module =>
+                         module is { IsDefaultLibrary: false, IsScript: false, IsDeclarationFile: true }))
+            {
+                if (!unfinishedModules.Contains(module) && !module.Dependencies.Any(unfinishedModules.Contains))
+                    continue;
+                unfinishedModules.Add(module);
+                PrepareModule(module);
+            }
         }
         finally
         {
@@ -3283,7 +3314,12 @@ public partial class TypeChecker
     /// <summary>
     /// Gets the name of a declaration (function, class, variable, etc.)
     /// </summary>
-    private string GetDeclarationName(Stmt decl)
+    private string GetDeclarationName(Stmt decl) =>
+        FindDeclarationName(decl)
+            // SharpTS-only: internal invariant
+            ?? throw new TypeCheckException($" Cannot get name of declaration type {decl.GetType().Name}");
+
+    private static string? FindDeclarationName(Stmt decl)
     {
         return decl switch
         {
@@ -3296,8 +3332,7 @@ public partial class TypeChecker
             Stmt.TypeAlias t => t.Name.Lexeme,
             Stmt.Enum e => e.Name.Lexeme,
             Stmt.Namespace n => n.Name.Lexeme,
-            // SharpTS-only: internal invariant
-            _ => throw new TypeCheckException($" Cannot get name of declaration type {decl.GetType().Name}")
+            _ => null
         };
     }
 

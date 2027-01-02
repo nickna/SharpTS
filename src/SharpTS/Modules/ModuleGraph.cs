@@ -81,7 +81,8 @@ internal sealed class ModuleGraph(
             return result;
 
         var dynamicModules = new List<ParsedModule>();
-        var dynamicPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var runtimePaths = _runtimeModules.Select(module => module.Path)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var processed = new HashSet<(string Specifier, string ImportingModulePath)>();
 
         while (result.IsSuccess)
@@ -94,8 +95,8 @@ internal sealed class ModuleGraph(
 
             List<ParsedModule> LoadPending() => pending
                 .SelectMany(reference => resolver.LoadDynamicImportModules(
-                    [reference.Specifier], reference.ImportingModulePath, decoratorMode))
-                .Where(module => dynamicPaths.Add(module.Path))
+                    [reference.Specifier], reference.ImportingModulePath, decoratorMode, runtimePaths))
+                .Where(module => runtimePaths.Add(module.Path))
                 .ToList();
 
             var discovered = timings is null

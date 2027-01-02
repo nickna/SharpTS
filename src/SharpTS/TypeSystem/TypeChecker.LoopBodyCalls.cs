@@ -151,7 +151,7 @@ public partial class TypeChecker
                 if (existing is TypeInfo.Class or TypeInfo.MutableClass) return new TypeInfo.Instance(existing);
                 if (existing is not null) return existing;
                 if (scope.Environment.GetTypeAlias(named.Name) is { } alias &&
-                    _expandedTypeAliasCache?.GetValueOrDefault($"{named.Name}={alias.Definition}") is { } cached) return cached;
+                    _expandedTypeAliasCache?.GetValueOrDefault(TypeAliasCacheKey(named.Name, alias)) is { } cached) return cached;
                 return named.Name switch
                 {
                     "string" => TypeInfo.String.Shared, "number" => TypeInfo.Primitive.Number,
