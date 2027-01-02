@@ -113,7 +113,7 @@ internal static class CompiledWorkerCompilationService
             var entryModule = resolver.LoadModule(absolutePath);
             var modules = resolver.GetModulesInOrder(entryModule);
             var prepared = new PreparedCompilation(
-                modules, resolver.GetRuntimeModulesInOrder(entryModule), resolver, ComputeFingerprint(modules));
+                modules, resolver.GetWorkerModulesInOrder(entryModule), resolver, ComputeFingerprint(modules));
             PreparedCache[absolutePath] = prepared;
             return prepared;
         }

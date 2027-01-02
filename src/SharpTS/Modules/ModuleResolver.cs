@@ -1083,6 +1083,8 @@ public class ModuleResolver
 
                     module.PathReferences.Add(pathRef);
                     AddTypeDependency(module, refModule, referenceOnly: !refModule.IsDeclarationFile);
+                    if (!refModule.IsDeclarationFile)
+                        module.PathReferencedScripts.Add(refModule);
                 }
             }
 
@@ -1562,8 +1564,16 @@ public class ModuleResolver
     public List<ParsedModule> GetRuntimeModulesInOrder(ParsedModule entryPoint)
         => GetRuntimeModulesInOrder([entryPoint]);
 
+    /// <summary>
+    /// Returns the modules that a worker runs: those of <see cref="GetRuntimeModulesInOrder(ParsedModule)"/>
+    /// and the scripts that triple-slash path references name.
+    /// </summary>
+    public List<ParsedModule> GetWorkerModulesInOrder(ParsedModule entryPoint)
+        => GetRuntimeModulesInOrder([entryPoint], includePathReferences: true);
+
     /// <summary>Returns the union of executable root graphs in dependency order.</summary>
-    public List<ParsedModule> GetRuntimeModulesInOrder(IEnumerable<ParsedModule> entryPoints)
+    public List<ParsedModule> GetRuntimeModulesInOrder(
+        IEnumerable<ParsedModule> entryPoints, bool includePathReferences = false)
     {
         ThrowIfCancellationRequested();
         List<ParsedModule> result = [];
@@ -1575,6 +1585,11 @@ public class ModuleResolver
             if (!visited.Add(module.Path))
                 return;
 
+            if (includePathReferences)
+            {
+                foreach (var script in module.PathReferencedScripts)
+                    Visit(script);
+            }
             foreach (var dependency in module.Dependencies.Where(
                          dependency => !dependency.IsDeclarationFile))
                 Visit(dependency);

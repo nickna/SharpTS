@@ -794,7 +794,7 @@ public class SharpTSWorker : SharpTSEventEmitter, IDisposable
         }
 
         // A module that is loaded for its types alone does not run.
-        var runtimeModules = resolver.GetRuntimeModulesInOrder(entryModule);
+        var runtimeModules = resolver.GetWorkerModulesInOrder(entryModule);
 
         // Variable resolution for O(1) lookups (built-in modules have no user statements).
         var varResolver = new VariableResolver(interpreter);

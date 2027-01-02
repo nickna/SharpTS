@@ -28,6 +28,7 @@ public class CliImportTypeTests
         ["ambient.d.ts"] = """
             export declare const utils: { calc: (opt?: import('./types').Options) => string; };
             export declare function takeHolder(holder: GlobalHolder): void;
+            export declare const held: GlobalHolder['options'];
             """,
         ["global.d.ts"] = """
             interface EarlyOuter { holder: GlobalHolder; }
@@ -41,6 +42,7 @@ public class CliImportTypeTests
             declare const globalUtils: { calc: (opt?: import('./types').Options) => string; };
             declare function globalCalc(opt: import('./types').Options): string;
             """,
+        ["relay.d.ts"] = "import { held } from './ambient'; export declare const relayed: typeof held;",
         ["holder.d.ts"] = "interface AliasHolder { options: GlobalOptions; }",
         ["assigned.d.ts"] = "declare class Assigned { a: number; } export = Assigned;",
         ["merged.d.ts"] = """
@@ -110,6 +112,8 @@ public class CliImportTypeTests
     [InlineData("const value: GlobalDerived = { options: { color: 1 }, count: 1, size: 1 };", "not assignable")]
     [InlineData("const value: GlobalBoxes = { box: { value: 1, options: { color: 1 } } };", "not assignable")]
     [InlineData("import { takeHolder } from './ambient'; takeHolder({ options: { color: 1 }, count: 1 });", "Argument 1 expected type")]
+    [InlineData("import type { held } from './ambient'; const value: typeof held = { color: 1 };", "not assignable")]
+    [InlineData("import type { relayed } from './relay'; const value: typeof relayed = { color: 1 };", "not assignable")]
     [InlineData("const value: import('./missing').Options = 1;", "Cannot find module './missing'")]
     [InlineData("const value: import('./types') = 1;", "does not refer to a type")]
     public void ChecksAnImportType(string source, string message)
@@ -146,6 +150,18 @@ public class CliImportTypeTests
                 ["worker.ts"] = "import { parentPort } from 'worker_threads'; " +
                     "const value: import('./tool').Options = { color: 'x' }; parentPort!.postMessage(value.color);",
                 ["tool.ts"] = "console.log('tool ran'); export interface Options { color: string; }",
+            });
+
+    [Fact]
+    public void AWorkerRunsAScriptThatItReferences() =>
+        AssertPrints("helper ran\ndone\n",
+            "import { Worker } from 'worker_threads'; const worker = new Worker(__dirname + '/worker.ts'); " +
+            "worker.on('message', (value: string) => console.log(value));",
+            new()
+            {
+                ["worker.ts"] = "/// <reference path=\"./helper.ts\" />\n" +
+                    "import { parentPort } from 'worker_threads'; parentPort!.postMessage('done');",
+                ["helper.ts"] = "console.log('helper ran');",
             });
 
     [Theory]

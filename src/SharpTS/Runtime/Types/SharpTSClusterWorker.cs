@@ -291,7 +291,7 @@ public class SharpTSClusterWorker : SharpTSEventEmitter, IDisposable
         try
         {
             // A module that is loaded for its types alone does not run.
-            interpreter.InterpretModules(resolver.GetRuntimeModulesInOrder(entryModule), resolver, typeMap);
+            interpreter.InterpretModules(resolver.GetWorkerModulesInOrder(entryModule), resolver, typeMap);
         }
         finally
         {
