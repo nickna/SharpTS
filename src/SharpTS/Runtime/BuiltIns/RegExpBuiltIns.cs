@@ -613,6 +613,8 @@ public static class RegExpBuiltIns
             return true;
         if (SharpTSRegExp.IsUnicodeContinuationIndex(input, match.Index))
             return false;
+        if (SharpTSRegExp.EndsInsideSurrogatePair(input, match.Index, match.Length))
+            return false;
         matchEnd = match.Length == 0
             ? match.Index + match.Length
             : SharpTSRegExp.GetUnicodeMatchEnd(input, match.Index, match.Length);

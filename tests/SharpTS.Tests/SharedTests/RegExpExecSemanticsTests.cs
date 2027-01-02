@@ -516,4 +516,23 @@ public class RegExpExecSemanticsTests
         Assert.Equal("true\ntrue\nfalse\nfalse\nfalse\nfalse\n", TestHarness.Run(source, mode));
     }
 
+    [Theory, ModeData]
+    public void UnicodeNegatedClasses_ConsumeWholeSurrogatePairs(ExecutionMode mode)
+    {
+        var source = """
+            const P = "\uD834\uDF06";
+            const show = (m: any) => console.log(m === null ? "null" : m.index + ":" + m[0].length);
+            for (const f of ["u", "v"]) {
+                show(new RegExp("[^z]$", f).exec("a" + P));
+                show(new RegExp("[^z]x", f).exec(P + "x"));
+                show(new RegExp("\\D$", f).exec("a" + P));
+                show(new RegExp("\\W$", f).exec("a" + P));
+                show(new RegExp("\\S$", f).exec("a" + P));
+                show(new RegExp("[^z]", f + "i").exec("z"));
+            }
+            """;
+        var expected = string.Concat(Enumerable.Repeat("1:2\n0:3\n1:2\n1:2\n1:2\nnull\n", 2));
+        Assert.Equal(expected, TestHarness.Run(source, mode));
+    }
+
 }
