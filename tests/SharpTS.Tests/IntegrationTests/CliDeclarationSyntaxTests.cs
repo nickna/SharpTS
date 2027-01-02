@@ -15,6 +15,16 @@ public class CliDeclarationSyntaxTests
     {
         { "declare const endRuleId = -1;", "console.log(42);" },
         {
+            "export declare class Source { static value: number; } export declare const x: 1;",
+            """
+            import type { Source, x } from "./ambient";
+            declare namespace H { export type { Source as Only, x as y }; }
+            const a: typeof H.Only.value = 41;
+            const b: typeof H.y = 1;
+            console.log(a + b);
+            """
+        },
+        {
             """
             export {};
             declare global {
@@ -132,6 +142,8 @@ public class CliDeclarationSyntaxTests
     [Theory]
     [InlineData("export {}; declare global { const limit = 10; }", "const wrong: string = limit;")]
     [InlineData("declare const first = 1, second = 2;", "const wrong: string = second;")]
+    [InlineData("export declare const x: 1;",
+        "import type { x } from './ambient'; declare namespace H { export type { x as y }; } const wrong: typeof H.y = 2;")]
     [InlineData("declare module \"ids\" { const first = 1, second = 2; }",
         "import type { second } from \"ids\"; const wrong: typeof second = 'x';")]
     [InlineData("""
@@ -148,6 +160,19 @@ public class CliDeclarationSyntaxTests
         Assert.Equal(1, result.ExitCode);
         Assert.Contains("main.ts", result.StandardOutput);
         Assert.Contains("not assignable", result.StandardOutput);
+    }
+
+    [Fact]
+    public void AReopenedNamespaceDoesNotGiveAPrivateInterfaceAnEarlierValue()
+    {
+        using var dir = CreateProject("", """
+            declare namespace H { export const x: 1; }
+            declare namespace H { interface x {} export type { x as y }; }
+            const value: typeof H.y = 1;
+            """);
+        var result = CliTestHelper.RunCli("--noEmit main.ts", dir.Path);
+        Assert.Equal(1, result.ExitCode);
+        Assert.Contains("Cannot access 'y'", result.StandardOutput);
     }
 
     private static TempTestDirectory CreateProject(string ambient, string main)

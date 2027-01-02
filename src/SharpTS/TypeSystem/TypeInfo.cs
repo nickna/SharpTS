@@ -790,6 +790,20 @@ public abstract record TypeInfo
         FrozenDictionary<string, BindingSymbol>? ValueBindings = null
     ) : TypeInfo
     {
+        // A type-only export has no runtime property. Its source may still have a
+        // static value type for a query such as `typeof H.y` (null for a pure type).
+        internal FrozenDictionary<string, TypeInfo?>? TypeOnlyExports { get; init; }
+
+        internal bool IsTypeOnlyExport(string name) =>
+            TypeOnlyExports?.ContainsKey(name) == true && !Values.ContainsKey(name);
+
+        internal TypeInfo? GetTypeOfMember(string name)
+        {
+            if (Values.TryGetValue(name, out var value)) return value;
+            if (TypeOnlyExports?.TryGetValue(name, out var queryType) == true) return queryType;
+            return Types.GetValueOrDefault(name);
+        }
+
         /// <summary>
         /// Gets a member by name, checking both types and values.
         /// </summary>

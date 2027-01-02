@@ -949,8 +949,7 @@ public partial class TypeChecker
         TypeInfo.InstantiatedGeneric ig => GetPropertyTypeFromInstantiatedGeneric(ig, propName),
         TypeInfo.GenericClass gc => gc.StaticMethods.GetValueOrDefault(propName)
                                  ?? gc.StaticProperties.GetValueOrDefault(propName),
-        TypeInfo.Namespace ns => ns.Values.GetValueOrDefault(propName)
-                              ?? ns.Types.GetValueOrDefault(propName),
+        TypeInfo.Namespace ns => ns.GetTypeOfMember(propName),
         TypeInfo.Module module => propName == "default"
             ? module.DefaultExport
             : module.Exports.GetValueOrDefault(propName),
