@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 using SharpTS.Runtime;
@@ -289,6 +290,9 @@ public class SharpTSRegExp : ITypeCategorized
     /// </summary>
     public bool Unicode => _flags.Contains('u');
 
+    /// <summary>Whether ECMA-262 Unicode (`u` or `v`) matching semantics apply.</summary>
+    internal bool HasUnicodeFlag => Unicode || _flags.Contains('v');
+
     /// <summary>
     /// Creates a RegExp with the specified pattern and optional flags.
     /// </summary>
@@ -384,7 +388,12 @@ public class SharpTSRegExp : ITypeCategorized
             // Rewrite the JS shorthand escapes (\d \w \s and negations) to
             // explicit ECMAScript-exact sets before compiling — see
             // RewriteEcmaScriptShorthands. Runs once per distinct literal.
-            var regex = new Regex(RewriteEcmaScriptShorthands(pattern), options);
+            string rewritten = RewriteEcmaScriptShorthands(pattern);
+            if (norm.Contains('u') || norm.Contains('v'))
+                rewritten = RewriteUnicodeDot(rewritten, norm.Contains('s'));
+                rewritten = ExpandUnicodeCodePointEscapes(rewritten);
+                rewritten = RewriteUnicodeClasses(rewritten, norm.Contains('v'), false);
+            var regex = new Regex(rewritten, options);
             return new RegExpTemplate(regex, norm, norm.Contains('g'), ignoreCase, multiline);
         }
         catch (ArgumentException ex)
@@ -432,6 +441,580 @@ public class SharpTSRegExp : ITypeCategorized
     /// The RegExp's <c>source</c> keeps the original pattern; only the internal
     /// matcher sees the rewrite.
     /// </summary>
+    /// <summary>
+    /// In Unicode mode JS "." consumes a whole code point, while .NET matches one
+    /// UTF-16 unit. Rewrite each unescaped "." outside a character class to an
+    /// alternation that takes a surrogate pair first, then a single unit that is
+    /// not part of a pair. Line terminators stay excluded unless the s flag is set.
+    /// </summary>
+    /// <summary>
+    /// Rewrites \u{...} escapes to \uXXXX or surrogate-pair escapes, which .NET accepts.
+    /// </summary>
+    internal static string ExpandUnicodeCodePointEscapes(string pattern)
+    {
+        if (!pattern.Contains("\\u{")) return pattern;
+        var sb = new StringBuilder(pattern.Length);
+        bool inClass = false;
+        for (int i = 0; i < pattern.Length; i++)
+        {
+            char c = pattern[i];
+            if (c == '\\' && i + 1 < pattern.Length)
+            {
+                if (pattern[i + 1] == 'u' && i + 2 < pattern.Length && pattern[i + 2] == '{')
+                {
+                    int close = pattern.IndexOf('}', i + 3);
+                    if (close > 0 && int.TryParse(pattern.Substring(i + 3, close - i - 3), System.Globalization.NumberStyles.HexNumber, null, out int cp) && cp <= 0x10FFFF)
+                    {
+                        if (cp > 0xFFFF)
+                        {
+                            string pair = char.ConvertFromUtf32(cp);
+                            sb.Append(Unit(pair[0])).Append(Unit(pair[1]));
+                        }
+                        else if (cp >= 0xD800 && cp <= 0xDFFF) sb.Append(Unit(cp));
+                        else sb.Append(Unit(cp));
+                        i = close;
+                        continue;
+                    }
+                }
+                sb.Append(c).Append(pattern[i + 1]);
+                i++;
+                continue;
+            }
+            _ = inClass;
+            sb.Append(c);
+        }
+        return sb.ToString();
+    }
+
+    // ---- Unicode-mode character classes -------------------------------------
+    // In u/v mode a character class matches one code point, so a class that
+    // accepts supplementary characters (every negated class whose exclusions are
+    // BMP, \D \S \W, \P{...}, and classes listing supplementary characters) must
+    // consume a whole surrogate pair. .NET matches one UTF-16 unit, so each such
+    // class is rewritten to an alternation that tries the accepted pairs first.
+
+    private readonly record struct CpRange(int Lo, int Hi);
+
+    private static readonly Dictionary<string, List<CpRange>> _propertyRangeCache = new();
+
+    /// <summary>Rewrites unicode-mode classes and class escapes that can match supplementary code points.</summary>
+    internal static string RewriteUnicodeClasses(string pattern, bool unicodeSets, bool ignoreCase)
+    {
+        StringBuilder? sb = null;
+        int n = pattern.Length;
+        for (int i = 0; i < n; i++)
+        {
+            char c = pattern[i];
+            string? replacement = null;
+            int end = i;
+            if (c == '\\' && i + 1 < n)
+            {
+                char next = pattern[i + 1];
+                if (next is 'D' or 'W' or 'S' or 'P' or 'p')
+                {
+                    replacement = RewriteClassEscape(pattern, i, unicodeSets, ignoreCase, out end);
+                }
+                if (replacement == null)
+                {
+                    if (sb != null)
+                    {
+                        sb.Append(c).Append(next);
+                        // keep \uXXXX intact so its digits are not rescanned
+                    }
+                    i++;
+                    continue;
+                }
+            }
+            else if (c == '[')
+            {
+                replacement = RewriteClass(pattern, i, unicodeSets, ignoreCase, out end);
+                if (replacement == null)
+                {
+                    // copy the class verbatim
+                    int close = FindClassEnd(pattern, i, unicodeSets);
+                    if (close < 0) { sb?.Append(pattern, i, n - i); break; }
+                    sb?.Append(pattern, i, close - i + 1);
+                    i = close;
+                    continue;
+                }
+            }
+
+            if (replacement != null)
+            {
+                if (sb == null)
+                {
+                    sb = new StringBuilder(n + 64);
+                    sb.Append(pattern, 0, i);
+                }
+                sb.Append(replacement);
+                i = end;
+                continue;
+            }
+            sb?.Append(c);
+        }
+        return sb == null ? pattern : sb.ToString();
+    }
+
+    private static int FindClassEnd(string p, int start, bool unicodeSets)
+    {
+        int depth = 0;
+        for (int i = start; i < p.Length; i++)
+        {
+            char c = p[i];
+            if (c == '\\') { i++; continue; }
+            if (c == '[') depth++;
+            else if (c == ']')
+            {
+                depth--;
+                if (depth == 0 || !unicodeSets) return i;
+            }
+        }
+        return -1;
+    }
+
+    private static string? RewriteClassEscape(string p, int i, bool unicodeSets, bool ignoreCase, out int end)
+    {
+        end = i + 1;
+        char kind = p[i + 1];
+        List<CpRange> ranges;
+        bool negated;
+        if (kind is 'p' or 'P')
+        {
+            if (i + 2 >= p.Length || p[i + 2] != '{') return null;
+            int close = p.IndexOf('}', i + 3);
+            if (close < 0) return null;
+            string name = p.Substring(i + 3, close - i - 3);
+            var prop = PropertyRanges(name);
+            if (prop == null) return null;
+            ranges = prop;
+            negated = kind == 'P';
+            end = close;
+        }
+        else
+        {
+            ranges = ShorthandRanges(kind == 'D' ? 'd' : kind == 'W' ? 'w' : 's');
+            negated = true;
+        }
+        return BuildClassReplacement(ranges, negated, ignoreCase, "[" + p.Substring(i, end - i + 1) + "]");
+    }
+
+    private static string? RewriteClass(string p, int start, bool unicodeSets, bool ignoreCase, out int end)
+    {
+        end = start;
+        int close = FindClassEnd(p, start, unicodeSets);
+        if (close < 0) return null;
+        string inner = p.Substring(start + 1, close - start - 1);
+        if (unicodeSets && (inner.Contains('[') || inner.Contains("&&") || inner.Contains("--") || inner.Contains("\\q")))
+            return null;
+        bool negated = inner.StartsWith('^');
+        if (negated) inner = inner.Substring(1);
+        var ranges = new List<CpRange>();
+        bool invert = false;
+        int k = 0;
+        // returns code point, and whether it was a class escape (which cannot be a range endpoint)
+        (int cp, bool isSet, List<CpRange>? set, bool setNegated)? ReadAtom(ref int k)
+        {
+            if (k >= inner.Length) return null;
+            char c = inner[k];
+            if (c != '\\')
+            {
+                if (char.IsHighSurrogate(c) && k + 1 < inner.Length && char.IsLowSurrogate(inner[k + 1]))
+                {
+                    int cp2 = char.ConvertToUtf32(c, inner[k + 1]);
+                    k += 2;
+                    return (cp2, false, null, false);
+                }
+                k++;
+                return (c, false, null, false);
+            }
+            if (k + 1 >= inner.Length) { k++; return ('\\', false, null, false); }
+            char e = inner[k + 1];
+            if (e == 'u' && k + 2 < inner.Length && inner[k + 2] == '{')
+            {
+                int cb = inner.IndexOf('}', k + 3);
+                if (cb < 0) return null;
+                if (!int.TryParse(inner.Substring(k + 3, cb - k - 3), System.Globalization.NumberStyles.HexNumber, null, out int cpv)) return null;
+                k = cb + 1;
+                return (cpv, false, null, false);
+            }
+            if (e == 'u' && k + 5 < inner.Length && IsHex4(inner, k + 2))
+            {
+                int unit = Convert.ToInt32(inner.Substring(k + 2, 4), 16);
+                k += 6;
+                if (unit >= 0xD800 && unit <= 0xDBFF && k + 6 <= inner.Length && inner[k] == '\\' && inner[k + 1] == 'u' && IsHex4(inner, k + 2))
+                {
+                    int low = Convert.ToInt32(inner.Substring(k + 2, 4), 16);
+                    if (low >= 0xDC00 && low <= 0xDFFF)
+                    {
+                        k += 6;
+                        return (char.ConvertToUtf32((char)unit, (char)low), false, null, false);
+                    }
+                }
+                return (unit, false, null, false);
+            }
+            if (e == 'x' && k + 3 < inner.Length && IsHexN(inner, k + 2, 2))
+            {
+                int v = Convert.ToInt32(inner.Substring(k + 2, 2), 16);
+                k += 4;
+                return (v, false, null, false);
+            }
+            if (e is 'd' or 'w' or 's' or 'D' or 'W' or 'S')
+            {
+                k += 2;
+                return (-1, true, ShorthandRanges(char.ToLowerInvariant(e)), char.IsUpper(e));
+            }
+            if (e is 'p' or 'P')
+            {
+                if (k + 2 >= inner.Length || inner[k + 2] != '{') return null;
+                int cb = inner.IndexOf('}', k + 3);
+                if (cb < 0) return null;
+                var prop = PropertyRanges(inner.Substring(k + 3, cb - k - 3));
+                if (prop == null) return null;
+                k = cb + 1;
+                return (-1, true, prop, e == 'P');
+            }
+            k += 2;
+            int ctrl = e switch
+            {
+                'n' => '\n', 'r' => '\r', 't' => '\t', 'f' => '\f', 'v' => '\v', '0' => 0, 'b' => '\b',
+                _ => e
+            };
+            return (ctrl, false, null, false);
+        }
+
+        while (k < inner.Length)
+        {
+            int before = k;
+            var atom = ReadAtom(ref k);
+            if (atom == null) return null;
+            var a = atom.Value;
+            if (a.isSet)
+            {
+                if (a.setNegated) ranges.AddRange(Complement(a.set!));
+                else ranges.AddRange(a.set!);
+                continue;
+            }
+            if (k + 1 < inner.Length && inner[k] == '-' && inner[k + 1] != ']')
+            {
+                int save = k;
+                k++;
+                var b = ReadAtom(ref k);
+                if (b == null) return null;
+                if (b.Value.isSet || b.Value.cp < a.cp) { k = save; ranges.Add(new CpRange(a.cp, a.cp)); continue; }
+                ranges.Add(new CpRange(a.cp, b.Value.cp));
+                continue;
+            }
+            ranges.Add(new CpRange(a.cp, a.cp));
+            _ = before;
+        }
+        _ = invert;
+        end = close;
+        string original = p.Substring(start, close - start + 1);
+        return BuildClassReplacement(ranges, negated, ignoreCase, original);
+    }
+
+    private static bool IsHex4(string s, int i) => IsHexN(s, i, 4);
+    private static bool IsHexN(string s, int i, int n)
+    {
+        if (i + n > s.Length) return false;
+        for (int j = 0; j < n; j++) if (!Uri.IsHexDigit(s[i + j])) return false;
+        return true;
+    }
+
+    private static List<CpRange> ShorthandRanges(char kind) => kind switch
+    {
+        'd' => new List<CpRange> { new(0x30, 0x39) },
+        'w' => new List<CpRange> { new('0', '9'), new('A', 'Z'), new('_', '_'), new('a', 'z') },
+        _ => new List<CpRange> { new(0x09, 0x0D), new(0x20, 0x20), new(0xA0, 0xA0), new(0x1680, 0x1680), new(0x2000, 0x200A), new(0x2028, 0x2029), new(0x202F, 0x202F), new(0x205F, 0x205F), new(0x3000, 0x3000), new(0xFEFF, 0xFEFF) },
+    };
+
+    private static List<CpRange> Complement(List<CpRange> ranges)
+    {
+        var sorted = Normalize(ranges);
+        var result = new List<CpRange>();
+        int next = 0;
+        foreach (var r in sorted)
+        {
+            if (r.Lo > next) result.Add(new CpRange(next, r.Lo - 1));
+            next = Math.Max(next, r.Hi + 1);
+        }
+        if (next <= 0x10FFFF) result.Add(new CpRange(next, 0x10FFFF));
+        return result;
+    }
+
+    private static List<CpRange> Normalize(List<CpRange> ranges)
+    {
+        var sorted = ranges.OrderBy(r => r.Lo).ToList();
+        var result = new List<CpRange>();
+        foreach (var r in sorted)
+        {
+            if (result.Count > 0 && r.Lo <= result[^1].Hi + 1)
+                result[^1] = new CpRange(result[^1].Lo, Math.Max(result[^1].Hi, r.Hi));
+            else result.Add(r);
+        }
+        return result;
+    }
+
+    private static HashSet<System.Globalization.UnicodeCategory>? PropertyCategories(string name)
+    {
+        var U = typeof(System.Globalization.UnicodeCategory);
+        System.Globalization.UnicodeCategory[] letters = { System.Globalization.UnicodeCategory.UppercaseLetter, System.Globalization.UnicodeCategory.LowercaseLetter, System.Globalization.UnicodeCategory.TitlecaseLetter, System.Globalization.UnicodeCategory.ModifierLetter, System.Globalization.UnicodeCategory.OtherLetter };
+        System.Globalization.UnicodeCategory[] marks = { System.Globalization.UnicodeCategory.NonSpacingMark, System.Globalization.UnicodeCategory.SpacingCombiningMark, System.Globalization.UnicodeCategory.EnclosingMark };
+        System.Globalization.UnicodeCategory[] numbers = { System.Globalization.UnicodeCategory.DecimalDigitNumber, System.Globalization.UnicodeCategory.LetterNumber, System.Globalization.UnicodeCategory.OtherNumber };
+        System.Globalization.UnicodeCategory[] punct = { System.Globalization.UnicodeCategory.ConnectorPunctuation, System.Globalization.UnicodeCategory.DashPunctuation, System.Globalization.UnicodeCategory.OpenPunctuation, System.Globalization.UnicodeCategory.ClosePunctuation, System.Globalization.UnicodeCategory.InitialQuotePunctuation, System.Globalization.UnicodeCategory.FinalQuotePunctuation, System.Globalization.UnicodeCategory.OtherPunctuation };
+        System.Globalization.UnicodeCategory[] symbols = { System.Globalization.UnicodeCategory.MathSymbol, System.Globalization.UnicodeCategory.CurrencySymbol, System.Globalization.UnicodeCategory.ModifierSymbol, System.Globalization.UnicodeCategory.OtherSymbol };
+        System.Globalization.UnicodeCategory[] separators = { System.Globalization.UnicodeCategory.SpaceSeparator, System.Globalization.UnicodeCategory.LineSeparator, System.Globalization.UnicodeCategory.ParagraphSeparator };
+        System.Globalization.UnicodeCategory[] other = { System.Globalization.UnicodeCategory.Control, System.Globalization.UnicodeCategory.Format, System.Globalization.UnicodeCategory.Surrogate, System.Globalization.UnicodeCategory.PrivateUse, System.Globalization.UnicodeCategory.OtherNotAssigned };
+        System.Globalization.UnicodeCategory[]? result = name switch
+        {
+            "L" or "Letter" => letters,
+            "Lu" or "Uppercase_Letter" => new[] { letters[0] },
+            "Ll" or "Lowercase_Letter" => new[] { letters[1] },
+            "Lt" or "Titlecase_Letter" => new[] { letters[2] },
+            "Lm" or "Modifier_Letter" => new[] { letters[3] },
+            "Lo" or "Other_Letter" => new[] { letters[4] },
+            "M" or "Mark" or "Combining_Mark" => marks,
+            "Mn" or "Nonspacing_Mark" => new[] { marks[0] },
+            "Mc" or "Spacing_Mark" => new[] { marks[1] },
+            "Me" or "Enclosing_Mark" => new[] { marks[2] },
+            "N" or "Number" => numbers,
+            "Nd" or "Decimal_Number" => new[] { numbers[0] },
+            "Nl" or "Letter_Number" => new[] { numbers[1] },
+            "No" or "Other_Number" => new[] { numbers[2] },
+            "P" or "Punctuation" or "punct" => punct,
+            "Pc" or "Connector_Punctuation" => new[] { punct[0] },
+            "Pd" or "Dash_Punctuation" => new[] { punct[1] },
+            "Ps" or "Open_Punctuation" => new[] { punct[2] },
+            "Pe" or "Close_Punctuation" => new[] { punct[3] },
+            "Pi" or "Initial_Punctuation" => new[] { punct[4] },
+            "Pf" or "Final_Punctuation" => new[] { punct[5] },
+            "Po" or "Other_Punctuation" => new[] { punct[6] },
+            "S" or "Symbol" => symbols,
+            "Sm" or "Math_Symbol" => new[] { symbols[0] },
+            "Sc" or "Currency_Symbol" => new[] { symbols[1] },
+            "Sk" or "Modifier_Symbol" => new[] { symbols[2] },
+            "So" or "Other_Symbol" => new[] { symbols[3] },
+            "Z" or "Separator" => separators,
+            "Zs" or "Space_Separator" => new[] { separators[0] },
+            "Zl" or "Line_Separator" => new[] { separators[1] },
+            "Zp" or "Paragraph_Separator" => new[] { separators[2] },
+            "C" or "Other" => other,
+            "Cc" or "Control" or "cntrl" => new[] { other[0] },
+            "Cf" or "Format" => new[] { other[1] },
+            "Cs" or "Surrogate" => new[] { other[2] },
+            "Co" or "Private_Use" => new[] { other[3] },
+            "Cn" or "Unassigned" => new[] { other[4] },
+            _ => null,
+        };
+        _ = U;
+        return result == null ? null : new HashSet<System.Globalization.UnicodeCategory>(result);
+    }
+
+    private static List<CpRange>? PropertyRanges(string name)
+    {
+        lock (_propertyRangeCache)
+        {
+            if (_propertyRangeCache.TryGetValue(name, out var cached)) return cached;
+        }
+        // .NET's \p matches one UTF-16 unit, so classify supplementary code points by category instead.
+        var categories = PropertyCategories(name);
+        if (categories == null) return null;
+        var ranges = new List<CpRange>();
+        int start = -1;
+        for (int cp = 0; cp <= 0x10FFFF; cp++)
+        {
+            if (cp >= 0xD800 && cp <= 0xDFFF) continue;
+            bool hit;
+            hit = categories.Contains(System.Globalization.CharUnicodeInfo.GetUnicodeCategory(cp));
+            if (hit && start < 0) start = cp;
+            if (!hit && start >= 0) { ranges.Add(new CpRange(start, cp - 1)); start = -1; }
+        }
+        if (start >= 0) ranges.Add(new CpRange(start, 0x10FFFF));
+        lock (_propertyRangeCache) { _propertyRangeCache[name] = ranges; }
+        return ranges;
+    }
+
+    private static string? BuildClassReplacement(List<CpRange> ranges, bool negated, bool ignoreCase, string original)
+    {
+        var set = negated ? Complement(ranges) : Normalize(ranges);
+        if (ignoreCase) set = CaseFoldClosure(set);
+        var supplementary = set.Where(r => r.Hi >= 0x10000).Select(r => new CpRange(Math.Max(r.Lo, 0x10000), r.Hi)).ToList();
+        if (supplementary.Count == 0) return null;
+        var bmp = set.Where(r => r.Lo <= 0xFFFF).Select(r => new CpRange(r.Lo, Math.Min(r.Hi, 0xFFFF))).ToList();
+        string pairs = PairPattern(supplementary);
+        // keep the original atom for BMP input so .NET ignore-case behaves as before
+        string fallback = original;
+        if (bmp.Count == 0) fallback = "(?!)";
+        else if (HasSurrogatePairRange(original)) fallback = BmpClass(bmp);
+        return "(?:" + pairs + "|" + fallback + ")";
+    }
+
+    private static List<CpRange> CaseFoldClosure(List<CpRange> set)
+    {
+        // Unicode-mode ignore case compares the simple case fold of both sides.
+        var extra = new List<CpRange>();
+        var folded = new Dictionary<int, List<int>>();
+        for (int cp = 0; cp <= 0x10FFFF; cp++)
+        {
+            if (cp >= 0xD800 && cp <= 0xDFFF) continue;
+            int f = SimpleFold(cp);
+            if (f == cp) continue;
+            if (!folded.TryGetValue(f, out var list)) folded[f] = list = new List<int>();
+            list.Add(cp);
+        }
+        foreach (var r in set)
+        {
+            for (int cp = r.Lo; cp <= r.Hi; cp++)
+            {
+                if (cp >= 0xD800 && cp <= 0xDFFF) continue;
+                int f = SimpleFold(cp);
+                extra.Add(new CpRange(f, f));
+                if (folded.TryGetValue(f, out var list)) foreach (int o in list) extra.Add(new CpRange(o, o));
+            }
+        }
+        var all = new List<CpRange>(set);
+        all.AddRange(extra);
+        return Normalize(all);
+    }
+
+    private static int SimpleFold(int cp)
+    {
+        string upper = char.ConvertFromUtf32(cp).ToUpperInvariant();
+        var runes = upper.EnumerateRunes().ToList();
+        return runes.Count == 1 ? runes[0].Value : cp;
+    }
+
+    private static string PairPattern(List<CpRange> supplementary)
+    {
+        // group by high surrogate
+        var byHigh = new SortedDictionary<int, List<(int lo, int hi)>>();
+        foreach (var r in supplementary)
+        {
+            int cp = r.Lo;
+            while (cp <= r.Hi)
+            {
+                int high = 0xD800 + ((cp - 0x10000) >> 10);
+                int blockEnd = 0x10000 + ((high - 0xD800 + 1) << 10) - 1;
+                int end = Math.Min(r.Hi, blockEnd);
+                int loLow = 0xDC00 + ((cp - 0x10000) & 0x3FF);
+                int hiLow = 0xDC00 + ((end - 0x10000) & 0x3FF);
+                if (!byHigh.TryGetValue(high, out var list)) byHigh[high] = list = new List<(int, int)>();
+                list.Add((loLow, hiLow));
+                cp = end + 1;
+            }
+        }
+        // merge identical low ranges across consecutive highs
+        var parts = new List<string>();
+        var groups = byHigh.ToList();
+        int g = 0;
+        while (g < groups.Count)
+        {
+            int h = g;
+            string sig = string.Join(",", groups[g].Value);
+            while (h + 1 < groups.Count && groups[h + 1].Key == groups[h].Key + 1 && string.Join(",", groups[h + 1].Value) == sig) h++;
+            string highPart = groups[g].Key == groups[h].Key ? Unit(groups[g].Key) : "[" + Unit(groups[g].Key) + "-" + Unit(groups[h].Key) + "]";
+            var lows = groups[g].Value;
+            string lowPart;
+            if (lows.Count == 1 && lows[0].lo == 0xDC00 && lows[0].hi == 0xDFFF) lowPart = "[\\uDC00-\\uDFFF]";
+            else if (lows.Count == 1 && lows[0].lo == lows[0].hi) lowPart = Unit(lows[0].lo);
+            else lowPart = "[" + string.Concat(lows.Select(l => l.lo == l.hi ? Unit(l.lo) : Unit(l.lo) + "-" + Unit(l.hi))) + "]";
+            parts.Add(highPart + lowPart);
+            g = h + 1;
+        }
+        return parts.Count == 1 ? parts[0] : "(?:" + string.Join("|", parts) + ")";
+    }
+
+    private static bool HasSurrogatePairRange(string original)
+    {
+        for (int i = 0; i + 1 < original.Length; i++)
+        {
+            char c = original[i];
+            if (char.IsHighSurrogate(c) && char.IsLowSurrogate(original[i + 1])) return true;
+        }
+        return original.Contains("\\uD", StringComparison.OrdinalIgnoreCase) && original.Contains('-');
+    }
+
+    private static string PlainClass(List<CpRange> ranges)
+    {
+        var sb = new StringBuilder("[");
+        foreach (var r in ranges)
+        {
+            sb.Append(Unit(r.Lo));
+            if (r.Hi != r.Lo) sb.Append('-').Append(Unit(r.Hi));
+        }
+        return sb.Append(']').ToString();
+    }
+
+    private static string BmpClass(List<CpRange> bmp)
+    {
+        if (bmp.Count == 0) return "(?!)";
+        return PlainClass(bmp);
+    }
+
+    private static string Unit(int unit) => "\\u" + unit.ToString("X4");
+
+    internal static string RewriteUnicodeDot(string pattern, bool dotAll)
+    {
+        if (!pattern.Contains('.')) return pattern;
+        string plainDot = UnicodeDotReplacement(false);
+        string allDot = UnicodeDotReplacement(true);
+        var sb = new StringBuilder(pattern.Length + 32);
+        var groups = new Stack<bool>();
+        bool dotAllHere = dotAll;
+        bool inClass = false;
+        for (int i = 0; i < pattern.Length; i++)
+        {
+            char c = pattern[i];
+            if (c == '\\' && i + 1 < pattern.Length)
+            {
+                sb.Append(c).Append(pattern[i + 1]);
+                i++;
+                continue;
+            }
+            if (inClass)
+            {
+                if (c == ']') inClass = false;
+                sb.Append(c);
+                continue;
+            }
+            if (c == '[')
+            {
+                inClass = true;
+            }
+            else if (c == '(')
+            {
+                groups.Push(dotAllHere);
+                // Scoped modifiers such as (?s:...) or (?i-s:...) change dotAll inside the group.
+                if (i + 2 < pattern.Length && pattern[i + 1] == '?')
+                {
+                    int j = i + 2;
+                    bool removing = false;
+                    while (j < pattern.Length && (pattern[j] == 'i' || pattern[j] == 'm' || pattern[j] == 's' || pattern[j] == '-'))
+                    {
+                        if (pattern[j] == '-') removing = true;
+                        else if (pattern[j] == 's') dotAllHere = !removing;
+                        j++;
+                    }
+                }
+            }
+            else if (c == ')' && groups.Count > 0)
+            {
+                dotAllHere = groups.Pop();
+            }
+            if (c == '.' ) sb.Append(dotAllHere ? allDot : plainDot);
+            else sb.Append(c);
+        }
+        return sb.ToString();
+    }
+
+    private static string UnicodeDotReplacement(bool dotAll)
+    {
+        string single = dotAll
+            ? @"(?:[^\uD800-\uDBFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF]))"
+            : @"(?:[^\n\r\u2028\u2029\uD800-\uDBFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF]))";
+        return @"(?:[\uD800-\uDBFF][\uDC00-\uDFFF]|" + single + ")";
+    }
+
     internal static string RewriteEcmaScriptShorthands(string pattern)
     {
         StringBuilder? sb = null;
@@ -522,8 +1105,14 @@ public class SharpTSRegExp : ITypeCategorized
         {
             int bit = f switch
             {
-                'd' => 1, 'g' => 2, 'i' => 4, 'm' => 8,
-                's' => 16, 'u' => 32, 'v' => 64, 'y' => 128,
+                'd' => 1,
+                'g' => 2,
+                'i' => 4,
+                'm' => 8,
+                's' => 16,
+                'u' => 32,
+                'v' => 64,
+                'y' => 128,
                 _ => 0
             };
             if (bit == 0) ThrowFlagsSyntax();          // unknown flag
@@ -758,7 +1347,7 @@ public class SharpTSRegExp : ITypeCategorized
     /// Builds a groups object from named capture groups in a match result.
     /// Returns null if there are no named groups.
     /// </summary>
-    private SharpTSObject? BuildGroupsObject(Match match)
+    private SharpTSObject? BuildGroupsObject(Match match, string input, bool unicodeMode)
     {
         Dictionary<string, object?>? groups = null;
         foreach (Group group in match.Groups)
@@ -769,7 +1358,7 @@ public class SharpTSRegExp : ITypeCategorized
 
             groups ??= new Dictionary<string, object?>();
             groups[group.Name] = group.Success
-                ? group.Value
+                ? GetCaptureSubstring(input, group.Index, group.Length, unicodeMode)
                 : SharpTSUndefined.Instance;
         }
         return groups != null ? new SharpTSObject(groups) : null;
@@ -794,28 +1383,36 @@ public class SharpTSRegExp : ITypeCategorized
                 return false;
             }
 
-            var match = _regex.Match(input, Math.Min(LastIndex, input.Length));
+            int startIndex = Math.Min(LastIndex, input.Length);
+            if (!TryFindLeftmostMatch(
+                    _regex, input, startIndex, HasUnicodeFlag, rescanRejected: !sticky, out var match))
+            {
+                LastIndex = 0;
+                return false;
+            }
+
             // Sticky requires match.Index == LastIndex; otherwise treat as no-match.
-            if (sticky && match.Success && match.Index != LastIndex)
+            if (sticky && match.Index != startIndex)
             {
                 LastIndex = 0;
                 return false;
             }
-            if (match.Success)
+
+            if (!TryAcceptUnicodeMatch(input, match, out int matchEnd))
             {
-                LastIndex = match.Index + match.Length;
-                return true;
-            }
-            else
-            {
-                // ECMA-262 §22.2.5.2.2 step 15.c.i: sticky-OR-global failed match
-                // resets lastIndex to 0.
                 LastIndex = 0;
                 return false;
             }
+
+            LastIndex = matchEnd;
+            return true;
         }
 
-        return _regex.IsMatch(input);
+        if (!HasUnicodeFlag)
+            return _regex.IsMatch(input);
+
+        return TryFindLeftmostMatch(
+            _regex, input, 0, unicode: true, rescanRejected: true, out _);
     }
 
     /// <summary>
@@ -835,40 +1432,138 @@ public class SharpTSRegExp : ITypeCategorized
         bool sticky = Sticky;
         bool useLastIndex = _global || sticky;
 
-        if (useLastIndex)
+        int startIndex = useLastIndex ? Math.Min(LastIndex, input.Length) : 0;
+        if (useLastIndex && LastIndex > input.Length)
         {
-            if (LastIndex > input.Length)
-            {
-                LastIndex = 0;
-                return null;
-            }
-            match = _regex.Match(input, Math.Min(LastIndex, input.Length));
-            // Sticky requires the match to start exactly at LastIndex (no
-            // forward scanning). If the engine found a match further along,
-            // treat it as no-match and reset.
-            if (sticky && match.Success && match.Index != LastIndex)
-            {
-                LastIndex = 0;
-                return null;
-            }
-        }
-        else
-        {
-            match = _regex.Match(input);
+            LastIndex = 0;
+            return null;
         }
 
-        if (!match.Success)
+        if (!TryFindLeftmostMatch(
+                _regex, input, startIndex, HasUnicodeFlag, rescanRejected: !sticky, out match))
+        {
+            if (useLastIndex) LastIndex = 0;
+            return null;
+        }
+
+        // Sticky requires the match to start exactly at LastIndex (no forward scanning).
+        if (sticky && match.Index != startIndex)
+        {
+            LastIndex = 0;
+            return null;
+        }
+
+        if (!TryAcceptUnicodeMatch(input, match, out int matchEnd))
         {
             if (useLastIndex) LastIndex = 0;
             return null;
         }
 
         if (useLastIndex)
-        {
-            LastIndex = match.Index + match.Length;
-        }
+            LastIndex = matchEnd;
 
         return CreateExecResult(match, input);
+    }
+
+    /// <summary>
+    /// ECMA-262 Unicode matchers must not match at the second UTF-16 unit of a
+    /// surrogate pair, and atom matches that end on a high surrogate extend to
+    /// include the paired low surrogate.
+    /// </summary>
+    private bool TryAcceptUnicodeMatch(string input, Match match, out int matchEnd)
+    {
+        matchEnd = match.Index + match.Length;
+        if (!match.Success)
+            return false;
+        if (!HasUnicodeFlag)
+            return true;
+        if (IsUnicodeContinuationIndex(input, match.Index))
+            return false;
+        if (EndsInsideSurrogatePair(input, match.Index, match.Length))
+            return false;
+        matchEnd = match.Length == 0
+            ? match.Index + match.Length
+            : GetUnicodeMatchEnd(input, match.Index, match.Length);
+        return true;
+    }
+
+    /// <summary>
+    /// Skips .NET matches at surrogate continuations for Unicode regexes.
+    /// When <paramref name="rescanRejected"/> is set, keeps scanning forward.
+    /// </summary>
+    internal static bool TryFindLeftmostMatch(
+        Regex regex,
+        string input,
+        int startIndex,
+        bool unicode,
+        bool rescanRejected,
+        out Match match)
+    {
+        match = Match.Empty;
+        if (startIndex > input.Length)
+            return false;
+
+        int pos = startIndex;
+        while (pos <= input.Length)
+        {
+            Match candidate = regex.Match(input, pos);
+            if (!candidate.Success)
+                return false;
+
+            if (!unicode || !IsUnicodeContinuationIndex(input, candidate.Index))
+            {
+                match = candidate;
+                return true;
+            }
+
+            if (!rescanRejected)
+                return false;
+
+            pos = AdvanceStringIndex(input, candidate.Index, unicode: true);
+        }
+
+        return false;
+    }
+
+    /// <summary>ECMA-262 §22.2.5.2.3 AdvanceStringIndex.</summary>
+    internal static int AdvanceStringIndex(string s, int index, bool unicode)
+    {
+        if (!unicode || index + 1 >= s.Length)
+            return index + 1;
+        if (char.IsHighSurrogate(s[index]) && char.IsLowSurrogate(s[index + 1]))
+            return index + 2;
+        return index + 1;
+    }
+
+    internal static bool IsUnicodeContinuationIndex(string input, int index)
+        => index > 0
+            && index < input.Length
+            && char.IsLowSurrogate(input[index])
+            && char.IsHighSurrogate(input[index - 1]);
+
+    /// <summary>True when a non-empty match ends between the halves of a surrogate pair.</summary>
+    internal static bool EndsInsideSurrogatePair(string input, int start, int length)
+    {
+        int end = start + length;
+        return length > 0 && end < input.Length
+            && char.IsHighSurrogate(input[end - 1])
+            && char.IsLowSurrogate(input[end]);
+    }
+
+    internal static int GetUnicodeMatchEnd(string input, int start, int length)
+    {
+        int end = start + length;
+
+        return end;
+    }
+
+    private static string GetCaptureSubstring(
+        string input, int index, int length, bool unicodeMode)
+    {
+        if (!unicodeMode)
+            return input.Substring(index, length);
+        int end = GetUnicodeMatchEnd(input, index, length);
+        return input.Substring(index, end - index);
     }
 
     /// <summary>
@@ -881,19 +1576,23 @@ public class SharpTSRegExp : ITypeCategorized
         // ECMA-262 §22.2.5.2.2: build an Array exotic with element 0 =
         // matched substring, elements 1..N = capture groups, plus index/input/
         // groups as own named properties.
-        var elements = new List<object?>(match.Groups.Count) { match.Value };
+        bool unicodeMode = HasUnicodeFlag;
+        var elements = new List<object?>(match.Groups.Count)
+        {
+            GetCaptureSubstring(input, match.Index, match.Length, unicodeMode)
+        };
         for (int i = 1; i < match.Groups.Count; i++)
         {
             var group = match.Groups[i];
             elements.Add(group.Success
-                ? group.Value
+                ? GetCaptureSubstring(input, group.Index, group.Length, unicodeMode)
                 : SharpTSUndefined.Instance);
         }
 
         var result = new SharpTSArray(elements);
         result.SetNamedProperty("index", (double)match.Index);
         result.SetNamedProperty("input", input);
-        result.SetNamedProperty("groups", BuildGroupsObject(match));
+        result.SetNamedProperty("groups", BuildGroupsObject(match, input, unicodeMode));
         return result;
     }
 
@@ -984,8 +1683,10 @@ public class SharpTSRegExp : ITypeCategorized
     /// <returns>The index of the first match, or -1 if not found.</returns>
     internal int Search(string input)
     {
-        var match = _regex.Match(input);
-        return match.Success ? match.Index : -1;
+        if (!TryFindLeftmostMatch(
+                _regex, input, 0, HasUnicodeFlag, rescanRejected: HasUnicodeFlag, out var match))
+            return -1;
+        return match.Index;
     }
 
     /// <summary>

@@ -381,4 +381,158 @@ public class RegExpExecSemanticsTests
             "replace:aba:x:true\ncustom-replace\n",
             TestHarness.Run(source, mode));
     }
+
+    [Theory, ModeData]
+    public void Exec_UnicodeModeTreatsSurrogatePairsAsSingleCodeUnits(
+        ExecutionMode mode)
+    {
+        var source = """
+            const text = "\uD834\uDF06";
+            const dotGlobal = /./ug;
+            const m = dotGlobal.exec(text)!;
+            console.log(m[0].length + " " + dotGlobal.lastIndex);
+            console.log(/\uDF06/u.exec(text) === null);
+            """;
+        Assert.Equal("2 2\ntrue\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void UnicodeEmptyMatch_DoesNotAdvanceLastIndexTwice(ExecutionMode mode)
+    {
+        var source = """
+            const run = (flags: string) => {
+                const r = new RegExp("(?:)", flags);
+                r.exec("ab");
+                console.log("last:" + flags + ":" + r.lastIndex);
+                const seq = "ab".matchAll(new RegExp("(?:)", flags));
+                const a = seq.next().value.index;
+                const b = seq.next().value.index;
+                const done = seq.next().done;
+                console.log("all:" + flags + ":" + a + "," + b + "," + done);
+            };
+            run("gu");
+            run("gv");
+            """;
+        Assert.Equal(
+            "last:gu:0\nall:gu:0,1,false\nlast:gv:0\nall:gv:0,1,false\n",
+            TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void UnicodeExec_RescansAfterRejectedSurrogateContinuation(
+        ExecutionMode mode)
+    {
+        var source = """
+            const run = (flags: string) => {
+                const s = "\uD834\uDF06x";
+                const m = new RegExp("\\uDF06|x", flags).exec(s) as any;
+                console.log(flags + ":" + (m === null ? -1 : m.index));
+            };
+            run("u");
+            run("v");
+            """;
+        Assert.Equal("u:2\nv:2\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void UnicodeStringMethods_MatchReplaceSplitOnSupplementaryCharacters(
+        ExecutionMode mode)
+    {
+        var source = """
+            const text = "\uD834\uDF06";
+            const matchParts = text.match(/./gu) as string[];
+            console.log(matchParts[0].length + "," + matchParts.length);
+            console.log(text.search(/\uDF06/u));
+            const all = [...text.matchAll(/./gu)].map((m) => m[0].length + ":" + m.index);
+            console.log(all.join(";"));
+            console.log(text.replace(/./gu, "X"));
+            console.log(("Z" + text + "Z").replaceAll(/./gu, "_"));
+            console.log(text.search(/./u));
+            """;
+        Assert.Equal(
+            "2,1\n-1\n2:0\nX\n___\n0\n",
+            TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void UnicodeSetsEmptyGlobalMatches_AdvanceByCodePoint(ExecutionMode mode)
+    {
+        var source = """
+            const text = "\uD834\uDF06";
+            console.log([...text.matchAll(/(?:)/gv)].map((m) => m.index).join(","));
+            console.log(text.match(/(?:)/gv)!.length);
+            """;
+        Assert.Equal("0,2\n2\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void UnicodeNamedCaptures_UseTheSameSpanAsNumberedCaptures(ExecutionMode mode)
+    {
+        var source = """
+            const m = /(?<c>.)/u.exec("\uD834\uDF06") as any;
+            console.log(m[1].length + "," + m.groups.c.length + "," + (m.groups.c === m[1]));
+            const mv = /(?<c>.)/v.exec("\uD834\uDF06") as any;
+            console.log(mv[1].length + "," + mv.groups.c.length);
+            """;
+        Assert.Equal("2,2,true\n2,2\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void UnicodeDot_ConsumesWholeSurrogatePairBeforeFollowingAtoms(ExecutionMode mode)
+    {
+        var source = """
+            console.log(/.$/u.test("a\uD834\uDF06"));
+            const m = /.x/u.exec("\uD834\uDF06x") as any;
+            console.log(m === null ? "null" : m.index + ":" + m[0].length);
+            const mv = /.x/v.exec("\uD834\uDF06x") as any;
+            console.log(mv === null ? "null" : mv.index + ":" + mv[0].length);
+            console.log(/[.]/u.test("."));
+            """;
+        Assert.Equal("true\n0:3\n0:3\ntrue\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void UnicodeGlobalNonStickyExec_RescansPastRejectedLowSurrogateStarts(ExecutionMode mode)
+    {
+        var source = """
+            const re = new RegExp("\\uDF06|x", "gu");
+            const m = re.exec("\uD834\uDF06x") as any;
+            console.log(m === null ? "null" : m.index + ":" + m[0]);
+            """;
+        Assert.Equal("2:x\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void UnicodeDot_RespectsScopedDotAllModifiers(ExecutionMode mode)
+    {
+        var source = """
+            console.log(new RegExp("(?s:.)", "u").test("\n"));
+            console.log(new RegExp("(?s:.)", "v").test("\n"));
+            console.log(new RegExp("(?-s:.)", "su").test("\n"));
+            console.log(new RegExp("(?-s:.)", "sv").test("\n"));
+            console.log(new RegExp("(?s:a).$", "u").test("a\nb"));
+            console.log(new RegExp("[(].", "u").test("(\n"));
+            """;
+        Assert.Equal("true\ntrue\nfalse\nfalse\nfalse\nfalse\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void UnicodeNegatedClasses_ConsumeWholeSurrogatePairs(ExecutionMode mode)
+    {
+        var source = """
+            const P = "\uD834\uDF06";
+            const show = (m: any) => console.log(m === null ? "null" : m.index + ":" + m[0].length);
+            for (const f of ["u", "v"]) {
+                show(new RegExp("[^z]$", f).exec("a" + P));
+                show(new RegExp("[^z]x", f).exec(P + "x"));
+                show(new RegExp("\\D$", f).exec("a" + P));
+                show(new RegExp("\\W$", f).exec("a" + P));
+                show(new RegExp("\\S$", f).exec("a" + P));
+                show(new RegExp("[^z]", f + "i").exec("z"));
+            }
+            """;
+        var expected = string.Concat(Enumerable.Repeat("1:2\n0:3\n1:2\n1:2\n1:2\nnull\n", 2));
+        Assert.Equal(expected, TestHarness.Run(source, mode));
+    }
+
 }

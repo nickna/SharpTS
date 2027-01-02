@@ -602,6 +602,25 @@ public static class RegExpBuiltIns
             && flags.Contains('v') == regex.Flags.Contains('v')
             && flags.Contains('y') == regex.Sticky;
 
+    private static bool TryFinalizeUnicodeExec(
+        SharpTSRegExp regex, string input, System.Text.RegularExpressions.Match match,
+        out int matchEnd)
+    {
+        matchEnd = match.Index + match.Length;
+        if (!match.Success)
+            return false;
+        if (!regex.HasUnicodeFlag)
+            return true;
+        if (SharpTSRegExp.IsUnicodeContinuationIndex(input, match.Index))
+            return false;
+        if (SharpTSRegExp.EndsInsideSurrogatePair(input, match.Index, match.Length))
+            return false;
+        matchEnd = match.Length == 0
+            ? match.Index + match.Length
+            : SharpTSRegExp.GetUnicodeMatchEnd(input, match.Index, match.Length);
+        return true;
+    }
+
     /// <summary>
     /// ECMA-262 §22.2.5.2.2 RegExpBuiltinExec for interpreter RegExp objects.
     /// The observable lastIndex operations deliberately use the descriptor
@@ -621,18 +640,29 @@ public static class RegExpBuiltIns
             return null;
         }
 
-        var match = regex.InternalRegex.Match(input, startIndex);
-        if (regex.Sticky && match.Success && match.Index != startIndex)
+        if (!SharpTSRegExp.TryFindLeftmostMatch(
+                regex.InternalRegex,
+                input,
+                startIndex,
+                regex.HasUnicodeFlag,
+                rescanRejected: !regex.Sticky,
+                out var match))
+        {
+            if (useLastIndex) SetLastIndexOrThrow(interp, regex, 0);
+            return null;
+        }
+
+        if (regex.Sticky && match.Index != startIndex)
             match = System.Text.RegularExpressions.Match.Empty;
 
-        if (!match.Success)
+        if (!TryFinalizeUnicodeExec(regex, input, match, out int matchEnd))
         {
             if (useLastIndex) SetLastIndexOrThrow(interp, regex, 0);
             return null;
         }
 
         if (useLastIndex)
-            SetLastIndexOrThrow(interp, regex, match.Index + match.Length);
+            SetLastIndexOrThrow(interp, regex, matchEnd);
 
         return regex.CreateExecResult(match, input);
     }
@@ -861,7 +891,7 @@ public static class RegExpBuiltIns
             return RuntimeValue.FromBoxed(RegExpExec(interp, recv, s));
 
         // 6.a fullUnicode = flags contains "u"
-        bool fullUnicode = flags.Contains('u');
+        bool fullUnicode = flags.Contains('u') || flags.Contains('v');
 
         // 6.b Set(rx, "lastIndex", 0, true).
         if (recv is SharpTSRegExp regex)
@@ -889,11 +919,16 @@ public static class RegExpBuiltIns
             {
                 var thisIndex = ToLengthAsInt(
                     interp, interp.GetProperty(recv, "lastIndex"));
-                int nextIndex = AdvanceStringIndex(s, thisIndex, fullUnicode);
-                if (recv is SharpTSRegExp regexReceiver)
-                    SetLastIndexOrThrow(interp, regexReceiver, nextIndex);
-                else
-                    interp.SetProperty(recv, "lastIndex", (double)nextIndex);
+                int matchIndex = ToLengthAsInt(
+                    interp, interp.GetProperty(result, "index"));
+                if (ShouldManuallyAdvanceEmptyMatch(fullUnicode, thisIndex, matchIndex))
+                {
+                    int nextIndex = AdvanceStringIndex(s, thisIndex, fullUnicode);
+                    if (recv is SharpTSRegExp regexReceiver)
+                        SetLastIndexOrThrow(interp, regexReceiver, nextIndex);
+                    else
+                        interp.SetProperty(recv, "lastIndex", (double)nextIndex);
+                }
             }
         }
     }
@@ -999,8 +1034,13 @@ public static class RegExpBuiltIns
             {
                 var thisIndex = ToLengthAsInt(
                     interp, interp.GetPropertyValue(recv, "lastIndex"));
-                int nextIndex = AdvanceStringIndex(s, thisIndex, fullUnicode);
-                interp.SetProperty(recv, "lastIndex", (double)nextIndex);
+                int matchIndex = ToLengthAsInt(
+                    interp, interp.GetProperty(result, "index"));
+                if (ShouldManuallyAdvanceEmptyMatch(fullUnicode, thisIndex, matchIndex))
+                {
+                    int nextIndex = AdvanceStringIndex(s, thisIndex, fullUnicode);
+                    interp.SetProperty(recv, "lastIndex", (double)nextIndex);
+                }
             }
         }
 
@@ -1209,7 +1249,7 @@ public static class RegExpBuiltIns
 
         // Step 5: flags = ToString(? Get(rx, "flags")).
         var flags = ToStr(interp, interp.GetProperty(recv, "flags"));
-        bool fullUnicode = flags.Contains('u');
+        bool fullUnicode = flags.Contains('u') || flags.Contains('v');
 
         // Step 7-8: newFlags = "y" in flags ? flags : flags+"y".
         string newFlags = flags.Contains('y') ? flags : flags + "y";
@@ -1383,7 +1423,7 @@ public static class RegExpBuiltIns
             interp, interp.GetPropertyValue(recv, "lastIndex"));
         interp.SetProperty(matcher, "lastIndex", (double)lastIndex);
 
-        bool fullUnicode = flags.Contains('u');
+        bool fullUnicode = flags.Contains('u') || flags.Contains('v');
 
         // Detect the underlying-regex/global mismatch: if `flags` claims
         // 'g' but the actual SharpTSRegExp's internal [[Global]] bit is
@@ -1420,9 +1460,14 @@ public static class RegExpBuiltIns
             {
                 var thisIndex = ToLengthAsInt(
                     interp, interp.GetPropertyValue(matcher, "lastIndex"));
-                int nextIndex = AdvanceStringIndex(s, thisIndex, fullUnicode);
-                interp.SetProperty(matcher, "lastIndex", (double)nextIndex);
-                if (slicePath) sliceOffset = nextIndex;
+                int matchIndex = ToLengthAsInt(
+                    interp, interp.GetProperty(match, "index"));
+                if (ShouldManuallyAdvanceEmptyMatch(fullUnicode, thisIndex, matchIndex))
+                {
+                    int nextIndex = AdvanceStringIndex(s, thisIndex, fullUnicode);
+                    interp.SetProperty(matcher, "lastIndex", (double)nextIndex);
+                    if (slicePath) sliceOffset = nextIndex;
+                }
             }
             else if (slicePath)
             {
@@ -1435,6 +1480,16 @@ public static class RegExpBuiltIns
         }
         return RuntimeValue.FromObject(new SharpTSIterator(results));
     }
+
+    /// <summary>
+    /// When a global loop hits a zero-width match, AdvanceStringIndex must run
+    /// unless RegExpBuiltinExec already advanced <c>lastIndex</c> past the match
+    /// (Unicode intrinsic exec). Custom <c>exec</c> implementations may leave
+    /// <c>lastIndex</c> unchanged or set it arbitrarily.
+    /// </summary>
+    private static bool ShouldManuallyAdvanceEmptyMatch(
+        bool fullUnicode, int lastIndexAfterExec, int matchIndex)
+        => !fullUnicode || lastIndexAfterExec <= matchIndex;
 
     /// <summary>
     /// ECMA-262 §22.2.5.2.3 AdvanceStringIndex(S, index, unicode) — when
@@ -1450,6 +1505,7 @@ public static class RegExpBuiltIns
         if (second < 0xDC00 || second > 0xDFFF) return index + 1;
         return index + 2;
     }
+
 
     /// <summary>
     /// ECMA-262 §7.2.10 SameValue(x, y) — numeric SameValue (handles +0/-0
