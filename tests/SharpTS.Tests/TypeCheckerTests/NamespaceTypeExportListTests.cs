@@ -125,6 +125,8 @@ public class NamespaceTypeExportListTests
     [InlineData("declare namespace H { export { type x as y }; const x = 1; }")]
     [InlineData("declare namespace H { const y = 1; export type { y }; }")]
     [InlineData("declare namespace H { const x = 1; export type { x as y }; } declare namespace H { export const z: number; }")]
+    [InlineData("declare namespace H { export const x: 1; } declare namespace H { export type { x as y }; }")]
+    [InlineData("const x = 2; declare namespace H { export const x: 1; } declare namespace H { export { type x as y }; }")]
     public void ATypeQueryKeepsTheLiteralOfATypeOnlyConstant(string declarations)
     {
         Assert.Empty(AmbientInitializerTests.Check(declarations + " const exact: typeof H.y = 1;"));
@@ -171,6 +173,30 @@ public class NamespaceTypeExportListTests
     }
 
     [Fact]
+    public void ALocalTypeShadowsAValueFromAnEarlierNamespaceBlock() =>
+        Assert.Equal("TS2339", Assert.Single(AmbientInitializerTests.Check(
+            "declare namespace H { export const x: 1; } " +
+            "declare namespace H { interface x {} export type { x as y }; } const value: typeof H.y = 1;")).TsCode);
+
+    [Fact]
+    public void ACompositeQueryUsesTheLaterSourceAnnotation()
+    {
+        const string declarations = """
+            declare namespace H {
+                export type { x as y };
+                export const box: { item: typeof H.y };
+                export interface Box { z: typeof H.y }
+                const x: { message: string };
+            }
+            """;
+        Assert.Empty(AmbientInitializerTests.Check(declarations + " const ok: H.Box = { z: H.box.item };"));
+        Assert.Equal("TS2322", Assert.Single(AmbientInitializerTests.Check(
+            declarations + " const wrong: number = H.box.item.message;")).TsCode);
+        Assert.Equal("TS2322", Assert.Single(AmbientInitializerTests.Check(
+            declarations + " const wrong: H.Box = { z: { message: 2 } };")).TsCode);
+    }
+
+    [Fact]
     public void AnEarlierQueryKeepsTheEnumMemberType()
     {
         const string declarations = """
@@ -183,7 +209,7 @@ public class NamespaceTypeExportListTests
             """;
         Assert.Empty(AmbientInitializerTests.Check(declarations + " const exact: H.Kind = H.z;"));
         Assert.Equal("TS2322", Assert.Single(AmbientInitializerTests.Check(
-            declarations + " const wrong: string = H.z;")).TsCode);
+            declarations + " enum Other { First = 1 } const wrong: Other = H.z;")).TsCode);
     }
 
     [Fact]

@@ -162,6 +162,19 @@ public class CliDeclarationSyntaxTests
         Assert.Contains("not assignable", result.StandardOutput);
     }
 
+    [Fact]
+    public void AReopenedNamespaceDoesNotGiveAPrivateInterfaceAnEarlierValue()
+    {
+        using var dir = CreateProject("", """
+            declare namespace H { export const x: 1; }
+            declare namespace H { interface x {} export type { x as y }; }
+            const value: typeof H.y = 1;
+            """);
+        var result = CliTestHelper.RunCli("--noEmit main.ts", dir.Path);
+        Assert.Equal(1, result.ExitCode);
+        Assert.Contains("Cannot access 'y'", result.StandardOutput);
+    }
+
     private static TempTestDirectory CreateProject(string ambient, string main)
     {
         var dir = CliTestHelper.CreateTempDirectory();
