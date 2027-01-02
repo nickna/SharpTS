@@ -116,6 +116,9 @@ public class CliImportTypeTests
     [InlineData("import type { relayed } from './relay'; const value: typeof relayed = { color: 1 };", "not assignable")]
     [InlineData("const value: import('./missing').Options = 1;", "Cannot find module './missing'")]
     [InlineData("const value: import('./types') = 1;", "does not refer to a type")]
+    [InlineData("const value: import('./types').Box<Unknown> = {} as any;", "Cannot find name 'Unknown'")]
+    [InlineData("type Value<T> = T extends import('./types').Limited<infer U extends number> ? U : never; const value: Value<import('./types').Limited<5>> = 6;", "not assignable")]
+    [InlineData("type Value<T> = T extends import('./types').Cell<infer U extends number> ? U : never; const value: Value<import('./types').Cell<5>> = 6;", "not assignable")]
     public void ChecksAnImportType(string source, string message)
     {
         using var dir = CreateProject(source, AmbientUse);
@@ -151,6 +154,24 @@ public class CliImportTypeTests
                     "const value: import('./tool').Options = { color: 'x' }; parentPort!.postMessage(value.color);",
                 ["tool.ts"] = "console.log('tool ran'); export interface Options { color: string; }",
             });
+
+    [Theory]
+    [InlineData("1", "not assignable")]
+    [InlineData("'x'", "done")]
+    public void AWorkerWithoutImportsChecksAnImportType(string color, string expected)
+    {
+        using var dir = CreateProject(
+            "import { Worker } from 'worker_threads'; const worker = new Worker(__dirname + '/worker.ts'); " +
+            "worker.on('error', (error: any) => console.log(error.message)); worker.on('message', (value: string) => console.log(value));",
+            new()
+            {
+                ["worker.ts"] = $"const value: import('./types').Options = {{ color: {color} }}; postMessage('done');",
+                ["types.ts"] = "export interface Options { color: string; }",
+            });
+
+        // A compiled program runs every worker as a module.
+        Assert.Contains(expected, CliTestHelper.RunCli("main.ts", dir.Path).StandardOutput);
+    }
 
     [Fact]
     public void AWorkerRunsAScriptThatItReferences() =>

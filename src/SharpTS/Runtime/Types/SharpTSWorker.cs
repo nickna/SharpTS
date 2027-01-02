@@ -743,6 +743,13 @@ public class SharpTSWorker : SharpTSEventEmitter, IDisposable
             throw new Exception($"Worker script parse error: {parseResult.Diagnostics.FirstOrDefault()?.Message ?? "Unknown error"}");
         }
 
+        // The modules that its import types name must be loaded to check them.
+        if (parseResult.TypeImports.Count > 0)
+        {
+            RunWorkerModule(interpreter, absolutePath);
+            return;
+        }
+
         var module = new ParsedModule(absolutePath, parseResult.Statements, parseResult.FirstDynamicSourceImport)
         {
             Document = document
