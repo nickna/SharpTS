@@ -882,6 +882,13 @@ public partial class RuntimeEmitter
             existingDescLocal,
             dictTryGetValue
         );
+        EmitDefinePropertyRegExpLastIndexStorage(
+            il,
+            inputs.DescriptorStorage,
+            inputs.RegExps,
+            propNameLocal,
+            descriptorLocal
+        );
         // Return the object
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ret);

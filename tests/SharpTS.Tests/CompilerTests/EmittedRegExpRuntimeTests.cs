@@ -220,7 +220,7 @@ public sealed class EmittedRegExpRuntimeTests
             Assert.Equal(true, Instance(value, "Test", "aba")); Assert.Equal(3, Instance(value, "get_LastIndex"));
             Assert.Equal(false, Instance(value, "Test", "aba")); Assert.Equal(0, Instance(value, "get_LastIndex"));
             var boxed = regexType.GetField("_lastIndexBoxed", InstanceMembers)!; boxed.SetValue(value, "2");
-            Instance(value, "set_LastIndex", 1); Assert.Null(boxed.GetValue(value)); Assert.Equal(1, Instance(value, "get_LastIndex"));
+            Instance(value, "set_LastIndex", 1.0); Assert.Null(boxed.GetValue(value)); Assert.Equal(1, Instance(value, "get_LastIndex"));
             var clone = Call(runtimeType, "StructuredClone", value, null)!;
             Assert.NotSame(value, clone); Assert.Equal(regexType, clone.GetType());
             Assert.Equal("a", Instance(clone, "get_Source")); Assert.Equal("g", Instance(clone, "get_Flags"));

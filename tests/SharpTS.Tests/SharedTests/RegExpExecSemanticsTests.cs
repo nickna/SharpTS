@@ -103,6 +103,110 @@ public class RegExpExecSemanticsTests
     }
 
     [Theory, ModeData]
+    public void LastIndex_AssignedInStrictModeStartsTheNextExec(ExecutionMode mode)
+    {
+        var source = """
+            "use strict";
+            const dotted = /b/g;
+            dotted.lastIndex = 2;
+            console.log(dotted.lastIndex, dotted.exec("abcb")!.index, dotted.lastIndex);
+            const indexed: any = /b/g;
+            indexed["lastIndex"] = 2;
+            console.log(indexed.exec("abcb").index);
+            const locked: any = /b/g;
+            Object.defineProperty(locked, "lastIndex", { value: 2, writable: false });
+            try { locked.lastIndex = 0; } catch (e) { console.log(e instanceof TypeError); }
+            console.log(locked.lastIndex);
+            """;
+        Assert.Equal("2 3 4\n3\ntrue\n2\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void LastIndex_StaysOneValueOnceItHasADescriptor(ExecutionMode mode)
+    {
+        var source = """
+            const re: any = /b/y;
+            Object.defineProperty(re, "lastIndex", { value: 0, writable: true });
+            re.lastIndex = 1;
+            console.log(re.exec("abcb").index, re.lastIndex, Object.getOwnPropertyDescriptor(re, "lastIndex")!.value);
+            Object.defineProperty(re, "lastIndex", { value: 3 });
+            console.log(re.exec("abcb").index, re.lastIndex);
+            console.log(re.exec("abcb"), re.lastIndex);
+            re.lastIndex = 1;
+            Object.defineProperty(re, "lastIndex", { writable: false });
+            console.log(re.lastIndex);
+            try { re.exec("abcb"); } catch (e) { console.log(e instanceof TypeError, re.lastIndex); }
+            const reflected: any = /b/g;
+            console.log(Reflect.set(reflected, "lastIndex", 2), reflected.exec("abcb").index);
+            """;
+        Assert.Equal("1 2 2\n3 4\nnull 0\n1\ntrue 1\ntrue 3\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void LastIndex_KeepsAnyNumberUntilExecReadsIt(ExecutionMode mode)
+    {
+        var source = """
+            for (const value of [4294967296, 2147483648, 2147483647, -1, 1.5, NaN, -0, 1]) {
+                const re = /b/g;
+                re.lastIndex = value;
+                const kept = Object.is(re.lastIndex, value);
+                const match = re.exec("abcb");
+                console.log(kept, match === null ? "no match" : match.index, re.lastIndex);
+            }
+            """;
+        var beyond = "true no match 0\n";
+        var inside = "true 1 2\n";
+        Assert.Equal(beyond + beyond + beyond + inside + inside + inside + inside + inside,
+            TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
+    public void LastIndex_KeepsNullUntilExecReadsIt(ExecutionMode mode)
+    {
+        var body = """
+            const re: any = /b/g;
+            re.lastIndex = null;
+            console.log(re.lastIndex === null, re.lastIndex, Object.getOwnPropertyDescriptor(re, "lastIndex")!.value);
+            console.log(re.exec("abcb").index, re.lastIndex, re.exec("abcb").index, re.lastIndex);
+            re.lastIndex = null;
+            console.log(re.exec("a"), re.lastIndex);
+            const plain: any = /b/;
+            plain.lastIndex = null;
+            console.log(plain.test("abcb"), plain.lastIndex, "abcb".search(plain), plain.lastIndex);
+            const described: any = /b/g;
+            Object.defineProperty(described, "lastIndex", { value: null });
+            console.log(described.lastIndex, described.exec("abcb").index, described.lastIndex);
+            """;
+        var expected = "true null null\n1 2 3 4\nnull 0\ntrue null 1 null\nnull 1 2\n";
+        Assert.Equal(expected, TestHarness.Run(body, mode));
+        Assert.Equal(expected, TestHarness.Run("\"use strict\";\n" + body, mode));
+    }
+
+    [Theory, ModeData]
+    public void LastIndex_SearchTellsNegativeZeroFromZero(ExecutionMode mode)
+    {
+        var source = """
+            const re: any = /b/;
+            re.lastIndex = -0;
+            console.log("ab".search(re), Object.is(re.lastIndex, -0));
+            let after: any = undefined;
+            re.exec = function (): any {
+                console.log(Object.is(re.lastIndex, 0));
+                if (after !== undefined) re.lastIndex = after;
+                return null;
+            };
+            console.log("ab".search(re), Object.is(re.lastIndex, -0));
+            re.lastIndex = 0;
+            after = -0;
+            console.log("ab".search(re), Object.is(re.lastIndex, 0));
+            re.lastIndex = NaN;
+            after = NaN;
+            console.log("ab".search(re), re.lastIndex);
+            """;
+        Assert.Equal("1 true\ntrue\n-1 true\ntrue\n-1 true\ntrue\n-1 NaN\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
     public void Test_CoercesLastIndexOnceAndPreservesItOnSuccessAndFailure(ExecutionMode mode)
     {
         var source = """

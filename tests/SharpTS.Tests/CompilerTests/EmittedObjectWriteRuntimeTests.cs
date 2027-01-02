@@ -254,7 +254,7 @@ public sealed class EmittedObjectWriteRuntimeTests
         foreach (var name in FormerHandles) Assert.Null(typeof(EmittedRuntime).GetProperty(name));
     }
 
-    private static readonly string[] ScopedMethods = ["EmitSetFieldsProperty", "EmitSetFieldsPropertyStrict", "EmitSetProperty", "EmitToLengthBoxed", "EmitSetPropertyStrict", "EmitSetIndexStrict", "EmitSetIndex", "EmitSetSymbolIndexBody", "EmitProxySetPropertyCheck", "EmitProxySetIndexCheck", "EmitGlobalThisSetRedirect", "EmitDefineDataDescriptorFromValue", "EmitInvokePdsSetterWithValueAndReturn", "DeclareObjectWriteProperty", "EmitProxySetCompiledCall"];
+    private static readonly string[] ScopedMethods = ["EmitSetFieldsProperty", "EmitSetFieldsPropertyStrict", "EmitSetProperty", "EmitSetPropertyStrict", "EmitSetIndexStrict", "EmitSetIndex", "EmitSetSymbolIndexBody", "EmitProxySetPropertyCheck", "EmitProxySetIndexCheck", "EmitGlobalThisSetRedirect", "EmitDefineDataDescriptorFromValue", "EmitInvokePdsSetterWithValueAndReturn", "DeclareObjectWriteProperty", "EmitProxySetCompiledCall"];
     private static readonly string[] FormerHandles = ["SetProperty", "SetPropertyStrict", "SetFieldsProperty", "SetFieldsPropertyStrict", "SetIndex", "SetIndexStrict"];
     private static void Fill(object owner, string? missing = null)
     {

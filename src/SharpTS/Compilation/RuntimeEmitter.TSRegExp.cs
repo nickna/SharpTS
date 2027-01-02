@@ -328,11 +328,12 @@ public partial class RuntimeEmitter
         var regExpMultilineField = typeBuilder.DefineField("_multiline", _types.Boolean, FieldAttributes.Private);
         var regExpStickyField = typeBuilder.DefineField("_sticky", _types.Boolean, FieldAttributes.Private);
         var regExpLastIndexField = typeBuilder.DefineField("_lastIndex", _types.Int32, FieldAttributes.Public);
-        // Holds the raw value last assigned to `lastIndex` when it is not a plain
-        // number (e.g. a string or `{valueOf(){…}}`), so its value/identity is
-        // preserved per ECMA-262 (lastIndex is an ordinary writable data property;
-        // ToLength runs at RegExpBuiltinExec read time, not at assignment). null for
-        // the common numeric case, which stays on the typed `_lastIndex` fast path.
+        // Holds the raw value last assigned to `lastIndex` when the typed field cannot
+        // (a string, `{valueOf(){…}}`, or a negative, fractional or large number), so its
+        // value/identity is preserved per ECMA-262 (lastIndex is an ordinary writable data
+        // property; ToLength runs at RegExpBuiltinExec read time, not at assignment). null
+        // for the common index, which stays on the typed `_lastIndex` fast path; an
+        // assigned null is held as DBNull.Value, which no script value is.
         regExp.BoxedLastIndexField = typeBuilder.DefineField("_lastIndexBoxed", _types.Object, FieldAttributes.Public);
 
         // Compile cache: shared static ConcurrentDictionary<string, Regex>
@@ -1991,6 +1992,15 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ret);
     }
 
+    /// <summary>What the boxed slot of <c>lastIndex</c> holds for an assigned null.</summary>
+    private static readonly FieldInfo NullLastIndex = typeof(DBNull).GetField(nameof(DBNull.Value))!;
+
+    /// <summary>
+    /// Emits the setter of <c>LastIndex</c>, which keeps a value assigned to
+    /// <c>lastIndex</c> as it is: in the typed field when it is an index that field holds
+    /// exactly, else boxed for <c>ResolveLastIndex</c>. An assigned null is boxed as
+    /// <c>DBNull.Value</c>, since a null box means that there is none.
+    /// </summary>
     private void EmitTSRegExpLastIndexSetter(
         TypeBuilder typeBuilder,
         EmittedRegExpImplementation regExp,
@@ -1999,19 +2009,57 @@ public partial class RuntimeEmitter
     {
         var method = typeBuilder.DefineMethod(
             "set_LastIndex",
-            MethodAttributes.Public,
+            MethodAttributes.Public | MethodAttributes.SpecialName | MethodAttributes.HideBySig,
             _types.Void,
-            [_types.Int32]
+            [_types.Object]
         );
         regExp.LastIndexSetter = method;
 
         var il = method.GetILGenerator();
-        il.Emit(OpCodes.Ldarg_0);
+        var index = il.DeclareLocal(_types.Int32);
+        var number = il.DeclareLocal(_types.Double);
+        var boxed = il.DefineLabel();
+        var notNull = il.DefineLabel();
+        var toBits = _types.GetMethod(typeof(BitConverter), "DoubleToInt64Bits", _types.Double);
+
         il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Brtrue, notNull);
+        il.Emit(OpCodes.Ldsfld, NullLastIndex);
+        il.Emit(OpCodes.Starg_S, (byte)1);
+        il.Emit(OpCodes.Br, boxed);
+
+        il.MarkLabel(notNull);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Isinst, _types.Double);
+        il.Emit(OpCodes.Brfalse, boxed);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Unbox_Any, _types.Double);
+        il.Emit(OpCodes.Stloc, number);
+        il.Emit(OpCodes.Ldloc, number);
+        il.Emit(OpCodes.Conv_I4);
+        il.Emit(OpCodes.Stloc, index);
+        il.Emit(OpCodes.Ldloc, index);
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Blt, boxed);
+        // By bits, so that -0 and NaN are boxed too.
+        il.Emit(OpCodes.Ldloc, number);
+        il.Emit(OpCodes.Call, toBits);
+        il.Emit(OpCodes.Ldloc, index);
+        il.Emit(OpCodes.Conv_R8);
+        il.Emit(OpCodes.Call, toBits);
+        il.Emit(OpCodes.Bne_Un, boxed);
+
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldloc, index);
         il.Emit(OpCodes.Stfld, lastIndexField);
-        // A numeric set supersedes any boxed non-numeric lastIndex.
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldnull);
+        il.Emit(OpCodes.Stfld, regExp.BoxedLastIndexField);
+        il.Emit(OpCodes.Ret);
+
+        il.MarkLabel(boxed);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldarg_1);
         il.Emit(OpCodes.Stfld, regExp.BoxedLastIndexField);
         il.Emit(OpCodes.Ret);
     }
@@ -2198,7 +2246,14 @@ public partial class RuntimeEmitter
         // Data descriptor — writable=false → throw TypeError.
         il.Emit(OpCodes.Ldloc, pdsLocal);
         il.Emit(OpCodes.Callvirt, inputs.DescriptorStorage.DescriptorWritable.GetGetMethod()!);
-        il.Emit(OpCodes.Brtrue, doWriteLabel);
+        il.Emit(OpCodes.Brfalse, throwLabel);
+        // Reads take the descriptor's value, so it follows the typed field.
+        il.Emit(OpCodes.Ldloc, pdsLocal);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Conv_R8);
+        il.Emit(OpCodes.Box, _types.Double);
+        il.Emit(OpCodes.Callvirt, inputs.DescriptorStorage.DescriptorValue.GetSetMethod()!);
+        il.Emit(OpCodes.Br, doWriteLabel);
 
         il.MarkLabel(throwLabel);
         GuestErrorEmitter.ThrowError(il, inputs.CreateException, inputs.TSTypeErrorCtor, "Cannot assign to read only property 'lastIndex'");
@@ -2245,6 +2300,11 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Ldarg_0);
         il.Emit(OpCodes.Ldfld, regExp.BoxedLastIndexField);
         il.Emit(OpCodes.Brfalse, doneLabel);
+        // ToLength(null) is 0.
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, regExp.BoxedLastIndexField);
+        il.Emit(OpCodes.Ldsfld, NullLastIndex);
+        il.Emit(OpCodes.Beq, setZeroLabel);
         // d = ToNumber(_lastIndexBoxed)   (invokes valueOf once; ToNumber is
         // forward-declared, so it's available during $RegExp emission)
         il.Emit(OpCodes.Ldarg_0);
@@ -5296,12 +5356,18 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Call, inputs.GetProperty);
         il.Emit(OpCodes.Stloc, currLILocal);
 
-        // If currentLastIndex !== previousLastIndex → restore (Throw=true).
+        // If !SameValue(currentLastIndex, previousLastIndex) → restore (Throw=true).
+        // Object.Equals is SameValue but for +0 and -0, which it takes as equal.
         var skipRestoreLabel = il.DefineLabel();
+        var restoreLabel = il.DefineLabel();
         il.Emit(OpCodes.Ldloc, currLILocal);
         il.Emit(OpCodes.Ldloc, prevLILocal);
         il.Emit(OpCodes.Call, _types.GetMethod(_types.Object, "Equals", _types.Object, _types.Object));
-        il.Emit(OpCodes.Brtrue, skipRestoreLabel);
+        il.Emit(OpCodes.Brfalse, restoreLabel);
+        EmitIsNumericZero(il, currLILocal);
+        EmitIsNumericZero(il, prevLILocal);
+        il.Emit(OpCodes.Beq, skipRestoreLabel);
+        il.MarkLabel(restoreLabel);
         EmitStrictWritableCheck(
             il,
             new StrictWritableCheckInputs(
@@ -5513,8 +5579,8 @@ public partial class RuntimeEmitter
     }
 
     /// <summary>
-    /// Emits a boolean push: <c>local is double d &amp;&amp; d == 0</c>, also
-    /// treating null/non-numeric as "not zero". Used for SameValue(li, 0)
+    /// Emits a boolean push: whether <c>local</c> is the double +0, treating -0 and
+    /// null/non-numeric as "not zero". Used for SameValue(li, 0)
     /// short-circuit checks in the Symbol.* slow paths.
     /// </summary>
     private void EmitIsNumericZero(ILGenerator il, LocalBuilder local)
@@ -5527,7 +5593,8 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Brfalse, notDoubleLabel);
         il.Emit(OpCodes.Ldloc, local);
         il.Emit(OpCodes.Unbox_Any, _types.Double);
-        il.Emit(OpCodes.Ldc_R8, 0.0);
+        il.Emit(OpCodes.Call, _types.GetMethod(typeof(BitConverter), "DoubleToInt64Bits", _types.Double));
+        il.Emit(OpCodes.Ldc_I8, 0L);
         il.Emit(OpCodes.Ceq);
         il.Emit(OpCodes.Br, doneLabel);
         il.MarkLabel(notDoubleLabel);

@@ -1087,8 +1087,8 @@ public partial class RuntimeEmitter
             }
 
             // "lastIndex" — return the raw boxed value when a non-numeric value
-            // was assigned (object identity preserved per spec); otherwise the
-            // typed int as a boxed double.
+            // was assigned (object identity preserved per spec, null included);
+            // otherwise the typed int as a boxed double.
             NameMatchBranch("lastIndex", () =>
             {
                 var numericLabel = il.DefineLabel();
@@ -1097,7 +1097,12 @@ public partial class RuntimeEmitter
                 il.Emit(OpCodes.Ldfld, inputs.RegExps.RequireImplementation().BoxedLastIndexField);
                 il.Emit(OpCodes.Dup);
                 il.Emit(OpCodes.Brfalse, numericLabel);
-                il.Emit(OpCodes.Br, doneLabel);            // boxed non-null → return it
+                il.Emit(OpCodes.Dup);
+                il.Emit(OpCodes.Ldsfld, NullLastIndex);
+                il.Emit(OpCodes.Bne_Un, doneLabel);        // any other box → return it
+                il.Emit(OpCodes.Pop);
+                il.Emit(OpCodes.Ldnull);
+                il.Emit(OpCodes.Br, doneLabel);
                 il.MarkLabel(numericLabel);
                 il.Emit(OpCodes.Pop);                      // drop the null
                 il.Emit(OpCodes.Ldloc, rxLocal);
