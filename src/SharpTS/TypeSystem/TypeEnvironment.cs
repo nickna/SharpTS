@@ -264,13 +264,25 @@ public class TypeEnvironment : ScopeChain<TypeInfo, TypeEnvironment>
                 foreach (var (k, v) in ns.ValueBindings)
                     mergedValueBindings[k] = v;
 
+            var typeOnlyExports = existing.TypeOnlyExports ?? ns.TypeOnlyExports;
+            if (existing.TypeOnlyExports is not null && ns.TypeOnlyExports is not null)
+            {
+                var merged = new Dictionary<string, TypeInfo?>(existing.TypeOnlyExports);
+                foreach (var (key, type) in ns.TypeOnlyExports)
+                    merged[key] = type;
+                typeOnlyExports = merged.ToFrozenDictionary();
+            }
+
             // Create new namespace with merged collections
             var mergedNs = new TypeInfo.Namespace(
                 name,
                 mergedTypes.ToFrozenDictionary(),
                 mergedValues.ToFrozenDictionary(),
                 mergedTypeBindings.Count == 0 ? null : mergedTypeBindings.ToFrozenDictionary(),
-                mergedValueBindings.Count == 0 ? null : mergedValueBindings.ToFrozenDictionary());
+                mergedValueBindings.Count == 0 ? null : mergedValueBindings.ToFrozenDictionary())
+            {
+                TypeOnlyExports = typeOnlyExports
+            };
             _namespaces[name] = mergedNs;
             Values[name] = mergedNs;
             _types[name] = mergedNs;

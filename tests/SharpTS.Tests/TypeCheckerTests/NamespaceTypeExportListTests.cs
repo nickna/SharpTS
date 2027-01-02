@@ -108,6 +108,67 @@ public class NamespaceTypeExportListTests
     }
 
     [Theory]
+    [InlineData("export type { Source as Only };")]
+    [InlineData("export { type Source as Only };")]
+    public void ATypeOnlyClassExportCannotBeReadAsAValue(string export)
+    {
+        string declarations = $"declare namespace H {{ class Source {{}} {export} }}";
+        Assert.Empty(AmbientInitializerTests.Check(declarations + " const item: H.Only = {};"));
+        Assert.Equal("TS2339", Assert.Single(AmbientInitializerTests.Check(
+            declarations + " const value = H.Only;")).TsCode);
+        Assert.Equal("TS7053", Assert.Single(AmbientInitializerTests.Check(
+            declarations + " const value = H['Only'];")).TsCode);
+    }
+
+    [Theory]
+    [InlineData("declare namespace H { const x = 1; export type { x as y }; }")]
+    [InlineData("declare namespace H { export { type x as y }; const x = 1; }")]
+    [InlineData("declare namespace H { const y = 1; export type { y }; }")]
+    [InlineData("declare namespace H { const x = 1; export type { x as y }; } declare namespace H { export const z: number; }")]
+    public void ATypeQueryKeepsTheLiteralOfATypeOnlyConstant(string declarations)
+    {
+        Assert.Empty(AmbientInitializerTests.Check(declarations + " const exact: typeof H.y = 1;"));
+        Assert.Equal("TS2322", Assert.Single(AmbientInitializerTests.Check(
+            declarations + " const wrong: typeof H.y = 2;")).TsCode);
+        Assert.Equal("TS2339", Assert.Single(AmbientInitializerTests.Check(
+            declarations + " const value = H.y;")).TsCode);
+    }
+
+    [Theory]
+    [InlineData("const x = 1;")]
+    [InlineData("export const x = 1;")]
+    public void ATypeQueryInTheNamespaceUsesTheCheckedConstant(string source)
+    {
+        string declarations =
+            $"declare namespace H {{ {source} export type {{ x as y }}; export const z: typeof H.y; }}";
+        Assert.Empty(AmbientInitializerTests.Check(declarations + " const exact: 1 = H.z;"));
+        Assert.Equal("TS2322", Assert.Single(AmbientInitializerTests.Check(
+            declarations + " const wrong: 2 = H.z;")).TsCode);
+    }
+
+    [Fact]
+    public void AFunctionExportedOnlyAsATypeIsNotAnImplicitValue() =>
+        Assert.Equal("TS2339", Assert.Single(AmbientInitializerTests.Check(
+            "declare namespace H { function f(): string; export type { f }; } const value = H.f;")).TsCode);
+
+    [Fact]
+    public void APlainExportOfTheSameClassRemainsAValue()
+    {
+        const string declarations =
+            "declare namespace H { class Source {} export { type Source as Only, Source as Both }; }";
+        Assert.Empty(AmbientInitializerTests.Check(declarations + " const value = H.Both;"));
+        Assert.Equal("TS2339", Assert.Single(AmbientInitializerTests.Check(
+            declarations + " const value = H.Only;")).TsCode);
+    }
+
+    [Theory]
+    [InlineData("class Source {} export type { Source as Only };", "H.Only")]
+    [InlineData("namespace Source { export const x: number; } export type { Source as Only };", "H.Only.x")]
+    public void AnImportAliasCannotExposeATypeOnlyExport(string members, string path) =>
+        Assert.Equal("TS1379", Assert.Single(AmbientInitializerTests.Check(
+            $"declare namespace H {{ {members} }} import Alias = {path};")).TsCode);
+
+    [Theory]
     [InlineData("export { Missing as Failure };")]
     [InlineData("export type { Missing as Failure };")]
     public void AnUnknownNameIsReported(string exports) => Assert.Equal("TS2304",

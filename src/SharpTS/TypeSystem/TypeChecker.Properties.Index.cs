@@ -479,7 +479,7 @@ public partial class TypeChecker
             // String literal index - look up specific property
             if (getIndex.Index is Expr.Literal { Value: string propName })
             {
-                if (objType is TypeInfo.Namespace namespaceType)
+                if (objType is TypeInfo.Namespace namespaceType && !namespaceType.IsTypeOnlyExport(propName))
                 {
                     if (namespaceType.Values.TryGetValue(propName, out TypeInfo? namespaceValue))
                         return namespaceValue;

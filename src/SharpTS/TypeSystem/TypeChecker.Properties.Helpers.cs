@@ -368,8 +368,8 @@ public partial class TypeChecker
                     valueBinding);
             return valueMember;
         }
-        if (nsType.Types.GetValueOrDefault(memberName.Lexeme)
-            is { } typeMember)
+        if (!nsType.IsTypeOnlyExport(memberName.Lexeme) &&
+            nsType.Types.GetValueOrDefault(memberName.Lexeme) is { } typeMember)
         {
             BindingSymbol? binding =
                 nsType.GetValueBinding(memberName.Lexeme)
