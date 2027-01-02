@@ -82,6 +82,7 @@ public partial class RuntimeEmitter
     private readonly record struct TSRegExpResolveLastIndexInputs(FieldBuilder LastIndexField, EmittedNumericCoercionRuntime NumericCoercion);
 
     private readonly record struct TSRegExpExecInputs(
+        EmittedArrayStorageRuntime ArrayStorage,
         EmittedDescriptorStorageRuntime DescriptorStorage,
         FieldBuilder GlobalField,
         FieldBuilder LastIndexField,
@@ -460,6 +461,7 @@ public partial class RuntimeEmitter
             typeBuilder,
             regExp,
             new TSRegExpExecInputs(
+                inputs.ArrayStorage,
                 inputs.DescriptorStorage,
                 regExpGlobalField,
                 regExpLastIndexField,
@@ -2455,28 +2457,28 @@ public partial class RuntimeEmitter
 
         // ECMA-262 22.2.5.6.6: the exec result is an Array exotic object —
         // tests assert `__executed instanceof Array === true` and rely on
-        // `length` derived from the array's element count. Build a real
-        // List<object?> (the compile-mode array shape; passes
-        // `instanceof Array`), populate it with the match + capture-group
-        // values, then attach `index` / `input` / `groups` via the
+        // `length` derived from the array's element count. Collect the match +
+        // capture-group values, wrap them in a $Array so a write to `length`
+        // truncates, then attach `index` / `input` / `groups` via the
         // PropertyDescriptorStore so `result.index` etc. still resolve.
-        var resultLocal = il.DeclareLocal(_types.ListOfObject);
+        var elementsLocal = il.DeclareLocal(_types.ListOfObject);
+        var resultLocal = il.DeclareLocal(inputs.ArrayStorage.Type);
         var listAdd = _types.GetMethod(_types.ListOfObject, "Add", [_types.Object])!;
 
-        // var result = new List<object?>(match.Groups.Count);
+        // var elements = new List<object?>(match.Groups.Count);
         il.Emit(OpCodes.Ldloc, matchLocal);
         il.Emit(OpCodes.Callvirt, typeof(Match).GetProperty("Groups")!.GetGetMethod()!);
         il.Emit(OpCodes.Callvirt, typeof(GroupCollection).GetProperty("Count")!.GetGetMethod()!);
         il.Emit(OpCodes.Newobj, _types.GetConstructor(_types.ListOfObject, _types.Int32));
-        il.Emit(OpCodes.Stloc, resultLocal);
+        il.Emit(OpCodes.Stloc, elementsLocal);
 
-        // result.Add(match.Value)  // index 0 = whole match
-        il.Emit(OpCodes.Ldloc, resultLocal);
+        // elements.Add(match.Value)  // index 0 = whole match
+        il.Emit(OpCodes.Ldloc, elementsLocal);
         il.Emit(OpCodes.Ldloc, matchLocal);
         il.Emit(OpCodes.Callvirt, typeof(Capture).GetProperty("Value")!.GetGetMethod()!);
         il.Emit(OpCodes.Callvirt, listAdd);
 
-        // for (int i = 1; i < match.Groups.Count; i++) { ... result.Add(...) }
+        // for (int i = 1; i < match.Groups.Count; i++) { ... elements.Add(...) }
         il.Emit(OpCodes.Ldc_I4_1);
         il.Emit(OpCodes.Stloc, iLocal);
 
@@ -2494,11 +2496,11 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Callvirt, typeof(GroupCollection).GetMethod("get_Item", [_types.Int32])!);
         il.Emit(OpCodes.Stloc, groupLocal);
 
-        // result.Add(group.Success ? group.Value : undefined)
+        // elements.Add(group.Success ? group.Value : undefined)
         var groupSuccessLabel = il.DefineLabel();
         var addGroupEndLabel = il.DefineLabel();
 
-        il.Emit(OpCodes.Ldloc, resultLocal);
+        il.Emit(OpCodes.Ldloc, elementsLocal);
         il.Emit(OpCodes.Ldloc, groupLocal);
         il.Emit(OpCodes.Callvirt, typeof(Group).GetProperty("Success")!.GetGetMethod()!);
         il.Emit(OpCodes.Brtrue, groupSuccessLabel);
@@ -2520,6 +2522,11 @@ public partial class RuntimeEmitter
         il.Emit(OpCodes.Br, loopStartLabel);
 
         il.MarkLabel(loopEndLabel);
+
+        // var result = new $Array(elements);
+        il.Emit(OpCodes.Ldloc, elementsLocal);
+        il.Emit(OpCodes.Newobj, inputs.ArrayStorage.Ctor);
+        il.Emit(OpCodes.Stloc, resultLocal);
 
         // Attach index/input/groups via PropertyDescriptorStore. Helper closure:
         // descriptor = new $CompiledPropertyDescriptor { Value = <stack top> };
@@ -2553,9 +2560,16 @@ public partial class RuntimeEmitter
         {
             il.Emit(OpCodes.Ldloc, matchLocal);
             il.Emit(OpCodes.Call, regExp.BuildNamedGroups!);
+            // Without named groups the property is there and undefined.
+            var hasGroupsLabel = il.DefineLabel();
+            il.Emit(OpCodes.Dup);
+            il.Emit(OpCodes.Brtrue, hasGroupsLabel);
+            il.Emit(OpCodes.Pop);
+            il.Emit(OpCodes.Ldsfld, inputs.UndefinedInstance);
+            il.MarkLabel(hasGroupsLabel);
         });
 
-        // return result (List<object?>)
+        // return result ($Array)
         il.Emit(OpCodes.Ldloc, resultLocal);
         il.Emit(OpCodes.Ret);
     }

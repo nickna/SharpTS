@@ -74,7 +74,7 @@ public sealed class EmittedRegExpRuntimeTests
         Assert.NotSame(first.RegExps, second.RegExps);
         Assert.Null(typeof(EmittedRuntime).GetProperty(nameof(EmittedRuntime.RegExps))!.SetMethod);
         Assert.Equal(2, Handles(typeof(EmittedRegExpRuntime)).Length);
-        Assert.Equal(66, Handles(typeof(EmittedRegExpImplementation)).Length);
+        Assert.Equal(65, Handles(typeof(EmittedRegExpImplementation)).Length);
         Assert.Null(first.RegExps.Implementation);
         first.RegExps.BeginImplementationEmission();
         Assert.NotNull(first.RegExps.Implementation);

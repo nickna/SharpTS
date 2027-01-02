@@ -39,7 +39,7 @@ public class RegExpNamedCaptureTests
     }
 
     [Theory, ModeData]
-    public void Exec_NoNamedGroups_GroupsIsNull(ExecutionMode mode)
+    public void Exec_NoNamedGroups_GroupsIsUndefined(ExecutionMode mode)
     {
         var source = """
             let regex = /(\d+)-(\d+)/;
@@ -48,7 +48,7 @@ public class RegExpNamedCaptureTests
             """;
 
         var output = TestHarness.Run(source, mode);
-        Assert.Equal("null\n", output);
+        Assert.Equal("undefined\n", output);
     }
 
     [Theory, ModeData]

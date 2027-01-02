@@ -144,13 +144,6 @@ public sealed class EmittedRegExpImplementation
         internal set => SetHandle(ref _stringMatchAll, value);
     }
 
-    private MethodBuilder? _stringMatchAllPrepared;
-    public MethodBuilder StringMatchAllPrepared
-    {
-        get => Require(_stringMatchAllPrepared);
-        internal set => SetHandle(ref _stringMatchAllPrepared, value);
-    }
-
     private MethodBuilder? _stringMatch;
     public MethodBuilder StringMatch
     {
@@ -529,7 +522,6 @@ public sealed class EmittedRegExpImplementation
         _ = SymbolSplitProtocol;
         _ = StableStringReplace;
         _ = StringMatchAll;
-        _ = StringMatchAllPrepared;
         _ = StringMatch;
         _ = StringReplaceAll;
         _ = StringReplace;

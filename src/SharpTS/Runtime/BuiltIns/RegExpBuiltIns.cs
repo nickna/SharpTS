@@ -1383,57 +1383,25 @@ public static class RegExpBuiltIns
             interp, interp.GetPropertyValue(recv, "lastIndex"));
         interp.SetProperty(matcher, "lastIndex", (double)lastIndex);
 
-        bool fullUnicode = flags.Contains('u');
+        bool global = flags.Contains('g');
+        bool fullUnicode = flags.Contains('u') || flags.Contains('v');
+        return RuntimeValue.FromObject(new SharpTSRegExpStringIterator(NextMatch, global));
 
-        // Detect the underlying-regex/global mismatch: if `flags` claims
-        // 'g' but the actual SharpTSRegExp's internal [[Global]] bit is
-        // false (e.g. user did `Object.defineProperty(re, 'flags',
-        // {value:'g'})` on `/\w/`), our exec ignores lastIndex so we'd loop
-        // forever on the same match. In that case we re-implement the loop
-        // in terms of string-slicing rather than lastIndex, which exec is
-        // required to respect by spec but our internal matcher does not
-        // when its construction-time [[Global]] is false.
-        bool flagsClaimsGlobal = flags.Contains('g');
-        bool underlyingGlobal = matcher is SharpTSRegExp matcherRx && matcherRx.Global;
-        bool slicePath = flagsClaimsGlobal && !underlyingGlobal;
-
-        var results = new List<object?>();
-        int sliceOffset = 0;
-        while (true)
+        object? NextMatch()
         {
-            string searchStr = slicePath ? s.Substring(sliceOffset) : s;
-            var match = RegExpExec(interp, matcher, searchStr);
-            if (match is null) break;
-
-            if (slicePath)
-            {
-                // Adjust match.index from slice-relative to absolute.
-                var localIdx = ToLengthAsInt(interp.GetProperty(match, "index"));
-                interp.SetProperty(match, "index", (double)(localIdx + sliceOffset));
-            }
-            results.Add(match);
-
-            if (!flagsClaimsGlobal) break;
-
-            var matchStr = ToStr(interp, interp.GetProperty(match, "0"));
-            if (matchStr.Length == 0)
+            var match = RegExpExec(interp, matcher, s);
+            if (match is not null && global && ToStr(interp, interp.GetProperty(match, "0")).Length == 0)
             {
                 var thisIndex = ToLengthAsInt(
                     interp, interp.GetPropertyValue(matcher, "lastIndex"));
-                int nextIndex = AdvanceStringIndex(s, thisIndex, fullUnicode);
-                interp.SetProperty(matcher, "lastIndex", (double)nextIndex);
-                if (slicePath) sliceOffset = nextIndex;
+                // Past the end the index can be the largest int, which one more would overflow.
+                double nextIndex = thisIndex >= s.Length
+                    ? thisIndex + 1.0
+                    : AdvanceStringIndex(s, thisIndex, fullUnicode);
+                interp.SetProperty(matcher, "lastIndex", nextIndex);
             }
-            else if (slicePath)
-            {
-                var absIdx = ToLengthAsInt(interp.GetProperty(match, "index"));
-                int matchEnd = absIdx + matchStr.Length;
-                if (matchEnd <= sliceOffset) break;
-                sliceOffset = matchEnd;
-                interp.SetProperty(matcher, "lastIndex", (double)matchEnd);
-            }
+            return match;
         }
-        return RuntimeValue.FromObject(new SharpTSIterator(results));
     }
 
     /// <summary>

@@ -77,6 +77,41 @@ internal abstract class SharpTSIteratorObject(IEnumerable<object?> source, objec
 internal sealed class SharpTSArrayIterator(IEnumerable<object?> source, object prototype)
     : SharpTSIteratorObject(source, prototype);
 
+/// <summary>
+/// %RegExpStringIterator%: each step runs the matcher's exec once, and all consumers share its position.
+/// </summary>
+/// <param name="nextMatch">Returns the next match, or null after the last one.</param>
+internal sealed class SharpTSRegExpStringIterator(Func<object?> nextMatch, bool global) : SharpTSIterator([])
+{
+    private bool _done;
+
+    public override IEnumerable<object?> Elements
+    {
+        get
+        {
+            while (Advance() is { } match)
+                yield return match;
+        }
+    }
+
+    public override SharpTSIteratorResult Next()
+    {
+        var match = Advance();
+        return new SharpTSIteratorResult(match ?? SharpTSUndefined.Instance, match is null);
+    }
+
+    // An exception from exec leaves _done unset, so the next call tries again.
+    private object? Advance()
+    {
+        var match = _done ? null : nextMatch();
+        _done |= match is null || !global;
+        return match;
+    }
+
+    // %RegExpStringIteratorPrototype% has no return method, so leaving a for...of keeps the iterator usable.
+    public override SharpTSIteratorResult Return(object? value) => new(value, true);
+}
+
 /// <summary>All consumers of a helper share a single, non-reentrant cursor.</summary>
 internal sealed class SharpTSIteratorHelper(IEnumerable<object?> source, object prototype,
     SharpTSIterator? underlying = null, Action? closeBeforeStart = null)

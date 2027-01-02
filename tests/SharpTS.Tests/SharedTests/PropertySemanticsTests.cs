@@ -61,6 +61,21 @@ public class PropertySemanticsTests
     }
 
     [Theory, ModeData]
+    public void ArrayNamedDataProperty_TellsNullFromAnOmittedValue(ExecutionMode mode)
+    {
+        var source = """
+            const values: any = [];
+            values.assigned = null;
+            Object.defineProperty(values, "defined", { value: null });
+            Object.defineProperty(values, "omitted", { enumerable: true });
+            Object.defineProperty(values, "assigned", { enumerable: false });
+            console.log(values.assigned === null, values.defined === null, values.omitted === undefined);
+            """;
+
+        Assert.Equal("true true true\n", TestHarness.Run(source, mode));
+    }
+
+    [Theory, ModeData]
     public void NonWritableDescriptors_PreserveSameValueAcrossReceivers(ExecutionMode mode)
     {
         var source = """
