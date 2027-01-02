@@ -174,6 +174,21 @@ public class CliImportTypeTests
     }
 
     [Fact]
+    public void AWorkerWithAnImportTypeStillCallsMain()
+    {
+        using var dir = CreateProject(
+            "import { Worker } from 'worker_threads'; const worker = new Worker(__dirname + '/worker.ts'); " +
+            "worker.on('message', (value: string) => console.log(value));",
+            new()
+            {
+                ["worker.ts"] = "type Options = import('./types').Options; function main() { postMessage('done'); }",
+                ["types.ts"] = "export interface Options { color: string; }",
+            });
+
+        Assert.Equal("done\n", CliTestHelper.RunCli("main.ts", dir.Path).StandardOutput);
+    }
+
+    [Fact]
     public void AWorkerRunsAScriptThatItReferences() =>
         AssertPrints("helper ran\ndone\n",
             "import { Worker } from 'worker_threads'; const worker = new Worker(__dirname + '/worker.ts'); " +
