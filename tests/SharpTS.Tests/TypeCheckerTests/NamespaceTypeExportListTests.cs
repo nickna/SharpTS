@@ -135,15 +135,88 @@ public class NamespaceTypeExportListTests
     }
 
     [Theory]
-    [InlineData("const x = 1;")]
-    [InlineData("export const x = 1;")]
-    public void ATypeQueryInTheNamespaceUsesTheCheckedConstant(string source)
+    [InlineData("const x = 1; export type { x as y }; export const z: typeof H.y;")]
+    [InlineData("export const x = 1; export type { x as y }; export const z: typeof H.y;")]
+    [InlineData("export type { x as y }; export const z: typeof H.y; const x = 1;")]
+    [InlineData("export const z: typeof H.y; export { type x as y }; export const x: 1;")]
+    [InlineData("export type { x as y }; export const z: typeof H.y; const a = 4, x = 1;")]
+    public void ATypeQueryInTheNamespaceUsesTheCheckedConstant(string members)
     {
-        string declarations =
-            $"declare namespace H {{ {source} export type {{ x as y }}; export const z: typeof H.y; }}";
+        string declarations = $"declare namespace H {{ {members} }}";
         Assert.Empty(AmbientInitializerTests.Check(declarations + " const exact: 1 = H.z;"));
         Assert.Equal("TS2322", Assert.Single(AmbientInitializerTests.Check(
             declarations + " const wrong: 2 = H.z;")).TsCode);
+    }
+
+    [Fact]
+    public void AnEarlierInterfaceCanQueryTheExportedConstant()
+    {
+        const string declarations =
+            "declare namespace H { export type { x as y }; export interface Box { z: typeof H.y } const x = 1; }";
+        Assert.Empty(AmbientInitializerTests.Check(declarations + " const item: H.Box = { z: 1 };"));
+        Assert.Equal("TS2322", Assert.Single(AmbientInitializerTests.Check(
+            declarations + " const item: H.Box = { z: 2 };")).TsCode);
+    }
+
+    [Theory]
+    [InlineData("string", "H.z")]
+    [InlineData("{ message: string }", "H.z.message")]
+    public void AnEarlierQueryUsesTheSourceAnnotation(string annotation, string read)
+    {
+        string declarations =
+            $"declare namespace H {{ export type {{ x as y }}; export const z: typeof H.y; const x: {annotation}; }}";
+        Assert.Empty(AmbientInitializerTests.Check(declarations + $" const exact: string = {read};"));
+        Assert.Equal("TS2322", Assert.Single(AmbientInitializerTests.Check(
+            declarations + $" const wrong: number = {read};")).TsCode);
+    }
+
+    [Fact]
+    public void AnEarlierQueryKeepsTheEnumMemberType()
+    {
+        const string declarations = """
+            declare namespace H {
+                export type { x as y };
+                export const z: typeof H.y;
+                const x = Kind.First;
+                export enum Kind { First = 1 }
+            }
+            """;
+        Assert.Empty(AmbientInitializerTests.Check(declarations + " const exact: H.Kind = H.z;"));
+        Assert.Equal("TS2322", Assert.Single(AmbientInitializerTests.Check(
+            declarations + " const wrong: string = H.z;")).TsCode);
+    }
+
+    [Fact]
+    public void ATypeOnlyExportDoesNotBorrowAnEnclosingValue()
+    {
+        const string declarations = """
+            const Source = 1;
+            declare namespace H {
+                interface Source { a: string; }
+                export type { Source as Only };
+                export const tag: 0;
+            }
+            """;
+        Assert.Empty(AmbientInitializerTests.Check(declarations + " const item: H.Only = { a: 'x' };"));
+        Assert.Equal("TS2339", Assert.Single(AmbientInitializerTests.Check(
+            declarations + " const value: typeof H.Only = 1;")).TsCode);
+    }
+
+    [Fact]
+    public void ATypeOnlyExportKeepsTheValueFromTheSameScope()
+    {
+        const string declarations = """
+            const Source = 1;
+            declare namespace H {
+                interface Source { a: string; }
+                const Source: 2;
+                export type { Source as Only };
+            }
+            """;
+        Assert.Empty(AmbientInitializerTests.Check(
+            declarations + " const item: H.Only = { a: 'x' }; const value: typeof H.Only = 2;"));
+        Assert.Equal("TS2322", Assert.Single(AmbientInitializerTests.Check(
+            declarations + " const wrong: typeof H.Only = 1;")).TsCode);
     }
 
     [Fact]

@@ -143,6 +143,10 @@ public partial class TypeChecker
                 string local = specifier.LocalName.Lexeme;
                 (typeOnlyLocals ??= [])[specifier.ExportedName?.Lexeme ?? local] = local;
             }
+            if (typeOnlyLocals is not null)
+                foreach (var member in ns.Members)
+                    HoistExportedAmbientConstant(member);
+
             var exportedNames = exportLists.SelectMany(e => e.NamedExports!).ToLookup(s => s.LocalName.Lexeme);
             void ExportTypes(string local)
             {
@@ -195,7 +199,7 @@ public partial class TypeChecker
 
             // Second pass: fully type-check all members. In recovery mode, check each member
             // independently so one type error doesn't abort the rest of the namespace.
-            foreach (var member in ns.Members)
+            foreach (var member in typeOnlyLocals is null ? ns.Members : MembersInQueryOrder())
             {
                 if (_recoveryMode)
                 {
@@ -245,6 +249,53 @@ public partial class TypeChecker
 
         _environment.DefineNamespace(name, Snapshot());
 
+        // An annotation can depend on a source whose type needs the normal value pass.
+        // Postpone only ambient queries that would otherwise capture a placeholder.
+        IEnumerable<Stmt> MembersInQueryOrder()
+        {
+            List<Stmt>? deferred = null;
+            foreach (var member in ns.Members)
+            {
+                var declaration = member is Stmt.Export { Declaration: { } inner } ? inner : member;
+                if (declaration is Stmt.Var { IsDeclare: true, TypeAnnotationNode: TypeQueryNode query } &&
+                    ParseTypeOfPath(query.EntityPath) is [var root, var alias, ..] && root.Name == name &&
+                    typeOnlyLocals!.TryGetValue(alias.Name, out var local) &&
+                    namespaceEnv.Get(local) is TypeInfo.Any)
+                    (deferred ??= []).Add(member);
+                else
+                    yield return member;
+            }
+            if (deferred is not null)
+                foreach (var member in deferred) yield return member;
+        }
+
+        // A member can query an alias before its source is checked. Replace the hoisted
+        // any for constant types already known from the declaration, without evaluating
+        // an initializer or changing the order in which members are checked.
+        void HoistExportedAmbientConstant(Stmt member)
+        {
+            if (member is Stmt.Export { Declaration: { } declaration }) member = declaration;
+            if (member is Stmt.Sequence sequence)
+            {
+                foreach (var part in sequence.Statements) HoistExportedAmbientConstant(part);
+                return;
+            }
+            if (member is not Stmt.Var { IsAmbientConst: true } variable ||
+                !typeOnlyLocals!.ContainsValue(variable.Name.Lexeme)) return;
+
+            TypeInfo? known = variable switch
+            {
+                { TypeAnnotationNode: LiteralTypeNode literal } => GetLiteralType(literal.Value),
+                { AmbientInitializer: Expr.Literal { Value: not null } literal } when InfersAmbientConstant(variable)
+                    => GetLiteralType(literal.Value),
+                { AmbientInitializer: { } reference } when InfersAmbientConstant(variable) &&
+                    EntityName(reference) is [var owner, var key] &&
+                    namespaceEnv.Get(owner.Lexeme) is TypeInfo.Enum @enum => GetEnumMemberType(@enum, key.Lexeme),
+                _ => null
+            };
+            if (known is not null) namespaceEnv.Define(variable.Name.Lexeme, known);
+        }
+
         bool SuppliesTypeOnlyExport(Stmt member) => member switch
         {
             Stmt.Export { Declaration: { } declaration } => SuppliesTypeOnlyExport(declaration),
@@ -289,14 +340,26 @@ public partial class TypeChecker
     private static bool ExportsOnlyType(TypeEnvironment scope, Stmt.Export export, Stmt.ExportSpecifier specifier) =>
         export.IsTypeOnly || specifier.IsTypeOnly || scope.IsTypeOnlyImport(specifier.LocalName.Lexeme);
 
-    // A type-only import keeps its source type outside the value environment.
-    // A global augmentation may likewise refer to an enclosing module declaration.
+    // Resolve both facets in the first scope that declares the name. A pure type
+    // there must not acquire a value from an unrelated enclosing declaration.
     private TypeInfo? TypeOnlyExportValue(TypeEnvironment namespaceEnv, string local)
     {
-        TypeInfo? InScope(TypeEnvironment scope) =>
-            scope.IsTypeOnlyImport(local) ? scope.GetTypeBinding(local) : scope.Get(local);
-
-        return InScope(namespaceEnv) ?? InScope(ExportedTypeScope(namespaceEnv, local));
+        bool checkedModule = false;
+        for (TypeEnvironment? scope = namespaceEnv; scope is not null; scope = scope.Enclosing)
+        {
+            // A declare global block can name declarations in its original module.
+            if (!checkedModule && ReferenceEquals(scope, _globalDeclarationEnvironment) &&
+                _currentModule is not null && _globalAugmentationScopes.TryGetValue(_currentModule, out var module))
+            {
+                checkedModule = true;
+                scope = module;
+            }
+            if (scope.IsLocalTypeOnlyImport(local)) return scope.GetLocalTypeBinding(local);
+            if (scope.IsDefinedLocally(local)) return scope.Get(local);
+            if (scope.GetLocalTypeSymbol(local) is not null || scope.IsTypeDefinedLocally(local))
+                return null;
+        }
+        return null;
     }
 
     /// <summary>Adds the type facet, if any, that a namespace's export list gives to a name.</summary>
@@ -524,11 +587,16 @@ public partial class TypeChecker
                 foreach (var specifier in specifiers)
                 {
                     string local = specifier.LocalName.Lexeme;
-                    if (ExportsOnlyType(_environment, exportList, specifier) &&
-                        TypeOnlyExportValue(_environment, local) is not null)
+                    if (ExportsOnlyType(_environment, exportList, specifier))
+                    {
+                        if (TypeOnlyExportValue(_environment, local) is not null ||
+                            ExportedTypeScope(_environment, local).GetTypeSymbol(local) is not null)
+                            continue;
+                    }
+                    else if (_environment.Get(local) is null &&
+                             ExportedTypeScope(_environment, local).GetTypeSymbol(local) is not null)
                         continue;
-                    if (_environment.Get(local) is not null || ExportedTypeScope(_environment, local).GetTypeSymbol(local) is null)
-                        LookupVariable(specifier.LocalName);
+                    LookupVariable(specifier.LocalName);
                 }
                 break;
 

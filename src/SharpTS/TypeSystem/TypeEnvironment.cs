@@ -344,9 +344,11 @@ public class TypeEnvironment : ScopeChain<TypeInfo, TypeEnvironment>
 
     internal void MarkTypeOnlyImport(string name) => _typeOnlyImports.Add(name);
 
+    internal bool IsLocalTypeOnlyImport(string name) => _typeOnlyImports.Contains(name);
+
     internal bool IsTypeOnlyImport(string name)
     {
-        if (_typeOnlyImports.Contains(name)) return true;
+        if (IsLocalTypeOnlyImport(name)) return true;
         if (IsDefinedLocally(name)) return false;
         return Enclosing?.IsTypeOnlyImport(name) ?? false;
     }
