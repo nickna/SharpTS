@@ -3297,7 +3297,12 @@ public partial class TypeChecker
     /// <summary>
     /// Gets the name of a declaration (function, class, variable, etc.)
     /// </summary>
-    private string GetDeclarationName(Stmt decl)
+    private string GetDeclarationName(Stmt decl) =>
+        FindDeclarationName(decl)
+            // SharpTS-only: internal invariant
+            ?? throw new TypeCheckException($" Cannot get name of declaration type {decl.GetType().Name}");
+
+    private static string? FindDeclarationName(Stmt decl)
     {
         return decl switch
         {
@@ -3310,8 +3315,7 @@ public partial class TypeChecker
             Stmt.TypeAlias t => t.Name.Lexeme,
             Stmt.Enum e => e.Name.Lexeme,
             Stmt.Namespace n => n.Name.Lexeme,
-            // SharpTS-only: internal invariant
-            _ => throw new TypeCheckException($" Cannot get name of declaration type {decl.GetType().Name}")
+            _ => null
         };
     }
 

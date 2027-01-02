@@ -21,6 +21,8 @@ public partial class TypeChecker
         new(ReferenceEqualityComparer.Instance);
     // Pre-registered interfaces that were left unfinished because they name an unread module.
     private readonly Dictionary<(TypeEnvironment Environment, string Name), Stmt.Interface> _unfinishedInterfaces = [];
+    // Their types so far. Whatever resolved to one has to follow it to the finished interface.
+    private readonly HashSet<TypeInfo> _unfinishedInterfaceTypes = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<TypeInfo, TypeInfo> _completedInterfaceBindings =
         new(ReferenceEqualityComparer.Instance);
     private TypeInfo.GenericInterface? _defaultLibraryDataViewType;
@@ -41,6 +43,7 @@ public partial class TypeChecker
         _preRegisteredInterfaces.Clear();
         _completedInterfaces.Clear();
         _unfinishedInterfaces.Clear();
+        _unfinishedInterfaceTypes.Clear();
         _importTypesAreReadAgain = false;
         _completedTypeDeclarationScopes.Clear();
         _resolvedAnnotationTypeNames.Clear();
@@ -124,19 +127,36 @@ public partial class TypeChecker
         if (hasPendingImportTypes && _importTypesAreReadAgain)
         {
             if (replacesPreRegistration) _unfinishedInterfaces[key] = declaration;
+            MarkUnfinished();
             return;
         }
         // Another declaration takes the place of an unfinished one, which merges into it later.
-        if (_unfinishedInterfaces.Remove(key, out var unfinished) && !ReferenceEquals(unfinished, declaration))
+        bool mergesLater = _unfinishedInterfaces.Remove(key, out var unfinished) &&
+            !ReferenceEquals(unfinished, declaration);
+        if (mergesLater)
         {
-            preRegistered.Remove(unfinished);
+            preRegistered.Remove(unfinished!);
             replacesPreRegistration = true;
         }
         if (replacesPreRegistration)
             DefineInterfaceBinding(declaration.Name.Lexeme, type, replacesPreRegistration: true);
         else
             DefineOrMergeInterface(declaration.Name.Lexeme, type);
+        if (mergesLater) MarkUnfinished();
         completed.Add(declaration);
+
+        void MarkUnfinished()
+        {
+            if (_environment.GetLocalTypeBinding(declaration.Name.Lexeme) is { } binding)
+                _unfinishedInterfaceTypes.Add(binding);
+        }
+    }
+
+    // A type that names an unfinished interface is no more final than that interface.
+    private void NoteUnfinishedInterface(TypeInfo? type)
+    {
+        if (_unfinishedInterfaceTypes.Count != 0 && type is not null && _unfinishedInterfaceTypes.Contains(type))
+            _pendingImportTypes++;
     }
 
     private List<TypeInfo.TypeParameter> ReconcileAmbientClassTypeParameters(Token name,

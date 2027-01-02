@@ -125,6 +125,11 @@ public partial class TypeChecker
     {
         expected = RefreshForwardClassConstructor(expected);
         actual = RefreshForwardClassConstructor(actual);
+        if (_unfinishedInterfaceTypes.Count != 0)
+        {
+            expected = RefreshCompletedInterfaceBinding(expected);
+            actual = RefreshCompletedInterfaceBinding(actual);
+        }
         // Under strictFunctionTypes the verdict for a function-typed pair depends on whether the
         // comparison happens inside a method member (bivariant) or not (strict) — the same pair
         // can legitimately differ between the two contexts, so bivariant-context results must not

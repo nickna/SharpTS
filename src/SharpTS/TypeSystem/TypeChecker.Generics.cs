@@ -333,6 +333,7 @@ public partial class TypeChecker
                     ? ResolveTypeName(baseName)
                     : _environment.GetTypeBinding(baseName) ?? _environment.Get(baseName);
 
+                NoteUnfinishedInterface(genericDef);
                 genericDef = ResolveForwardGenericClassDefinition(genericDef);
                 result = genericDef switch
                 {
@@ -404,7 +405,9 @@ public partial class TypeChecker
             if (tp.Constraint != null)
             {
                 var substitutedConstraint = Substitute(tp.Constraint, substitutions);
-                if (resolvedTypeArgs[i] is TypeInfo.TypeParameter &&
+                // What `infer U` stands for is not known before the conditional type is matched.
+                if (resolvedTypeArgs[i] is TypeInfo.InferredTypeParameter ||
+                    resolvedTypeArgs[i] is TypeInfo.TypeParameter &&
                     ContainsOpenTypeVariable(substitutedConstraint))
                     continue;
                 if (!IsCompatible(substitutedConstraint, resolvedTypeArgs[i]))
@@ -464,7 +467,7 @@ public partial class TypeChecker
             {
                 // Substitute type parameters in the constraint (e.g., TreeNode<T> becomes TreeNode<MyNode>)
                 var substitutedConstraint = Substitute(tp.Constraint, substitutions);
-                if (resolvedTypeArgs[i] is TypeInfo.TypeParameter)
+                if (resolvedTypeArgs[i] is TypeInfo.TypeParameter or TypeInfo.InferredTypeParameter)
                     continue;
                 if (!IsCompatible(substitutedConstraint, resolvedTypeArgs[i]))
                 {

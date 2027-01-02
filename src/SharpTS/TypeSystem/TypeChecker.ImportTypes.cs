@@ -1,4 +1,6 @@
 using System.Collections.Frozen;
+using System.Globalization;
+using System.Runtime.CompilerServices;
 using SharpTS.Modules;
 using SharpTS.Parsing;
 using SharpTS.TypeSystem.Exceptions;
@@ -55,11 +57,16 @@ public partial class TypeChecker
 
         // A module in a cycle can still be unchecked, and its exports incomplete.
         bool complete = target.IsTypeChecked && !ReferenceEquals(target, _currentModule) &&
-            (!target.HasExportAssignment || assigned is TypeInfo.Namespace || node.Qualifier is null);
+            (!target.HasExportAssignment || KnowsExportAssignment(target, assigned, node.Qualifier is null));
         string member = node.Qualifier ?? ExportAssignmentMember;
         TypeInfo? found = exports;
-        foreach (string name in member.Split('.'))
+        string[] names = member.Split('.');
+        for (int index = 0; index < names.Length; index++)
         {
+            string name = names[index];
+            if (found is TypeInfo.Enum declaredEnum && index == names.Length - 1 &&
+                GetEnumMemberType(declaredEnum, name) is { } memberType)
+                return memberType;
             found = (found as TypeInfo.Namespace)?.Types.GetValueOrDefault(name);
             if (found is not null) continue;
             if (!complete)
@@ -85,6 +92,21 @@ public partial class TypeChecker
         }
     }
 
+    // `export = C` gives one type. Whether a name is missing from it can be told for a namespace,
+    // and for a C of the module itself: an imported one can have members that are not seen here.
+    private static bool KnowsExportAssignment(ParsedModule target, TypeInfo? assigned, bool isWholeModule)
+    {
+        if (assigned is TypeInfo.Namespace && !isWholeModule) return true;
+        if (assigned is null or TypeInfo.Any) return false;
+        string? name = target.Statements.OfType<Stmt.Export>()
+            .Select(export => export.ExportAssignment).OfType<Expr.Variable>().FirstOrDefault()?.Name.Lexeme;
+        var declarations = target.Statements.Where(statement => name is not null && FindDeclarationName(statement) == name)
+            .ToList();
+        // The namespace hides a class that it merges with.
+        return declarations.Count != 0 &&
+            (assigned is not TypeInfo.Namespace || declarations.All(declaration => declaration is Stmt.Namespace));
+    }
+
     // A declaration file is a trusted input, and a preparatory pass reports nothing.
     private TypeInfo ReportImportType(ImportTypeNode node, string message, string code)
     {
@@ -94,25 +116,16 @@ public partial class TypeChecker
         return UnprovenEditorTypeFallback();
     }
 
-    /// <summary>
-    /// The name and definition of an alias. Two files can write the same import type for
-    /// different modules, so the file belongs to the key of a definition that has one.
-    /// </summary>
-    private static string TypeAliasCacheKey(string name, (string Definition, TypeNode? DefinitionNode) alias)
+    private readonly ConditionalWeakTable<TypeNode, string> _aliasDefinitionIds = new();
+
+    /// <summary>The name of an alias and the identity of its declaration.</summary>
+    private string TypeAliasCacheKey(string name, (string Definition, TypeNode? DefinitionNode) alias)
     {
-        string key = $"{name}={alias.Definition}";
-        return alias.DefinitionNode is { } node && alias.Definition.Contains("import(", StringComparison.Ordinal) &&
-            FindImportType(node) is { ContainingPath: { } path }
-            ? $"{key}@{path}"
-            : key;
+        if (alias.DefinitionNode is not { } node) return $"{name}={alias.Definition}";
+        if (!_aliasDefinitionIds.TryGetValue(node, out string? id))
+            _aliasDefinitionIds.Add(node, id = (++_lastAliasDefinitionId).ToString(CultureInfo.InvariantCulture));
+        return $"{name}@{id}";
     }
 
-    private static ImportTypeNode? FindImportType(TypeNode node)
-    {
-        if (node is ImportTypeNode import) return import;
-        foreach (var child in TypeNodeChildren(node))
-            if (FindImportType(child) is { } found)
-                return found;
-        return null;
-    }
+    private long _lastAliasDefinitionId;
 }

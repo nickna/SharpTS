@@ -793,15 +793,18 @@ public class SharpTSWorker : SharpTSEventEmitter, IDisposable
             throw new Exception($"Worker script type error: {firstError}");
         }
 
+        // A module that is loaded for its types alone does not run.
+        var runtimeModules = resolver.GetRuntimeModulesInOrder(entryModule);
+
         // Variable resolution for O(1) lookups (built-in modules have no user statements).
         var varResolver = new VariableResolver(interpreter);
-        foreach (var module in allModules)
+        foreach (var module in runtimeModules)
         {
             if (!module.IsBuiltIn)
                 varResolver.Resolve(module.Statements);
         }
 
-        interpreter.InterpretModules(allModules, resolver, typeMap);
+        interpreter.InterpretModules(runtimeModules, resolver, typeMap);
     }
 
     private void RequestDebuggerShutdown(Interpreter interpreter)

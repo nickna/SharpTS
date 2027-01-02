@@ -41,6 +41,7 @@ internal static class CompiledWorkerCompilationService
             _ => new Lazy<byte[]>(
                 () => CompileCore(
                     compilation.Modules,
+                    compilation.RuntimeModules,
                     compilation.Resolver,
                     compilation.Fingerprint),
                 LazyThreadSafetyMode.ExecutionAndPublication));
@@ -111,7 +112,8 @@ internal static class CompiledWorkerCompilationService
             var resolver = new ModuleResolver(absolutePath);
             var entryModule = resolver.LoadModule(absolutePath);
             var modules = resolver.GetModulesInOrder(entryModule);
-            var prepared = new PreparedCompilation(modules, resolver, ComputeFingerprint(modules));
+            var prepared = new PreparedCompilation(
+                modules, resolver.GetRuntimeModulesInOrder(entryModule), resolver, ComputeFingerprint(modules));
             PreparedCache[absolutePath] = prepared;
             return prepared;
         }
@@ -128,6 +130,7 @@ internal static class CompiledWorkerCompilationService
 
     private static byte[] CompileCore(
         List<ParsedModule> modules,
+        List<ParsedModule> runtimeModules,
         ModuleResolver resolver,
         string fingerprint)
     {
@@ -138,10 +141,10 @@ internal static class CompiledWorkerCompilationService
         if (firstError is not null)
             throw new InvalidOperationException($"Worker script type error: {firstError}");
 
-        var statements = modules.SelectMany(m => m.Statements).ToList();
+        var statements = runtimeModules.SelectMany(m => m.Statements).ToList();
         var deadCode = new DeadCodeAnalyzer(typeMap).Analyze(statements);
         var compiler = new ILCompiler($"SharpTS.Worker.{fingerprint[..16]}") { IsWorkerRealm = true };
-        compiler.CompileModules(modules, resolver, typeMap, deadCode);
+        compiler.CompileModules(runtimeModules, resolver, typeMap, deadCode);
         return compiler.SaveToBytes();
     }
 
@@ -188,6 +191,7 @@ internal static class CompiledWorkerCompilationService
 
     internal sealed record PreparedCompilation(
         List<ParsedModule> Modules,
+        List<ParsedModule> RuntimeModules,
         ModuleResolver Resolver,
         string Fingerprint);
 }

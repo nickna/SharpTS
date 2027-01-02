@@ -252,6 +252,12 @@ public class ModuleResolver
         IReadOnlyDictionary<string, string>? importAttributes = null)
     {
         ThrowIfCancellationRequested();
+        // Only a type-only import can have this attribute. It selects a package's conditions.
+        switch (importAttributes?.GetValueOrDefault("resolution-mode"))
+        {
+            case "require": kind = ResolutionKind.Cjs; break;
+            case "import": kind = ResolutionKind.Esm; break;
+        }
         bool preferDeclarations = _programOptions.PreferDeclarationFiles;
         bool usePatterns = preferDeclarations && _ambientPatterns.Count != 0
             && !currentModulePath.StartsWith(EmbeddedStdlibProvider.VirtualPathPrefix, StringComparison.Ordinal)
@@ -1025,8 +1031,9 @@ public class ModuleResolver
             module.IsScript = (module.IsDeclarationFile || !HasExplicitEsModuleExtension(absolutePath))
                 && ScriptDetector.IsScriptFile(statements);
 
-            // Determine if this is a CommonJS module
-            module.IsCommonJs = CommonJsDetector.Detect(
+            // Determine if this is a CommonJS module. A .d.cts file declares its exports as any
+            // declaration file does, and has no body to run.
+            module.IsCommonJs = !module.IsDeclarationFile && CommonJsDetector.Detect(
                 absolutePath, ResolverFileExists, ResolverReadAllText) == CommonJsDetector.ModuleKind.CommonJs;
 
             // CommonJS files are modules, not scripts — they have isolated scope and their own
@@ -2142,11 +2149,14 @@ public class ModuleResolver
     /// <param name="paths">Relative module paths from dynamic import string literals</param>
     /// <param name="basePath">Base path for resolving relative paths (typically entry module path)</param>
     /// <param name="decoratorMode">Decorator mode to use for parsing</param>
-    /// <returns>List of newly loaded modules (not previously cached)</returns>
+    /// <param name="runtimePaths">The modules that the program runs already. A module can also be
+    /// loaded for its types alone, and a dynamic import still has to bring that one in.</param>
+    /// <returns>List of modules that the program did not run yet</returns>
     public List<ParsedModule> LoadDynamicImportModules(
         IEnumerable<string> paths,
         string basePath,
-        DecoratorMode decoratorMode = DecoratorMode.None)
+        DecoratorMode decoratorMode,
+        IReadOnlySet<string> runtimePaths)
     {
         List<ParsedModule> newModules = [];
 
@@ -2157,20 +2167,14 @@ public class ModuleResolver
             {
                 string resolvedPath = ResolveRuntimeModulePath(path, basePath);
 
-                // Skip if already loaded
-                if (_moduleCache.ContainsKey(resolvedPath))
-                {
+                if (runtimePaths.Contains(resolvedPath))
                     continue;
-                }
-
-                HashSet<string> previouslyLoaded = _moduleCache.Keys.ToHashSet(
-                    StringComparer.OrdinalIgnoreCase);
 
                 // Load the module (this will also load its dependencies).
                 var module = LoadModule(resolvedPath, decoratorMode);
                 foreach (ParsedModule loaded in GetRuntimeModulesInOrder(module))
                 {
-                    if (previouslyLoaded.Contains(loaded.Path))
+                    if (runtimePaths.Contains(loaded.Path))
                         continue;
                     loaded.IsDynamicImportOnly = true;
                     newModules.Add(loaded);
